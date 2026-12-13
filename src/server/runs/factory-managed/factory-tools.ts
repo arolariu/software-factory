@@ -20,6 +20,7 @@ const MAX_PATH_CHARS = 300;
 const MAX_SUMMARY_CHARS = 500;
 const MAX_SUGGESTION_CHARS = 1_000;
 const MAX_REVIEW_FINDINGS = 20;
+const MAX_FINDING_ACTIVITY_CHARS = 200;
 const REVIEW_VERDICTS = new Set(['approve', 'changes_requested']);
 const FINDING_SEVERITIES = new Set(['high', 'medium', 'low']);
 
@@ -187,6 +188,12 @@ function formatEscalationQuestion(question: string, choices: readonly string[]):
   if (choices.length === 0) return question;
   const lines = choices.map((choice, idx) => `${idx + 1}. ${choice}`);
   return `${question}\nChoices:\n${lines.join('\n')}`;
+}
+
+function truncateActivityLabel(text: string, maxChars = MAX_FINDING_ACTIVITY_CHARS): string {
+  const codePoints = Array.from(text);
+  if (codePoints.length <= maxChars) return text;
+  return `${codePoints.slice(0, maxChars - 1).join('')}…`;
 }
 
 export function createLocalFactoryTools(options: {
@@ -677,9 +684,11 @@ export function createLocalFactoryTools(options: {
       }
 
       findingsRecorded += 1;
-      const cleanPath = pathCheck.value.trim();
+      const cleanPath = redactSecrets(pathCheck.value.trim());
       const cleanSummary = redactSecrets(summaryCheck.value.replace(/\s+/g, ' ').trim());
       const cleanSuggestion = redactSecrets(suggestionCheck.value.replace(/\s+/g, ' ').trim());
+      const activityLabel = truncateActivityLabel(`Reported finding in ${cleanPath}: ${cleanSummary}`);
+      recordActivity(activityLabel);
       recordConsoleEvent('status', `Out-of-scope finding in ${cleanPath}: ${cleanSummary}`, {
         tool: 'report_finding',
         path: cleanPath,

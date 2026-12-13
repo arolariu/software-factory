@@ -358,7 +358,7 @@ describe('createLocalFactoryTools', () => {
 
   describe('report_finding', () => {
     it('records out-of-scope findings, rejects invalid inputs, redacts secrets, and enforces the 20-finding cap', async () => {
-      const { byName, consoleEvents } = makeHarness({ role: 'implementer' });
+      const { byName, activities, consoleEvents } = makeHarness({ role: 'implementer' });
       const tool = byName('report_finding');
 
       // Invalid inputs are rejected and do not consume the 20-finding budget
@@ -372,9 +372,10 @@ describe('createLocalFactoryTools', () => {
       expect((await tool.handler({ path: 'src/a.ts', summary: 'Bad' })).resultType).toBe('failure');
       expect((await tool.handler({ path: 'src/a.ts', summary: 'Bad', suggestion: 'Fix', extra: true })).resultType).toBe('failure');
       expect((await tool.handler(null as unknown as Record<string, unknown>)).resultType).toBe('failure');
+      expect(activities).toHaveLength(0);
       expect(consoleEvents).toHaveLength(0);
 
-      // Exact max Unicode character lengths accepted
+      // Exact max Unicode character lengths accepted and activity label is safely truncated
       const first = await tool.handler({
         path: crabs(300),
         summary: crabs(500),
@@ -382,8 +383,11 @@ describe('createLocalFactoryTools', () => {
       });
       expect(first.resultType).toBe('success');
       expect(JSON.parse(first.textResultForLlm)).toEqual({ recorded: true, count: 1, remaining: 19 });
+      expect(activities).toHaveLength(1);
+      expect(Array.from(activities[0]!).length).toBe(200);
+      expect(activities[0]).toMatch(/^Reported finding in .*\u2026$/);
 
-      // Redacts secrets in summary/suggestion
+      // Redacts secrets in summary/suggestion and records concise redacted activity label
       const token = 'ghp_abcdef1234567890abcdef1234567890ab';
       const second = await tool.handler({
         path: 'src/auth.ts',
@@ -391,6 +395,8 @@ describe('createLocalFactoryTools', () => {
         suggestion: `Remove ${token} from fixture`,
       });
       expect(second.resultType).toBe('success');
+      expect(activities[1]).toBe('Reported finding in src/auth.ts: Token leaked [REDACTED]');
+      expect(activities[1]).not.toContain(token);
       expect(JSON.stringify(consoleEvents[1])).not.toContain(token);
       expect(JSON.stringify(consoleEvents[1])).toContain('[REDACTED]');
 
@@ -404,6 +410,7 @@ describe('createLocalFactoryTools', () => {
         expect(res.resultType).toBe('success');
         expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
       }
+      expect(activities).toHaveLength(20);
       expect(consoleEvents).toHaveLength(20);
 
       // 21st finding is capped without throwing or recording
@@ -419,6 +426,7 @@ describe('createLocalFactoryTools', () => {
         count: 20,
         limit: 20,
       });
+      expect(activities).toHaveLength(20);
       expect(consoleEvents).toHaveLength(20);
     });
 
@@ -489,7 +497,7 @@ describe('createLocalFactoryTools', () => {
       expect((await tool.handler(null as unknown as Record<string, unknown>)).resultType).toBe('failure');
     });
 
-    it('handles non-existent workspace, directory instead of file, and symlink escapes safely without throwing', async () => {
+    it('handles non-existent workspace and directory instead of file safely without throwing', async () => {
       const missingWs = join(makeTempDir('factory-tools-missing-'), 'does-not-exist');
       const missingHarness = makeHarness({ role: 'planner', workspacePath: missingWs });
       const res = await missingHarness.byName('submit_plan').handler({});
@@ -499,25 +507,48 @@ describe('createLocalFactoryTools', () => {
         problem: 'PLAN_FILE_MISSING',
       });
 
+      const dirWs = makeTempDir('factory-tools-dir-as-file-');
+      const paths = documentPaths(42);
+      mkdirSync(join(dirWs, ...paths.directory.split('/')), { recursive: true });
+      writeFileSync(join(dirWs, ...paths.plan.split('/')), buildValidPlanMarkdown(42), 'utf8');
+      // adr.md as directory should be treated as missing even when plan.md is valid
+      mkdirSync(join(dirWs, ...paths.adr.split('/')), { recursive: true });
+      const dirHarness = makeHarness({ role: 'planner', workspacePath: dirWs });
+      const dirRes = await dirHarness.byName('submit_plan').handler({});
+      expect(dirRes.resultType).toBe('success');
+      expect(JSON.parse(dirRes.textResultForLlm)).toMatchObject({
+        accepted: false,
+        problem: 'ADR_FILE_MISSING',
+      });
+    });
+
+    it('rejects symlink escapes outside the workspace when symlink creation is permitted', async () => {
       const ws = makeTempDir('factory-tools-symlink-');
       const outside = makeTempDir('factory-tools-outside-');
       const outsidePlan = join(outside, 'plan.md');
       writeFileSync(outsidePlan, buildValidPlanMarkdown(42), 'utf8');
       const paths = documentPaths(42);
-      const planDir = join(ws, ...paths.directory.split('/'));
-      mkdirSync(planDir, { recursive: true });
-      // adr.md as directory should be treated as missing
-      mkdirSync(join(ws, ...paths.adr.split('/')), { recursive: true });
+      mkdirSync(join(ws, ...paths.directory.split('/')), { recursive: true });
+      writeFileSync(join(ws, ...paths.adr.split('/')), buildValidAdrMarkdown(), 'utf8');
+
+      let symlinkCreated = false;
       try {
         symlinkSync(outsidePlan, join(ws, ...paths.plan.split('/')));
-      } catch {
-        // On Windows without symlink privileges, write a normal file to still exercise the directory check.
-        writeFileSync(join(ws, ...paths.plan.split('/')), buildValidPlanMarkdown(42), 'utf8');
+        symlinkCreated = true;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== 'EPERM' && code !== 'EACCES') throw err;
       }
-      const symlinkHarness = makeHarness({ role: 'planner', workspacePath: ws });
-      const symlinkRes = await symlinkHarness.byName('submit_plan').handler({});
-      expect(symlinkRes.resultType).toBe('success');
-      expect(JSON.parse(symlinkRes.textResultForLlm)).toMatchObject({ accepted: false });
+
+      if (symlinkCreated) {
+        const symlinkHarness = makeHarness({ role: 'planner', workspacePath: ws });
+        const symlinkRes = await symlinkHarness.byName('submit_plan').handler({});
+        expect(symlinkRes.resultType).toBe('success');
+        expect(JSON.parse(symlinkRes.textResultForLlm)).toMatchObject({
+          accepted: false,
+          problem: 'PLAN_FILE_MISSING',
+        });
+      }
     });
   });
 
