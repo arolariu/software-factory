@@ -80,6 +80,46 @@ describe('sanitizeAttributes', () => {
     }
   });
 
+  it('redacts control-character-obfuscated secrets before returning normalized strings', () => {
+    const obfuscatedSecrets = [
+      'Bearer\u0000secret.jwt.token',
+      'Basic\u0000dXNlcjpwYXNz',
+      'Bearer\u001f\u007fsecret.jwt.token',
+      'https://api.github.com/repos\u0000?token=abc',
+    ];
+
+    for (const secret of obfuscatedSecrets) {
+      expect(redactString(secret)).toBe('[REDACTED]');
+      expect(sanitizeAttributes({ 'ui.action': secret })).toEqual({ 'ui.action': '[REDACTED]' });
+    }
+  });
+
+  it('redacts relative route attributes containing query strings or fragments', () => {
+    expect(sanitizeAttributes({
+      'http.route': '/api/runs?token=abc',
+      'ui.route': '/auth/callback?code=oauth_secret',
+      'ui.route.from': '/runs/:id#access_token=secret',
+      'ui.route.to': '/settings?tab=tokens#top',
+    })).toEqual({
+      'http.route': '[REDACTED]',
+      'ui.route': '[REDACTED]',
+      'ui.route.from': '[REDACTED]',
+      'ui.route.to': '[REDACTED]',
+    });
+
+    expect(sanitizeAttributes({
+      'http.route': '/api/runs/:id',
+      'ui.route': '/auth/callback',
+      'ui.route.from': '/runs',
+      'ui.route.to': '/runs/:id',
+    })).toEqual({
+      'http.route': '/api/runs/:id',
+      'ui.route': '/auth/callback',
+      'ui.route.from': '/runs',
+      'ui.route.to': '/runs/:id',
+    });
+  });
+
   it('preserves allowed structural attributes and opaque IDs when forMetric is false and strips correlation IDs when forMetric is true', () => {
     const input = {
       'run.id': 'run-1234-abcd',

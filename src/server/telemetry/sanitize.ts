@@ -170,6 +170,7 @@ const ALLOWED_ATTRIBUTE_KEYS = new Set([
 ]);
 
 const ALLOWED_HTTP_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']);
+const ROUTE_ATTRIBUTE_KEYS = new Set(['http.route', 'ui.route', 'ui.route.from', 'ui.route.to']);
 const ALLOWED_GIT_SUBCOMMANDS = new Set([
   'add', 'branch', 'cat-file', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'config',
   'diff', 'fetch', 'for-each-ref', 'fsck', 'gc', 'hash-object', 'init', 'log', 'ls-remote',
@@ -197,8 +198,8 @@ export function matchesSecretPattern(value: string): boolean {
 }
 
 export function redactString(value: string): string {
-  if (matchesSecretPattern(value)) return REDACTED;
   const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (matchesSecretPattern(value) || matchesSecretPattern(cleaned)) return REDACTED;
   return cleaned.length > MAX_STRING_LENGTH ? cleaned.slice(0, MAX_STRING_LENGTH) : cleaned;
 }
 
@@ -211,6 +212,9 @@ function sanitizeStringValue(key: string, raw: string): string | undefined {
   if (redacted === REDACTED) return REDACTED;
   if (redacted.length === 0) return undefined;
 
+  if (ROUTE_ATTRIBUTE_KEYS.has(key) && /[?#]/.test(raw)) {
+    return REDACTED;
+  }
   if (CORRELATION_ID_KEYS.has(key)) {
     return OPAQUE_ID_PATTERN.test(redacted) ? redacted : undefined;
   }
