@@ -66,6 +66,8 @@ src/server/http/**
 !src/server/http/capability-routes.test.ts
 !src/server/http/job-routes.ts
 !src/server/http/job-routes.test.ts
+!src/server/http/telemetry-routes.ts
+!src/server/http/telemetry-routes.test.ts
 !src/server/http/routes.test.ts
 !src/server/main.ts
 !src/server/main.test.ts

@@ -9,10 +9,11 @@ import type { PortalOptions } from './http/portal-modules.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
 import { registerManagementRoutes, type ManagementRoutes } from './http/management-routes.js';
 import { registerPortalRoutes } from './http/routes.js';
+import { registerTelemetryRoutes } from './http/telemetry-routes.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
 import { registerFastifyTelemetry } from './telemetry/fastify.js';
 import { recordSafeFailure } from './telemetry/errors.js';
-import type { BackendTelemetry } from './telemetry/sdk.js';
+import { startBackendTelemetry, type BackendTelemetry } from './telemetry/sdk.js';
 
 export interface BuildMetadata {
   revision: string | null;
@@ -33,6 +34,7 @@ export interface BuildAppOptions {
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
+  const telemetry = options.telemetry ?? startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' });
   const staticRoot = resolve(options.staticRoot);
   const assetsRoot = join(staticRoot, 'assets');
   if (!statSync(join(staticRoot, 'index.html')).isFile() || !statSync(assetsRoot).isDirectory()) {
@@ -46,7 +48,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     frameworkErrors: sendProblem,
   });
   app.setErrorHandler((error, _request, reply) => {
-    recordSafeFailure('UNHANDLED_HTTP_ERROR');
+    recordSafeFailure(error, 'error', { 'error.code': 'UNHANDLED_HTTP_ERROR' });
     const status = typeof error === 'object' && error !== null && 'statusCode' in error
       ? error.statusCode : undefined;
     if (typeof status === 'number' && status >= 400 && status < 500) return reply.send(error);
@@ -55,6 +57,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     }));
   });
   registerFastifyTelemetry(app);
+  app.addHook('onClose', async () => {
+    telemetry.sink.closeAllStreams();
+  });
   if (options.allowRequest) {
     const allowRequest = options.allowRequest;
     app.addHook('onRequest', async (request, reply) => {
@@ -81,6 +86,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   registerPortalRoutes(app, options.portal, options.portal ? undefined : options.management?.setup.preSession);
   if (options.management) registerManagementRoutes(app, options.management, options.portal?.modules.identity);
+  registerTelemetryRoutes(app, { telemetry, portal: options.portal, management: options.management });
   app.setNotFoundHandler((request, reply) => {
     if (isPageNavigation(request)) {
       return reply.header('Cache-Control', 'no-cache').sendFile('index.html', staticRoot, { cacheControl: false });

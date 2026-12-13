@@ -62,9 +62,12 @@ import {
   sanitizeTraceId,
   sanitizeUnit,
 } from './exporters.js';
+import { isTelemetryExcludedPath } from './fastify.js';
 import { logEvent } from './logger.js';
 import { matchesSecretPattern, redactString, sanitizeAttributes, sanitizeSpanName } from './sanitize.js';
 import { createTelemetrySink, type TelemetryRecordInput, type TelemetrySink } from './sink.js';
+
+export { isTelemetryExcludedPath, isTelemetryExcludedPath as isIgnoredTelemetryPath } from './fastify.js';
 
 const defaultSamplingRatio = 0.1;
 const MAX_SANITIZED_EVENTS = 64;
@@ -90,24 +93,6 @@ export interface BackendTelemetry {
   attachFileSink(dataDir: string): void;
   forwardBrowserRecords(records: readonly BrowserIngestRecord[]): void;
   shutdown(): Promise<void>;
-}
-
-export function isIgnoredTelemetryPath(rawUrl: string | null | undefined): boolean {
-  if (!rawUrl) return false;
-  let pathname = rawUrl;
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(rawUrl)) {
-    try {
-      pathname = new URL(rawUrl).pathname;
-    } catch {
-      return false;
-    }
-  } else {
-    const cut = rawUrl.search(/[?#]/);
-    pathname = cut >= 0 ? rawUrl.slice(0, cut) : rawUrl;
-  }
-  return pathname === '/healthz'
-    || pathname === '/api/telemetry'
-    || pathname.startsWith('/api/telemetry/');
 }
 
 export function backendSampler(config: BackendTelemetryConfig): Sampler {
@@ -450,8 +435,8 @@ export function startBackendTelemetry(
 
   const instrumentations = overrides.instrumentations ?? [
     new HttpInstrumentation({
-      ignoreIncomingRequestHook: (request) => isIgnoredTelemetryPath(request.url),
-      ignoreOutgoingRequestHook: (request) => isIgnoredTelemetryPath(request.path),
+      ignoreIncomingRequestHook: (request) => isTelemetryExcludedPath(request.url),
+      ignoreOutgoingRequestHook: (request) => isTelemetryExcludedPath(request.path),
       requestHook: removeUrlQuery,
       headersToSpanAttributes: {
         client: { requestHeaders: [], responseHeaders: [] },
@@ -459,13 +444,13 @@ export function startBackendTelemetry(
       },
     }),
     new UndiciInstrumentation({
-      ignoreRequestHook: (request) => isIgnoredTelemetryPath(request.path),
+      ignoreRequestHook: (request) => isTelemetryExcludedPath(request.path),
       requestHook: removeUrlQuery,
       headersToSpanAttributes: { requestHeaders: [], responseHeaders: [] },
     }),
     new FastifyOtelInstrumentation({
       registerOnInitialization: true,
-      ignorePaths: ({ url }) => isIgnoredTelemetryPath(url),
+      ignorePaths: ({ url }) => isTelemetryExcludedPath(url),
       requestHook: (span, request) => {
         removeUrlQuery(span);
         const route = request.routeOptions.url ?? 'unmatched';

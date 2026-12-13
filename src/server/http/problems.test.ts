@@ -1,6 +1,16 @@
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import Fastify from 'fastify';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { ApiFailure, sendProblem } from './problems.js';
+
+afterEach(() => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+});
 
 async function problemFor(failure: ApiFailure) {
   const app = Fastify();
@@ -73,5 +83,58 @@ it('maps scheduled job problem codes to their expected HTTP statuses', async () 
     expect(response.statusCode).toBe(expectedStatus);
     expect(response.headers['content-type']).toContain('application/problem+json');
     expect(response.json()).toMatchObject({ status: expectedStatus, code });
+  }
+});
+
+it('records real error type, code, status, and safe frames on spans and logs without leaking message secrets', async () => {
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+  const app = Fastify();
+  app.setErrorHandler(sendProblem);
+  app.get('/conflict', () => { throw new ApiFailure('RUN_ALREADY_ACTIVE'); });
+  app.get('/crash', () => { throw new TypeError('ghp_1234567890abcdefghij leaked secret'); });
+  try {
+    const conflict = await app.inject('/conflict');
+    expect(conflict.statusCode).toBe(409);
+
+    const crash = await app.inject('/crash');
+    expect(crash.statusCode).toBe(500);
+
+    const logRecords = telemetry.sink.query({ signal: 'log' });
+    const traceRecords = telemetry.sink.query({ signal: 'trace' });
+
+    const conflictLog = logRecords.find((r) => r.signal === 'log' && r.error?.code === 'RUN_ALREADY_ACTIVE');
+    expect(conflictLog).toBeDefined();
+    if (conflictLog?.signal !== 'log') throw new Error('expected log');
+    expect(conflictLog.level).toBe('warn');
+    expect(conflictLog.attrs['http.response.status_code']).toBe(409);
+    expect(conflictLog.error).toMatchObject({
+      type: 'ApiFailure',
+      code: 'RUN_ALREADY_ACTIVE',
+    });
+    expect(conflictLog.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
+
+    const crashLog = logRecords.find((r) => r.signal === 'log' && r.error?.type === 'TypeError');
+    expect(crashLog).toBeDefined();
+    if (crashLog?.signal !== 'log') throw new Error('expected log');
+    expect(crashLog.level).toBe('error');
+    expect(crashLog.attrs['http.response.status_code']).toBe(500);
+    expect(crashLog.error).toMatchObject({
+      type: 'TypeError',
+      code: 'INTERNAL_ERROR',
+    });
+    expect(crashLog.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
+
+    const crashSpan = traceRecords.find((r) => r.signal === 'trace' && r.error?.type === 'TypeError');
+    expect(crashSpan).toBeDefined();
+    if (crashSpan?.signal !== 'trace') throw new Error('expected trace');
+    expect(crashSpan.error?.code).toBe('INTERNAL_ERROR');
+    expect(crashSpan.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
+
+    const serialized = JSON.stringify({ logRecords, traceRecords });
+    expect(serialized).not.toContain('ghp_1234567890abcdefghij');
+    expect(serialized).not.toContain('leaked secret');
+  } finally {
+    await app.close();
+    await telemetry.shutdown();
   }
 });

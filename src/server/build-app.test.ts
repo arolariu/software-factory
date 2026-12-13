@@ -54,22 +54,61 @@ function seedConnections() {
 }
 
 describe('Fastify foundation', () => {
-  it('records unhandled route errors without logging exception contents', async () => {
+  it('records unhandled route errors with safe type, code, and frames without logging exception contents', async () => {
     const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
     const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      const server = await makeApp(() => { throw new Error('token-canary cookie-canary prompt-canary'); });
-      const response = await server.inject('/healthz');
+      app = await buildApp({
+        db,
+        staticRoot: directory,
+        build,
+        telemetry,
+        isDraining: () => { throw new TypeError('token-canary cookie-canary prompt-canary'); },
+      });
+      const response = await app.inject('/healthz');
       expect(response.statusCode).toBe(500);
       expect(response.json()).toEqual({ statusCode: 500, error: 'Internal Server Error', message: 'Internal Server Error' });
       expect(output).not.toHaveBeenCalled();
-      const recorded = telemetry.sink.query({ signal: 'log' });
-      expect(JSON.stringify(recorded)).toContain('UNHANDLED_HTTP_ERROR');
-      expect(JSON.stringify(recorded)).not.toContain('token-canary');
-      expect(JSON.stringify(recorded)).not.toContain('cookie-canary');
-      expect(JSON.stringify(recorded)).not.toContain('prompt-canary');
+      const recordedLogs = telemetry.sink.query({ signal: 'log' });
+      const recordedTraces = telemetry.sink.query({ signal: 'trace' });
+      const errLog = recordedLogs.find((r) => r.signal === 'log' && r.error?.code === 'UNHANDLED_HTTP_ERROR');
+      expect(errLog).toBeDefined();
+      if (errLog?.signal !== 'log') throw new Error('expected log');
+      expect(errLog.error?.type).toBe('TypeError');
+      expect(errLog.error?.frames?.some((f) => f.includes('src/server/build-app.test.ts:'))).toBe(true);
+      const errTrace = recordedTraces.find((r) => r.signal === 'trace' && r.error?.code === 'UNHANDLED_HTTP_ERROR');
+      expect(errTrace).toBeDefined();
+      if (errTrace?.signal !== 'trace') throw new Error('expected trace');
+      expect(errTrace.error?.type).toBe('TypeError');
+      const serialized = JSON.stringify({ recordedLogs, recordedTraces });
+      expect(serialized).not.toContain('token-canary');
+      expect(serialized).not.toContain('cookie-canary');
+      expect(serialized).not.toContain('prompt-canary');
     } finally {
       output.mockRestore();
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('registers telemetry routes with disabled fallback when telemetry is omitted and closes tracked streams on app close', async () => {
+    const server = await makeApp();
+    const configRes = await server.inject('/api/telemetry/config');
+    expect(configRes.statusCode).toBe(200);
+    expect(configRes.json()).toMatchObject({ enabled: false, ingestPath: '/api/telemetry/ingest' });
+
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+    const closedStream = vi.fn();
+    telemetry.sink.trackStream(closedStream);
+    const appWithTelemetry = await buildApp({ db, staticRoot: directory, build, telemetry });
+    try {
+      await appWithTelemetry.close();
+      expect(closedStream).toHaveBeenCalledOnce();
+    } finally {
       await telemetry.shutdown();
       trace.disable();
       logs.disable();

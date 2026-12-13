@@ -33,7 +33,7 @@ const telemetry = startBackendTelemetry({
   })],
 });
 const { default: Fastify } = await import('fastify');
-const { registerFastifyTelemetry } = await import('./fastify.js');
+const { isTelemetryExcludedPath, registerFastifyTelemetry } = await import('./fastify.js');
 
 async function rawRequest(origin: string, path: string, traceparent: string): Promise<number> {
   const url = new URL(origin);
@@ -75,12 +75,34 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
     return { ok: true };
   });
   app.get('/unavailable', async (_request, reply) => reply.code(503).send({ ok: false }));
+  app.get('/redirect', async (_request, reply) => reply.code(302).header('location', '/probe/1').send());
+  app.get('/slow-abort', (request, reply) => new Promise((resolve) => {
+    const done = () => resolve({ aborted: true });
+    request.raw.once('close', done);
+    reply.raw.once('close', done);
+  }));
   app.get('/failure', async () => { throw new Error('exception-canary'); });
+  app.get('/healthz', async () => ({ status: 'ok' }));
+  app.get('/api/telemetry/config', async () => ({ enabled: true }));
   const traceId = '0123456789abcdef0123456789abcdef';
   const parentId = '0123456789abcdef';
 
   try {
     await app.listen({ port: 0, host: '127.0.0.1' });
+    expect((await fetch(`${app.listeningOrigin}/healthz`)).status).toBe(200);
+    expect((await fetch(`${app.listeningOrigin}/api/telemetry/config`)).status).toBe(200);
+    expect((await fetch(`${app.listeningOrigin}/redirect`, { redirect: 'manual' })).status).toBe(302);
+    // Destroy a raw socket mid-request to verify onRequestAbort decrements http.server.request.active cleanly
+    await new Promise<void>((resolve) => {
+      const url = new URL(app.listeningOrigin);
+      const socket = connect(Number(url.port), url.hostname, () => {
+        socket.write(`GET /slow-abort HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n\r\n`);
+        setTimeout(() => {
+          socket.destroy();
+          resolve();
+        }, 20);
+      });
+    });
     expect(await rawRequest(
       app.listeningOrigin,
       '/probe/secret?token=hidden',
@@ -123,18 +145,26 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
       descriptor.name === 'http.server.request.duration');
     const errorMetric = metrics.find(({ descriptor }) =>
       descriptor.name === 'http.server.request.error.count');
+    const activeMetric = metrics.find(({ descriptor }) =>
+      descriptor.name === 'http.server.request.active');
     expect(requestMetric).toBeDefined();
     expect(durationMetric).toBeDefined();
     expect(errorMetric).toBeDefined();
-    const serialized = JSON.stringify([requestMetric, durationMetric, errorMetric]);
+    expect(activeMetric).toBeDefined();
+    expect(activeMetric?.dataPoints.every((dp) => dp.value === 0)).toBe(true);
+    const serialized = JSON.stringify([requestMetric, durationMetric, errorMetric, activeMetric]);
     expect(serialized).toContain('/probe/:id');
     expect(serialized).toContain('/unavailable');
     expect(serialized).toContain('5xx');
+    expect(serialized).not.toContain('/healthz');
+    expect(serialized).not.toContain('/api/telemetry');
     expect(serialized).not.toContain('/probe/secret');
     expect(serialized).not.toContain('token');
     expect(JSON.stringify(metrics)).not.toContain('127.0.0.1');
     expect(JSON.stringify(metrics)).not.toContain('192.0.2.123');
     const exportedSpans = JSON.stringify(spans);
+    expect(exportedSpans).not.toContain('/healthz');
+    expect(exportedSpans).not.toContain('/api/telemetry');
     for (const canary of ['hidden', '/probe/secret', '/private', 'agent-canary', '192.0.2.123',
       'query-canary', 'exception-canary', 'name-canary', 'attribute-canary', 'event-canary',
       'event-attribute-canary', 'manual-exception-canary', 'status-canary']) {
@@ -146,4 +176,19 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
     await new Promise<void>((resolve, reject) =>
       upstream.close((error) => error ? reject(error) : resolve()));
   }
+});
+
+it('excludes /healthz and /api/telemetry/* paths from telemetry instrumentation', () => {
+  expect(isTelemetryExcludedPath('/healthz')).toBe(true);
+  expect(isTelemetryExcludedPath('/healthz?probe=1')).toBe(true);
+  expect(isTelemetryExcludedPath('/api/telemetry')).toBe(true);
+  expect(isTelemetryExcludedPath('/api/telemetry/config')).toBe(true);
+  expect(isTelemetryExcludedPath('/api/telemetry/ingest')).toBe(true);
+  expect(isTelemetryExcludedPath('/api/telemetry/recent?limit=25')).toBe(true);
+  expect(isTelemetryExcludedPath('/api/telemetry/stream')).toBe(true);
+  expect(isTelemetryExcludedPath('http://127.0.0.1:3000/api/telemetry/ingest?x=1')).toBe(true);
+  expect(isTelemetryExcludedPath('/api/telemetry-other')).toBe(false);
+  expect(isTelemetryExcludedPath('/api/runs')).toBe(false);
+  expect(isTelemetryExcludedPath('http://[invalid')).toBe(false);
+  expect(isTelemetryExcludedPath(undefined)).toBe(false);
 });
