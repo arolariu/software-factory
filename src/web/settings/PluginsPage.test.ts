@@ -452,3 +452,77 @@ it('handles search/Needs-secret filter, Discard draft, invalid +File paths, bina
   await userEvent.click(page.getByRole('button', { name: 'Clear' }));
   await expect.element(page.getByLabelText('Secret value for TRACKER_TOKEN')).toBeVisible();
 });
+
+it('preserves unsaved IDE drafts across historical version inspection & MCP secret saves, and invalidates stale zip conflict preview on rename', async () => {
+  let secretState: 'unset' | 'set' = 'unset';
+  let lastImportBody: Record<string, unknown> | undefined;
+  const currentDetail = () => makeDetail(secretState);
+
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [currentDetail().plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(currentDetail()),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'PUT /api/settings/mcp-servers/srv-1/secrets/TRACKER_TOKEN': () => { secretState = 'set'; return new Response(null, { status: 204 }); },
+    'POST /api/settings/plugins/import-zip': (body) => {
+      const req = body as Record<string, unknown>;
+      lastImportBody = req;
+      if (req['dryRun']) {
+        const preview: PluginZipPreview = {
+          name: String(req['name'] || 'acme-kit'),
+          description: 'Zip',
+          isUpdate: false,
+          targetPluginId: req['name'] === 'acme-copy' ? null : 'p1',
+          nextVersion: req['name'] === 'acme-copy' ? 1 : 3,
+          treeHash: hash1,
+          archiveSha256: hash2,
+          hiddenCharacters: 0,
+          parts: { agents: 1, skills: 0, mcpServers: 0, docs: 0, scripts: 0, unsupported: 0 },
+          files: [{ path: 'docs/a.md', mode: '100644', encoding: 'text', bytes: 4, partKind: 'doc' }],
+          strippedSecrets: [],
+          conflict: req['name'] !== 'acme-copy',
+        };
+        return json(preview);
+      }
+      return json({ detail: currentDetail(), version: 1, created: true, strippedSecrets: [] }, 201);
+    },
+  });
+
+  mountPlugins();
+  await expect.element(page.getByRole('heading', { name: 'acme-kit' })).toBeVisible();
+
+  // Edit planner.md to create an unsaved draft
+  const editor = page.getByLabelText(/Edit com\.github\.copilot\/agents\/planner\.md/i);
+  await userEvent.fill(editor, '---\nname: planner\n---\n\n# Unsaved Draft Work\n');
+  await expect.element(page.getByText('Unsaved draft')).toBeVisible();
+
+  // Inspect historical v1, then switch back to v2 -> unsaved draft MUST survive!
+  await userEvent.selectOptions(page.getByLabelText('Inspect plugin version'), '1');
+  await expect.element(page.getByText('Read-only')).toBeVisible();
+  await userEvent.selectOptions(page.getByLabelText('Inspect plugin version'), '2');
+  await expect.element(page.getByText('Unsaved draft')).toBeVisible();
+  await expect.element(editor).toHaveValue('---\nname: planner\n---\n\n# Unsaved Draft Work\n');
+
+  // Store MCP secret inline -> unsaved draft MUST STILL survive!
+  await userEvent.click(page.getByRole('button', { name: 'Configure secret →' }));
+  await userEvent.fill(page.getByLabelText('Secret value for TRACKER_TOKEN'), 'tok-safe');
+  await userEvent.click(page.getByRole('button', { name: 'Store in vault' }));
+  await expect.element(page.getByText('Stored in vault')).toBeVisible();
+  await userEvent.click(page.getByRole('tab', { name: 'Edit' }));
+  await expect.element(page.getByText('Unsaved draft')).toBeVisible();
+  await expect.element(editor).toHaveValue('---\nname: planner\n---\n\n# Unsaved Draft Work\n');
+
+  // Upload .zip conflict -> editing plugin name invalidates stale conflict preview so it cannot overwrite p1
+  await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }));
+  const zipFile = new File([new Uint8Array([80, 75, 5, 6])], 'acme-kit.zip', { type: 'application/zip' });
+  await userEvent.upload(page.getByLabelText(/Choose \.zip file/i), zipFile);
+  await expect.element(page.getByText(/will add as next version/i)).toBeVisible();
+  const nameInput = page.getByLabelText(/Plugin name \(for new install\)/i);
+  await userEvent.clear(nameInput);
+  await userEvent.fill(nameInput, 'acme-copy');
+  await expect.element(page.getByText(/will add as next version/i)).not.toBeInTheDocument();
+  await userEvent.click(page.getByRole('button', { name: 'Re-preview' }));
+  await userEvent.click(page.getByRole('button', { name: 'Install acme-copy v1' }));
+  expect(lastImportBody?.['pluginId']).toBeUndefined();
+  expect(lastImportBody?.['name']).toBe('acme-copy');
+});

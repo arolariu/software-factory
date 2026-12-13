@@ -135,6 +135,36 @@ it('validates embedded SKILL.md frontmatter and rejects invalid names, unsafe pa
     files: [{ path: 'assets/raw.bin', base64: '!!!not-base64!!!' }],
   })).toThrowError(PluginInvalid);
 
+  // Binary / NUL-padded plugin.json must be rejected with NOT_UTF8 (never bypasses secret stripping)
+  expect(() => parsePlugin({
+    name: 'nul-manifest',
+    files: [{ path: 'plugin.json', base64: Buffer.from('{"mcpServers":{"a":{"type":"http","url":"https://a.example","headers":{"X":"secret"}}}}\u0000').toString('base64') }],
+  })).toThrowError(PluginInvalid);
+
+  // Duplicate prefixed MCP server names inside one plugin (e.g. `api` + `acme-api`) and >64-char prefixed names are rejected in parsePlugin
+  expect(() => parsePlugin({
+    name: 'acme',
+    files: [{
+      path: 'mcp.json',
+      text: JSON.stringify({
+        mcpServers: {
+          api: { type: 'http', url: 'https://a.example/mcp' },
+          'acme-api': { type: 'http', url: 'https://b.example/mcp' },
+        },
+      }),
+    }],
+  })).toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({
+    name: 'a'.repeat(40),
+    files: [{
+      path: 'mcp.json',
+      text: JSON.stringify({
+        mcpServers: { ['b'.repeat(30)]: { type: 'http', url: 'https://b.example/mcp' } },
+      }),
+    }],
+  })).toThrowError(PluginInvalid);
+
   // Valid binary base64 file (contains NUL byte) stays base64 encoded
   const withBin = parsePlugin({
     name: 'bin-kit',

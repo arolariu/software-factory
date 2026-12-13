@@ -108,12 +108,40 @@ it('strips a single shared top-level wrapper folder and ignores directory entrie
   expect(parsed.map((e) => e.path)).toEqual(['plugin.json', 'skills/check/SKILL.md']);
 });
 
-it('keeps directory prefixes when files exist at multiple top-level folders', () => {
-  const archive = writeZipArchive([
-    { path: 'skills/a/SKILL.md', bytes: enc('a'), mode: '100644' },
-    { path: 'docs/guide.md', bytes: enc('g'), mode: '100644' },
+it('keeps canonical single-directory plugin roots (skills/, com.github.copilot/, docs/, scripts/) intact on import', () => {
+  for (const path of [
+    'skills/semver/SKILL.md',
+    'com.github.copilot/agents/planner.md',
+    'com.github.copilot/hooks/pre.sh',
+    'docs/only.md',
+    'scripts/run.sh',
+  ]) {
+    const zip = writeZipArchive([{ path, bytes: enc('body'), mode: '100644' }]);
+    expect(readZipArchive(zip).map((e) => e.path)).toEqual([path]);
+  }
+});
+
+it('rejects local/central header mismatches, macOS symlinks, spoofed sizes, and handles exact maxUnpackedBytes budget cleanly', () => {
+  // Local header filename mismatch (polyglot zip-slip)
+  const good = writeZipArchive([{ path: 'docs/safe.md', bytes: enc('hello'), mode: '100644' }]);
+  const tampered = Uint8Array.from(good);
+  // Local filename starts at offset 30 ("docs/safe.md" -> overwrite with "../evil.md!!")
+  tampered.set(enc('../evil.md!!'), 30);
+  expect(() => readZipArchive(tampered)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // macOS Darwin creator byte (19) symlink
+  const macSymlink = buildCustomZip([{ name: 'mac-link.md', data: enc('/etc/passwd'), extAttr: 0o120777 << 16 }]);
+  // Patch central directory creator byte at offset 4+1 (high byte of versionMadeBy) to 19
+  const cdOffset = new DataView(macSymlink.buffer).getUint32(macSymlink.length - 6, true);
+  macSymlink[cdOffset + 5] = 19;
+  expect(() => readZipArchive(macSymlink)).toThrowError(expect.objectContaining({ code: 'LINK_NOT_ALLOWED' }));
+
+  // Exact maxUnpackedBytes followed by a 0-byte deflated entry must NOT throw RangeError
+  const exactBudget = buildCustomZip([
+    { name: 'a.txt', data: enc('12345'), crcOverride: 0xcbf53a1c },
+    { name: 'empty.txt', data: new Uint8Array(0), compress: true, crcOverride: 0 },
   ]);
-  expect(readZipArchive(archive).map((e) => e.path)).toEqual(['docs/guide.md', 'skills/a/SKILL.md']);
+  expect(readZipArchive(exactBudget, { maxUnpackedBytes: 5 }).map((e) => e.path)).toEqual(['a.txt', 'empty.txt']);
 });
 
 it('rejects corrupt archives, encrypted entries, unsupported compression, and bad CRCs', () => {

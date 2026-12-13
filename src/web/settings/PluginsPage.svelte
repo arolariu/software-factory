@@ -60,6 +60,7 @@
   let statusNotice = $state('');
   let alertNotice = $state('');
   let fieldErrors = $state<string[]>([]);
+  let loadTicket = 0;
 
   async function perform(action: () => Promise<void>): Promise<boolean> {
     busy = true;
@@ -86,29 +87,34 @@
     ));
   }
 
-  async function loadPlugin(id: string, versionNumber?: number) {
+  async function loadPlugin(id: string, versionNumber?: number, preserveDraft = false) {
+    const ticket = ++loadTicket;
     const det = await getPluginDetail(id, lifetime.signal);
     const targetVersion = versionNumber ?? det.plugin.latestVersion;
     const vf = await getPluginVersion(id, targetVersion, lifetime.signal);
     const prev = targetVersion > 1
       ? await getPluginVersion(id, targetVersion - 1, lifetime.signal)
       : null;
+    if (ticket !== loadTicket) return;
+    const keepingDraft = preserveDraft && selectedId === id;
     selectedId = id;
     detail = det;
     shownVersion = vf;
     previousVersion = prev;
     inspectedVersionNumber = targetVersion === det.plugin.latestVersion ? null : targetVersion;
-    draftFiles = versionFilesToDraft(vf);
-    dirty = false;
+    if (!keepingDraft) {
+      draftFiles = versionFilesToDraft(vf);
+      dirty = false;
+    }
     confirmingDelete = false;
   }
 
-  async function loadList(cursor?: string) {
+  async function loadList(cursor?: string, preserveSelectionDraft = false) {
     const page = await listPlugins({ archived: filterMode === 'archived', ...(cursor ? { cursor } : {}) }, lifetime.signal);
     plugins = cursor ? [...plugins, ...page.items] : page.items;
     nextCursor = page.nextCursor;
     loaded = true;
-    if (!cursor) {
+    if (!cursor && !preserveSelectionDraft) {
       const currentVisible = plugins.find((p) => p.id === selectedId);
       const nextTarget = currentVisible ?? plugins[0];
       if (nextTarget) {
@@ -259,8 +265,9 @@
   }
 
   function confirmZipInstall() {
-    if (!uploadZipBase64) return;
-    const targetId = uploadTargetId || (uploadPreview?.conflict ? uploadPreview.targetPluginId ?? '' : '');
+    if (!uploadZipBase64 || !uploadPreview) return;
+    const matchedConflict = uploadPreview.conflict && (!uploadName.trim() || uploadName.trim() === uploadPreview.name);
+    const targetId = uploadTargetId || (matchedConflict ? uploadPreview.targetPluginId ?? '' : '');
     void perform(async () => {
       const result = await importPluginZip({
         zipBase64: uploadZipBase64,
@@ -286,8 +293,8 @@
     return async () => {
       if (!detail) return;
       const id = detail.plugin.id;
-      await loadList();
-      await loadPlugin(id, inspectedVersionNumber ?? undefined);
+      await loadList(undefined, true);
+      await loadPlugin(id, inspectedVersionNumber ?? undefined, true);
       statusNotice = message;
     };
   }
@@ -336,11 +343,11 @@
       <div class="intake-grid">
         <label class="field">
           <span>Plugin name (for new install)</span>
-          <input type="text" bind:value={uploadName} placeholder="e.g. acme-release-kit" disabled={busy || Boolean(uploadTargetId)} spellcheck="false" />
+          <input type="text" bind:value={uploadName} oninput={() => (uploadPreview = null)} placeholder="e.g. acme-release-kit" disabled={busy || Boolean(uploadTargetId)} spellcheck="false" />
         </label>
         <label class="field">
           <span>Or update existing plugin</span>
-          <select bind:value={uploadTargetId} disabled={busy}>
+          <select bind:value={uploadTargetId} onchange={() => (uploadPreview = null)} disabled={busy}>
             <option value="">Install as new plugin</option>
             {#each plugins.filter((p) => !p.archived) as p (p.id)}
               <option value={p.id}>{`${p.name} (v${p.latestVersion})`}</option>
@@ -445,6 +452,7 @@
                 type="button"
                 class="reg-row"
                 class:selected={item.id === selectedId}
+                disabled={busy}
                 onclick={() => void perform(() => loadPlugin(item.id))}
               >
                 <div class="reg-top">
@@ -495,7 +503,7 @@
             aria-label="Inspect plugin version"
             disabled={busy}
             value={String(currentVer.version)}
-            onchange={(event) => void perform(() => loadPlugin(plugin.id, Number(event.currentTarget.value)))}
+            onchange={(event) => void perform(() => loadPlugin(plugin.id, Number(event.currentTarget.value), true))}
           >
             {#each detail.versions as v (v.version)}
               <option value={String(v.version)}>{`v${v.version}${v.version === plugin.latestVersion ? ' (current)' : ''}`}</option>

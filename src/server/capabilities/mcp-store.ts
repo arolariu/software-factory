@@ -602,6 +602,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
       actor: string,
       at: number,
       put: (key: string, value: string) => string,
+      pluginArchivedAt: number | null = null,
     ): string[] {
       const owned = byOwnerPlugin.all(pluginId);
       const ownedByLower = new Map(owned.map((s) => [s.name.toLowerCase(), s]));
@@ -619,7 +620,8 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         const content = contentOf({ ...definition, name: prefixedName });
         if (existingOwned) {
           keepIds.add(existingOwned.id);
-          if (existingOwned.archived_at !== null) setArchivedAt.run(null, existingOwned.id);
+          if (pluginArchivedAt === null && existingOwned.archived_at !== null) setArchivedAt.run(null, existingOwned.id);
+          if (pluginArchivedAt !== null && existingOwned.archived_at === null) setArchivedAt.run(pluginArchivedAt, existingOwned.id);
           if (!sameContent(existingOwned, content)) {
             const nextVer = existingOwned.version + 1;
             appendVersion(existingOwned.id, nextVer, content, { author: 'owner', sourceRelease: null, note: null, at });
@@ -639,6 +641,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
           const id = newId();
           keepIds.add(id);
           insertOwnedServer.run(id, prefixedName, 'owner', at, pluginId);
+          if (pluginArchivedAt !== null) setArchivedAt.run(pluginArchivedAt, id);
           appendVersion(id, 1, content, { author: 'owner', sourceRelease: null, note: null, at });
           for (const [secName, secVal] of Object.entries(secretValues)) {
             upsertSecret.run(id, secName, put(binding(id, secName), secVal), content.target, at);
@@ -661,9 +664,16 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
       return staleVaultRefs;
     },
 
-    setOwnedServersArchivedInTx(pluginId: string, archivedAt: number | null, actor: string, at: number): void {
+    setOwnedServersArchivedInTx(
+      pluginId: string,
+      archivedAt: number | null,
+      actor: string,
+      at: number,
+      activeNames?: ReadonlySet<string>,
+    ): void {
       const action = archivedAt === null ? 'SERVER_RESTORED' : 'SERVER_ARCHIVED';
       for (const server of byOwnerPlugin.all(pluginId)) {
+        if (archivedAt === null && activeNames && !activeNames.has(server.name.toLowerCase())) continue;
         if ((server.archived_at !== null) !== (archivedAt !== null)) {
           setArchivedAt.run(archivedAt, server.id);
           recordAudit(db, { actor, action, objectType: 'mcp_server', objectId: server.id }, at);
@@ -671,8 +681,10 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
       }
     },
 
-    listOwnedServerDetails(pluginId: string): McpServerDetail[] {
-      return byOwnerPlugin.all(pluginId).map((server) => detailOf(server));
+    listOwnedServerDetails(pluginId: string, activeNames?: ReadonlySet<string>): McpServerDetail[] {
+      return byOwnerPlugin.all(pluginId)
+        .filter((server) => !activeNames || activeNames.has(server.name.toLowerCase()))
+        .map((server) => detailOf(server));
     },
 
     ownedServerLoadoutCount(pluginId: string): number {

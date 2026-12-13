@@ -239,13 +239,62 @@ it('refuses plugin delete when an owned MCP server is in default loadouts and co
     .toThrowError(expect.objectContaining({ code: 'PLUGIN_IN_USE' }));
   expect(stores.plugins.detail(owner, created.detail.plugin.id).references.defaultLoadouts).toBe(1);
 
-  // Updating plugin to drop an MCP server in default loadouts archives that server instead of deleting it
+  // Updating plugin to drop an MCP server in default loadouts archives that server instead of deleting it,
+  // excludes it from active detail/loadoutPreview, and does NOT resurrect it on plugin archive+restore!
   const v2 = stores.plugins.addVersion(owner, created.detail.plugin.id, {
     baseVersion: 1,
     files: [{ path: 'docs/only.md', text: '# Only docs\n' }],
   });
   expect(v2.version).toBe(2);
   expect(stores.servers.detail(owner, ownedServerId).server.archived).toBe(true);
+  expect(v2.detail.mcpServers).toEqual([]);
+  expect(v2.detail.loadoutPreview.gatewayTools).toEqual([]);
+
+  stores.plugins.archive(owner, created.detail.plugin.id);
+  const restoredAfterDrop = stores.plugins.restore(owner, created.detail.plugin.id);
+  expect(restoredAfterDrop.mcpServers).toEqual([]);
+  expect(stores.servers.detail(owner, ownedServerId).server.archived).toBe(true);
+
+  // Supplying a literal secret when normalized treeHash matches v1 still stores the secret in vault!
+  const secretKit = stores.plugins.create(owner, {
+    name: 'secret-sync-kit',
+    files: [{
+      path: 'mcp.json',
+      text: JSON.stringify({
+        mcpServers: { api: { type: 'http', url: 'https://api.example/mcp', headers: { Authorization: '${AUTHORIZATION}' } } },
+      }),
+    }],
+  });
+  expect(secretKit.detail.plugin.needsSecret).toBe(true);
+  const synced = stores.plugins.addVersion(owner, secretKit.detail.plugin.id, {
+    baseVersion: 1,
+    files: [{
+      path: 'mcp.json',
+      text: JSON.stringify({
+        mcpServers: { api: { type: 'http', url: 'https://api.example/mcp', headers: { Authorization: 'Bearer sk-newly-supplied' } } },
+      }),
+    }],
+  });
+  expect(synced.created).toBe(false);
+  expect(synced.detail.plugin.needsSecret).toBe(false);
+  expect(stores.servers.listingEndpoint(owner, synced.detail.mcpServers[0]!.server.id).headers['Authorization'])
+    .toBe('Bearer sk-newly-supplied');
+
+  // Updating an archived plugin keeps its owned MCP servers archived
+  stores.plugins.archive(owner, secretKit.detail.plugin.id);
+  const archEdit = stores.plugins.addVersion(owner, secretKit.detail.plugin.id, {
+    baseVersion: 1,
+    files: [
+      {
+        path: 'mcp.json',
+        text: JSON.stringify({
+          mcpServers: { api: { type: 'http', url: 'https://api.example/mcp', headers: { Authorization: '${AUTHORIZATION}' } } },
+        }),
+      },
+      { path: 'docs/note.md', text: '# Note\n' },
+    ],
+  });
+  expect(archEdit.detail.mcpServers[0]!.server.archived).toBe(true);
 });
 
 it('updates an existing plugin from .zip, handles idempotent zip re-upload, and syncs modified/dropped MCP servers', () => {

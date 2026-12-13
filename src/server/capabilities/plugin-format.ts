@@ -215,7 +215,9 @@ export function parsePlugin(input: {
   if (manifestEntry?.text !== null && manifestEntry !== undefined) {
     try {
       const parsedManifest = JSON.parse(manifestEntry.text) as Record<string, unknown>;
-      if (typeof parsedManifest === 'object' && parsedManifest !== null && !Array.isArray(parsedManifest)) {
+      if (typeof parsedManifest !== 'object' || parsedManifest === null || Array.isArray(parsedManifest)) {
+        report('plugin.json', 'JSON_INVALID');
+      } else {
         if (typeof parsedManifest['description'] === 'string') {
           manifestDescription = parsedManifest['description'].trim();
         }
@@ -236,6 +238,8 @@ export function parsePlugin(input: {
     } catch {
       report('plugin.json', 'JSON_INVALID');
     }
+  } else if (manifestEntry) {
+    report('plugin.json', 'NOT_UTF8');
   }
 
   // Parse and strip literal secrets from mcp.json (or legacy inline mcpServers).
@@ -244,7 +248,18 @@ export function parsePlugin(input: {
   if (rawMcpJson !== null) {
     try {
       importedServers = parseImport(rawMcpJson);
+      const prefixedNames = new Set<string>();
       for (const server of importedServers) {
+        const prefixed = server.definition.name.startsWith(`${name}-`)
+          ? server.definition.name
+          : `${name}-${server.definition.name}`;
+        if (prefixed.length > 64) {
+          report(`mcp.json:${server.definition.name}`, 'NAME_INVALID');
+        } else if (prefixedNames.has(prefixed.toLowerCase())) {
+          report(`mcp.json:${server.definition.name}`, 'NAME_COLLISION');
+        } else {
+          prefixedNames.add(prefixed.toLowerCase());
+        }
         for (const lit of server.literalSecrets) {
           strippedSecrets.push({ server: server.definition.name, kind: lit.kind, key: lit.key, secretName: lit.secretName });
         }

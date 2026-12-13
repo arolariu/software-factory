@@ -42,6 +42,7 @@ const bySecret = { params: strictObject({ ...ApiSchemas.byId.properties, name: T
 const byListing = { params: strictObject({ ...ApiSchemas.byId.properties, listingId: ApiSchemas.byId.properties.id }) };
 // A skill version holds up to 5 MiB, which grows by a third as base64. The skill parser enforces the real limit.
 const skillBodyLimit = 8 * 1024 * 1024;
+const pluginBodyLimit = 36 * 1024 * 1024;
 const pluginZipBodyLimit = 16 * 1024 * 1024;
 const exportQuery = strictObject({ version: Type.Optional(versionNumber) });
 // An import's JSON holds up to 1 MiB of text, which grows when it's escaped into the request. Other server and loadout bodies are
@@ -182,7 +183,7 @@ export function registerCapabilityRoutes(
   // Plugins store (owner-only)
   route(app, 'GET', '/api/settings/plugins', { querystring: PluginListQuery }, async (request, reply) =>
     send(reply, 200, PluginPage, plugins.list(await guard.read(request), listOptions(request.query))));
-  route(app, 'POST', '/api/settings/plugins', { body: CreatePlugin, bodyLimit: skillBodyLimit }, async (request, reply) =>
+  route(app, 'POST', '/api/settings/plugins', { body: CreatePlugin, bodyLimit: pluginBodyLimit }, async (request, reply) =>
     send(reply, 201, PluginSaved, plugins.create(await guard.write(request), request.body)));
   route(app, 'POST', '/api/settings/plugins/import-zip', { body: ImportPluginZip, bodyLimit: pluginZipBodyLimit },
     async (request, reply) => {
@@ -196,7 +197,7 @@ export function registerCapabilityRoutes(
     const requester = await guard.read(request);
     return send(reply, 200, PluginVersionFiles, plugins.readVersion(requester, request.params.id, Number(request.params.version)));
   });
-  route(app, 'POST', '/api/settings/plugins/:id/versions', { ...byId, body: AddPluginVersion, bodyLimit: skillBodyLimit },
+  route(app, 'POST', '/api/settings/plugins/:id/versions', { ...byId, body: AddPluginVersion, bodyLimit: pluginBodyLimit },
     async (request, reply) => {
       const saved = plugins.addVersion(await guard.write(request), request.params.id, request.body);
       return send(reply, saved.created ? 201 : 200, PluginSaved, saved);

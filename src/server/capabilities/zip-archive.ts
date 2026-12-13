@@ -68,11 +68,15 @@ function normalizeEntryPath(raw: string, maxPathBytes: number): { path: string; 
   return { path: normalized, isDir };
 }
 
+const RESERVED_PLUGIN_ROOTS = new Set(['com.github.copilot', 'skills', 'scripts', 'docs']);
+
 function stripSharedRoot(entries: ZipEntry[]): ZipEntry[] {
   if (entries.length === 0) return entries;
   const firstSlash = entries[0]!.path.indexOf('/');
   if (firstSlash <= 0) return entries;
-  const prefix = entries[0]!.path.slice(0, firstSlash + 1);
+  const rootSegment = entries[0]!.path.slice(0, firstSlash);
+  if (RESERVED_PLUGIN_ROOTS.has(rootSegment.toLowerCase())) return entries;
+  const prefix = `${rootSegment}/`;
   if (entries.every((e) => e.path.startsWith(prefix) && e.path.length > prefix.length)) {
     return entries.map((e) => ({ ...e, path: e.path.slice(prefix.length) }));
   }
@@ -121,9 +125,10 @@ export function readZipArchive(archive: Uint8Array, overrides: Partial<ZipLimits
     if (nameEnd + extraLen + commentLen > centralOffset + centralSize) {
       throw new ZipArchiveError('ARCHIVE_INVALID', 'ZIP entry metadata exceeds central directory.');
     }
+    const rawNameBytes = archive.subarray(cursor + 46, nameEnd);
     let rawName: string;
     try {
-      rawName = utf8Decoder.decode(archive.subarray(cursor + 46, nameEnd));
+      rawName = utf8Decoder.decode(rawNameBytes);
     } catch {
       throw new ZipArchiveError('UNSAFE_PATH', 'Archive entry name is not valid UTF-8.');
     }
@@ -133,9 +138,10 @@ export function readZipArchive(archive: Uint8Array, overrides: Partial<ZipLimits
       throw new ZipArchiveError('ENCRYPTED_NOT_ALLOWED', `Encrypted ZIP entry not allowed: ${rawName}`, rawName);
     }
 
+    const isPosixCreator = creator === 3 || creator === 19;
     const unixMode = (extAttr >>> 16) & 0o170000;
-    if (creator === 3 && unixMode === 0o120000) {
-      throw new ZipArchiveError('LINK_NOT_ALLOWED', `Symbolic link not allowed: ${rawName}`, rawName);
+    if (isPosixCreator && unixMode !== 0 && unixMode !== 0o100000 && unixMode !== 0o040000) {
+      throw new ZipArchiveError('LINK_NOT_ALLOWED', `Unsupported special file or symlink not allowed: ${rawName}`, rawName);
     }
 
     const { path, isDir } = normalizeEntryPath(rawName, limits.maxPathBytes);
@@ -147,15 +153,43 @@ export function readZipArchive(archive: Uint8Array, overrides: Partial<ZipLimits
     if (method !== 0 && method !== 8) {
       throw new ZipArchiveError('COMPRESSION_UNSUPPORTED', `Unsupported compression method ${method} for ${path}`, path);
     }
+    if (method === 0 && compressedSize !== uncompressedSize) {
+      throw new ZipArchiveError('ARCHIVE_INVALID', `Stored entry size mismatch for ${path}`, path);
+    }
     if (uncompressedSize > limits.maxFileBytes || totalUnpacked + uncompressedSize > limits.maxUnpackedBytes) {
       throw new ZipArchiveError('TOO_LARGE', `Archive entry exceeds unpacked size limits: ${path}`, path);
     }
     if (localOffset + 30 > centralOffset || view.getUint32(localOffset, true) !== SIG_LOCAL) {
       throw new ZipArchiveError('ARCHIVE_INVALID', `Invalid local header for ${path}`, path);
     }
+    const localFlags = view.getUint16(localOffset + 6, true);
+    const localMethod = view.getUint16(localOffset + 8, true);
+    const localCrc = view.getUint32(localOffset + 14, true);
+    const localCompressedSize = view.getUint32(localOffset + 18, true);
+    const localUncompressedSize = view.getUint32(localOffset + 22, true);
     const localNameLen = view.getUint16(localOffset + 26, true);
     const localExtraLen = view.getUint16(localOffset + 28, true);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    if ((localFlags & 0x0001) !== 0) {
+      throw new ZipArchiveError('ENCRYPTED_NOT_ALLOWED', `Encrypted ZIP entry not allowed: ${path}`, path);
+    }
+    if (localMethod !== method || localNameLen !== rawNameBytes.length) {
+      throw new ZipArchiveError('ARCHIVE_INVALID', `Local header mismatch for ${path}`, path);
+    }
+    const hasDataDescriptor = (localFlags & 0x0008) !== 0;
+    if (!hasDataDescriptor && (
+      localCrc !== expectedCrc ||
+      localCompressedSize !== compressedSize ||
+      localUncompressedSize !== uncompressedSize
+    )) {
+      throw new ZipArchiveError('ARCHIVE_INVALID', `Local header metadata mismatch for ${path}`, path);
+    }
+    const localNameStart = localOffset + 30;
+    const localNameEnd = localNameStart + localNameLen;
+    if (localNameEnd > centralOffset || Buffer.compare(archive.subarray(localNameStart, localNameEnd), rawNameBytes) !== 0) {
+      throw new ZipArchiveError('ARCHIVE_INVALID', `Local header filename mismatch for ${path}`, path);
+    }
+
+    const dataStart = localNameEnd + localExtraLen;
     const dataEnd = dataStart + compressedSize;
     if (dataEnd > centralOffset) {
       throw new ZipArchiveError('ARCHIVE_INVALID', `Entry data exceeds archive bounds: ${path}`, path);
@@ -171,8 +205,13 @@ export function readZipArchive(archive: Uint8Array, overrides: Partial<ZipLimits
       data = Uint8Array.from(payload);
     } else {
       try {
-        data = Uint8Array.from(inflateRawSync(payload, { maxOutputLength: remainingBudget }));
+        const inflated = inflateRawSync(payload, { maxOutputLength: Math.max(1, remainingBudget) });
+        if (inflated.length > remainingBudget) {
+          throw new ZipArchiveError('TOO_LARGE', `Archive entry exceeds unpacked size limits: ${path}`, path);
+        }
+        data = Uint8Array.from(inflated);
       } catch (error) {
+        if (error instanceof ZipArchiveError) throw error;
         const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
         if (code === 'ERR_BUFFER_TOO_LARGE') {
           throw new ZipArchiveError('TOO_LARGE', `Archive entry exceeds unpacked size limits: ${path}`, path);
@@ -181,11 +220,14 @@ export function readZipArchive(archive: Uint8Array, overrides: Partial<ZipLimits
       }
     }
 
+    if (data.length !== uncompressedSize) {
+      throw new ZipArchiveError('ARCHIVE_INVALID', `Decompressed size mismatch for ${path}`, path);
+    }
     if ((crc32(data) >>> 0) !== expectedCrc) {
       throw new ZipArchiveError('CRC_MISMATCH', `CRC-32 mismatch for ${path}`, path);
     }
     totalUnpacked += data.length;
-    const isExecutable = creator === 3 && (((extAttr >>> 16) & 0o111) !== 0);
+    const isExecutable = isPosixCreator && (((extAttr >>> 16) & 0o111) !== 0);
     rawEntries.push({ path, bytes: data, mode: isExecutable ? '100755' : '100644' });
   }
 

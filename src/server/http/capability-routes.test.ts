@@ -798,6 +798,15 @@ it('serves full plugin lifecycle routes (CRUD, .zip import/export, inline secret
 
   expect((await post(`${pluginsUrl}/${pluginId}/archive`, {})).json().plugin.archived).toBe(true);
   expect((await post(`${pluginsUrl}/${pluginId}/restore`, {})).json().plugin.archived).toBe(false);
+  // Plugins larger than 8 MiB (up to 25 MiB unpacked) can be saved via JSON create/add-version routes
+  const bigPlugin = await post(pluginsUrl, {
+    name: 'large-docs-kit',
+    files: [
+      { path: 'docs/part1.md', text: 'a'.repeat(4_500_000) },
+      { path: 'docs/part2.md', text: 'b'.repeat(4_500_000) },
+    ],
+  });
+  expect(bigPlugin.statusCode).toBe(201);
   const removed = await send('DELETE', `${pluginsUrl}/${pluginId}`);
   expect([removed.statusCode, removed.body]).toEqual([204, '']);
   expect((await get(`${pluginsUrl}/${pluginId}`, 'owner')).statusCode).toBe(404);

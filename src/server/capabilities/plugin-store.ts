@@ -190,8 +190,25 @@ export function createPluginStore(
     };
   }
 
+  const mcpContent = db.prepare<[string, number], { content: Buffer }>(
+    "SELECT content FROM plugin_files WHERE plugin_id = ? AND version = ? AND path = 'mcp.json'");
+
+  function activeOwnedServerNames(record: PluginRecord): Set<string> {
+    const row = mcpContent.get(record.id, record.version);
+    if (!row) return new Set();
+    try {
+      const parsed = JSON.parse(row.content.toString('utf8')) as { mcpServers?: Record<string, unknown> };
+      const map = parsed.mcpServers ?? {};
+      return new Set(Object.keys(map).map((raw) => (
+        raw.startsWith(`${record.name}-`) ? raw : `${record.name}-${raw}`
+      ).toLowerCase()));
+    } catch {
+      return new Set();
+    }
+  }
+
   function detailOf(record: PluginRecord): PluginDetail {
-    const ownedServers = servers.listOwnedServerDetails(record.id);
+    const ownedServers = servers.listOwnedServerDetails(record.id, activeOwnedServerNames(record));
     const versions = versionsOf.all(record.id).map((v) => toVersionSummary(record.id, v));
     const latestFiles = versions[0]?.files ?? [];
     const loadoutPreview = buildLoadoutPreview(
@@ -278,7 +295,7 @@ export function createPluginStore(
       if ((plugin.archived_at !== null) !== archive) {
         const at = clock();
         setArchivedAt.run(archive ? at : null, id);
-        servers.setOwnedServersArchivedInTx(id, archive ? at : null, requester.id, at);
+        servers.setOwnedServersArchivedInTx(id, archive ? at : null, requester.id, at, archive ? undefined : activeOwnedServerNames(plugin));
         recordAudit(db, {
           actor: requester.id,
           action: archive ? 'PLUGIN_ARCHIVED' : 'PLUGIN_RESTORED',
@@ -296,7 +313,8 @@ export function createPluginStore(
       const limit = Math.min(query.limit ?? 50, 100);
       const after = query.cursor === undefined ? '' : Buffer.from(query.cursor, 'base64url').toString('utf8');
       const rows = pageAfter.all(query.archived ? 1 : 0, after, limit + 1);
-      const items = rows.slice(0, limit).map((record) => toRow(record, servers.listOwnedServerDetails(record.id)));
+      const items = rows.slice(0, limit).map((record) =>
+        toRow(record, servers.listOwnedServerDetails(record.id, activeOwnedServerNames(record))));
       const last = items.at(-1);
       return { items, nextCursor: rows.length > limit && last ? Buffer.from(last.name).toString('base64url') : null };
     },
@@ -349,16 +367,19 @@ export function createPluginStore(
           files: input.files,
         });
         if (parsed.treeHash === plugin.tree_hash && parsed.description === plugin.version_description) {
+          const deleteRefs = parsed.strippedSecrets.length > 0
+            ? servers.syncOwnedServersInTx(id, plugin.name, parsed.importedServers, requester.id, clock(), put, plugin.archived_at)
+            : [];
           return {
-            result: { detail: detailOf(plugin), version: plugin.version, created: false, strippedSecrets: parsed.strippedSecrets },
-            deleteRefs: [],
+            result: { detail: detailOf(find(id)), version: plugin.version, created: false, strippedSecrets: parsed.strippedSecrets },
+            deleteRefs,
           };
         }
         const nextVersion = plugin.version + 1;
         const at = clock();
         updatePluginDescription.run(parsed.description, id);
         writeVersionRows(id, nextVersion, parsed, 'authored', null, input.note ?? null, at);
-        const deleteRefs = servers.syncOwnedServersInTx(id, plugin.name, parsed.importedServers, requester.id, at, put);
+        const deleteRefs = servers.syncOwnedServersInTx(id, plugin.name, parsed.importedServers, requester.id, at, put, plugin.archived_at);
         recordAudit(db, {
           actor: requester.id, action: 'PLUGIN_VERSION_ADDED', objectType: 'plugin', objectId: id, version: nextVersion,
         }, at);
@@ -403,15 +424,18 @@ export function createPluginStore(
         const at = clock();
         if (target) {
           if (parsed.treeHash === target.tree_hash && parsed.description === target.version_description) {
+            const deleteRefs = parsed.strippedSecrets.length > 0
+              ? servers.syncOwnedServersInTx(target.id, target.name, parsed.importedServers, requester.id, at, put, target.archived_at)
+              : [];
             return {
-              result: { detail: detailOf(target), version: target.version, created: false, strippedSecrets: parsed.strippedSecrets },
-              deleteRefs: [],
+              result: { detail: detailOf(find(target.id)), version: target.version, created: false, strippedSecrets: parsed.strippedSecrets },
+              deleteRefs,
             };
           }
           const nextVersion = target.version + 1;
           updatePluginDescription.run(parsed.description, target.id);
           writeVersionRows(target.id, nextVersion, parsed, 'archive', archiveSha256, input.note ?? null, at);
-          const deleteRefs = servers.syncOwnedServersInTx(target.id, target.name, parsed.importedServers, requester.id, at, put);
+          const deleteRefs = servers.syncOwnedServersInTx(target.id, target.name, parsed.importedServers, requester.id, at, put, target.archived_at);
           recordAudit(db, {
             actor: requester.id, action: 'PLUGIN_VERSION_ADDED', objectType: 'plugin', objectId: target.id, version: nextVersion,
           }, at);
