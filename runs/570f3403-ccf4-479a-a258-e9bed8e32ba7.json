@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T14:06:39.505Z"
+    "lastHeartbeatAt": "2026-12-13T14:07:09.620Z"
   },
-  "snapshotVersion": 359,
+  "snapshotVersion": 362,
   "updatedAt": "2026-12-13T14:06:39.187Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
@@ -600,6 +600,27 @@
       },
       "createdAt": "2026-12-13T13:59:33.702Z",
       "updatedAt": "2026-12-13T14:06:39.187Z"
+    },
+    {
+      "id": "f1f154e3-9611-4b00-8b15-6f07012cac3d",
+      "pieceId": "document-skill-set",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "e4100cebc7126f17b043e68aabd66e164ad6ac5c",
+      "pendingTurnId": "mention:review:document-skill-set:2",
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T14:07:08.848Z",
+      "updatedAt": "2026-12-13T14:07:08.848Z"
     }
   ],
   "reviewRounds": [
@@ -890,6 +911,26 @@
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T13:56:31.646Z",
       "updatedAt": "2026-12-13T13:59:34.426Z"
+    },
+    {
+      "pieceId": "document-skill-set",
+      "attempt": 2,
+      "headSha": "e4100cebc7126f17b043e68aabd66e164ad6ac5c",
+      "reviewerSession": "f1f154e3-9611-4b00-8b15-6f07012cac3d",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-13T14:07:09.558Z",
+      "updatedAt": "2026-12-13T14:07:09.558Z"
     }
   ],
   "costCheckpoints": [
@@ -1280,6 +1321,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T13:59:33.702Z",
       "updatedAt": "2026-12-13T13:59:34.425Z"
+    },
+    {
+      "id": "04c30101-1a9c-40cf-a143-ee6557bba43c",
+      "pieceId": "document-skill-set",
+      "kind": "post_comment",
+      "subject": "mention:review:document-skill-set:2",
+      "state": "confirmed",
+      "providerRef": "7673758711",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T14:07:08.848Z",
+      "updatedAt": "2026-12-13T14:07:09.557Z"
     }
   ],
   "activity": [
@@ -1420,6 +1473,12 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-13T13:59:34.426Z"
+    },
+    {
+      "pieceId": "document-skill-set",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-13T14:07:09.557Z"
     }
   ]
 }
