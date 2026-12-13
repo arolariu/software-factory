@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T12:53:43.850Z"
+    "lastHeartbeatAt": "2026-12-13T12:54:15.963Z"
   },
-  "snapshotVersion": 241,
+  "snapshotVersion": 246,
   "updatedAt": "2026-12-13T12:53:41.931Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -371,9 +371,51 @@
       },
       "createdAt": "2026-12-13T12:27:09.492Z",
       "updatedAt": "2026-12-13T12:53:41.931Z"
+    },
+    {
+      "id": "82f4fba4-2e4d-430b-a3e6-1ff5af04a2de",
+      "pieceId": "add-runtime-controls",
+      "role": "reviewer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": null,
+      "sessionId": "f3bd12f2-fa28-4a3a-a369-a8f1a09f6192",
+      "sessionUrl": null,
+      "headSha": "3f7bc6336fafeeb1ee30f02205d77cebe844941d",
+      "pendingTurnId": "review_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T12:54:15.184Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:54:14.316Z",
+      "updatedAt": "2026-12-13T12:54:15.184Z"
     }
   ],
   "reviewRounds": [
+    {
+      "pieceId": "add-runtime-controls",
+      "attempt": 1,
+      "headSha": "3f7bc6336fafeeb1ee30f02205d77cebe844941d",
+      "reviewerSession": "82f4fba4-2e4d-430b-a3e6-1ff5af04a2de",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-13T12:54:14.316Z",
+      "updatedAt": "2026-12-13T12:54:14.316Z"
+    },
     {
       "pieceId": "expose-run-runtime",
       "attempt": 1,
