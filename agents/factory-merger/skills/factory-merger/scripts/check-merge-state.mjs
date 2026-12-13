@@ -1,0 +1,519 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import process from 'node:process';
+import { parseArgs } from 'node:util';
+
+const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const BINARY_PROBE_BYTES = 8 * 1024;
+const SHA_PATTERN = /^[0-9a-fA-F]{7,64}$/;
+const CONFLICT_MARKER_RE = /^(?:<<<<<<<(?: |$)|=======$|>>>>>>>(?: |$))/;
+
+function emit(payload, exitCode) {
+  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  process.exit(exitCode);
+}
+
+function emptyPayload(mode, diagnostics) {
+  return {
+    ok: false,
+    mode,
+    headSha: null,
+    baseSha: null,
+    headMoved: false,
+    baseMoved: false,
+    mergeInProgress: false,
+    unmergedFiles: [],
+    conflictMarkers: [],
+    forbiddenPaths: [],
+    dirtyFiles: [],
+    diagnostics,
+  };
+}
+
+function failUsage(message, mode = 'clean') {
+  emit(emptyPayload(mode, [message]), 2);
+}
+
+function normalizeRelPath(raw) {
+  let normalized = raw.replace(/\\/g, '/');
+  while (normalized.startsWith('./')) {
+    normalized = normalized.slice(2);
+  }
+  while (normalized.length > 1 && normalized.endsWith('/')) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized;
+}
+
+function normalizeForCompare(pathValue) {
+  const resolved = resolve(pathValue);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isStrictlyInside(rootCanonical, targetCanonical) {
+  const rel = relative(normalizeForCompare(rootCanonical), normalizeForCompare(targetCanonical));
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function isGitMetadataPath(relPath) {
+  const lower = relPath.toLowerCase();
+  return lower.split('/').includes('.git');
+}
+
+function isWorkflowPath(relPath) {
+  const lower = relPath.toLowerCase();
+  return lower === '.github/workflows' || lower.startsWith('.github/workflows/');
+}
+
+function runGit(cwd, args) {
+  return execFileSync('git', ['-c', `core.hooksPath=${NULL_HOOKS_PATH}`, '-c', 'core.quotepath=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+function runGitBufferOrNull(cwd, args) {
+  try {
+    return execFileSync('git', ['-c', `core.hooksPath=${NULL_HOOKS_PATH}`, '-c', 'core.quotepath=false', ...args], {
+      cwd,
+      encoding: null,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 32 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function readGitObjectOid(cwd, spec) {
+  try {
+    return runGit(cwd, ['rev-parse', '--verify', '--quiet', spec]).trim();
+  } catch {
+    return null;
+  }
+}
+
+function parseNullPathList(output) {
+  const paths = [];
+  for (const token of output.split('\0')) {
+    if (!token) continue;
+    const normalized = normalizeRelPath(token);
+    if (normalized) paths.push(normalized);
+  }
+  return paths;
+}
+
+function parseStatusPorcelainZ(output) {
+  const dirty = new Set();
+  const tokens = output.split('\0');
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 4) continue;
+    const x = token[0];
+    const y = token[1];
+    if (x === '!' && y === '!') continue;
+    const path1 = normalizeRelPath(token.slice(3));
+    if (path1) dirty.add(path1);
+    if (x === 'R' || y === 'R' || x === 'C' || y === 'C') {
+      i += 1;
+      const orig = tokens[i] ? normalizeRelPath(tokens[i]) : '';
+      if (orig) dirty.add(orig);
+    }
+  }
+  return [...dirty].sort();
+}
+
+function isBinaryFile(fullPath) {
+  const fd = openSync(fullPath, 'r');
+  try {
+    const probe = Buffer.allocUnsafe(BINARY_PROBE_BYTES);
+    const bytesRead = readSync(fd, probe, 0, BINARY_PROBE_BYTES, 0);
+    return probe.subarray(0, bytesRead).includes(0);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function scanWorkspaceForConflictMarkers(workspaceCanonical) {
+  let lsOutput;
+  try {
+    lsOutput = runGit(workspaceCanonical, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+  } catch {
+    return [];
+  }
+
+  const candidatePaths = [...new Set(parseNullPathList(lsOutput))].sort();
+  const markers = [];
+
+  for (const relPath of candidatePaths) {
+    if (isGitMetadataPath(relPath)) continue;
+    const fullPath = join(workspaceCanonical, relPath);
+    let st;
+    try {
+      st = lstatSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+
+    try {
+      const real = realpathSync(fullPath);
+      if (!isStrictlyInside(workspaceCanonical, real)) continue;
+    } catch {
+      continue;
+    }
+
+    let binary;
+    try {
+      binary = isBinaryFile(fullPath);
+    } catch {
+      continue;
+    }
+    if (binary) continue;
+
+    let content;
+    try {
+      content = readFileSync(fullPath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const match = CONFLICT_MARKER_RE.exec(lines[i]);
+      if (match) {
+        markers.push({
+          path: relPath,
+          line: i + 1,
+          marker: match[0].trim(),
+        });
+      }
+    }
+  }
+
+  return markers;
+}
+
+function isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet) {
+  if (unmergedSet.has(relPath)) {
+    return false;
+  }
+
+  const fullPath = join(workspaceCanonical, relPath);
+  let st;
+  try {
+    st = lstatSync(fullPath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      // Allow inherited workflow deletion only when both index and MERGE_HEAD lack the file.
+      const indexOid = readGitObjectOid(workspaceCanonical, `:0:${relPath}`);
+      const mergeHeadOid = readGitObjectOid(workspaceCanonical, `MERGE_HEAD:${relPath}`);
+      return indexOid === null && mergeHeadOid === null;
+    }
+    return false;
+  }
+
+  if (!st.isFile()) {
+    return false;
+  }
+
+  try {
+    const real = realpathSync(fullPath);
+    if (!isStrictlyInside(workspaceCanonical, real)) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  let wtBytes;
+  try {
+    wtBytes = readFileSync(fullPath);
+  } catch {
+    return false;
+  }
+
+  const mergeHeadBytes = runGitBufferOrNull(workspaceCanonical, ['show', `MERGE_HEAD:${relPath}`]);
+  if (mergeHeadBytes === null) {
+    return false;
+  }
+
+  if (wtBytes.equals(mergeHeadBytes)) {
+    try {
+      const [indexOid, mergeHeadOid] = runGit(workspaceCanonical, [
+        'rev-parse',
+        `:0:${relPath}`,
+        `MERGE_HEAD:${relPath}`,
+      ])
+        .trim()
+        .split(/\r?\n/);
+      return Boolean(indexOid) && indexOid === mergeHeadOid;
+    } catch {
+      return false;
+    }
+  }
+
+  // Only invoke git's clean-filter OID fallback when bytes differ solely by CRLF/LF (Windows core.autocrlf).
+  const normalizedWt = Buffer.from(wtBytes.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+  if (!normalizedWt.equals(mergeHeadBytes)) {
+    return false;
+  }
+
+  try {
+    const [indexOid, mergeHeadOid] = runGit(workspaceCanonical, [
+      'rev-parse',
+      `:0:${relPath}`,
+      `MERGE_HEAD:${relPath}`,
+    ])
+      .trim()
+      .split(/\r?\n/);
+    const worktreeOid = runGit(workspaceCanonical, ['hash-object', '--', relPath]).trim();
+    return Boolean(indexOid) && indexOid === worktreeOid && indexOid === mergeHeadOid;
+  } catch {
+    return false;
+  }
+}
+
+function parseCli(argv) {
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: argv,
+      strict: true,
+      allowPositionals: false,
+      options: {
+        workspace: { type: 'string' },
+        mode: { type: 'string' },
+        'expected-head': { type: 'string' },
+        'expected-base': { type: 'string' },
+        'base-ref': { type: 'string' },
+      },
+    }));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Invalid arguments.';
+    failUsage(detail);
+  }
+
+  const mode = values.mode === undefined ? 'clean' : values.mode.trim();
+  if (mode !== 'clean' && mode !== 'active-merge') {
+    failUsage(`Invalid --mode "${values.mode}". Expected "clean" or "active-merge".`);
+  }
+
+  const workspaceRaw = values.workspace?.trim();
+  if (!workspaceRaw) {
+    failUsage('Missing required option: --workspace <dir>.', mode);
+  }
+
+  let expectedHead = null;
+  if (values['expected-head'] !== undefined) {
+    const trimmed = values['expected-head'].trim();
+    if (!SHA_PATTERN.test(trimmed)) {
+      failUsage('Invalid --expected-head SHA.', mode);
+    }
+    expectedHead = trimmed.toLowerCase();
+  }
+
+  let expectedBase = null;
+  if (values['expected-base'] !== undefined) {
+    const trimmed = values['expected-base'].trim();
+    if (!SHA_PATTERN.test(trimmed)) {
+      failUsage('Invalid --expected-base SHA.', mode);
+    }
+    expectedBase = trimmed.toLowerCase();
+  }
+
+  let baseRef = null;
+  if (values['base-ref'] !== undefined) {
+    const trimmed = values['base-ref'].trim();
+    if (!trimmed || trimmed.startsWith('-') || /[\s\0]/.test(trimmed)) {
+      failUsage('Invalid --base-ref value.', mode);
+    }
+    baseRef = trimmed;
+  }
+
+  return {
+    workspacePath: resolve(workspaceRaw),
+    mode,
+    expectedHead,
+    expectedBase,
+    baseRef,
+  };
+}
+
+function main() {
+  const { workspacePath, mode, expectedHead, expectedBase, baseRef } = parseCli(process.argv.slice(2));
+  const diagnostics = [];
+
+  let workspaceCanonical;
+  try {
+    const st = statSync(workspacePath);
+    if (!st.isDirectory()) {
+      emit(emptyPayload(mode, ['Workspace path is not a directory.']), 1);
+    }
+    workspaceCanonical = realpathSync(workspacePath);
+  } catch {
+    emit(emptyPayload(mode, ['Workspace directory does not exist or cannot be accessed.']), 1);
+  }
+
+  let gitDir;
+  let headSha = null;
+  let baseSha = null;
+  let baseRefUnresolved = false;
+
+  // Fast path: resolve --git-dir, HEAD, and optional --base-ref in one git invocation.
+  const revParseArgs = ['rev-parse', '--git-dir', 'HEAD'];
+  if (baseRef !== null) {
+    revParseArgs.push(`${baseRef}^{commit}`);
+  }
+  let fastRevParsed = false;
+  try {
+    const lines = runGit(workspaceCanonical, revParseArgs).trim().split(/\r?\n/);
+    if (lines.length === revParseArgs.length - 1) {
+      gitDir = resolve(workspaceCanonical, lines[0]);
+      headSha = lines[1].toLowerCase();
+      if (baseRef !== null) {
+        baseSha = lines[2].toLowerCase();
+      }
+      fastRevParsed = true;
+    }
+  } catch {
+    fastRevParsed = false;
+  }
+
+  if (!fastRevParsed) {
+    try {
+      const gitDirRaw = runGit(workspaceCanonical, ['rev-parse', '--git-dir']).trim();
+      gitDir = resolve(workspaceCanonical, gitDirRaw);
+    } catch {
+      emit(emptyPayload(mode, ['Workspace is not a readable git repository.']), 1);
+    }
+
+    try {
+      headSha = runGit(workspaceCanonical, ['rev-parse', 'HEAD']).trim().toLowerCase();
+    } catch {
+      diagnostics.push('Could not resolve HEAD commit.');
+    }
+
+    if (baseRef !== null) {
+      try {
+        baseSha = runGit(workspaceCanonical, ['rev-parse', `${baseRef}^{commit}`]).trim().toLowerCase();
+      } catch {
+        baseRefUnresolved = true;
+        diagnostics.push(`Could not resolve --base-ref "${baseRef}".`);
+      }
+    }
+  }
+
+  const hasMergeHead = existsSync(join(gitDir, 'MERGE_HEAD'));
+  const hasRebaseHead =
+    existsSync(join(gitDir, 'REBASE_HEAD')) ||
+    existsSync(join(gitDir, 'rebase-merge')) ||
+    existsSync(join(gitDir, 'rebase-apply'));
+  const mergeInProgress = hasMergeHead || hasRebaseHead;
+
+  if (baseRef === null && expectedBase !== null && hasMergeHead) {
+    try {
+      baseSha = runGit(workspaceCanonical, ['rev-parse', 'MERGE_HEAD']).trim().toLowerCase();
+    } catch {
+      diagnostics.push('Could not resolve MERGE_HEAD for --expected-base check.');
+    }
+  }
+
+  const headMoved = expectedHead !== null && (headSha === null || headSha !== expectedHead);
+  if (headMoved) {
+    diagnostics.push(`HEAD moved: expected ${expectedHead}, actual ${headSha ?? 'none'}.`);
+  }
+
+  const baseMoved = expectedBase !== null && (baseSha === null || baseSha !== expectedBase);
+  if (baseMoved) {
+    diagnostics.push(`Base moved: expected ${expectedBase}, actual ${baseSha ?? 'none'}.`);
+  }
+
+  let unmergedFiles = [];
+  try {
+    const unmergedOut = runGit(workspaceCanonical, ['diff', '--name-only', '--diff-filter=U', '-z']);
+    unmergedFiles = [...new Set(parseNullPathList(unmergedOut))].sort();
+  } catch {
+    diagnostics.push('Could not query unmerged index entries.');
+  }
+  const unmergedSet = new Set(unmergedFiles);
+
+  let dirtyFiles = [];
+  try {
+    const statusOut = runGit(workspaceCanonical, ['status', '--porcelain=v1', '-z', '-uall']);
+    dirtyFiles = parseStatusPorcelainZ(statusOut);
+  } catch {
+    diagnostics.push('Could not query git working tree status.');
+  }
+
+  const conflictMarkers = scanWorkspaceForConflictMarkers(workspaceCanonical);
+
+  const forbiddenSet = new Set();
+  for (const relPath of dirtyFiles) {
+    if (isGitMetadataPath(relPath)) {
+      forbiddenSet.add(relPath);
+    } else if (isWorkflowPath(relPath)) {
+      const allowed =
+        mode === 'active-merge' &&
+        hasMergeHead &&
+        isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet);
+      if (!allowed) {
+        forbiddenSet.add(relPath);
+      }
+    }
+  }
+  const forbiddenPaths = [...forbiddenSet].sort();
+
+  if (unmergedFiles.length > 0) {
+    diagnostics.push(`Unmerged files present: ${unmergedFiles.join(', ')}.`);
+  }
+  if (conflictMarkers.length > 0) {
+    const markerFiles = [...new Set(conflictMarkers.map((entry) => entry.path))];
+    diagnostics.push(`Conflict markers found in: ${markerFiles.join(', ')}.`);
+  }
+  for (const forbidden of forbiddenPaths) {
+    diagnostics.push(`Forbidden path modified: ${forbidden}`);
+  }
+  if (mode === 'clean') {
+    if (mergeInProgress) {
+      diagnostics.push('Merge or rebase is in progress in clean mode.');
+    }
+    if (dirtyFiles.length > 0) {
+      diagnostics.push(`Working tree has ${dirtyFiles.length} dirty file(s) in clean mode.`);
+    }
+  }
+
+  const ok =
+    headSha !== null &&
+    !baseRefUnresolved &&
+    !headMoved &&
+    !baseMoved &&
+    unmergedFiles.length === 0 &&
+    conflictMarkers.length === 0 &&
+    forbiddenPaths.length === 0 &&
+    (mode === 'active-merge' || (!mergeInProgress && dirtyFiles.length === 0));
+
+  emit(
+    {
+      ok,
+      mode,
+      headSha,
+      baseSha,
+      headMoved,
+      baseMoved,
+      mergeInProgress,
+      unmergedFiles,
+      conflictMarkers,
+      forbiddenPaths,
+      dirtyFiles,
+      diagnostics,
+    },
+    ok ? 0 : 1,
+  );
+}
+
+main();
