@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T14:08:43.976Z"
+    "lastHeartbeatAt": "2026-12-13T14:09:42.237Z"
   },
-  "snapshotVersion": 368,
-  "updatedAt": "2026-12-13T14:06:39.187Z",
+  "snapshotVersion": 375,
+  "updatedAt": "2026-12-13T14:09:41.857Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 134,
       "url": "https://github.com/arolariu/software-factory/pull/134",
-      "headSha": "e4100cebc7126f17b043e68aabd66e164ad6ac5c",
+      "headSha": "ad6d8d405ca69cbe767ac74b5f7f82bfa4e1c691",
       "draft": true
     }
   },
@@ -612,19 +612,19 @@
       "sessionId": "1e5034a7-8632-4525-883f-c1d9a9e1ee04",
       "sessionUrl": null,
       "headSha": "e4100cebc7126f17b043e68aabd66e164ad6ac5c",
-      "pendingTurnId": "mention:review:document-skill-set:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T14:08:40.706Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T14:09:41.234Z",
       "readMarker": 1797170874010,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T14:09:41.233Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 70.1486325,
+        "aiCredits": 75.21777,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T14:07:08.848Z",
-      "updatedAt": "2026-12-13T14:08:40.706Z"
+      "updatedAt": "2026-12-13T14:09:41.857Z"
     }
   ],
   "reviewRounds": [
@@ -921,9 +921,38 @@
       "attempt": 2,
       "headSha": "e4100cebc7126f17b043e68aabd66e164ad6ac5c",
       "reviewerSession": "f1f154e3-9611-4b00-8b15-6f07012cac3d",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-skill-set",
+        "round": 2,
+        "headSha": "e4100cebc7126f17b043e68aabd66e164ad6ac5c",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "The user and architecture documentation lists all four release skills and retains the BYOC-only customization boundary."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "All four affected documents distinguish the optional merger skill, future BYOC resolver delivery and owner-controlled final merge without claiming existing resolver integration."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The skills and loadout fixtures include all four built-ins; merger is selectable and not selected by default, with no UI implementation changes."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "The piece and its fix are limited to scoped documentation, diagram source and UI fixtures; no historical plan, runtime prompt or merge implementation was changed."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -934,7 +963,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T14:07:09.558Z",
-      "updatedAt": "2026-12-13T14:07:09.558Z"
+      "updatedAt": "2026-12-13T14:09:41.857Z"
     }
   ],
   "costCheckpoints": [
@@ -1148,16 +1177,16 @@
       "source": "tasks_api",
       "sourceId": "1e5034a7-8632-4525-883f-c1d9a9e1ee04",
       "usage": {
-        "aiCredits": 16.587221000000007,
+        "aiCredits": 21.656358500000003,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 70.1486325,
+        "aiCredits": 75.21777,
         "premiumRequests": null
       },
-      "observationMarker": 1797170915654,
+      "observationMarker": 1797170976496,
       "createdAt": "2026-12-13T14:07:39.452Z",
-      "updatedAt": "2026-12-13T14:08:40.707Z"
+      "updatedAt": "2026-12-13T14:09:41.234Z"
     }
   ],
   "conflictStage": null,
