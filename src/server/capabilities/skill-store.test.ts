@@ -345,9 +345,19 @@ it('every built-in skill parses and stays within the description limit', () => {
   }
   const mergerBody = parseSkill(builtInSkills.find((skill) => skill.name === 'factory-merger')!.files).body;
   for (const invariant of [
-    'reviewed', 'not a draft', 'required checks are green', 'repository policy', 'both sides',
+    'repository policy', 'both sides',
     'build, lint and test', 'stop and report the blocker', 'repository-approved final merge method',
     'verify the resulting base and pull request state',
     'Never force-push the base branch', 'Never bypass required checks', 'Never discard unrelated or uncommitted changes',
   ]) expect(mergerBody).toContain(invariant);
+  expect(mergerBody).toContain('Preparation may start while the pull request is a draft or required checks are not green.');
+  expect(mergerBody).toContain('Before the owner-controlled final merge, verify the pull request is reviewed, not a draft, and required checks are green.');
+  expect(mergerBody).toContain('the owner merge flow may mark it ready; do not mark it ready yourself.');
+  expect(mergerBody).toContain('record the exact resulting head SHA as the expected update from your own work.');
+  expect(mergerBody).toContain('Stop and call `ask_requester` if either head moves unexpectedly.');
+  expect(mergerBody).toContain('stop and call `ask_requester` on any unexpected change.');
+  expect(mergerBody).toContain('verify the resulting base and pull request state as a separate follow-up.');
+  const completion = mergerBody.match(/^- Complete only when (.+)$/m)![1]!;
+  expect(completion).toContain('local validation passes');
+  expect(completion).toContain('Do not wait for the owner to merge.');
 });
