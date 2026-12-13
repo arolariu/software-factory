@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T13:18:46.321Z"
+    "lastHeartbeatAt": "2026-12-13T13:22:22.967Z"
   },
-  "snapshotVersion": 311,
-  "updatedAt": "2026-12-13T13:18:15.071Z",
+  "snapshotVersion": 315,
+  "updatedAt": "2026-12-13T13:22:21.881Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "working",
-    "resumeState": null,
-    "attentionCode": null,
+    "state": "needs_attention",
+    "resumeState": "working",
+    "attentionCode": "PIECES_BLOCKED",
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -460,7 +460,7 @@
         "draft-storage"
       ],
       "state": "in_review",
-      "blocker": null,
+      "blocker": "reviewer_failed",
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -478,7 +478,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T13:18:15.072Z"
+      "updatedAt": "2026-12-13T13:22:21.881Z"
     },
     {
       "pieceId": "composer-autosave",
@@ -766,15 +766,15 @@
       "sessionUrl": null,
       "headSha": "20cdf5bea405f6f690f12db4f3c1651e07c212f6",
       "pendingTurnId": "review_piece",
-      "providerState": "queued",
-      "observedAt": "2026-12-13T13:18:46.084Z",
+      "providerState": "failed",
+      "observedAt": "2026-12-13T13:22:16.919Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T13:22:16.919Z",
+      "active": false,
       "usageSource": null,
       "usage": null,
       "createdAt": "2026-12-13T13:18:46.083Z",
-      "updatedAt": "2026-12-13T13:18:46.084Z"
+      "updatedAt": "2026-12-13T13:22:16.920Z"
     }
   ],
   "reviewRounds": [
@@ -783,7 +783,7 @@
       "attempt": 1,
       "headSha": "20cdf5bea405f6f690f12db4f3c1651e07c212f6",
       "reviewerSession": "199e5827-2664-4b0c-831e-29bf08210475",
-      "state": "reviewing",
+      "state": "failed",
       "counted": false,
       "verdict": null,
       "commentId": null,
@@ -796,7 +796,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T13:18:46.084Z",
-      "updatedAt": "2026-12-13T13:18:46.084Z"
+      "updatedAt": "2026-12-13T13:22:21.880Z"
     },
     {
       "pieceId": "draft-storage",
@@ -1148,12 +1148,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:21:11.732Z"
-    },
     {
       "pieceId": "draft-storage",
       "kind": "tool",
@@ -1747,6 +1741,12 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-13T13:18:15.071Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-13T13:22:21.881Z"
     }
   ]
 }

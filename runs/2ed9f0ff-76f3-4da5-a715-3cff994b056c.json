@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T12:04:04.858Z",
-    "lastHeartbeatAt": "2026-12-13T13:03:52.796Z"
+    "lastHeartbeatAt": "2026-12-13T13:22:22.953Z"
   },
-  "snapshotVersion": 49,
-  "updatedAt": "2026-12-13T13:03:43.389Z",
+  "snapshotVersion": 69,
+  "updatedAt": "2026-12-13T13:22:19.397Z",
   "createdAt": "2026-12-13T12:04:04.858Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "working",
-    "resumeState": null,
-    "attentionCode": null,
+    "state": "needs_attention",
+    "resumeState": "working",
+    "attentionCode": "PIECES_BLOCKED",
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -268,7 +268,7 @@
       ],
       "dependsOn": [],
       "state": "implementing",
-      "blocker": null,
+      "blocker": "implementer_failed",
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -286,7 +286,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T13:03:52.755Z"
+      "updatedAt": "2026-12-13T13:22:19.396Z"
     },
     {
       "pieceId": "ingest-runtime-activity",
@@ -435,19 +435,19 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": "xhigh",
-      "sessionId": null,
+      "sessionId": "f6d28c98-bdd4-4a4a-a3f1-581806c7868d",
       "sessionUrl": null,
       "headSha": "aa4b90c1bfd5b68d8512ddcddd760454b23572dd",
       "pendingTurnId": "implement_piece",
-      "providerState": "queued",
-      "observedAt": "2026-12-13T13:03:52.756Z",
+      "providerState": "failed",
+      "observedAt": "2026-12-13T13:22:16.919Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T13:22:16.919Z",
+      "active": false,
       "usageSource": null,
       "usage": null,
       "createdAt": "2026-12-13T13:03:52.754Z",
-      "updatedAt": "2026-12-13T13:03:52.756Z"
+      "updatedAt": "2026-12-13T13:22:16.920Z"
     }
   ],
   "reviewRounds": [],
@@ -702,6 +702,102 @@
       "kind": "state",
       "label": "Working",
       "occurredAt": "2026-12-13T13:03:43.389Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T13:18:14.273Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:18:19.469Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:18:38.434Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:18:38.436Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T13:18:38.437Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:18:53.898Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:18:53.900Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:19:09.263Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:19:09.264Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:19:09.264Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:20:19.874Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:20:19.876Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:20:23.751Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:20:32.137Z"
+    },
+    {
+      "pieceId": "normalize-activity",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:21:22.359Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-13T13:22:19.398Z"
     }
   ]
 }
