@@ -1,0 +1,382 @@
+#!/usr/bin/env node
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import process from 'node:process';
+import { parseArgs } from 'node:util';
+
+const ATTACHMENT_MAX_BYTES = 10_485_760;
+const MAX_ALT_CHARS = 240;
+const MAX_PATH_CHARS = 300;
+const MAX_MANIFEST_BYTES = 16_384;
+const STAGING_PARENT_REL = '.software-factory';
+const STAGING_REL_DIR = '.software-factory/visual-evidence';
+const MANIFEST_REL_PATH = `${STAGING_REL_DIR}/manifest.json`;
+
+const EXTENSION_MIME_MAP = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+function emit(payload, exitCode) {
+  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  process.exit(exitCode);
+}
+
+function fail(diagnostics, exitCode = 1) {
+  emit(
+    {
+      ok: false,
+      manifestPath: MANIFEST_REL_PATH,
+      before: null,
+      after: null,
+      diagnostics: Array.isArray(diagnostics) ? diagnostics : [diagnostics],
+    },
+    exitCode,
+  );
+}
+
+function normalizeForCompare(pathValue) {
+  const resolved = resolve(pathValue);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isStrictlyInside(rootCanonical, targetCanonical) {
+  const rel = relative(normalizeForCompare(rootCanonical), normalizeForCompare(targetCanonical));
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function hasBytes(buf, offset, expected) {
+  if (buf.length < offset + expected.length) return false;
+  for (let i = 0; i < expected.length; i += 1) {
+    if (buf[offset + i] !== expected[i]) return false;
+  }
+  return true;
+}
+
+function detectMagicMime(bytes) {
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (hasBytes(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (hasBytes(bytes, 0, [0xff, 0xd8, 0xff])) {
+    return 'image/jpeg';
+  }
+  // GIF: GIF87a or GIF89a
+  if (
+    hasBytes(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+    hasBytes(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+  ) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    hasBytes(bytes, 0, [0x52, 0x49, 0x46, 0x46]) &&
+    hasBytes(bytes, 8, [0x57, 0x45, 0x42, 0x50])
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function validateAltText(raw, role, diagnostics) {
+  if (typeof raw !== 'string' || raw.includes('\0')) {
+    diagnostics.push(`Invalid ${role} alt text.`);
+    return null;
+  }
+  const trimmed = raw.replace(/[\r\n\t]+/g, ' ').trim();
+  if (trimmed.length === 0) {
+    diagnostics.push(`The ${role} alt text must not be blank.`);
+    return null;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    diagnostics.push(`The ${role} alt text contains unsupported control characters.`);
+    return null;
+  }
+  if (trimmed.length > MAX_ALT_CHARS) {
+    diagnostics.push(`The ${role} alt text exceeds ${MAX_ALT_CHARS} characters.`);
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeStagedFilename(sourceBase, role) {
+  const ext = extname(sourceBase).toLowerCase();
+  const rawStem = sourceBase.slice(0, sourceBase.length - ext.length);
+  const safeStem = rawStem
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '') || 'screenshot';
+  const prefix = `${role}-`;
+  const combined = safeStem.toLowerCase().startsWith(prefix) ? safeStem : `${prefix}${safeStem}`;
+  const maxStemLen = MAX_PATH_CHARS - ext.length;
+  const boundedStem = combined.slice(0, Math.max(1, maxStemLen));
+  return `${boundedStem}${ext}`;
+}
+
+function validateSourceImage(workspaceCanonical, rawPath, role, diagnostics) {
+  if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || rawPath.includes('\0')) {
+    diagnostics.push(`The ${role} image path is invalid.`);
+    return null;
+  }
+
+  const candidate = isAbsolute(rawPath) ? resolve(rawPath) : resolve(workspaceCanonical, rawPath);
+  let canonicalPath;
+  try {
+    canonicalPath = realpathSync(candidate);
+  } catch {
+    diagnostics.push(`The ${role} image file does not exist or cannot be resolved.`);
+    return null;
+  }
+
+  if (!isStrictlyInside(workspaceCanonical, canonicalPath)) {
+    diagnostics.push(`The ${role} image path escapes the workspace root.`);
+    return null;
+  }
+
+  let st;
+  try {
+    st = statSync(canonicalPath);
+  } catch {
+    diagnostics.push(`The ${role} image file cannot be read.`);
+    return null;
+  }
+
+  if (!st.isFile()) {
+    diagnostics.push(`The ${role} image path must be a regular file.`);
+    return null;
+  }
+
+  if (st.size === 0) {
+    diagnostics.push(`The ${role} image file is empty.`);
+    return null;
+  }
+
+  if (st.size > ATTACHMENT_MAX_BYTES) {
+    diagnostics.push(`The ${role} image file exceeds ${ATTACHMENT_MAX_BYTES} bytes.`);
+    return null;
+  }
+
+  const ext = extname(canonicalPath).toLowerCase();
+  if (!Object.hasOwn(EXTENSION_MIME_MAP, ext)) {
+    diagnostics.push(`The ${role} image has an unsupported extension (${ext || 'none'}).`);
+    return null;
+  }
+  const expectedMime = EXTENSION_MIME_MAP[ext];
+
+  let bytes;
+  try {
+    bytes = readFileSync(canonicalPath);
+  } catch {
+    diagnostics.push(`Failed to read ${role} image bytes.`);
+    return null;
+  }
+
+  if (bytes.length === 0 || bytes.length > ATTACHMENT_MAX_BYTES) {
+    diagnostics.push(`The ${role} image size is outside allowed bounds.`);
+    return null;
+  }
+
+  const detectedMime = detectMagicMime(bytes);
+  if (detectedMime === null) {
+    diagnostics.push(`The ${role} image header does not match any supported image format.`);
+    return null;
+  }
+
+  if (detectedMime !== expectedMime) {
+    diagnostics.push(`The ${role} image extension (${ext}) does not match detected content type (${detectedMime}).`);
+    return null;
+  }
+
+  return { canonicalPath, ext, mimeType: detectedMime, sizeBytes: bytes.length };
+}
+
+function assertNotSymlinkDirectory(dirPath, label, diagnostics) {
+  try {
+    const st = lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      diagnostics.push(`${label} must be a regular directory, not a symlink.`);
+      return false;
+    }
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') {
+      diagnostics.push(`Could not inspect ${label}.`);
+      return false;
+    }
+  }
+  return true;
+}
+
+function assertNotSymlinkFile(filePath, label, diagnostics) {
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink()) {
+      diagnostics.push(`${label} must not be a symlink.`);
+      return false;
+    }
+    if (!st.isFile()) {
+      diagnostics.push(`${label} exists and is not a regular file.`);
+      return false;
+    }
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') {
+      diagnostics.push(`Could not inspect ${label}.`);
+      return false;
+    }
+  }
+  return true;
+}
+
+function stageImage(stagingCanonical, source, role, diagnostics) {
+  const alreadyInStaging = normalizeForCompare(dirname(source.canonicalPath)) === normalizeForCompare(stagingCanonical);
+  const destFileName = alreadyInStaging
+    ? basename(source.canonicalPath)
+    : sanitizeStagedFilename(basename(source.canonicalPath), role);
+
+  if (destFileName.length === 0 || destFileName.length > MAX_PATH_CHARS || /[\\/\0]/.test(destFileName) || destFileName === '..' || destFileName === '.') {
+    diagnostics.push(`Computed staged filename for ${role} is invalid.`);
+    return null;
+  }
+
+  const destPath = resolve(stagingCanonical, destFileName);
+  if (!isStrictlyInside(stagingCanonical, destPath)) {
+    diagnostics.push(`Computed staged destination for ${role} escapes the staging directory.`);
+    return null;
+  }
+
+  if (!assertNotSymlinkFile(destPath, `Staged ${role} image`, diagnostics)) {
+    return null;
+  }
+
+  let sameFile = false;
+  try {
+    const destCanonical = realpathSync(destPath);
+    sameFile = normalizeForCompare(destCanonical) === normalizeForCompare(source.canonicalPath);
+  } catch {
+    sameFile = false;
+  }
+
+  if (!sameFile) {
+    copyFileSync(source.canonicalPath, destPath);
+  }
+
+  return destFileName;
+}
+
+function parseCli(argv) {
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: argv,
+      strict: true,
+      allowPositionals: false,
+      options: {
+        workspace: { type: 'string' },
+        before: { type: 'string' },
+        'before-alt': { type: 'string' },
+        after: { type: 'string' },
+        'after-alt': { type: 'string' },
+      },
+    }));
+  } catch (error) {
+    fail(error instanceof Error ? error.message : 'Invalid CLI arguments.', 2);
+  }
+
+  const missing = [];
+  if (values.workspace === undefined) missing.push('--workspace');
+  if (values.before === undefined) missing.push('--before');
+  if (values['before-alt'] === undefined) missing.push('--before-alt');
+  if (values.after === undefined) missing.push('--after');
+  if (values['after-alt'] === undefined) missing.push('--after-alt');
+
+  if (missing.length > 0) {
+    fail(`Missing required option(s): ${missing.join(', ')}.`, 2);
+  }
+
+  if (!values.workspace.trim()) {
+    fail('Option --workspace must not be empty.', 2);
+  }
+
+  return {
+    workspacePath: resolve(values.workspace.trim()),
+    beforeRaw: values.before,
+    beforeAltRaw: values['before-alt'],
+    afterRaw: values.after,
+    afterAltRaw: values['after-alt'],
+  };
+}
+
+function main() {
+  const { workspacePath, beforeRaw, beforeAltRaw, afterRaw, afterAltRaw } = parseCli(process.argv.slice(2));
+  const diagnostics = [];
+
+  let workspaceCanonical;
+  try {
+    const st = statSync(workspacePath);
+    if (!st.isDirectory()) {
+      fail('Workspace path is not a directory.', 1);
+    }
+    workspaceCanonical = realpathSync(workspacePath);
+  } catch {
+    fail('Workspace directory does not exist or cannot be accessed.', 1);
+  }
+
+  const beforeAlt = validateAltText(beforeAltRaw, 'before', diagnostics);
+  const afterAlt = validateAltText(afterAltRaw, 'after', diagnostics);
+  const beforeSource = validateSourceImage(workspaceCanonical, beforeRaw, 'before', diagnostics);
+  const afterSource = validateSourceImage(workspaceCanonical, afterRaw, 'after', diagnostics);
+
+  const parentDir = resolve(workspaceCanonical, STAGING_PARENT_REL);
+  const stagingDir = resolve(workspaceCanonical, STAGING_REL_DIR);
+  assertNotSymlinkDirectory(parentDir, STAGING_PARENT_REL, diagnostics);
+  assertNotSymlinkDirectory(stagingDir, STAGING_REL_DIR, diagnostics);
+
+  if (diagnostics.length > 0 || !beforeAlt || !afterAlt || !beforeSource || !afterSource) {
+    fail(diagnostics, 1);
+  }
+
+  mkdirSync(stagingDir, { recursive: true });
+  const stagingCanonical = realpathSync(stagingDir);
+  if (!isStrictlyInside(workspaceCanonical, stagingCanonical)) {
+    fail('Visual evidence staging directory resolved outside workspace root.', 1);
+  }
+
+  const beforeStagedName = stageImage(stagingCanonical, beforeSource, 'before', diagnostics);
+  const afterStagedName = stageImage(stagingCanonical, afterSource, 'after', diagnostics);
+  if (diagnostics.length > 0 || !beforeStagedName || !afterStagedName) {
+    fail(diagnostics, 1);
+  }
+
+  const manifestFullPath = resolve(stagingCanonical, 'manifest.json');
+  if (!assertNotSymlinkFile(manifestFullPath, 'manifest.json', diagnostics)) {
+    fail(diagnostics, 1);
+  }
+
+  const manifest = {
+    before: { path: beforeStagedName, alt: beforeAlt },
+    after: { path: afterStagedName, alt: afterAlt },
+  };
+  const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+  if (Buffer.byteLength(manifestText, 'utf8') > MAX_MANIFEST_BYTES) {
+    fail(`Manifest exceeds ${MAX_MANIFEST_BYTES} bytes.`, 1);
+  }
+
+  writeFileSync(manifestFullPath, manifestText, 'utf8');
+
+  emit(
+    {
+      ok: true,
+      manifestPath: MANIFEST_REL_PATH,
+      before: manifest.before,
+      after: manifest.after,
+      diagnostics: [],
+    },
+    0,
+  );
+}
+
+main();
