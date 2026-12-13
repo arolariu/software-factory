@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T12:26:37.799Z"
+    "lastHeartbeatAt": "2026-12-13T12:27:09.912Z"
   },
-  "snapshotVersion": 177,
+  "snapshotVersion": 180,
   "updatedAt": "2026-12-13T12:26:07.880Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -227,7 +227,7 @@
       "dependsOn": [
         "expose-run-runtime"
       ],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -242,11 +242,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": null,
-      "attempts": 0,
+      "assignedAt": "2026-12-13T12:27:09.491Z",
+      "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:44:15.679Z"
+      "updatedAt": "2026-12-13T12:27:09.492Z"
     }
   ],
   "sessions": [
@@ -346,6 +346,28 @@
       },
       "createdAt": "2026-12-13T12:21:05.950Z",
       "updatedAt": "2026-12-13T12:26:07.880Z"
+    },
+    {
+      "id": "1e213bf2-8efe-4b1f-88f8-86ef35b63840",
+      "pieceId": "add-runtime-controls",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "9a504c4366c17458c4779737adef29146d974061",
+      "pendingTurnId": "implement_piece",
+      "providerState": "queued",
+      "observedAt": "2026-12-13T12:27:09.492Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:27:09.492Z",
+      "updatedAt": "2026-12-13T12:27:09.493Z"
     }
   ],
   "reviewRounds": [
