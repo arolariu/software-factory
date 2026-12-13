@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "131",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/131",
+  "title": "Add managed runtime column and filter to the runs tab",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-13T11:14:20.000Z",
+  "updatedAt": "2026-12-13T11:14:20.962Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [],
+  "runs": []
+}
