@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T12:43:28.125Z"
+    "lastHeartbeatAt": "2026-12-13T12:44:58.445Z"
   },
-  "snapshotVersion": 950,
+  "snapshotVersion": 954,
   "updatedAt": "2026-12-13T12:41:23.554Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
@@ -977,17 +977,17 @@
       "headSha": "957282ba2922b52d9e6ad4ba7d293dd413b5c924",
       "pendingTurnId": "mention:review:backend-domain:3",
       "providerState": "in_progress",
-      "observedAt": "2026-12-13T12:43:26.996Z",
+      "observedAt": "2026-12-13T12:44:28.222Z",
       "readMarker": 1797165758161,
       "turnEndedAt": null,
       "active": true,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 406.970351,
+        "aiCredits": 407.2255577,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T12:41:55.414Z",
-      "updatedAt": "2026-12-13T12:43:26.996Z"
+      "updatedAt": "2026-12-13T12:44:28.222Z"
     }
   ],
   "reviewRounds": [
@@ -2007,16 +2007,16 @@
       "source": "tasks_api",
       "sourceId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "usage": {
-        "aiCredits": 0.8640306500000179,
+        "aiCredits": 1.1192373500000485,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 406.970351,
+        "aiCredits": 407.2255577,
         "premiumRequests": null
       },
-      "observationMarker": 1797165802789,
+      "observationMarker": 1797165863702,
       "createdAt": "2026-12-13T12:42:26.616Z",
-      "updatedAt": "2026-12-13T12:43:26.996Z"
+      "updatedAt": "2026-12-13T12:44:28.223Z"
     }
   ],
   "conflictStage": null,
