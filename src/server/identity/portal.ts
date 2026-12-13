@@ -20,6 +20,7 @@ import { createArtifactBranchStore } from '../repositories/artifact-branch-store
 import { createArtifactEffectStore, type ArtifactEffect } from '../repositories/artifact-effects.js';
 import { createArtifactGitHubService, type ArtifactGitHubService } from '../repositories/artifact-github.js';
 import { createMetadataStore, type WorkItemMetadataRecord } from '../repositories/metadata-store.js';
+import { createIssueDraftStore, type IssueComposerDraft } from '../repositories/issue-drafts.js';
 import { createMetadataSyncService } from '../repositories/metadata-sync.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
@@ -230,7 +231,65 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   const artifactAttachments = createArtifactAttachmentService({
     artifacts: artifactGitHub,
     effects: artifactEffects,
+    resolveConnection: (requester, connectionId) => identity.repositoryContext(connectionId, requester),
   });
+  const issueDrafts = createIssueDraftStore(db);
+
+  function activeDraftConnection(requester: Requester, connectionId: string): RepositoryAccess {
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    return connection;
+  }
+
+  function issueDraftDto(requester: Requester, draft: IssueComposerDraft): ApiDto<'issueDraft'> {
+    const receipts = artifactAttachments.resolveReceipts(
+      requester,
+      draft.connectionId,
+      draft.attachmentBatchId,
+      draft.attachmentReceiptIds,
+    );
+    return {
+      title: draft.title,
+      body: draft.body,
+      labels: draft.labels,
+      prompt: draft.prompt,
+      attachmentBatchId: draft.attachmentBatchId,
+      ...receipts,
+      createdAt: new Date(draft.createdAt).toISOString(),
+      updatedAt: new Date(draft.updatedAt).toISOString(),
+    };
+  }
+
+  function getIssueDraft(requester: Requester, connectionId: string): ApiDto<'issueDraft'> | undefined {
+    activeDraftConnection(requester, connectionId);
+    const draft = issueDrafts.get(requester, connectionId);
+    return draft && issueDraftDto(requester, draft);
+  }
+
+  function upsertIssueDraft(
+    requester: Requester,
+    connectionId: string,
+    input: ApiDto<'saveIssueDraft'>,
+  ): ApiDto<'issueDraft'> | undefined {
+    const connection = activeDraftConnection(requester, connectionId);
+    const batchId = input.attachmentBatchId ?? undefined;
+    validateIssueAttachments({
+      store: artifactEffects,
+      requester,
+      connectionId,
+      target: connection.target,
+      body: input.body ?? '',
+      batchId,
+      receiptIds: batchId === undefined ? undefined : input.attachmentReceiptIds ?? [],
+    });
+    const draft = issueDrafts.upsert(requester, connectionId, input);
+    return draft && issueDraftDto(requester, draft);
+  }
+
+  function deleteIssueDraft(requester: Requester, connectionId: string): void {
+    activeDraftConnection(requester, connectionId);
+    issueDrafts.delete(requester, connectionId);
+  }
 
   const repositories = createRepositoryService({
     db, cursorKey, automaticSync, metadata: metadataStore,
@@ -1045,6 +1104,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
         },
         createIssue,
+        getIssueDraft,
+        upsertIssueDraft,
+        deleteIssueDraft,
         issueCreateOptions,
         updateIssue: repositories.updateIssue,
         draftIssue,

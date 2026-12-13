@@ -218,6 +218,14 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
   });
   read('/api/connections/:id/issues/:key', { params: 'byKey', querystring: 'issueDetailQuery' }, 'issue',
     (m, p, r) => m.repositories.issue(p, r.params.id, r.params.key, r.query));
+  route('GET', '/api/connections/:id/issue-draft', { params: 'byId' }, async (request, reply) => {
+    const principal = await requester(request);
+    const getDraft = modules().repositories.getIssueDraft;
+    if (!getDraft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const draft = await getDraft(principal, request.params.id);
+    if (draft === undefined) throw new ApiFailure('NOT_FOUND');
+    return json(reply, s.issueDraft, draft);
+  });
   read('/api/connections/:id/pull-requests', { params: 'byId', querystring: 'prQuery' }, 'pullRequests',
     (m, p, r) => m.repositories.pullRequests(p, r.params.id, r.query));
   read('/api/operations/:id', { params: 'byId' }, 'operation', (m, p, r) => m.operations.read(p, r.params.id));
@@ -412,6 +420,21 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const { principal, ports } = await command(request);
     if (!ports.repositories.abandonAttachmentBatch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     await ports.repositories.abandonAttachmentBatch(principal, request.params.id, request.params.key);
+    return reply.code(204).send();
+  });
+  route('PUT', '/api/connections/:id/issue-draft', { params: 'byId', body: 'saveIssueDraft' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const upsertDraft = ports.repositories.upsertIssueDraft;
+    if (!upsertDraft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const draft = await upsertDraft(principal, request.params.id, request.body);
+    if (draft === undefined) return reply.code(204).send();
+    return json(reply, s.issueDraft, draft);
+  });
+  route('DELETE', '/api/connections/:id/issue-draft', { params: 'byId', body: 'empty' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const deleteDraft = ports.repositories.deleteIssueDraft;
+    if (!deleteDraft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    await deleteDraft(principal, request.params.id);
     return reply.code(204).send();
   });
   route('POST', '/api/connections/:id/issues', { params: 'byId', body: 'createIssue' }, async (request, reply) => {

@@ -885,6 +885,72 @@ it('guards attachment owner commands and validates their wire contracts', async 
   expect(abandonAttachmentBatch).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'batch-1');
 });
 
+it('exposes connection-scoped issue draft CRUD with strict validation and command protection', async () => {
+  const f = fixtures();
+  const draft: ApiDto<'issueDraft'> = {
+    title: 'Saved draft',
+    body: 'Draft body',
+    labels: ['bug'],
+    prompt: 'Concise',
+    attachmentBatchId: null,
+    attachmentReceipts: [],
+    unavailableAttachmentReceiptIds: [],
+    createdAt: '2026-12-13T12:00:00.000Z',
+    updatedAt: '2026-12-13T12:01:00.000Z',
+  };
+  const getIssueDraft = vi.fn(() => draft as ApiDto<'issueDraft'> | undefined);
+  const upsertIssueDraft = vi.fn(
+    (_requester: unknown, _connectionId: string, input: ApiDto<'saveIssueDraft'>) =>
+      Object.keys(input).length === 0 ? undefined : draft,
+  );
+  const deleteIssueDraft = vi.fn(() => undefined);
+  const app = await server({
+    ...f,
+    repositories: { ...f.repositories, getIssueDraft, upsertIssueDraft, deleteIssueDraft },
+  });
+  const url = '/api/connections/c/issue-draft';
+
+  expect((await app.inject({ url })).statusCode).toBe(401);
+  expect((await app.inject({ url, headers: { cookie } })).statusCode).toBe(200);
+  const loaded = await app.inject({ url, headers: { cookie } });
+  expect(loaded.json()).toEqual(draft);
+  expect(loaded.headers['cache-control']).toBe('no-store');
+  getIssueDraft.mockReturnValueOnce(undefined);
+  expect((await app.inject({ url, headers: { cookie } })).statusCode).toBe(404);
+
+  expect((await app.inject({ method: 'PUT', url, payload: { title: 'Draft' } })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'PUT', url, headers: { cookie }, payload: { title: 'Draft' } })).statusCode).toBe(403);
+  expect((await app.inject({
+    method: 'PUT', url, headers: { ...headers, origin: 'https://other.example' }, payload: { title: 'Draft' },
+  })).statusCode).toBe(403);
+  for (const payload of [
+    { title: 'x'.repeat(257) },
+    { body: 'x'.repeat(65_537) },
+    { prompt: 'x'.repeat(4_001) },
+    { labels: Array.from({ length: 21 }, () => 'label') },
+    { attachmentReceiptIds: ['receipt', 'receipt'] },
+    { title: 'Draft', secret: 'not-a-draft-field' },
+  ]) {
+    expect((await app.inject({ method: 'PUT', url, headers, payload })).statusCode).toBe(400);
+  }
+  expect(upsertIssueDraft).not.toHaveBeenCalled();
+
+  const saved = await app.inject({ method: 'PUT', url, headers, payload: { title: 'Replacement' } });
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toEqual(draft);
+  expect(saved.headers['cache-control']).toBe('no-store');
+  expect(upsertIssueDraft).toHaveBeenCalledWith(requester, 'c', { title: 'Replacement' });
+  const empty = await app.inject({ method: 'PUT', url, headers, payload: {} });
+  expect(empty.statusCode).toBe(204);
+  expect(empty.body).toBe('');
+
+  expect((await app.inject({ method: 'DELETE', url, headers: { cookie } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'DELETE', url, headers })).statusCode).toBe(204);
+  expect((await app.inject({ method: 'DELETE', url, headers })).statusCode).toBe(204);
+  expect(deleteIssueDraft).toHaveBeenCalledTimes(2);
+  expect(deleteIssueDraft).toHaveBeenCalledWith(requester, 'c');
+});
+
 it('serves authenticated receipt previews with fixed image type and restrictive headers', async () => {
   const f = fixtures();
   const bytes = Buffer.from([1, 2, 3]);

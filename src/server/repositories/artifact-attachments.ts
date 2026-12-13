@@ -3,13 +3,14 @@ import Value from 'typebox/value';
 import {
   ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_BYTES,
+  AttachmentUploadResponse,
   AttachmentUploadRequest,
   AttachmentValidationError,
   attachmentMimeTypes,
   createAttachmentPath,
   type AttachmentMimeType,
   type AttachmentUploadRequest as UploadInput,
-  type AttachmentUploadResponse,
+  type AttachmentUploadResponse as AttachmentUploadReceipt,
 } from '../../shared/attachments.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
@@ -28,15 +29,25 @@ export interface ArtifactAttachmentServiceOptions {
     'putArtifact' | 'readArtifactBlob' | 'recheckEffect' | 'abandonEffect' | 'abandonAttachmentBatch'
   >;
   effects: Pick<ArtifactEffectStore, 'get' | 'findByKey'>;
+  resolveConnection?: (requester: Requester, connectionId: string) => RepositoryAccess | undefined;
 }
 
 export interface ArtifactAttachmentService {
-  upload(requester: Requester, connectionId: string, input: UploadInput): Promise<AttachmentUploadResponse>;
-  recheck(requester: Requester, connectionId: string, attachmentId: string): Promise<AttachmentUploadResponse>;
+  upload(requester: Requester, connectionId: string, input: UploadInput): Promise<AttachmentUploadReceipt>;
+  recheck(requester: Requester, connectionId: string, attachmentId: string): Promise<AttachmentUploadReceipt>;
   cancel(requester: Requester, connectionId: string, attachmentId: string): Promise<void>;
   abandonBatch(requester: Requester, connectionId: string, batchId: string): Promise<void>;
   preview(requester: Requester, connectionId: string, attachmentId: string):
     Promise<{ bytes: Buffer; mimeType: AttachmentMimeType }>;
+  resolveReceipts(
+    requester: Requester,
+    connectionId: string,
+    batchId: string | null,
+    receiptIds: readonly string[],
+  ): {
+    attachmentReceipts: AttachmentUploadReceipt[];
+    unavailableAttachmentReceiptIds: string[];
+  };
 }
 
 const maxBase64Length = Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4;
@@ -96,9 +107,11 @@ function validateUploadInput(input: UploadInput): Buffer {
   return bytes;
 }
 
-function toReceipt(effect: ArtifactEffect, connection: RepositoryAccess): AttachmentUploadResponse {
+function toReceipt(effect: ArtifactEffect, connection: RepositoryAccess): AttachmentUploadReceipt {
   if (
     effect.namespace !== 'attachments' ||
+    effect.operation !== 'put_artifact' ||
+    effect.state !== 'confirmed' ||
     !sha40(effect.commitSha) ||
     !isAttachmentMimeType(effect.mimeType) ||
     !isValidAttachmentPath(effect.repositoryPath, effect.mimeType)
@@ -106,7 +119,7 @@ function toReceipt(effect: ArtifactEffect, connection: RepositoryAccess): Attach
     throw new Error('Invalid attachment receipt');
   }
   const { host, scope, name } = connection.target;
-  return {
+  const receipt = {
     id: effect.id,
     url: `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/raw/${effect.commitSha}/${pathEncode(effect.repositoryPath)}`,
     previewUrl: `/api/connections/${encodeURIComponent(effect.connectionId)}/attachments/${encodeURIComponent(effect.id)}/preview`,
@@ -114,11 +127,14 @@ function toReceipt(effect: ArtifactEffect, connection: RepositoryAccess): Attach
     sizeBytes: effect.sizeBytes,
     displayName: effect.displayName,
   };
+  if (!Value.Check(AttachmentUploadResponse, receipt)) throw new Error('Invalid attachment receipt');
+  return receipt;
 }
 
 export function createArtifactAttachmentService({
   artifacts,
   effects,
+  resolveConnection,
 }: ArtifactAttachmentServiceOptions): ArtifactAttachmentService {
   function ownedAttachment(requester: Requester, connectionId: string, effectId: string): ArtifactEffect {
     const effect = effects.get(effectId);
@@ -137,7 +153,7 @@ export function createArtifactAttachmentService({
     requester: Requester,
     connectionId: string,
     input: UploadInput,
-  ): Promise<AttachmentUploadResponse> {
+  ): Promise<AttachmentUploadReceipt> {
     const bytes = validateUploadInput(input);
     const valid = await validateAttachmentImage(bytes, input.mimeType);
 
@@ -173,7 +189,7 @@ export function createArtifactAttachmentService({
     requester: Requester,
     connectionId: string,
     input: UploadInput,
-  ): Promise<AttachmentUploadResponse> {
+  ): Promise<AttachmentUploadReceipt> {
     try {
       return await uploadImpl(requester, connectionId, input);
     } catch (error) {
@@ -189,7 +205,7 @@ export function createArtifactAttachmentService({
     requester: Requester,
     connectionId: string,
     attachmentId: string,
-  ): Promise<AttachmentUploadResponse> {
+  ): Promise<AttachmentUploadReceipt> {
     ownedAttachment(requester, connectionId, attachmentId);
     const { effect, connection } = await artifacts.recheckEffect(requester, connectionId, attachmentId);
     return toReceipt(effect, connection);
@@ -239,5 +255,43 @@ export function createArtifactAttachmentService({
     await artifacts.abandonAttachmentBatch(requester, connectionId, batchId);
   }
 
-  return { upload, recheck, cancel, preview, abandonBatch };
+  function resolveReceipts(
+    requester: Requester,
+    connectionId: string,
+    batchId: string | null,
+    receiptIds: readonly string[],
+  ): {
+    attachmentReceipts: AttachmentUploadReceipt[];
+    unavailableAttachmentReceiptIds: string[];
+  } {
+    const connection = resolveConnection?.(requester, connectionId);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    const attachmentReceipts: AttachmentUploadReceipt[] = [];
+    const unavailableAttachmentReceiptIds: string[] = [];
+    for (const id of receiptIds) {
+      const effect = effects.get(id);
+      if (
+        !effect ||
+        batchId === null ||
+        effect.userId !== requester.id ||
+        effect.connectionId !== connectionId ||
+        effect.scopeId !== batchId ||
+        effect.namespace !== 'attachments' ||
+        effect.operation !== 'put_artifact' ||
+        effect.state !== 'confirmed' ||
+        effect.host !== connection.target.host
+      ) {
+        unavailableAttachmentReceiptIds.push(id);
+        continue;
+      }
+      try {
+        attachmentReceipts.push(toReceipt(effect, connection));
+      } catch {
+        unavailableAttachmentReceiptIds.push(id);
+      }
+    }
+    return { attachmentReceipts, unavailableAttachmentReceiptIds };
+  }
+
+  return { upload, recheck, cancel, preview, abandonBatch, resolveReceipts };
 }
