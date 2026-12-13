@@ -230,11 +230,11 @@ export function createIssueDraftStore(db: SQLite.Database, now: () => number = D
     draft: NormalizedDraft,
   ): IssueComposerDraft | undefined => {
     if (!activeConnection.get(connectionId, requester.id)) throw new ApiFailure('NOT_FOUND');
+    validateAttachments(requester.id, connectionId, draft);
     if (!isMeaningful(draft)) {
       remove(requester.id, connectionId);
       return undefined;
     }
-    validateAttachments(requester.id, connectionId, draft);
     const at = now();
     const current = getOwned.get(requester.id, connectionId);
     const row = upsertDraft.get(

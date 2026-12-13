@@ -234,6 +234,25 @@ describe('issue draft store', () => {
     });
   });
 
+  it('rejects receipt-only input without changing the current draft or active batch', () => {
+    const { db, clock, store } = fixture();
+    seedBatch(db, 'batch-1');
+    seedReceipt(db, 'receipt-1');
+    const saved = store.upsert(alice, 'conn-1', {
+      title: 'Keep this draft',
+      attachmentBatchId: 'batch-1',
+      attachmentReceiptIds: ['receipt-1'],
+    });
+
+    clock.now = 2_000;
+    expect(() => store.upsert(alice, 'conn-1', {
+      attachmentReceiptIds: ['receipt-1'],
+    })).toThrow(expect.objectContaining({ code: 'INVALID_REQUEST' }));
+    expect(store.get(alice, 'conn-1')).toEqual(saved);
+    expect(db.prepare("SELECT state, updated_at FROM attachment_batches WHERE batch_id = 'batch-1'").get())
+      .toEqual({ state: 'active', updated_at: 1 });
+  });
+
   it('deletes the row and abandons only the still-active referenced batch', () => {
     const { db, clock, store } = fixture();
     seedBatch(db, 'batch-active');
