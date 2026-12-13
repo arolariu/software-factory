@@ -22,7 +22,7 @@ const waitNotes = {
 const recentActivity = 50;
 
 // A request's row is retired when its request ends: it is no longer active, and waits on nothing.
-export function retire(ctx: PhaseContext, row: SessionRecord): void {
+export function retire(ctx: PhaseContext, row: SessionRecord, observedOutcome?: 'failure'): void {
   const current = ctx.store.sessions(ctx.run.id).find(({ id }) => id === row.id);
   if (!current) return;
   ctx.store.updateSession(row.id, {
@@ -30,9 +30,9 @@ export function retire(ctx: PhaseContext, row: SessionRecord): void {
     pendingTurnId: null,
   });
   const providerState = current.providerState;
-  const outcome = current.turnEndedAt !== null || providerState === 'completed' || providerState === 'idle'
+  const outcome = observedOutcome ?? (current.turnEndedAt !== null || providerState === 'completed' || providerState === 'idle'
     ? 'success'
-    : providerState === 'failed' || providerState === 'timed_out' ? 'failure' : 'cancelled';
+    : providerState === 'failed' || providerState === 'timed_out' ? 'failure' : 'cancelled');
   if (current.active) {
     queueMicrotask(() => {
       const persisted = ctx.store.sessions(ctx.run.id).find(({ id }) => id === row.id);

@@ -77,6 +77,15 @@ export function recordJobFinished(
   const attributes = domainAttributes({ 'job.outcome': outcome, 'job.runtime': runtime });
   meter.createCounter('factory.job.executions').add(1, attributes);
   meter.createHistogram('factory.job.execution.duration', { unit: 's' }).record(durationSeconds, attributes);
+  if (runtime === 'github_managed') {
+    const end = Date.now();
+    const span = trace.getTracer(domainScope).startSpan('job.execute', {
+      startTime: end - durationSeconds * 1000,
+      attributes: { ...attributes, 'operation.outcome': outcome === 'succeeded' ? 'success' : 'failure' },
+    });
+    if (outcome !== 'succeeded') span.setStatus({ code: SpanStatusCode.ERROR });
+    span.end(end);
+  }
 }
 
 export function recordConflictAttempt(

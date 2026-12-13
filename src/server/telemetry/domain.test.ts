@@ -136,6 +136,39 @@ it('keeps uncertain merge outcomes distinct from operation failures', async () =
   }
 });
 
+it('exports GitHub job completion once with its terminal outcome and elapsed duration', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+  });
+  try {
+    recordJobFinished('failed', 'github_managed', 12);
+    const [span] = spans.getFinishedSpans();
+    expect(span?.name).toBe('job.execute');
+    expect(span?.status.code).toBe(2);
+    expect(span?.attributes).toMatchObject({ 'job.runtime': 'github_managed', 'operation.outcome': 'failure' });
+    expect(span?.duration[0]).toBe(12);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('marks a malformed provider response as a failed span without exporting its body', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const rest = createGitHubRest({ token: 'test-token', fetcher: vi.fn(async () => new Response('body-canary')) });
+  try {
+    await expect(rest.request('GET', '/test')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(spans.getFinishedSpans()[0]?.status.code).toBe(2);
+    expect(JSON.stringify(spans.getFinishedSpans())).not.toContain('body-canary');
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
 it('marks accepted GitHub rate-limit responses as provider failures without exporting request secrets', async () => {
   const spans = new InMemorySpanExporter();
   const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {

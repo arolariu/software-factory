@@ -37,7 +37,7 @@ import { captureCost, costObservationMarker } from './costs.js';
 import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
-import { domainOperation, markActiveDomainFailure, recordSessionFinished } from '../telemetry/domain.js';
+import { domainOperation, markActiveDomainFailure, recordConflictAttempt, recordSessionFinished } from '../telemetry/domain.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -615,7 +615,7 @@ export function createRunEngine(deps: {
           resumeVerified();
           return;
         }
-        retire(ctx, activeVisual);
+        retire(ctx, activeVisual, progress.kind === 'failed' ? 'failure' : undefined);
         if (progress.kind === 'agent_waiting') {
           holdVisualEvidence(ctx, 'Copilot is waiting for input while adding before/after screenshots. Continue on GitHub, then recheck or retry.');
           return;
@@ -809,7 +809,7 @@ export function createRunEngine(deps: {
     if (run.workMode === 'factory_managed' && local) {
       await local.supervisor.abortForRun(runId);
     }
-    store.atomic(() => {
+    const expiredAttempt = store.atomic(() => {
       const attempt = store.conflictAttempts(runId).findLast(({ state }) => state !== 'completed');
       if (attempt) {
         store.updateConflictAttempt(runId, attempt.attempt, {
@@ -833,7 +833,13 @@ export function createRunEngine(deps: {
         attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
       });
       store.addActivity(runId, 'note', 'Automatic conflict resolution timed out before the stage completed.');
+      return attempt;
     });
+    const persistedAttempt = expiredAttempt && store.conflictAttempts(runId)
+      .find(({ attempt }) => attempt === expiredAttempt.attempt);
+    if (expiredAttempt && persistedAttempt?.state === 'completed' && persistedAttempt.outcome === 'failed') {
+      recordConflictAttempt('failed', expiredAttempt.trigger, Math.max(0, (now() - expiredAttempt.createdAt) / 1000));
+    }
     return true;
   }
 

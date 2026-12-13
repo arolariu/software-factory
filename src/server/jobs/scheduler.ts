@@ -1186,18 +1186,19 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           startedMs: currentMs,
           runKey: `manual-${formatUtcSec(currentMs)}-${randomHex(3)}`,
         };
-        const claimed = (await commitSlotClaim({
+        const pinnedClaim = entry.pinnedClaim;
+        const claimed = (await domainOperation('job.schedule', {}, () => commitSlotClaim({
           requester,
           connectionId,
           jobId,
-          runKey: entry.pinnedClaim.runKey,
+          runKey: pinnedClaim.runKey,
           trigger: 'manual',
           scheduledSlot: null,
           baseRequestId: input.requestId,
           throwOnConflict: true,
           checkedBlobSha: job.blobSha,
-          pinnedStartedMs: entry.pinnedClaim.startedMs,
-        }))!;
+          pinnedStartedMs: pinnedClaim.startedMs,
+        })))!;
 
         dispatchClaimedRun(requester, connectionId, claimed.job, claimed.run, claimed.instructions);
         return toJobExecutionDto(claimed.run);

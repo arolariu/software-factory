@@ -1,6 +1,8 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
@@ -29,6 +31,8 @@ import {
   type RunRecord, type WorkMode,
 } from './types.js';
 import { totalUsage } from './usage.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
+import * as domainTelemetry from '../telemetry/domain.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -108,6 +112,32 @@ function runningPlanner(store: RunStore, ports: FakePorts, runId: string, sessio
 
 const stateRows = (store: RunStore, runId: string) =>
   store.activity(runId, 20).filter(({ kind }) => kind === 'state').map(({ label }) => label);
+
+it('exports a real planning session as a child of its run and phase', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+  });
+  try {
+    const { engine, clock, ports, run } = fixture({ githubPlanning });
+    await engine.runNext();
+    clock.now += pollMs.active;
+    ports.copilot.openPull({ closes: 42, files: { 'README.md': 'secret-canary' } });
+    await engine.runNext();
+    const exported = spans.getFinishedSpans();
+    const session = exported.find((span) => span.name === 'run.session')!;
+    const phase = exported.find((span) => span.spanContext().spanId === session.parentSpanContext?.spanId)!;
+    const advance = exported.find((span) => span.spanContext().spanId === phase.parentSpanContext?.spanId)!;
+    expect([advance.name, phase.name, session.name]).toEqual(['run.advance', 'run.phase', 'run.session']);
+    expect(session.attributes).toMatchObject({
+      'run.id': run.id, 'run.phase': 'planning', 'session.role': 'planner', 'operation.outcome': 'success',
+    });
+    expect(JSON.stringify(exported)).not.toContain('secret-canary');
+  } finally {
+    await telemetry.shutdown();
+    trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+  }
+});
 
 it('advances one due run per call and never overlaps', async () => {
   const gate = Promise.withResolvers<void>();
@@ -1438,6 +1468,7 @@ it('expires conflict resolution locally before opening provider access', async (
 });
 
 it('retires the resolver row when conflict resolution expires', async () => {
+  const recordAttempt = vi.spyOn(domainTelemetry, 'recordConflictAttempt');
   const { clock, store, engine, run } = fixture();
   store.transition(run.id, ['planning'], 'resolving_conflicts');
   store.startConflictStage(run.id, 'head-1');
@@ -1459,6 +1490,9 @@ it('retires the resolver row when conflict resolution expires', async () => {
 
   expect(store.activeSession(run.id, 'resolver', null)).toBeUndefined();
   expect(store.sessions(run.id).find(({ id }) => id === resolver.id)?.active).toBe(false);
+  expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('failed', 'owner', 1);
+  await engine.runNext();
+  expect(recordAttempt).toHaveBeenCalledTimes(1);
 });
 
 it('wakes a resolving run no later than its copied conflict deadline after rate limiting', async () => {

@@ -125,46 +125,42 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
 
   async function send(method: Method, url: URL, body: unknown, apiVersion: ApiVersion = '2022-11-28',
     acceptedStatuses: readonly number[] = [], accept = 'application/vnd.github+json', ifNoneMatch?: string) {
-    let response: Response;
-    try {
-      response = await domainOperation('provider.github.request', {}, () => fetcher(url.href, {
-        method, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          ...bearerHeaders(token), Accept: accept, 'X-GitHub-Api-Version': apiVersion,
-          ...(ifNoneMatch !== undefined && { 'If-None-Match': ifNoneMatch }),
-          ...(body !== undefined && { 'Content-Type': 'application/json' }),
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-      }).then(async (result) => {
-        if (result.status === 403 && acceptedStatuses.includes(403)) {
-          const classified = await failure(result.clone(), now());
+    return domainOperation('provider.github.request', {}, async () => {
+      let response: Response;
+      try {
+        response = await fetcher(url.href, {
+          method, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+          headers: {
+            ...bearerHeaders(token), Accept: accept, 'X-GitHub-Api-Version': apiVersion,
+            ...(ifNoneMatch !== undefined && { 'If-None-Match': ifNoneMatch }),
+            ...(body !== undefined && { 'Content-Type': 'application/json' }),
+          },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        });
+      } catch (error) {
+        if (error instanceof ApiFailure) throw error;
+        throw invalid();
+      }
+      if (!response.ok) {
+        if (!acceptedStatuses.includes(response.status)) throw await failure(response, now());
+        if (response.status === 304) {
+          return { status: 304, headers: response.headers, data: undefined as unknown };
+        }
+        if (response.status === 403) {
+          const classified = await failure(response.clone(), now());
           if (classified.code === 'RATE_LIMITED') throw classified;
         }
-        return result;
-      }), (result) => !result.ok && !acceptedStatuses.includes(result.status));
-    } catch (error) {
-      if (error instanceof ApiFailure) throw error;
-      throw invalid();
-    }
-    if (!response.ok) {
-      if (!acceptedStatuses.includes(response.status)) throw await failure(response, now());
-      if (response.status === 304) {
-        return { status: 304, headers: response.headers, data: undefined as unknown };
       }
-      if (response.status === 403) {
-        const classified = await failure(response.clone(), now());
-        if (classified.code === 'RATE_LIMITED') throw classified;
+      try {
+        const text = await response.text();
+        return {
+          status: response.status, headers: response.headers, data: text === '' ? null : JSON.parse(text) as unknown,
+          ...(response.ok ? {} : { retryAfter: retryAfter(response.headers, now()) }),
+        };
+      } catch {
+        throw invalid();
       }
-    }
-    try {
-      const text = await response.text();
-      return {
-        status: response.status, headers: response.headers, data: text === '' ? null : JSON.parse(text) as unknown,
-        ...(response.ok ? {} : { retryAfter: retryAfter(response.headers, now()) }),
-      };
-    } catch {
-      throw invalid();
-    }
+    });
   }
 
   return {
