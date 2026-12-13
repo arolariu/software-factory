@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T12:26:09.721Z"
+    "lastHeartbeatAt": "2026-12-13T12:26:37.799Z"
   },
-  "snapshotVersion": 174,
+  "snapshotVersion": 177,
   "updatedAt": "2026-12-13T12:26:07.880Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -189,7 +189,7 @@
         "Shared, schema and server read tests cover all known values, null input, unknown input and both response shapes without a migration."
       ],
       "dependsOn": [],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -199,16 +199,16 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 0,
-      "openFindings": null,
-      "checks": null,
-      "checksPassed": null,
-      "checksTotal": null,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-13T11:59:12.793Z",
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T12:20:34.930Z"
+      "updatedAt": "2026-12-13T12:26:36.184Z"
     },
     {
       "pieceId": "add-runtime-controls",
@@ -354,7 +354,7 @@
       "attempt": 1,
       "headSha": "58100efeb5d57f002cbe933e2cd41f2adc596ff1",
       "reviewerSession": "b5d9a1ef-00eb-419d-9403-610a181757cb",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -396,7 +396,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:21:05.950Z",
-      "updatedAt": "2026-12-13T12:26:07.880Z"
+      "updatedAt": "2026-12-13T12:26:36.184Z"
     }
   ],
   "costCheckpoints": [
