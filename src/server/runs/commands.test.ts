@@ -7,6 +7,8 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../persistence/run-store.js';
+import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
+import { createActivityIngest } from './activity/ingest.js';
 import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { pieceActions, runActions } from './states.js';
@@ -2262,4 +2264,36 @@ it('covers takeover intent reconciliation variants, commitSnapshot error cleanup
   db.prepare('UPDATE runs SET resume_state = NULL WHERE id = ?').run(fmNoPiecesRun);
   commands.act(alice, fmNoPiecesRun, { requestId: 'recheck-null-no-pieces', action: 'recheck' });
   expect(store.run(fmNoPiecesRun)).toMatchObject({ state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED' });
+});
+
+it('immediately finalizes activity and mirrors state event on plan reject', () => {
+  const { store, effects, clock } = fixture();
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+  const capabilities: RunCapabilities = {
+    options: () => Promise.reject(new Error('unused')),
+    admit: () => Promise.reject(new Error('unused')),
+    offered: () => true,
+  };
+  const commands = createRunCommands({
+    store,
+    effects,
+    capabilities,
+    activityIngest,
+    access: () => 'valid',
+    requestKey,
+    now: () => clock.now,
+  });
+
+  const { runId } = awaiting(store);
+  const messages: ActivityStreamMessage[] = [];
+  const unsub = bus.subscribe(runId, (m) => messages.push(m));
+
+  clock.now += 500;
+  commands.decide(alice, runId, { requestId: 'rej-fin-1', revision: 1, decision: 'reject' });
+  unsub();
+
+  expect(store.run(runId)).toMatchObject({ state: 'rejected', activityFinalizedAt: clock.now });
+  expect(store.activityEvents(runId, { minLevel: 'info' }).some((e) => e.sdkType === 'engine.state_changed')).toBe(true);
+  expect(messages.at(-1)).toEqual({ type: 'done', runId, state: 'rejected', finalized: true });
 });

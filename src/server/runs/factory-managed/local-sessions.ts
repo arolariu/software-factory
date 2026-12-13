@@ -15,6 +15,8 @@ import type {
   LocalTurnStatusTransition,
   SessionUsage,
 } from '../types.js';
+import { createSdkEventNormalizer, type SdkEventNormalizer } from '../activity/normalize.js';
+import type { ActivityEventInput, ActivityIngestPort } from '../activity/types.js';
 import type { ConsoleEventBus } from './console-bus.js';
 import {
   createPermissionGuard,
@@ -95,9 +97,12 @@ const TOOL_LABELS: readonly (readonly [RegExp, string])[] = [
 ];
 
 export interface LocalSdkEvent {
+  id?: string;
+  parentId?: string | null;
   type: string;
   agentId?: string;
   timestamp?: string;
+  ephemeral?: boolean;
   data?: {
     parentToolCallId?: string;
     toolCallId?: string;
@@ -616,9 +621,10 @@ async function boundedIgnore(work: () => Promise<void>, timeoutMs: number): Prom
   await boundedConfirm(work, timeoutMs);
 }
 
-export function createLocalSessionSupervisor(deps: {
+export interface LocalSessionSupervisorOptions {
   store: RunStore;
   createClient?: LocalClientFactory;
+  activityIngest?: ActivityIngestPort;
   consoleBus?: ConsoleEventBus;
   maxConcurrent?: number | (() => number);
   turnTimeoutMs?: number;
@@ -632,10 +638,13 @@ export function createLocalSessionSupervisor(deps: {
   platform?: NodeJS.Platform;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;
-}): LocalSessionSupervisor {
+}
+
+export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions): LocalSessionSupervisor {
   const {
     store,
     createClient = createDefaultLocalClient,
+    activityIngest,
     consoleBus,
     maxConcurrent = defaultMaxConcurrentLocalSessions,
     turnTimeoutMs = defaultLocalTurnTimeoutMs,
@@ -689,11 +698,31 @@ export function createLocalSessionSupervisor(deps: {
     return [...existing, next];
   }
 
+  function safeRecordActivity(event: ActivityEventInput): void {
+    if (!activityIngest) return;
+    try {
+      activityIngest.record(event);
+    } catch {
+      // Never let activity event persistence crash the SDK session emitter.
+    }
+  }
+
+  function safeRecordActivityMany(events: readonly ActivityEventInput[]): void {
+    if (!activityIngest || events.length === 0) return;
+    try {
+      activityIngest.recordMany(events);
+    } catch {
+      // Never let activity event persistence crash the SDK session emitter.
+    }
+  }
+
   function markQueuedAborted(item: LocalTurnLaunch): void {
     const at = now();
     let event: LocalSessionEventRecord | null = null;
+    let updated = false;
     store.atomic(() => {
       if (!store.run(item.runId) || !store.localTurn(item.sessionRowId)) return;
+      updated = true;
       const history = appendStatusHistory(item.sessionRowId, 'aborted', at, 'Aborted while queued');
       store.updateLocalTurn(item.sessionRowId, {
         status: 'aborted',
@@ -707,15 +736,34 @@ export function createLocalSessionSupervisor(deps: {
         observedAt: at,
         turnEndedAt: at,
       });
-      event = store.appendLocalSessionEvent({
+      if (!activityIngest) {
+        event = store.appendLocalSessionEvent({
+          runId: item.runId,
+          sessionRowId: item.sessionRowId,
+          kind: 'status',
+          payload: { status: 'aborted', summary: 'Session aborted while queued.' },
+          occurredAt: at,
+        });
+      }
+    });
+    if (activityIngest && updated) {
+      safeRecordActivity({
         runId: item.runId,
+        pieceId: item.pieceId,
         sessionRowId: item.sessionRowId,
-        kind: 'status',
+        runtimeSource: 'factory_managed',
+        eventId: `supervisor:status:${item.sessionRowId}:queued-aborted`,
+        sdkType: 'supervisor.status',
+        category: 'lifecycle',
+        level: 3,
+        status: 'cancelled',
+        title: 'Session aborted while queued.',
         payload: { status: 'aborted', summary: 'Session aborted while queued.' },
         occurredAt: at,
       });
-    });
-    if (event) consoleBus?.publish(event);
+    } else if (event) {
+      consoleBus?.publish(event);
+    }
   }
 
   function recordSdkUsage(
@@ -765,6 +813,8 @@ export function createLocalSessionSupervisor(deps: {
       const safeRedact = (text: string, maxChars: number): string =>
         redactAndTruncate(text, { maxChars, knownSecrets }).text;
 
+      let supervisorEventSeq = 0;
+
       const recordConsoleEvent = (
         kind: LocalSessionEventKind,
         summary: string,
@@ -776,6 +826,132 @@ export function createLocalSessionSupervisor(deps: {
           at?: number;
         },
       ): void => {
+        if (activityIngest) {
+          supervisorEventSeq += 1;
+          const at = opts?.at ?? now();
+          const redactedSummary = safeRedact(summary, MAX_SUMMARY_CHARS);
+          const payload: Record<string, unknown> = {
+            summary: redactedSummary,
+            ...(opts?.toolName ? { toolName: opts.toolName } : {}),
+            ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
+            ...(opts?.extra ?? {}),
+          };
+          if (opts?.detail) {
+            const detailRes = redactAndTruncate(opts.detail, {
+              maxChars: MAX_DETAIL_CHARS,
+              knownSecrets,
+            });
+            payload['detail'] = detailRes.text;
+            if (detailRes.truncated) {
+              payload['truncated'] = true;
+              payload['originalChars'] = detailRes.originalChars;
+            }
+          }
+          const eventIdBase = `supervisor:${input.sessionRowId}:${kind}:${supervisorEventSeq}`;
+          if (kind === 'prompt') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.prompt',
+              category: 'message',
+              level: 3,
+              status: 'info',
+              title: redactedSummary.slice(0, 300) || 'Prompt submitted',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'permission') {
+            const decision = opts?.extra?.['decision'];
+            const rejected = decision === 'reject';
+            const deferred = decision === 'no-result';
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: opts?.toolCallId ? `perm:guard:${opts.toolCallId}` : eventIdBase,
+              sdkType: 'permission.guard',
+              category: 'permission',
+              level: rejected ? 1 : 3,
+              status: rejected ? 'denied' : deferred ? 'info' : 'succeeded',
+              title: redactedSummary.slice(0, 300) || 'Permission decision',
+              payload: { ...payload, decisionSource: 'local_guard' },
+              occurredAt: at,
+            });
+          } else if (kind === 'retry') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.retry',
+              category: 'lifecycle',
+              level: 2,
+              status: 'running',
+              title: redactedSummary.slice(0, 300) || 'Retrying local session',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'usage') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.usage',
+              category: 'usage',
+              level: 4,
+              status: 'info',
+              title: redactedSummary.slice(0, 300) || 'Recorded SDK usage metrics.',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'error') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.error',
+              category: 'error',
+              level: 1,
+              status: 'failed',
+              title: redactedSummary.slice(0, 300) || 'Local session error',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'status') {
+            const lower = summary.toLowerCase();
+            const status = lower.includes('completed')
+              ? 'succeeded'
+              : lower.includes('aborted')
+                ? 'cancelled'
+                : lower.includes('starting')
+                  ? 'running'
+                  : 'info';
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.status',
+              category: 'lifecycle',
+              level: 3,
+              status,
+              title: redactedSummary.slice(0, 300) || 'Session status',
+              payload,
+              occurredAt: at,
+            });
+          }
+          return;
+        }
         try {
           const isLifecycle = BOUNDED_LIFECYCLE_EVENT_KINDS.has(kind);
           if (!isLifecycle && eventCount >= maxEventsLimit) {
@@ -983,6 +1159,24 @@ export function createLocalSessionSupervisor(deps: {
           let consecutivePermissionDenials = 0;
           const guardRejectedToolCallIds = new Set<string>();
           let lastHeartbeatAt = now();
+          const normalizer: SdkEventNormalizer | null = activityIngest
+            ? createSdkEventNormalizer({
+                runId: input.runId,
+                sessionRowId: input.sessionRowId,
+                pieceId: input.pieceId,
+                runtimeSource: 'factory_managed',
+                knownSecrets: () => knownSecrets,
+                now,
+              })
+            : null;
+          const flushNormalizer = (): void => {
+            if (!normalizer) return;
+            try {
+              safeRecordActivityMany(normalizer.flush());
+            } catch {
+              // Never let flush errors disrupt teardown.
+            }
+          };
 
           const teardownAttempt = async (confirmForRetry = false): Promise<boolean> => {
             let clientStopped = true;
@@ -1182,48 +1376,69 @@ export function createLocalSessionSupervisor(deps: {
             unsubscribe = session.on((event) => {
               try {
                 resetStallTimer();
-                if (isDeltaEvent(event.type)) return;
 
                 const data = event.data ?? {};
                 const toolName = typeof data.toolName === 'string' ? data.toolName : null;
                 const toolCallId = typeof data.toolCallId === 'string' ? data.toolCallId : null;
 
+                let guardRejectedForEvent = false;
+                if (event.type === 'tool.execution_complete' && data.success !== true) {
+                  const errInfo = extractToolErrorInfo(data.error);
+                  guardRejectedForEvent =
+                    (toolCallId !== null && guardRejectedToolCallIds.has(toolCallId)) ||
+                    errInfo.code === 'denied';
+                }
+
+                if (normalizer) {
+                  const eventForNormalizer =
+                    guardRejectedForEvent && data['guardRejected'] === undefined
+                      ? { ...event, data: { ...data, guardRejected: true } }
+                      : event;
+                  safeRecordActivityMany(normalizer.ingest(eventForNormalizer));
+                }
+
+                if (isDeltaEvent(event.type)) return;
+
                 let nextActivity: { kind: ActivityKind; label: string } | null = null;
                 if (event.type === 'tool.execution_start' && toolName !== null) {
                   totalToolCalls += 1;
                   nextActivity = { kind: 'tool', label: mapToolLabel(toolName) };
-                  recordConsoleEvent('tool_start', `Tool ${toolName} started`, {
-                    toolName,
-                    toolCallId,
-                    detail: extractToolStartDetail(data),
-                  });
+                  if (!activityIngest) {
+                    recordConsoleEvent('tool_start', `Tool ${toolName} started`, {
+                      toolName,
+                      toolCallId,
+                      detail: extractToolStartDetail(data),
+                    });
+                  }
                 } else if (event.type === 'tool.execution_complete') {
                   const succeeded = data.success === true;
                   const errInfo = extractToolErrorInfo(data.error);
                   const label = toolName ?? 'tool';
-                  const guardRejected =
-                    (toolCallId !== null && guardRejectedToolCallIds.has(toolCallId)) ||
-                    errInfo.code === 'denied';
+                  const guardRejected = guardRejectedForEvent;
                   if (succeeded) {
                     consecutiveToolFailures = 0;
-                    const resultText = stringifyCompact(data.result);
-                    recordConsoleEvent('tool_result', `Tool ${label} succeeded`, {
-                      toolName,
-                      toolCallId,
-                      detail: resultText || null,
-                      extra: { success: true },
-                    });
-                  } else {
-                    recordConsoleEvent(
-                      'tool_result',
-                      guardRejected ? `Tool ${label} blocked by guard` : `Tool ${label} failed`,
-                      {
+                    if (!activityIngest) {
+                      const resultText = stringifyCompact(data.result);
+                      recordConsoleEvent('tool_result', `Tool ${label} succeeded`, {
                         toolName,
                         toolCallId,
-                        detail: errInfo.message || null,
-                        extra: { success: false, guardRejected },
-                      },
-                    );
+                        detail: resultText || null,
+                        extra: { success: true },
+                      });
+                    }
+                  } else {
+                    if (!activityIngest) {
+                      recordConsoleEvent(
+                        'tool_result',
+                        guardRejected ? `Tool ${label} blocked by guard` : `Tool ${label} failed`,
+                        {
+                          toolName,
+                          toolCallId,
+                          detail: errInfo.message || null,
+                          extra: { success: false, guardRejected },
+                        },
+                      );
+                    }
                     if (!guardRejected) {
                       totalFailedTools += 1;
                       consecutiveToolFailures += 1;
@@ -1251,15 +1466,17 @@ export function createLocalSessionSupervisor(deps: {
                     }
                   }
                 } else if (event.type === 'session.error') {
-                  const errInfo = extractToolErrorInfo(data.error ?? data);
-                  const errText =
-                    errInfo.message ||
-                    stringifyCompact(data['message'] ?? data) ||
-                    'Copilot SDK session reported an error.';
-                  recordConsoleEvent('error', errText, {
-                    detail: errText,
-                    extra: { ...(errInfo.code ? { errorCode: errInfo.code } : {}) },
-                  });
+                  if (!activityIngest) {
+                    const errInfo = extractToolErrorInfo(data.error ?? data);
+                    const errText =
+                      errInfo.message ||
+                      stringifyCompact(data['message'] ?? data) ||
+                      'Copilot SDK session reported an error.';
+                    recordConsoleEvent('error', errText, {
+                      detail: errText,
+                      extra: { ...(errInfo.code ? { errorCode: errInfo.code } : {}) },
+                    });
+                  }
                 } else if (isRootEvent(event)) {
                   if (event.type === 'assistant.turn_start' && !turnStartedRecorded) {
                     turnStartedRecorded = true;
@@ -1268,9 +1485,11 @@ export function createLocalSessionSupervisor(deps: {
                     const content = typeof data.content === 'string' ? data.content.trim() : '';
                     if (content.length > 0) {
                       lastOutputExcerpt = safeRedact(content, MAX_EXCERPT_CHARS);
-                      recordConsoleEvent('assistant_message', content, {
-                        detail: content,
-                      });
+                      if (!activityIngest) {
+                        recordConsoleEvent('assistant_message', content, {
+                          detail: content,
+                        });
+                      }
                     }
                     if (!turnEndedRecorded && isConcludingAssistantMessage(event)) {
                       turnEndedRecorded = true;
@@ -1370,6 +1589,7 @@ export function createLocalSessionSupervisor(deps: {
                 statusHistory: history,
               });
             });
+            flushNormalizer();
             if (capturedUsage !== null) {
               recordConsoleEvent('usage', 'Recorded SDK usage metrics.', {
                 extra: {
@@ -1394,6 +1614,7 @@ export function createLocalSessionSupervisor(deps: {
             return;
           } catch (error) {
             clearStallTimer();
+            flushNormalizer();
             const isTransportFailure = isTransientTransportError(error);
             const isTimedOut =
               !entry.aborted &&
@@ -1543,6 +1764,7 @@ export function createLocalSessionSupervisor(deps: {
             return;
           } finally {
             clearStallTimer();
+            flushNormalizer();
             outerAbortLink[Symbol.dispose]();
             await teardownAttempt();
           }
@@ -1611,6 +1833,7 @@ export function createLocalSessionSupervisor(deps: {
 
   function recoverInterrupted(): number {
     const published: LocalSessionEventRecord[] = [];
+    const interruptedActivities: ActivityEventInput[] = [];
     const recovered = store.atomic(() => {
       const at = now();
       let count = 0;
@@ -1637,25 +1860,52 @@ export function createLocalSessionSupervisor(deps: {
           observedAt: at,
           turnEndedAt: at,
         });
-        published.push(
-          store.appendLocalSessionEvent({
+        if (activityIngest) {
+          const sessRow = store.sessions(turn.runId).find((s) => s.id === turn.sessionRowId);
+          interruptedActivities.push({
             runId: turn.runId,
+            pieceId: sessRow?.pieceId ?? null,
             sessionRowId: turn.sessionRowId,
-            kind: 'error',
+            runtimeSource: 'factory_managed',
+            eventId: `supervisor:interrupted:${turn.sessionRowId}`,
+            sourceVersion: `supervisor:interrupted:${turn.sessionRowId}`,
+            sdkType: 'supervisor.error',
+            category: 'error',
+            level: 1,
+            status: 'failed',
+            title: 'Local session was interrupted by a server restart.',
             payload: {
               failureCategory: 'interrupted',
               errorCode: 'LOCAL_SESSION_INTERRUPTED',
               summary: 'Local session was interrupted by a server restart.',
             },
             occurredAt: at,
-          }),
-        );
+          });
+        } else {
+          published.push(
+            store.appendLocalSessionEvent({
+              runId: turn.runId,
+              sessionRowId: turn.sessionRowId,
+              kind: 'error',
+              payload: {
+                failureCategory: 'interrupted',
+                errorCode: 'LOCAL_SESSION_INTERRUPTED',
+                summary: 'Local session was interrupted by a server restart.',
+              },
+              occurredAt: at,
+            }),
+          );
+        }
         count += 1;
       }
       return count;
     });
-    for (const event of published) {
-      consoleBus?.publish(event);
+    if (activityIngest) {
+      safeRecordActivityMany(interruptedActivities);
+    } else {
+      for (const event of published) {
+        consoleBus?.publish(event);
+      }
     }
     return recovered;
   }

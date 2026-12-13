@@ -1,5 +1,11 @@
+import SQLite from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
+import { migrate } from '../persistence/migrations.js';
+import { createRunStore } from '../persistence/run-store.js';
+import { createActivityEventBus } from '../runs/activity/bus.js';
+import { createActivityIngest } from '../runs/activity/ingest.js';
 import {
+  createByocActivityIngestHandler,
   decodePairingTicket,
   encodePairingTicket,
   HEARTBEAT_INTERVAL_SECS,
@@ -21,6 +27,7 @@ import {
   RPC_UNSUPPORTED_PROTOCOL,
   sanitizeRunnerName,
   sanitizeVersion,
+  SessionActivityBatchParamsSchema,
   type PairingTicketPayload,
 } from './protocol.js';
 
@@ -512,5 +519,149 @@ describe('JSON-RPC response and notification serializers', () => {
       method: 'runner.unpaired',
       params: { runnerId: '11111111-2222-4333-8444-555555555555' },
     });
+  });
+});
+
+describe('session.activity_batch wire contract and ingest handler', () => {
+  it('parses valid session.activity_batch requests and rejects missing id or >100 events', () => {
+    expect(SessionActivityBatchParamsSchema).toBeDefined();
+
+    const valid = parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'batch-1',
+      method: 'session.activity_batch',
+      params: {
+        runId: 'run-1',
+        sessionRowId: 'sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'e1', type: 'tool.execution_start', data: { toolCallId: 'tc-1', toolName: 'view' } },
+        ],
+      },
+    }));
+    expect(valid).toEqual({
+      kind: 'request',
+      id: 'batch-1',
+      method: 'session.activity_batch',
+      params: {
+        runId: 'run-1',
+        sessionRowId: 'sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'e1', type: 'tool.execution_start', data: { toolCallId: 'tc-1', toolName: 'view' } },
+        ],
+      },
+    });
+
+    // Missing id -> RPC_INVALID_REQUEST
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session.activity_batch',
+      params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: [] },
+    }))).toMatchObject({ kind: 'error', id: null, code: RPC_INVALID_REQUEST });
+
+    // > 100 events -> RPC_INVALID_PARAMS
+    const tooMany = Array.from({ length: 101 }, (_, i) => ({ id: `e-${i}`, type: 'session.info', data: {} }));
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'session.activity_batch',
+      params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: tooMany },
+    }))).toMatchObject({ kind: 'error', id: 42, code: RPC_INVALID_PARAMS });
+
+    // Exactly 100 events -> accepted
+    const maxBatch = Array.from({ length: 100 }, (_, i) => ({ id: `e-${i}`, type: 'session.info', data: {} }));
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'session.activity_batch',
+      params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: maxBatch },
+    }))).toMatchObject({ kind: 'request', id: 43, method: 'session.activity_batch' });
+  });
+
+  it('normalizes BYOC SDK events with deterministic byoc:<sessionRowId>:<event.id> sourceVersion and reports { accepted, deduped }', () => {
+    const db = new SQLite(':memory:');
+    try {
+      db.pragma('foreign_keys=ON');
+      migrate(db);
+      db.exec(`
+        INSERT INTO users VALUES ('alice');
+        INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-1','alice','github','github.com','14');
+        INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+          VALUES ('repo-1','github','github.com','5','7','https://github.com/org/repo');
+        INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+          VALUES ('conn-1','repo-1','alice','id-1',1);
+      `);
+      const clock = { now: 50_000 };
+      const store = createRunStore(db, () => clock.now);
+      const bus = createActivityEventBus();
+      const ingest = createActivityIngest({ store, bus, now: () => clock.now });
+      const runId = store.createRun({
+        requesterId: 'alice', connectionId: 'conn-1', repoId: 'repo-1', identityId: 'id-1',
+        connectionGeneration: 1, copilotAccountId: 'cop-1', repoOwner: 'org', repoName: 'repo',
+        providerRepoId: '7', defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14',
+        workItemKey: '42', parentIssueNumber: 42, title: 'BYOC test', issueUrl: 'https://github.com/org/repo/issues/42',
+        workMode: 'factory_managed',
+        planner: { model: 'gpt-5', reasoningEffort: null },
+        implementer: { model: 'gpt-5', reasoningEffort: null },
+        reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+      });
+
+      const handleBatch = createByocActivityIngestHandler(ingest);
+      const batch = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-1', type: 'subagent.started', agentId: 'ag-1', data: { toolCallId: 'sub-1', agentName: 'explore' } },
+          { id: 'ev-2', type: 'tool.execution_start', agentId: 'ag-1', data: { toolCallId: 'tc-1', parentToolCallId: 'sub-1', toolName: 'grep' } },
+          { type: 'session.warning', data: { warningType: 'quota', message: 'No id fallback' } },
+          { id: 'ev-delta', type: 'assistant.message_delta', data: { deltaContent: 'dropped' } },
+        ],
+      };
+
+      const first = handleBatch(batch);
+      expect(first).toEqual({ accepted: 3, deduped: 0 });
+
+      const rows = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toMatchObject({
+        runtimeSource: 'byoc',
+        sdkType: 'subagent.started',
+        sourceVersion: 'byoc:byoc-sess-1:ev-1',
+      });
+      expect(rows[1]).toMatchObject({
+        runtimeSource: 'byoc',
+        sdkType: 'tool.execution_start',
+        parentEventId: 'subagent:sub-1',
+        sourceVersion: 'byoc:byoc-sess-1:ev-2',
+      });
+      expect(rows[2]!.sourceVersion).toMatch(/^byoc:byoc-sess-1:/);
+
+      // Re-delivering exact same batch over reconnect deduplicates cleanly
+      const replay = handleBatch(batch);
+      expect(replay).toEqual({ accepted: 0, deduped: 3 });
+      expect(store.activityEvents(runId, { minLevel: 'trace', limit: 50 })).toHaveLength(3);
+
+      // Coalesced tool.shell_output flushes at batch end, long event.id hashes cleanly <=256, and re-delivery deduplicates
+      const longId = 'e'.repeat(280);
+      const shellBatch = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: longId, type: 'tool.execution_start', data: { toolCallId: 'sh-1', toolName: 'powershell' } },
+          { id: 'ev-sh-1', type: 'tool.shell_output', data: { toolCallId: 'sh-1', stream: 'stdout', text: 'line 1' } },
+        ],
+      };
+      expect(handleBatch(shellBatch)).toEqual({ accepted: 2, deduped: 0 });
+      expect(handleBatch(shellBatch)).toEqual({ accepted: 0, deduped: 2 });
+      const allRows = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
+      expect(allRows.some((r) => r.sdkType === 'tool.shell_output')).toBe(true);
+      expect(allRows.every((r) => (r.sourceVersion?.length ?? 0) <= 256)).toBe(true);
+    } finally {
+      db.close();
+    }
   });
 });

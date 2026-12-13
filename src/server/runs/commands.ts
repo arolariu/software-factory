@@ -10,6 +10,7 @@ import type { FactoryInstanceIdentity } from '../management/instance.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persistence/run-store.js';
 import type { FileCommitProvenanceReason } from '../repositories/artifact-github.js';
+import type { ActivityIngestPort } from './activity/types.js';
 import type { RunCapabilities } from './capabilities.js';
 import { neutralizeGitHubText } from './instructions.js';
 import { compactRunBranchSnapshot } from './snapshot-codec.js';
@@ -111,15 +112,39 @@ function ensure(availability: Availability): void {
 export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
+  activityIngest?: ActivityIngestPort;
   onRejected?: (runId: string) => void;
   instance?: { get(): FactoryInstanceIdentity };
   takeover?: RunTakeoverPort;
   onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean }) => void;
   newId?: () => string; now?: () => number;
 }) {
-  const { store, effects, capabilities, requestKey, onRejected, newId = randomUUID, now = Date.now } = deps;
+  const { store, effects, capabilities, requestKey, activityIngest, onRejected, newId = randomUUID, now = Date.now } = deps;
   const fingerprint = (kind: RequestKind, target: string, input: unknown) =>
     createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
+
+  function mirrorActivitySince(runId: string, afterActivityId: number): void {
+    if (!activityIngest) return;
+    const rows = store.activity(runId, 50)
+      .filter((row) => row.id > afterActivityId && (row.kind === 'state' || row.kind === 'effect' || row.kind === 'note'))
+      .reverse();
+    if (rows.length === 0) return;
+    activityIngest.recordMany(rows.map((row) => ({
+      runId,
+      pieceId: row.pieceId,
+      sessionRowId: null,
+      runtimeSource: 'engine',
+      eventId: `engine:activity:${row.id}`,
+      sourceVersion: `engine:activity:${row.id}`,
+      sdkType: row.kind === 'state' ? 'engine.state_changed' : `engine.${row.kind}`,
+      category: 'lifecycle',
+      level: 3,
+      status: 'info',
+      title: row.label,
+      payload: { kind: row.kind, label: row.label, ...(row.pieceId !== null ? { pieceId: row.pieceId } : {}) },
+      occurredAt: row.occurredAt,
+    })));
+  }
 
   // A run is visible only to its requester, and only while their access to its connection isn't denied.
   function owned(requester: Requester, runId: string): RunRecord {
@@ -136,12 +161,14 @@ export function createRunCommands(deps: {
     let applied = false;
     let stateChanged = false;
     let versionBumped = false;
+    let beforeActivityId = 0;
     const outcome = store.atomic(() => {
       const run = owned(requester, runId);
       if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       const signed = fingerprint(kind, runId, input);
       const receipt = store.receipt(requester.id, input.requestId, kind, signed);
       if (receipt) return { operationId: receipt.operationId };
+      beforeActivityId = store.activity(runId, 1)[0]?.id ?? 0;
       const beforeState = run.state;
       const beforeVersion = run.snapshotVersion;
       apply(run);
@@ -152,7 +179,10 @@ export function createRunCommands(deps: {
       store.schedule(runId, now());
       return { operationId: store.recordRequest(requester.id, input.requestId, kind, signed, runId).operationId };
     });
-    if (applied) deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
+    if (applied) {
+      mirrorActivitySince(runId, beforeActivityId);
+      deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
+    }
     return outcome;
   }
 
@@ -422,10 +452,14 @@ export function createRunCommands(deps: {
           if (ws && ws.state !== 'cleaned') {
             store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
           }
+          store.markActivityFinalized(runId, now());
           rejected = true;
         }
       });
-      if (rejected) onRejected?.(runId);
+      if (rejected) {
+        activityIngest?.finalize(runId, 'rejected', now());
+        onRejected?.(runId);
+      }
       return result;
     },
     act(requester: Requester, runId: string, input: ApiDto<'runAction'>): ApiDto<'operationAccepted'> {
@@ -485,14 +519,17 @@ export function createRunCommands(deps: {
     },
     // A stop carries no request ID, so each one is a new request with its own operation.
     stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {
+      let beforeActivityId = 0;
       const outcome = store.atomic(() => {
         const run = owned(requester, runId);
         if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
+        beforeActivityId = store.activity(runId, 1)[0]?.id ?? 0;
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.schedule(runId, now());
         const { operationId } = store.recordRequest(requester.id, `stop:${newId()}`, 'stop', fingerprint('stop', runId, {}), runId);
         return { operationId };
       });
+      mirrorActivitySince(runId, beforeActivityId);
       deps.onRunChanged?.(runId, { urgent: true, stateChanged: true, versionBumped: true });
       return outcome;
     },

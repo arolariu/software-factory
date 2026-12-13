@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';
+import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
+import { createActivityIngest } from '../activity/ingest.js';
 import { createEffectsRunner } from '../effects-runner.js';
 import { createFakePorts, seedRun } from '../fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
@@ -606,4 +608,75 @@ it('clears reviewer model provenance when a new task has no provider model', asy
   ports.state.tasks.find(({ id }) => id === nextTaskId)!.model = null;
   expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
   expect(row(reviewer.id)).toMatchObject({ sessionId: nextTaskId, model: 'old-model', modelSource: 'configured' });
+});
+
+it('emits deduplicated github.* activity events on progressOf and inserts zero duplicates on identical polls', async () => {
+  const { clock, ctx, ports, run, store, planned, request, pull, row, task } = fixture();
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+  const published: ActivityStreamMessage[] = [];
+  const unsub = bus.subscribe(run.id, (msg) => published.push(msg));
+  const ctxWithIngest = (): PhaseContext => ({ ...ctx(), activityIngest });
+  const progressWithIngest = async (id: string) => progressOf(ctxWithIngest(), row(id), await pull());
+
+  await planned();
+  const implementer = await request('implementer', 'mention:implement:p1:1');
+  clock.now += 10_000;
+  const followUp = ports.copilot.newTask(43, 'in_progress');
+  task(followUp).model = 'claude-sonnet-5';
+  task(followUp).usage = { aiCredits: 2.5, premiumRequests: 1 };
+  task(followUp).hasSessionDetail = true;
+  clock.now += 10_000;
+
+  // Poll 1: observes in_progress, resolvedModel, usage, and linked PR #43
+  expect(await progressWithIngest(implementer.id)).toEqual({ kind: 'working' });
+  const afterFirst = store.activityEvents(run.id, { minLevel: 'trace', limit: 100 });
+  expect(afterFirst.map((e) => e.sdkType)).toEqual(expect.arrayContaining([
+    'github.task_state',
+    'github.model_resolved',
+    'github.usage_observed',
+    'github.artifact_linked',
+  ]));
+  expect(afterFirst.find((e) => e.sdkType === 'github.task_state')).toMatchObject({
+    runtimeSource: 'github_managed',
+    level: 3,
+    category: 'lifecycle',
+    status: 'running',
+    pieceId: 'p1',
+    sessionRowId: implementer.id,
+  });
+  expect(afterFirst.find((e) => e.sdkType === 'github.model_resolved')?.payload).toMatchObject({ model: 'claude-sonnet-5' });
+  expect(afterFirst.find((e) => e.sdkType === 'github.usage_observed')).toMatchObject({
+    level: 4,
+    category: 'usage',
+    payload: expect.objectContaining({ aiCredits: 2.5, premiumRequests: 1 }),
+  });
+  expect(afterFirst.find((e) => e.sdkType === 'github.artifact_linked')?.payload).toMatchObject({ pullNumber: 43 });
+
+  // Poll 2: identical poll inserts zero duplicates and publishes zero new bus messages
+  const countAfterFirst = afterFirst.length;
+  const publishedAfterFirst = published.length;
+  clock.now += 30_000;
+  expect(await progressWithIngest(implementer.id)).toEqual({ kind: 'working' });
+  expect(store.activityEvents(run.id, { minLevel: 'trace', limit: 100 })).toHaveLength(countAfterFirst);
+  expect(published).toHaveLength(publishedAfterFirst);
+
+  // Poll 3: usage delta + waiting_for_user (warn)
+  clock.now += 30_000;
+  task(followUp).usage = { aiCredits: 4.0, premiumRequests: 2 };
+  ports.copilot.task(followUp, 'waiting_for_user');
+  expect(await progressWithIngest(implementer.id)).toEqual({ kind: 'agent_waiting', url: taskUrl(followUp) });
+  const afterWaiting = store.activityEvents(run.id, { minLevel: 'trace', limit: 100 });
+  expect(afterWaiting.filter((e) => e.sdkType === 'github.usage_observed')).toHaveLength(2);
+  expect(afterWaiting.some((e) => e.sdkType === 'github.task_state' && e.level === 2 && e.payload['state'] === 'waiting_for_user')).toBe(true);
+
+  // Poll 4: task failed with error -> github.task_state (error) + github.task_error (error)
+  clock.now += 30_000;
+  task(followUp).error = 'Push rejected by branch protection';
+  ports.copilot.task(followUp, 'failed');
+  expect(await progressWithIngest(implementer.id)).toEqual({ kind: 'failed', note: 'Push rejected by branch protection' });
+  const afterFailed = store.activityEvents(run.id, { minLevel: 'trace', limit: 100 });
+  expect(afterFailed.some((e) => e.sdkType === 'github.task_state' && e.level === 1 && e.category === 'error')).toBe(true);
+  expect(afterFailed.some((e) => e.sdkType === 'github.task_error' && e.level === 1 && e.category === 'error')).toBe(true);
+  unsub();
 });

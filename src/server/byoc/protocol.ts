@@ -1,6 +1,13 @@
+import { createHash } from 'node:crypto';
 import Type from 'typebox';
 import Value from 'typebox/value';
 import { LinkPath, RunnerArch, RunnerPlatform } from '../../shared/api/byoc-schemas.js';
+import {
+  createSdkEventNormalizer,
+  type RawSdkEvent,
+  type SdkEventNormalizer,
+} from '../runs/activity/normalize.js';
+import type { ActivityIngestPort } from '../runs/activity/types.js';
 
 export const PAIRING_TICKET_PREFIX = 'sf-pair-1.';
 export const PAIRING_TICKET_MAX_BYTES = 4096;
@@ -8,6 +15,7 @@ export const PAIRING_TTL_MS = 600_000;
 export const PROTOCOL_VERSION = 1;
 export const HEARTBEAT_INTERVAL_SECS = 30;
 export const ONLINE_WINDOW_MS = 180_000;
+export const MAX_BYOC_ACTIVITY_BATCH_EVENTS = 100;
 
 export const RPC_PARSE_ERROR = -32700;
 export const RPC_INVALID_REQUEST = -32600;
@@ -62,11 +70,26 @@ export interface RunnerUnpairParams {
   runnerId: string;
 }
 
+export interface SessionActivityBatchParams {
+  runId: string;
+  sessionRowId: string;
+  pieceId: string | null;
+  events: RawSdkEvent[];
+}
+
+export interface ByocActivityIngestResult {
+  accepted: number;
+  deduped: number;
+}
+
+export type ByocActivityIngestHandler = (params: SessionActivityBatchParams) => ByocActivityIngestResult;
+
 export type ParsedRpc =
   | { kind: 'request'; id: RpcId; method: 'pair.claim'; params: PairClaimParams }
   | { kind: 'request'; id: RpcId; method: 'hello'; params: HelloParams }
   | { kind: 'request'; id: RpcId; method: 'heartbeat'; params: HeartbeatParams }
   | { kind: 'request'; id: RpcId; method: 'runner.unpair'; params: RunnerUnpairParams }
+  | { kind: 'request'; id: RpcId; method: 'session.activity_batch'; params: SessionActivityBatchParams }
   | { kind: 'error'; id: RpcId | null; code: number; message: string };
 
 const BASE64URL_NO_PAD = /^[A-Za-z0-9_-]+$/;
@@ -121,6 +144,26 @@ const HeartbeatParamsSchema = Type.Object({
 
 const RunnerUnpairParamsSchema = Type.Object({
   runnerId: Type.String({ minLength: 1, maxLength: 128 }),
+}, { additionalProperties: false });
+
+const SessionActivityBatchEventSchema = Type.Object({
+  id: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  parentId: Type.Optional(Type.Union([Type.String({ maxLength: 256 }), Type.Null()])),
+  timestamp: Type.Optional(Type.String({ maxLength: 64 })),
+  agentId: Type.Optional(Type.String({ maxLength: 256 })),
+  ephemeral: Type.Optional(Type.Boolean()),
+  type: Type.String({ minLength: 1, maxLength: 128 }),
+  data: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+}, { additionalProperties: true });
+
+export const SessionActivityBatchParamsSchema = Type.Object({
+  runId: Type.String({ minLength: 1, maxLength: 128 }),
+  sessionRowId: Type.String({ minLength: 1, maxLength: 128 }),
+  pieceId: Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()]),
+  events: Type.Array(SessionActivityBatchEventSchema, {
+    minItems: 0,
+    maxItems: MAX_BYOC_ACTIVITY_BATCH_EVENTS,
+  }),
 }, { additionalProperties: false });
 
 const ALLOWED_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'method', 'params']);
@@ -304,6 +347,16 @@ export function parseJsonRpcMessage(line: string): ParsedRpc {
       }
       return { kind: 'request', id, method, params };
     }
+    case 'session.activity_batch': {
+      if (
+        !Value.Check(SessionActivityBatchParamsSchema, params)
+        || params.runId.trim().length === 0
+        || params.sessionRowId.trim().length === 0
+      ) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params: params as SessionActivityBatchParams };
+    }
     default:
       return rpcError(id, RPC_METHOD_NOT_FOUND, 'Method not found');
   }
@@ -330,4 +383,88 @@ export function jsonRpcNotification(
   params: { state: 'needs_copilot' | 'paired' } | { runnerId: string },
 ): string {
   return JSON.stringify({ jsonrpc: '2.0', method, params });
+}
+
+const MAX_BYOC_NORMALIZERS = 256;
+
+function boundedSourceVersion(raw: string): string {
+  if (raw.length <= 256) return raw;
+  const hash = createHash('sha256').update(raw).digest('hex').slice(0, 24);
+  return `${raw.slice(0, 231)}:${hash}`;
+}
+
+export function createByocActivityIngestHandler(
+  ingest: ActivityIngestPort,
+  options?: { now?: () => number },
+): ByocActivityIngestHandler {
+  const normalizers = new Map<string, SdkEventNormalizer>();
+
+  function getNormalizer(params: SessionActivityBatchParams): SdkEventNormalizer {
+    const key = `${params.runId}:${params.sessionRowId}:${params.pieceId ?? ''}`;
+    const existing = normalizers.get(key);
+    if (existing !== undefined) {
+      normalizers.delete(key);
+      normalizers.set(key, existing);
+      return existing;
+    }
+    const created = createSdkEventNormalizer({
+      runId: params.runId,
+      sessionRowId: params.sessionRowId,
+      pieceId: params.pieceId,
+      runtimeSource: 'byoc',
+      ...(options?.now !== undefined && { now: options.now }),
+    });
+    normalizers.set(key, created);
+    if (normalizers.size > MAX_BYOC_NORMALIZERS) {
+      const oldest = normalizers.keys().next().value as string;
+      normalizers.delete(oldest);
+    }
+    return created;
+  }
+
+  return (params: SessionActivityBatchParams): ByocActivityIngestResult => {
+    const normalizer = getNormalizer(params);
+    let accepted = 0;
+    let deduped = 0;
+
+    for (let idx = 0; idx < params.events.length; idx += 1) {
+      const rawEvent = params.events[idx]!;
+      const baseVersion =
+        typeof rawEvent.id === 'string' && rawEvent.id.length > 0
+          ? `byoc:${params.sessionRowId}:${rawEvent.id}`
+          : `byoc:${params.sessionRowId}:idx:${idx}:${createHash('sha256')
+              .update(JSON.stringify([params.runId, params.sessionRowId, idx, rawEvent]))
+              .digest('hex')
+              .slice(0, 24)}`;
+
+      const normalized = normalizer.ingest(rawEvent);
+      for (let subIdx = 0; subIdx < normalized.length; subIdx += 1) {
+        const item = normalized[subIdx]!;
+        const isPrimary = subIdx === normalized.length - 1;
+        const sourceVersion = boundedSourceVersion(
+          normalized.length === 1 || isPrimary ? baseVersion : `${baseVersion}:flush:${subIdx}`,
+        );
+        const saved = ingest.record({ ...item, sourceVersion });
+        if (saved !== null) accepted += 1;
+        else deduped += 1;
+      }
+    }
+
+    const flushed = normalizer.flush();
+    for (let flushIdx = 0; flushIdx < flushed.length; flushIdx += 1) {
+      const item = flushed[flushIdx]!;
+      const digest = createHash('sha256')
+        .update(JSON.stringify([item.eventId, item.sdkType, item.payload]))
+        .digest('hex')
+        .slice(0, 24);
+      const sourceVersion = boundedSourceVersion(
+        `byoc:${params.sessionRowId}:flush:${item.eventId}:${digest}`,
+      );
+      const saved = ingest.record({ ...item, sourceVersion });
+      if (saved !== null) accepted += 1;
+      else deduped += 1;
+    }
+
+    return { accepted, deduped };
+  };
 }
