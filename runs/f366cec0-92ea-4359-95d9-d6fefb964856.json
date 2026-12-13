@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T11:57:13.352Z"
+    "lastHeartbeatAt": "2026-12-13T11:58:59.762Z"
   },
-  "snapshotVersion": 107,
-  "updatedAt": "2026-12-13T11:57:09.712Z",
+  "snapshotVersion": 109,
+  "updatedAt": "2026-12-13T11:58:59.604Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "needs_attention",
-    "resumeState": "working",
-    "attentionCode": "PIECES_BLOCKED",
+    "state": "working",
+    "resumeState": null,
+    "attentionCode": null,
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -189,8 +189,8 @@
         "Shared, schema and server read tests cover all known values, null input, unknown input and both response shapes without a migration."
       ],
       "dependsOn": [],
-      "state": "implementing",
-      "blocker": "implementer_failed",
+      "state": "pending",
+      "blocker": null,
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -208,7 +208,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:57:09.712Z"
+      "updatedAt": "2026-12-13T11:58:59.604Z"
     },
     {
       "pieceId": "add-runtime-controls",
@@ -874,6 +874,12 @@
       "kind": "state",
       "label": "Needs attention",
       "occurredAt": "2026-12-13T11:57:09.712Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-13T11:58:59.604Z"
     }
   ]
 }
