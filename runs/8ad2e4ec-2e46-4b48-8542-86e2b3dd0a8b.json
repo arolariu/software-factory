@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T12:48:52.550Z"
+    "lastHeartbeatAt": "2026-12-13T13:18:16.227Z"
   },
-  "snapshotVersion": 250,
-  "updatedAt": "2026-12-13T12:47:49.060Z",
+  "snapshotVersion": 308,
+  "updatedAt": "2026-12-13T13:18:15.071Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 136,
       "url": "https://github.com/arolariu/software-factory/pull/136",
-      "headSha": "b0816c697da27091a5993b538d9e2958eccdc7e1",
+      "headSha": "20cdf5bea405f6f690f12db4f3c1651e07c212f6",
       "draft": true
     }
   },
@@ -459,7 +459,7 @@
       "dependsOn": [
         "draft-storage"
       ],
-      "state": "implementing",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -478,7 +478,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T12:48:51.455Z"
+      "updatedAt": "2026-12-13T13:18:15.072Z"
     },
     {
       "pieceId": "composer-autosave",
@@ -740,16 +740,19 @@
       "sessionId": "3aa279d9-28b5-49dd-b0e2-beb0f7340c7a",
       "sessionUrl": null,
       "headSha": "b0816c697da27091a5993b538d9e2958eccdc7e1",
-      "pendingTurnId": "implement_piece",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T12:48:52.419Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T13:18:11.066Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T13:18:11.066Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 52.95165,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T12:48:51.455Z",
-      "updatedAt": "2026-12-13T12:48:52.419Z"
+      "updatedAt": "2026-12-13T13:18:15.071Z"
     }
   ],
   "reviewRounds": [
@@ -983,6 +986,23 @@
       "observationMarker": 1797166065198,
       "createdAt": "2026-12-13T12:47:45.199Z",
       "updatedAt": "2026-12-13T12:47:45.199Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "dda8543a-b444-4bbd-b404-7a77cdacf0dc",
+      "source": "sdk",
+      "sourceId": "3aa279d9-28b5-49dd-b0e2-beb0f7340c7a",
+      "usage": {
+        "aiCredits": 52.95165,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 52.95165,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797167891066,
+      "createdAt": "2026-12-13T13:18:11.066Z",
+      "updatedAt": "2026-12-13T13:18:11.066Z"
     }
   ],
   "conflictStage": null,
@@ -1071,327 +1091,21 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T12:47:47.335Z",
       "updatedAt": "2026-12-13T12:47:48.948Z"
+    },
+    {
+      "id": "51c64484-fda8-4f80-a42d-1e5fbdca4335",
+      "pieceId": "draft-api",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-132-8ad2e4ec:20cdf5bea405f6f690f12db4f3c1651e07c212f6",
+      "state": "confirmed",
+      "providerRef": "20cdf5bea405f6f690f12db4f3c1651e07c212f6",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T13:18:13.340Z",
+      "updatedAt": "2026-12-13T13:18:15.071Z"
     }
   ],
   "activity": [
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:57:03.195Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "state",
-      "label": "Needs attention",
-      "occurredAt": "2026-12-13T11:57:08.799Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "state",
-      "label": "Working",
-      "occurredAt": "2026-12-13T11:58:53.438Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "turn_started",
-      "label": "Turn started",
-      "occurredAt": "2026-12-13T11:59:03.828Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:59:09.356Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:59:19.250Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:59:19.251Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:59:28.292Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:59:38.972Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:59:38.973Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:59:38.974Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:59:52.728Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:59:52.728Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:59:52.729Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:59:52.730Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:59:52.730Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:59:59.854Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:59:59.855Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:00:16.843Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:00:16.844Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:00:36.849Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:01:31.743Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:01:53.144Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:02:39.342Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:03:01.548Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:03:05.276Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:03:32.918Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:03:37.155Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:04:26.624Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:05:27.420Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:05:51.847Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:05:54.520Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:05:59.256Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:06:02.424Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:06:10.017Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:06:12.970Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:06:22.216Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:06:25.193Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:06:47.190Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:06:53.042Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:08:56.041Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:09:00.937Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:14:46.696Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:14:46.696Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:19:45.661Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "turn_ended",
-      "label": "Turn ended",
-      "occurredAt": "2026-12-13T12:20:06.018Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "effect",
-      "label": "Pushed the run branch",
-      "occurredAt": "2026-12-13T12:20:11.608Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "turn_started",
-      "label": "Turn started",
-      "occurredAt": "2026-12-13T12:20:46.633Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:20:58.359Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:20:58.360Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:21:11.729Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:21:11.730Z"
-    },
-    {
-      "pieceId": "draft-storage",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:21:11.731Z"
-    },
     {
       "pieceId": "draft-storage",
       "kind": "tool",
@@ -1673,6 +1387,324 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-13T12:47:48.948Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T12:48:54.280Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:00.066Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:16.318Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:49:16.319Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:29.287Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:29.288Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:29.289Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:29.289Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:29.290Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:29.290Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:41.585Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:41.585Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:41.586Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:53.341Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:53.342Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:53.343Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:49:53.361Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:49:53.361Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:50:01.753Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:50:01.753Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:50:13.744Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:50:13.745Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:50:13.745Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:50:55.027Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:51:40.018Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:51:46.554Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:52:31.596Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:52:52.916Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:53:21.324Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:53:24.508Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:53:27.422Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:53:30.032Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:54:57.188Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:55:04.716Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:55:44.890Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:55:51.166Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:55:51.167Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:56:00.264Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:56:41.309Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:58:08.534Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:58:11.100Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:58:20.298Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:58:25.414Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:58:54.401Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:58:57.685Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:00:51.262Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T13:01:12.940Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:04:56.699Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T13:04:56.700Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:16:04.464Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T13:16:13.026Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T13:18:11.041Z"
+    },
+    {
+      "pieceId": "draft-api",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T13:18:15.071Z"
     }
   ]
 }
