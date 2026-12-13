@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T13:06:55.455Z"
+    "lastHeartbeatAt": "2026-12-13T13:08:05.901Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-13T13:06:55.049Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
@@ -65,7 +65,30 @@
   },
   "revisions": [],
   "pieces": [],
-  "sessions": [],
+  "sessions": [
+    {
+      "id": "8ee40e3b-f458-426f-ab4c-5c64de6d27bb",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
+      "pendingTurnId": "planner_initial",
+      "providerState": "queued",
+      "observedAt": "2026-12-13T13:07:05.554Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T13:07:05.553Z",
+      "updatedAt": "2026-12-13T13:07:05.554Z"
+    }
+  ],
   "reviewRounds": [],
   "costCheckpoints": [],
   "conflictStage": null,
