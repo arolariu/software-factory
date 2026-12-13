@@ -234,13 +234,13 @@ Each release ships built-in skills and one built-in MCP server.
 
 *(Designer's call.)*
 
-**The skills: `factory-planner`, `factory-implementer` and `factory-reviewer`.** Each teaches its role how to work inside a run:
+**The skills: `factory-planner`, `factory-implementer`, `factory-reviewer` and `factory-merger`.** The role skills teach their roles how to work inside a run:
 
 - the plan and verdict fields that team runs define: a plan's pieces with their scope, acceptance checks and dependencies, and a verdict's findings with their severity, path, summary and suggestion;
 - staying within a piece's scope;
 - using the `software-factory` tools.
 
-Their text is left to the builder.
+`factory-merger` is optional and can be selected in an implementer loadout for the BYOC resolver phase. It does not add a persisted loadout role or authorize an automatic merge; the owner controls the final merge. Factory skills reach BYOC sessions only.
 
 **The `software-factory` server: the factory's own tools for agents.**
 
@@ -277,7 +277,7 @@ A **loadout** is the skills and tools that one role receives in one run.
 - **Where they live.** Each requester has a default loadout for each role: planner, implementer and reviewer. They live in the requester's Copilot settings, beside the default work mode and models from the [UI/UX vision](../../ux/ui-ux-vision.md).
 - **Stored separately.** This work stores default loadouts itself, so it doesn't wait for team runs to add the other defaults.
 - **What they reference.** Defaults point to skills and servers, not versions, and choose tools by name.
-- **The initial defaults.** A requester starts with each role's built-in skill and that role's `software-factory` tools.
+- **The initial defaults.** A requester starts with each role's built-in skill and that role's `software-factory` tools; `factory-merger` is selectable, not a separate default role.
 
 *(Designer's call.)*
 
