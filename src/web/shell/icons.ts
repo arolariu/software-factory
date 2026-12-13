@@ -1,5 +1,5 @@
 export type IconName =
-  | 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'skills' | 'mcp-servers' | 'runners' | 'settings'
+  | 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings'
   | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop';
 
 // Path data for a 24 × 24 view box, drawn at 16px with 1.5px round strokes.
@@ -11,6 +11,7 @@ export const icons: Record<IconName, string> = {
   insights: 'M4 20V4m0 16h16M8 16v-4m5 4V8m5 8v-6',
   information: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5m0-9h.01',
   jobs: 'M12 6v6l4 2M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9z',
+  plugins: 'M12 3 4 7.5v9L12 21l8-4.5v-9L12 3zm0 0v9m0 9v-9m8-4.5L12 12 4 7.5',
   skills: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11',
   'mcp-servers': 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
   runners: 'M4 5h16v11H4zM8 20h8M12 16v4M8 9l3 2.5L8 14M13 14h3',

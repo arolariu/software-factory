@@ -20,6 +20,7 @@ const pageKeywords: Partial<Record<RailId, string>> = {
   runs: 'active sessions',
   insights: 'statistics',
   jobs: 'scheduled cron recurring sessions',
+  plugins: 'packages zip agents skills mcp',
   runners: 'byoc pairing gateway',
   settings: 'setup connections copilot account',
 };
