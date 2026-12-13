@@ -1625,4 +1625,75 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
     });
     expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
   });
+
+  it('wires phase agent, bundledScripts, toolContext on implement/review/fix and surfaces AGENT_QUESTION errorNote on needs_attention', async () => {
+    const f = fixture();
+    await f.tick();
+
+    const implLaunch = f.mockSup.launched[0]!;
+    expect(implLaunch.agent?.packageName).toBe('factory-implementer');
+    expect(implLaunch.agent?.agentName).toBe('implementer');
+    expect(implLaunch.toolContext).toMatchObject({
+      issueNumber: 42,
+      repository: 'org/repo',
+      piece: expect.objectContaining({ id: 'stream-rows' }),
+    });
+    expect(implLaunch.prompt).toContain('Bundled verification scripts');
+    expect(implLaunch.prompt).toContain('check-scope.mjs');
+
+    const impl = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
+    expect(f.store.localTurn(impl.id)).toMatchObject({
+      agentPackage: 'factory-implementer',
+      agentName: 'implementer',
+    });
+
+    // Implementer escalates via AGENT_QUESTION -> surfaces question in run.attentionNote
+    f.mockSup.liveIds.delete(impl.id);
+    f.store.updateLocalTurn(impl.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Keep backwards-compatible CSV header?\nChoices:\n1. Yes\n2. No',
+      endedAt: f.clock.now,
+    });
+    await f.tick();
+
+    expect(f.piece().blocker).toBe('implementer_failed');
+    expect(f.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Keep backwards-compatible CSV header?\nChoices:\n1. Yes\n2. No',
+    });
+
+    // Reviewer turn wires factory-reviewer, review toolContext, bundledScripts, and surfaces AGENT_QUESTION
+    const fRev = fixture();
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', { state: 'in_review' });
+    await fRev.tick();
+    const revLaunch = fRev.mockSup.launched[0]!;
+    expect(revLaunch.agent?.packageName).toBe('factory-reviewer');
+    expect(revLaunch.toolContext?.review).toMatchObject({
+      pieceId: 'stream-rows',
+      round: 1,
+      headSha: planHeadSha,
+      acceptanceCheckCount: 1,
+    });
+    expect(revLaunch.prompt).toContain('Bundled verification scripts');
+    expect(revLaunch.prompt).toContain('validate-verdict.mjs');
+
+    const rev = fRev.store.activeSession(fRev.run.id, 'reviewer', 'stream-rows')!;
+    fRev.mockSup.liveIds.delete(rev.id);
+    fRev.store.updateLocalTurn(rev.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Is silent truncation acceptable for malformed rows?',
+      endedAt: fRev.clock.now,
+    });
+    await fRev.tick();
+
+    expect(fRev.piece().blocker).toBe('reviewer_failed');
+    expect(fRev.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Is silent truncation acceptable for malformed rows?',
+    });
+  });
 });

@@ -21,7 +21,9 @@ import {
   type SessionRole,
   type Verdict,
 } from '../types.js';
+import { resolvePhaseAgent, type ResolvedPhaseAgent } from './agent-binding.js';
 import {
+  clipNote,
   commitSubject,
   effectivePhaseCtx,
   formatForbiddenPathsNote,
@@ -33,6 +35,7 @@ import {
   workspaceRetentionMs,
   type LocalPhaseContext,
 } from './context.js';
+import type { LocalToolContextInput } from './factory-tools.js';
 import { renderLocalInstruction } from './instructions.js';
 import { publishStagedVisualEvidence } from './visual-evidence.js';
 import { watchLocalPull } from './watch.js';
@@ -283,6 +286,28 @@ function piecePromptSummary(
   }
 }
 
+function pieceToolContext(
+  run: RunRecord,
+  piece: PieceRecord,
+  planSummary: string,
+  review?: LocalToolContextInput['review'],
+): LocalToolContextInput {
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary,
+    piece: {
+      id: piece.pieceId,
+      title: piece.title,
+      scope: piece.scope,
+      acceptanceChecks: piece.acceptanceChecks,
+      dependsOn: piece.dependsOn,
+    },
+    ...(review !== undefined && { review }),
+  };
+}
+
 function launchPieceTurn(
   ctx: LocalPhaseContext,
   input: {
@@ -292,11 +317,14 @@ function launchPieceTurn(
     workspacePath: string;
     snapshot: WorkspaceSnapshot;
     prompt: string;
+    agent: ResolvedPhaseAgent;
+    toolContext: LocalToolContextInput;
     piecePatch?: PiecePatch;
     addReviewRound?: boolean;
     followUpRoundAttempt?: number;
   },
 ): void {
+  const agentScripts = input.agent.scripts.map((script) => script.name);
   const launched = ctx.store.atomic(() => {
     if (!isWorking(ctx)) return null;
     const currentRun = ctx.store.run(ctx.run.id) as RunRecord;
@@ -329,6 +357,10 @@ function launchPieceTurn(
       passKind: input.passKind,
       baseSha: input.snapshot.headSha,
       promptSummary,
+      agentPackage: input.agent.packageName,
+      agentName: input.agent.agentName,
+      agentSkills: input.agent.skills,
+      agentScripts,
     });
     if (input.addReviewRound) {
       ctx.store.addRound({
@@ -362,6 +394,8 @@ function launchPieceTurn(
     reasoningEffort: launched.choice.reasoningEffort,
     prompt: input.prompt,
     promptSummary: launched.promptSummary,
+    agent: input.agent,
+    toolContext: input.toolContext,
     prepareRetry: (retrySignal) => ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, retrySignal),
     copilotToken: ctx.copilotToken,
   });
@@ -385,11 +419,13 @@ async function requestImplementation(ctx: LocalPhaseContext, piece: PieceRecord,
     return;
   }
 
+  const phaseAgent = resolvePhaseAgent('implement_piece');
   const rendered = renderLocalInstruction({
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
     workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
     piece: context.piece,
     planContext: context.planContext,
@@ -416,6 +452,8 @@ async function requestImplementation(ctx: LocalPhaseContext, piece: PieceRecord,
     workspacePath: prepared.workspacePath,
     snapshot: prepared.snapshot,
     prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary),
     piecePatch: {
       state: 'implementing',
       attempts: piece.attempts + 1,
@@ -601,11 +639,13 @@ async function requestReview(
     return;
   }
 
+  const phaseAgent = resolvePhaseAgent('review_piece');
   const rendered = renderLocalInstruction({
     pass: 'review_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
     workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
     headSha: prepared.snapshot.headSha,
     reviewPath: path,
     ...(prev !== null && { previousReviewPath: prev }),
@@ -637,6 +677,13 @@ async function requestReview(
     workspacePath: prepared.workspacePath,
     snapshot: prepared.snapshot,
     prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary, {
+      pieceId: piece.pieceId,
+      round: attempt,
+      headSha: prepared.snapshot.headSha,
+      acceptanceCheckCount: piece.acceptanceChecks.length,
+    }),
     addReviewRound: true,
   });
 }
@@ -875,11 +922,13 @@ async function requestFix(
     return;
   }
 
+  const phaseAgent = resolvePhaseAgent('fix_piece');
   const rendered = renderLocalInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
     workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
     reviewPath: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
     round: round.attempt,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
@@ -907,6 +956,13 @@ async function requestFix(
     workspacePath: prepared.workspacePath,
     snapshot: prepared.snapshot,
     prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary, {
+      pieceId: piece.pieceId,
+      round: round.attempt,
+      headSha: round.headSha,
+      acceptanceCheckCount: piece.acceptanceChecks.length,
+    }),
     followUpRoundAttempt: round.attempt,
     piecePatch: {
       state: 'revising',
@@ -990,14 +1046,24 @@ async function advance(ctx: LocalPhaseContext, piece: PieceRecord, pull: PullInf
   }
 }
 
+function pieceQuestionNote(ctx: LocalPhaseContext, piece: PieceRecord): string | null {
+  const pieceSessions = ctx.store.sessions(ctx.run.id).filter((session) => session.pieceId === piece.pieceId);
+  const latestSession = pieceSessions.at(-1);
+  if (latestSession === undefined) return null;
+  const turn = ctx.store.localTurn(latestSession.id);
+  if (turn?.errorCode !== 'AGENT_QUESTION' || !turn.errorNote) return null;
+  return clipNote(turn.errorNote);
+}
+
 function settle(ctx: LocalPhaseContext): void {
   const { store } = ctx;
   const run = store.run(ctx.run.id) as RunRecord;
-  const blocked = (currentPiece(ctx)?.blocker ?? null) !== null;
+  const piece = currentPiece(ctx);
+  const blocked = piece !== undefined && piece.blocker !== null;
   if (blocked && run.state === 'working') {
     store.transition(run.id, ['working'], 'needs_attention', {
       attentionCode: 'PIECES_BLOCKED',
-      attentionNote: null,
+      attentionNote: pieceQuestionNote(ctx, piece),
     });
   } else if (!blocked && parked(run)) {
     store.transition(run.id, ['needs_attention'], 'working', cleared);

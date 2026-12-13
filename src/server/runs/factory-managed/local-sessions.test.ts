@@ -11,6 +11,7 @@ import { createRunStore, type NewRun, type RunStore } from '../../persistence/ru
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
 import { createActivityIngest } from '../activity/ingest.js';
 import { startBackendTelemetry } from '../../telemetry/sdk.js';
+import { resolvePhaseAgent } from './agent-binding.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
@@ -331,14 +332,25 @@ describe('createLocalSessionSupervisor', () => {
       expect(handle.sessionConfig.workingDirectory).toBe(workspace);
       expect(handle.sessionConfig.customAgentsLocalOnly).toBe(true);
       expect(handle.sessionConfig.mcpServers).toEqual({});
+      const plannerTools = [
+        'custom:get_run_context',
+        'custom:submit_plan',
+        'custom:ask_requester',
+        'custom:report_finding',
+      ];
       if (process.platform === 'win32') {
-        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', 'custom:powershell']);
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', ...plannerTools, 'custom:powershell']);
         expect(handle.sessionConfig.excludedTools).toContain('builtin:write_powershell');
-        expect(handle.sessionConfig.tools?.[0]?.name).toBe('powershell');
-        expect(handle.sessionConfig.tools?.[0]?.overridesBuiltInTool).toBe(true);
+        const psTool = handle.sessionConfig.tools?.find((t) => t.name === 'powershell');
+        expect(psTool?.overridesBuiltInTool).toBe(true);
       } else {
-        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
-        expect(handle.sessionConfig.tools).toBeUndefined();
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', ...plannerTools]);
+        expect(handle.sessionConfig.tools?.map((t) => t.name)).toEqual([
+          'get_run_context',
+          'submit_plan',
+          'ask_requester',
+          'report_finding',
+        ]);
       }
       expect('onUserInputRequest' in handle.sessionConfig).toBe(false);
       // Permission guard wired to workspacePath
@@ -1755,8 +1767,19 @@ describe('createLocalSessionSupervisor', () => {
     const tLinux = seedTurn(store, 989);
     supLinux.enqueue(tLinux);
     await waitFor(() => hLinux.length === 1 && hLinux[0]!.sendPrompt !== null);
-    expect(hLinux[0]!.sessionConfig.availableTools).toEqual(['builtin:*']);
-    expect(hLinux[0]!.sessionConfig.tools).toBeUndefined();
+    expect(hLinux[0]!.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_plan',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    expect(hLinux[0]!.sessionConfig.tools?.map((t) => t.name)).toEqual([
+      'get_run_context',
+      'submit_plan',
+      'ask_requester',
+      'report_finding',
+    ]);
     expect(hLinux[0]!.sessionConfig.excludedTools).toBeUndefined();
     hLinux[0]!.finish();
     await waitFor(() => !supLinux.isLive(tLinux.sessionRowId));
@@ -2155,5 +2178,183 @@ describe('createLocalSessionSupervisor', () => {
       propagation.disable();
       context.disable();
     }
+  });
+
+  it('wires Open Plugin config, read-only plugin permission root, role-scoped factory tools, turn provenance, Loaded agent status event, and non-retryable AGENT_QUESTION escalation', async () => {
+    const { store, clock } = createTestStore();
+    const activityBus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+      platform: 'linux',
+      maxTransientRetries: 2,
+      retryBackoffMs: [1, 1],
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Planner turn wires factory-planner Open Plugin, read-only pluginDir, planner tools, DB provenance, and activity status event
+    const phaseAgent = resolvePhaseAgent('planner_initial');
+    const workspace = makeTempDir('factory-local-plugin-');
+    const launch = seedTurn(store, 990, {
+      workspacePath: workspace,
+      passKind: 'planner_initial',
+      role: 'planner',
+    });
+    const streamMessages: ActivityStreamMessage[] = [];
+    const unsub = activityBus.subscribe(launch.runId, (msg) => streamMessages.push(msg));
+
+    supervisor.enqueue({
+      ...launch,
+      agent: phaseAgent,
+      toolContext: {
+        issueNumber: 990,
+        issueTitle: 'Wire Open Plugins',
+        repository: 'org/repo',
+        planSummary: null,
+      },
+    });
+
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const hPlanner = handles[0]!;
+
+    expect(hPlanner.sessionConfig.enableConfigDiscovery).toBe(false);
+    expect(hPlanner.sessionConfig.enableSkills).toBe(true);
+    expect(hPlanner.sessionConfig.pluginDirectories).toEqual([phaseAgent.pluginDir]);
+    expect(hPlanner.sessionConfig.skillDirectories).toEqual([phaseAgent.skillDir]);
+    expect(hPlanner.sessionConfig.agent).toBe(phaseAgent.sdkAgentId);
+    expect(hPlanner.sessionConfig.customAgents).toEqual([phaseAgent.customAgent]);
+    expect(hPlanner.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_plan',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    expect(hPlanner.sessionConfig.tools?.map((t) => t.name)).toEqual([
+      'get_run_context',
+      'submit_plan',
+      'ask_requester',
+      'report_finding',
+    ]);
+
+    // Permission guard allows read inside pluginDir, rejects write inside pluginDir
+    const pluginFile = join(phaseAgent.pluginDir, 'plugin.json');
+    expect(hPlanner.sessionConfig.onPermissionRequest({ kind: 'read', path: pluginFile })).toEqual({
+      kind: 'approve-once',
+    });
+    expect(hPlanner.sessionConfig.onPermissionRequest({ kind: 'write', path: pluginFile })).toMatchObject({
+      kind: 'reject',
+    });
+
+    // Verify run_local_turns persists agent provenance with script basenames only (no host paths)
+    const turnRow = store.localTurn(launch.sessionRowId)!;
+    const expectedScriptNames = phaseAgent.scripts.map((s) => s.name);
+    expect(turnRow.agentPackage).toBe(phaseAgent.packageName);
+    expect(turnRow.agentName).toBe(phaseAgent.agentName);
+    expect(turnRow.agentSkills).toEqual([...phaseAgent.skills]);
+    expect(turnRow.agentScripts).toEqual(expectedScriptNames);
+    for (const name of turnRow.agentScripts) {
+      expect(name).not.toContain('/');
+      expect(name).not.toContain('\\');
+    }
+
+    // Verify Loaded agent status event in unified activity stream has exact summary, detail, and basename-only payload
+    const loadedEvent = store
+      .activityEvents(launch.runId)
+      .find((e) => e.sdkType === 'supervisor.status' && e.payload['agentName'] === phaseAgent.agentName);
+    expect(loadedEvent).toBeDefined();
+    expect(loadedEvent!.payload['summary']).toBe(
+      `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
+    );
+    expect(loadedEvent!.payload['detail']).toBe(
+      `skills: ${phaseAgent.skills.join(', ')} · scripts: ${expectedScriptNames.join(', ')}`,
+    );
+    expect(loadedEvent!.payload['agentPackage']).toBe(phaseAgent.packageName);
+    expect(loadedEvent!.payload['agentSkills']).toEqual([...phaseAgent.skills]);
+    expect(loadedEvent!.payload['agentScripts']).toEqual(expectedScriptNames);
+    expect(JSON.stringify(loadedEvent!.payload)).not.toContain(phaseAgent.pluginDir);
+    expect(streamMessages.some((m) => m.type === 'event' && m.event.seq === loadedEvent!.seq)).toBe(true);
+
+    // Verify get_run_context tool returns provided context
+    const ctxTool = hPlanner.sessionConfig.tools!.find((t) => t.name === 'get_run_context')!;
+    const ctxResult = await ctxTool.handler({});
+    expect(ctxResult.resultType).toBe('success');
+    expect(ctxResult.textResultForLlm).toContain('Wire Open Plugins');
+
+    hPlanner.finish();
+    await waitFor(() => !supervisor.isLive(launch.sessionRowId));
+    unsub();
+
+    // 2. Role-scoped tool sets for reviewer (submit_review) and implementer/merger (report_progress)
+    const tReview = seedTurn(store, 991, {
+      passKind: 'review_piece',
+      role: 'reviewer',
+      pieceId: 'p1',
+    });
+    supervisor.enqueue(tReview);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    expect(handles[1]!.sessionConfig.agent).toBe('reviewer');
+    expect(handles[1]!.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_review',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    handles[1]!.finish();
+    await waitFor(() => !supervisor.isLive(tReview.sessionRowId));
+
+    // 3. Invoking ask_requester aborts turn cleanly with errorCode: 'AGENT_QUESTION', formatted question in errorNote, and retryCount === 0 (never calls prepareRetry)
+    const prepareRetry = vi.fn(async () => {});
+    const tAsk = seedTurn(store, 992, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+    });
+    store.appendRevision(tAsk.runId, {
+      summary: 'Approved summary for fallback toolContext',
+      pieces: [
+        { id: 'p1', title: 'Piece', scope: 'scope', acceptanceChecks: ['passes'], dependsOn: [] },
+      ],
+    });
+    store.decideRevision(tAsk.runId, 1, 'approve', null);
+    supervisor.enqueue({ ...tAsk, prepareRetry });
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    const hAsk = handles[2]!;
+    expect(hAsk.sessionConfig.agent).toBe('implementer');
+    expect(hAsk.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:report_progress',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+
+    const progressTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'report_progress')!;
+    const progressRes = await progressTool.handler({ status: 'Running parser unit tests' });
+    expect(progressRes.resultType).toBe('success');
+    expect(store.activity(tAsk.runId, 20).map((a) => a.label)).toContain('Running parser unit tests');
+
+    const askTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: 'Should we keep the legacy endpoint?',
+      choices: ['Keep with deprecation header', 'Remove immediately'],
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tAsk.sessionRowId));
+
+    expect(prepareRetry).not.toHaveBeenCalled();
+    expect(handles).toHaveLength(3);
+    expect(hAsk.aborted).toBe(true);
+    const askTurn = store.localTurn(tAsk.sessionRowId)!;
+    expect(askTurn.status).toBe('failed');
+    expect(askTurn.errorCode).toBe('AGENT_QUESTION');
+    expect(askTurn.retryCount).toBe(0);
+    expect(askTurn.errorNote).toContain('Should we keep the legacy endpoint?');
+    expect(askTurn.errorNote).toContain('1. Keep with deprecation header');
+    expect(askTurn.errorNote).toContain('2. Remove immediately');
   });
 });

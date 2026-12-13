@@ -2435,4 +2435,94 @@ describe('Task 8 review regression tests', () => {
     });
     expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
   });
+
+  it('wires factory-merger/factory-implementer agents, bundledScripts, toolContext, and surfaces AGENT_QUESTION immediately in needs_attention', async () => {
+    // 1. resolve_conflicts wires factory-merger, conflict toolContext, bundledScripts, and fails immediately (no auto-retry) on AGENT_QUESTION
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    const pull = f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+    vi.mocked(f.workspace.syncBaseAndTestMerge).mockResolvedValue({
+      baseSha: baseSha2,
+      headSha: pull.headSha,
+      behindCount: 1,
+      hasConflicts: true,
+      conflictedFiles: ['src/app.ts'],
+    });
+    vi.mocked(f.workspace.startConflictMerge).mockResolvedValue({
+      baseSha: baseSha2,
+      conflictedFiles: ['src/app.ts'],
+    });
+    await factoryConflicts(f.ctx());
+
+    const launch = f.launched[0]!;
+    expect(launch.agent?.packageName).toBe('factory-merger');
+    expect(launch.agent?.agentName).toBe('merger');
+    expect(launch.toolContext).toMatchObject({
+      issueNumber: 42,
+      repository: 'org/repo',
+      conflict: {
+        pullNumber: pull.number,
+        baseBranch: 'main',
+        expectedBaseSha: baseSha2,
+        expectedHeadSha: pull.headSha,
+      },
+    });
+    expect(launch.prompt).toContain('Bundled verification scripts');
+    expect(launch.prompt).toContain('check-merge-state.mjs');
+
+    const resolver = f.store.activeSession(f.run.id, 'resolver', null)!;
+    expect(f.store.localTurn(resolver.id)).toMatchObject({
+      agentPackage: 'factory-merger',
+      agentName: 'merger',
+    });
+
+    f.liveSessions.delete(resolver.id);
+    f.store.updateLocalTurn(resolver.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Keep main branch parser signature or PR signature?',
+      endedAt: f.clock.now,
+    });
+    await factoryConflicts(f.ctx());
+
+    // Immediately transitions to needs_attention on attempt 1 (does not retry up to maxAttempts=3)
+    expect(f.store.run(f.run.id)).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+      attentionNote: 'Keep main branch parser signature or PR signature?',
+    });
+
+    // 2. fix_visual_evidence wires factory-implementer, bundledScripts, toolContext, and surfaces AGENT_QUESTION in attentionNote
+    const fVis = fixture();
+    fVis.store.transition(fVis.run.id, ['planning'], 'needs_attention', {
+      attentionCode: visualEvidenceAttention,
+      attentionNote: 'Missing screenshots.',
+    });
+    fVis.seedPull({
+      body: 'No screenshots.',
+      files: [{ path: 'src/web/App.svelte', previousPath: null }],
+    });
+    await recoverFactoryVisual(fVis.ctx());
+
+    const visLaunch = fVis.launched[0]!;
+    expect(visLaunch.agent?.packageName).toBe('factory-implementer');
+    expect(visLaunch.toolContext).toMatchObject({
+      issueNumber: 42,
+      repository: 'org/repo',
+    });
+    expect(visLaunch.prompt).toContain('Bundled verification scripts');
+    expect(visLaunch.prompt).toContain('stage-evidence.mjs');
+
+    const visResolver = fVis.store.activeSession(fVis.run.id, 'resolver', null)!;
+    fVis.liveSessions.delete(visResolver.id);
+    fVis.store.updateLocalTurn(visResolver.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Which demo route should I screenshot?',
+      endedAt: fVis.clock.now,
+    });
+    await recoverFactoryVisual(fVis.ctx());
+    expect(fVis.store.run(fVis.run.id)?.attentionCode).toBe(visualEvidenceAttention);
+    expect(fVis.store.run(fVis.run.id)?.attentionNote).toContain('Which demo route should I screenshot?');
+  });
 });

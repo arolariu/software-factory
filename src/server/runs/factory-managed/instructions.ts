@@ -140,6 +140,11 @@ const failingCheckSchema = strictObject({
 });
 
 const optionalWorkspacePathSchema = Type.Optional(Type.Union([nonBlankString(1_000), Type.Null()]));
+const bundledScriptSchema = strictObject({
+  name: nonBlankString(120),
+  path: nonBlankString(800),
+});
+const optionalBundledScriptsSchema = Type.Optional(Type.Array(bundledScriptSchema, { maxItems: 16 }));
 
 const plannerInitialSpecSchema = strictObject({
   pass: Type.Literal('planner_initial'),
@@ -147,6 +152,7 @@ const plannerInitialSpecSchema = strictObject({
   baseBranch: branchNameSchema,
   repository: nonBlankString(256),
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   issue: strictObject({
     title: nonBlankString(1_000),
     body: Type.String(),
@@ -162,6 +168,7 @@ const plannerReviseSpecSchema = strictObject({
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   feedback: Type.String({ minLength: 1, pattern: '\\S' }),
   visualEvidence: Type.Boolean(),
   customInstructions: optionalTextSchema,
@@ -172,6 +179,7 @@ const plannerFixSpecSchema = strictObject({
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   problem: planDocumentProblemSchema,
   diagnostics: Type.Array(diagnosticSchema, { maxItems: 12 }),
   visualEvidence: Type.Boolean(),
@@ -183,6 +191,7 @@ const plannerReplanSpecSchema = strictObject({
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   visualEvidence: Type.Boolean(),
   customInstructions: optionalTextSchema,
 });
@@ -192,6 +201,7 @@ const implementPieceSpecSchema = strictObject({
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   visualEvidence: Type.Boolean(),
   piece: planPieceSpecSchema,
   planContext: planContextSpecSchema,
@@ -209,6 +219,7 @@ const reviewPieceSpecSchema = strictObject({
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   headSha: shaSchema,
   reviewPath: repoRelativePathSchema,
   previousReviewPath: Type.Optional(Type.Union([repoRelativePathSchema, Type.Null()])),
@@ -231,6 +242,7 @@ const fixPieceSpecSchema = strictObject({
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   reviewPath: repoRelativePathSchema,
   round: Type.Integer({ minimum: 1 }),
   visualEvidence: Type.Boolean(),
@@ -246,6 +258,7 @@ const resolveConflictsSpecSchema = strictObject({
   pullNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   planDirectory: repoRelativePathSchema,
   baseSha: shaSchema,
   headSha: shaSchema,
@@ -262,6 +275,7 @@ const fixVisualEvidenceSpecSchema = strictObject({
   pullNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   workspacePath: optionalWorkspacePathSchema,
+  bundledScripts: optionalBundledScriptsSchema,
   planDirectory: repoRelativePathSchema,
   problem: nonBlankString(1_000),
   customInstructions: optionalTextSchema,
@@ -427,6 +441,7 @@ export type LocalInstructionSpec = (
   }
 ) & {
   workspacePath?: string | null | undefined;
+  bundledScripts?: readonly { name: string; path: string }[] | undefined;
 };
 
 // Keep schema static type aligned with LocalInstructionSpec.
@@ -1024,6 +1039,17 @@ export function renderLocalInstruction(spec: LocalInstructionSpec): RenderInstru
     blueprint.context.unshift({ label: 'Workspace root', value: safeCode(wsPath) });
     blueprint.rules.unshift(
       `When calling built-in file tools (\`create\`, \`edit\`, \`view\`), always use absolute paths rooted at ${safeCode(wsPath)} (never target a temporary home directory).`,
+    );
+  }
+  if (spec.bundledScripts && spec.bundledScripts.length > 0) {
+    blueprint.context.push({
+      label: 'Bundled verification scripts',
+      value: spec.bundledScripts.map(
+        (script) => `${safeCode(script.name)}: ${code(`node "${oneLine(script.path)}"`)}`,
+      ),
+    });
+    blueprint.verification.push(
+      'Run the bundled verification script(s) listed under Bundled verification scripts in Context before finishing.',
     );
   }
   return renderInstruction(blueprint, localSdkProfile);

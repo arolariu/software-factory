@@ -30,6 +30,18 @@ import type {
 import { createSdkEventNormalizer, type SdkEventNormalizer } from '../activity/normalize.js';
 import type { ActivityEventInput, ActivityIngestPort } from '../activity/types.js';
 import {
+  buildPhaseSessionAgentConfig,
+  resolvePhaseAgent,
+  type PhaseCustomAgent,
+  type ResolvedPhaseAgent,
+} from './agent-binding.js';
+import {
+  createLocalFactoryTools,
+  factoryToolRoleForPass,
+  type AgentQuestionEscalation,
+  type LocalToolContextInput,
+} from './factory-tools.js';
+import {
   createPermissionGuard,
   type GuardPermissionRequest,
   type GuardPermissionResult,
@@ -57,6 +69,7 @@ const HEARTBEAT_THROTTLE_MS = 5_000;
 const NANO_UNITS_PER_CREDIT = 1e9;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_DETAIL_CHARS = maxConsoleInlineChars;
+const MAX_ERROR_NOTE_CHARS = 2_000;
 const MAX_EXCERPT_CHARS = 512;
 const ALLOWED_CHILD_ENV_KEYS = [
   'PATH',
@@ -160,6 +173,12 @@ export interface LocalSdkSessionConfig {
   onPermissionRequest: (request: GuardPermissionRequest) => GuardPermissionResult;
   customAgentsLocalOnly: true;
   mcpServers: Record<string, never>;
+  enableConfigDiscovery: false;
+  enableSkills: true;
+  pluginDirectories: readonly string[];
+  skillDirectories: readonly string[];
+  agent: string;
+  customAgents: readonly PhaseCustomAgent[];
   availableTools: readonly string[];
   excludedTools?: readonly string[];
   tools?: readonly LocalSdkTool[];
@@ -183,6 +202,8 @@ export interface LocalTurnLaunch {
   reasoningEffort: string | null;
   prompt: string;
   promptSummary?: string;
+  agent?: ResolvedPhaseAgent;
+  toolContext?: LocalToolContextInput;
   prepareRetry?: (signal: AbortSignal) => Promise<void>;
   copilotToken: () => Promise<string>;
 }
@@ -405,9 +426,30 @@ function classifyAttemptFailure(
     stalled: boolean;
     turnStarted: boolean;
     circuitBreak: CircuitBreakFailure | null;
+    questionEscalation: AgentQuestionEscalation | null;
     knownSecrets: readonly string[];
   },
 ): ClassifiedFailure {
+  if (context.questionEscalation) {
+    const note = redactAndTruncate(context.questionEscalation.formatted, {
+      maxChars: MAX_ERROR_NOTE_CHARS,
+      knownSecrets: context.knownSecrets,
+    }).text;
+    const detail = redactAndTruncate(context.questionEscalation.formatted, {
+      maxChars: MAX_DETAIL_CHARS,
+      knownSecrets: context.knownSecrets,
+    }).text;
+    return {
+      category: 'unknown',
+      code: 'AGENT_QUESTION',
+      note,
+      detail,
+      retryable: false,
+      exitCode: null,
+      exitSignal: null,
+    };
+  }
+
   if (context.circuitBreak) {
     return {
       category: context.circuitBreak.category,
@@ -639,6 +681,29 @@ async function boundedIgnore(work: () => Promise<void>, timeoutMs: number): Prom
   await boundedConfirm(work, timeoutMs);
 }
 
+function buildFallbackToolContext(store: RunStore, input: LocalTurnLaunch): LocalToolContextInput {
+  const run = store.run(input.runId)!;
+  const piece = input.pieceId
+    ? store.pieces(input.runId).find((candidate) => candidate.pieceId === input.pieceId)
+    : undefined;
+  const approvedPlan = store.revisions(input.runId).find(({ decision }) => decision === 'approve')?.plan;
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary: approvedPlan?.summary ?? null,
+    piece: piece
+      ? {
+          id: piece.pieceId,
+          title: piece.title,
+          scope: piece.scope,
+          acceptanceChecks: piece.acceptanceChecks,
+          dependsOn: piece.dependsOn,
+        }
+      : null,
+  };
+}
+
 export interface LocalSessionSupervisorOptions {
   store: RunStore;
   createClient?: LocalClientFactory;
@@ -685,9 +750,10 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
   const maxPermissionDenials = Math.max(1, maxConsecutivePermissionDenials);
   const maxEventsLimit = Math.max(1, maxEventsPerTurn);
 
+  type QueuedTurnLaunch = LocalTurnLaunch & { agent: ResolvedPhaseAgent };
   const running = new Map<string, RunningTurn>();
   const runningByRun = new Map<string, string>();
-  const queue: Array<{ input: LocalTurnLaunch; parentContext: Context }> = [];
+  const queue: Array<{ input: QueuedTurnLaunch; parentContext: Context }> = [];
   const queuedIds = new Set<string>();
   let stopObservingSessions: (() => void) | null = null;
 
@@ -827,7 +893,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
     );
   }
 
-  function startTurn(input: LocalTurnLaunch, parentContext: Context): void {
+  function startTurn(input: QueuedTurnLaunch, parentContext: Context): void {
     const outerController = new AbortController();
     const entry: RunningTurn = {
       runId: input.runId,
@@ -1059,6 +1125,9 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         }
       };
 
+      const phaseAgent = input.agent;
+      const agentScriptNames = phaseAgent.scripts.map((script) => script.name);
+
       const initialPromptSummary = input.promptSummary
         ? safeRedact(input.promptSummary, MAX_EXCERPT_CHARS)
         : undefined;
@@ -1069,6 +1138,10 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
           status: 'running',
           startedAt: turnStartedAt,
           heartbeatAt: turnStartedAt,
+          agentPackage: phaseAgent.packageName,
+          agentName: phaseAgent.agentName,
+          agentSkills: [...phaseAgent.skills],
+          agentScripts: agentScriptNames,
           ...(initialPromptSummary !== undefined && { promptSummary: initialPromptSummary }),
           statusHistory: history,
         });
@@ -1213,6 +1286,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
           let metricsAttempted = false;
           let capturedUsage: SessionUsage | null = null;
           let circuitBreak: CircuitBreakFailure | null = null;
+          let questionEscalation: AgentQuestionEscalation | null = null;
           let consecutiveToolFailures = 0;
           let consecutivePermissionDenials = 0;
           const guardRejectedToolCallIds = new Set<string>();
@@ -1435,6 +1509,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
 
             const permissionGuard = createPermissionGuard(input.workspacePath, {
               onDecision: onPermissionDecision,
+              allowedReadRoots: [phaseAgent.pluginDir],
             });
             const isWindows = platform === 'win32';
             const windowsHeadlessShell = isWindows
@@ -1446,8 +1521,54 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               })
               : null;
 
+            const toolContext = input.toolContext ?? buildFallbackToolContext(store, input);
+            const factoryTools = createLocalFactoryTools({
+              role: factoryToolRoleForPass(input.passKind),
+              workspacePath: input.workspacePath,
+              toolContext,
+              recordActivity: (label) => {
+                try {
+                  const at = now();
+                  store.atomic(() => {
+                    store.addActivity(
+                      input.runId,
+                      'note',
+                      safeRedact(label, MAX_SUMMARY_CHARS),
+                      input.pieceId,
+                    );
+                    store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
+                    store.updateSession(input.sessionRowId, { observedAt: at });
+                  });
+                } catch {
+                  // Never let tool activity persistence crash a tool handler.
+                }
+              },
+              recordConsoleEvent: (kind, summary, data) => {
+                recordConsoleEvent(kind, summary, {
+                  toolName: (data?.['tool'] as string | null | undefined) ?? null,
+                  ...(data !== undefined ? { extra: data } : {}),
+                });
+              },
+              onAskRequester: (escalation) => {
+                questionEscalation = escalation;
+                attemptController.abort(new Error('Agent escalated a question to the requester.'));
+              },
+              now,
+            });
+
+            const allTools: LocalSdkTool[] = [
+              ...factoryTools,
+              ...(windowsHeadlessShell ? [windowsHeadlessShell] : []),
+            ];
+            const availableTools: string[] = [
+              'builtin:*',
+              ...factoryTools.map((tool) => `custom:${tool.name}`),
+              ...(windowsHeadlessShell ? ['custom:powershell'] : []),
+            ];
+
             // SDK 1.0.34 in mode:'empty' requires availableTools to be explicitly specified;
-            // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) while blocking MCP/custom tools.
+            // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) alongside
+            // role-scoped Software Factory client tools while blocking MCP servers.
             // On Windows, override built-in `powershell` (which uses portable-pty/ConPTY and flashes visible console windows)
             // with our headless `windowsHide: true` PowerShell runner backed by the same permission guard.
             const sessionConfig: LocalSdkSessionConfig = {
@@ -1457,11 +1578,12 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               onPermissionRequest: permissionGuard,
               customAgentsLocalOnly: true,
               mcpServers: {},
-              availableTools: windowsHeadlessShell ? ['builtin:*', 'custom:powershell'] : ['builtin:*'],
+              ...buildPhaseSessionAgentConfig(phaseAgent),
+              availableTools,
               ...(windowsHeadlessShell && {
                 excludedTools: [...WINDOWS_EXCLUDED_SHELL_TOOLS],
-                tools: [windowsHeadlessShell],
               }),
+              tools: allTools,
             };
 
             const session = await raceWithSignal(client.createSession(sessionConfig), attemptController.signal);
@@ -1477,6 +1599,20 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               sessionId: session.sessionId,
               observedAt: now(),
             });
+
+            recordConsoleEvent(
+              'status',
+              `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
+              {
+                detail: `skills: ${phaseAgent.skills.join(', ')} · scripts: ${agentScriptNames.join(', ')}`,
+                extra: {
+                  agentName: phaseAgent.agentName,
+                  agentPackage: phaseAgent.packageName,
+                  agentSkills: [...phaseAgent.skills],
+                  agentScripts: agentScriptNames,
+                },
+              },
+            );
 
             let lastActivityKey: string | null = null;
             let turnStartedRecorded = false;
@@ -1740,9 +1876,14 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             const isTransportFailure = isTransientTransportError(error);
             const isTimedOut =
               !entry.aborted &&
+              questionEscalation === null &&
               (entry.timedOut || (!stalled && !isTransportFailure && isTimeoutError(error)));
             const shouldAbortSession =
-              entry.aborted || isTimedOut || stalled || circuitBreak !== null;
+              entry.aborted ||
+              isTimedOut ||
+              stalled ||
+              circuitBreak !== null ||
+              questionEscalation !== null;
             if (shouldAbortSession && entry.session) {
               await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
             }
@@ -1763,6 +1904,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               stalled,
               turnStarted,
               circuitBreak,
+              questionEscalation,
               knownSecrets,
             });
 
@@ -1882,6 +2024,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                   stalled: false,
                   turnStarted: false,
                   circuitBreak: null,
+                  questionEscalation: null,
                   knownSecrets,
                 });
                 recordTerminalFailure(prepFailure, endedAt, null, attemptNumber);
@@ -1927,11 +2070,21 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
   function enqueue(input: LocalTurnLaunch): void {
     if (isLive(input.sessionRowId)) return;
     const parentContext = context.active();
-    store.updateSession(input.sessionRowId, {
-      providerState: 'queued',
-      observedAt: now(),
+    const phaseAgent = input.agent ?? resolvePhaseAgent(input.passKind);
+    const agentScriptNames = phaseAgent.scripts.map((script) => script.name);
+    store.atomic(() => {
+      store.updateSession(input.sessionRowId, {
+        providerState: 'queued',
+        observedAt: now(),
+      });
+      store.updateLocalTurn(input.sessionRowId, {
+        agentPackage: phaseAgent.packageName,
+        agentName: phaseAgent.agentName,
+        agentSkills: [...phaseAgent.skills],
+        agentScripts: agentScriptNames,
+      });
     });
-    queue.push({ input, parentContext });
+    queue.push({ input: { ...input, agent: phaseAgent }, parentContext });
     queuedIds.add(input.sessionRowId);
     syncSessionObserver();
     pump();

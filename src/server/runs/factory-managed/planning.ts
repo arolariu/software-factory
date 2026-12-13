@@ -8,6 +8,7 @@ import { proceed, refusal } from '../effects-runner.js';
 import { classifyChanges, documentPaths } from '../github-managed/documents.js';
 import { marker, neutralizeGitHubText } from '../instructions.js';
 import type { LocalPassKind, PullInfo, RunRecord, RunState, SessionRecord } from '../types.js';
+import { resolvePhaseAgent, type ResolvedPhaseAgent } from './agent-binding.js';
 import {
   clipNote,
   commitSubject,
@@ -23,6 +24,7 @@ import {
   workspaceRetentionMs,
   type LocalPhaseContext,
 } from './context.js';
+import type { LocalToolContextInput } from './factory-tools.js';
 import { renderLocalInstruction, type LocalInstructionSpec } from './instructions.js';
 import { watchLocalPull } from './watch.js';
 import { runBranchName } from './workspace.js';
@@ -152,6 +154,19 @@ function plannerPromptSummary(passKind: LocalPassKind, issueNumber: number): str
   }
 }
 
+function plannerToolContext(
+  ctx: LocalPhaseContext,
+  run: RunRecord,
+  issueTitle?: string,
+): LocalToolContextInput {
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: issueTitle ?? run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary: ctx.store.revisions(run.id).at(-1)?.plan.summary ?? null,
+  };
+}
+
 function launchPlannerTurn(
   ctx: LocalPhaseContext,
   input: {
@@ -159,12 +174,15 @@ function launchPlannerTurn(
     workspacePath: string;
     baseSha: string;
     prompt: string;
+    agent: ResolvedPhaseAgent;
+    toolContext: LocalToolContextInput;
     prepareRetry?: (signal: AbortSignal) => Promise<void>;
     workspace?: WorkspaceSnapshot;
     retirePrevious?: SessionRecord;
     markCorrectionUsed?: boolean;
   },
 ): void {
+  const agentScripts = input.agent.scripts.map((script) => script.name);
   const launched = ctx.store.atomic(() => {
     const current = ctx.store.run(ctx.run.id);
     if (!current || !planningStates.includes(current.state)) return null;
@@ -204,6 +222,10 @@ function launchPlannerTurn(
       passKind: input.passKind,
       baseSha: input.baseSha,
       promptSummary,
+      agentPackage: input.agent.packageName,
+      agentName: input.agent.agentName,
+      agentSkills: input.agent.skills,
+      agentScripts,
     });
     return { session: created, run: current, promptSummary };
   });
@@ -220,6 +242,8 @@ function launchPlannerTurn(
     reasoningEffort: launched.run.planner.reasoningEffort,
     prompt: input.prompt,
     promptSummary: launched.promptSummary,
+    agent: input.agent,
+    toolContext: input.toolContext,
     ...(input.prepareRetry !== undefined && { prepareRetry: input.prepareRetry }),
     copilotToken: ctx.copilotToken,
   });
@@ -283,6 +307,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   const visualEvidence = ctx.visualEvidenceEnabled !== false;
   let passKind: 'planner_initial' | 'planner_revise' | 'planner_replan';
   let spec: LocalInstructionSpec;
+  let issueTitle = run.title;
 
   if (run.pull === null) {
     passKind = 'planner_initial';
@@ -291,6 +316,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
       holdStartFailure(ctx, workspace, 'PLANNING_FAILED', missingIssueNote);
       return;
     }
+    issueTitle = issue.title;
     const requesterComments = await ctx.host.requesterComments(run.parentIssueNumber, run.requesterLogin);
     spec = {
       pass: 'planner_initial',
@@ -330,7 +356,11 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     };
   }
 
-  const rendered = renderLocalInstruction(spec);
+  const phaseAgent = resolvePhaseAgent(passKind);
+  const rendered = renderLocalInstruction({
+    ...spec,
+    bundledScripts: phaseAgent.scripts,
+  });
   if (!rendered.ok) {
     holdStartFailure(ctx, workspace, 'PLANNING_FAILED', instructionTooLarge);
     return;
@@ -341,6 +371,8 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     workspacePath: ensured.workspacePath,
     baseSha: ensured.headSha,
     prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: plannerToolContext(ctx, run, issueTitle),
     prepareRetry: async (retrySignal) => {
       await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, retrySignal);
       await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
@@ -446,11 +478,13 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
           }
           throw error;
         }
+        const fixAgent = resolvePhaseAgent('planner_fix');
         const fixRendered = renderLocalInstruction({
           pass: 'planner_fix',
           issueNumber: run.parentIssueNumber,
           baseBranch: run.defaultBranch,
           workspacePath: wsPath,
+          bundledScripts: fixAgent.scripts,
           problem: parsed.problem,
           diagnostics: parsed.diagnostics,
           visualEvidence: ctx.visualEvidenceEnabled !== false,
@@ -469,6 +503,8 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
           workspacePath: wsPath,
           baseSha: turn.baseSha,
           prompt: fixRendered.text,
+          agent: fixAgent,
+          toolContext: plannerToolContext(ctx, run),
           retirePrevious: planner,
           markCorrectionUsed: true,
         });

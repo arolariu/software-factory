@@ -16,6 +16,7 @@ import type {
   RunRecord,
   SessionRecord,
 } from '../types.js';
+import { resolvePhaseAgent } from './agent-binding.js';
 import {
   clipNote,
   commitSubject,
@@ -29,6 +30,7 @@ import {
   workspaceRetentionMs,
   type LocalPhaseContext,
 } from './context.js';
+import type { LocalToolContextInput } from './factory-tools.js';
 import { renderLocalInstruction } from './instructions.js';
 import { publishStagedVisualEvidence } from './visual-evidence.js';
 import { watchLocalPull } from './watch.js';
@@ -115,6 +117,21 @@ function concludeAttempt(
 
 function resolverSession(ctx: LocalPhaseContext): SessionRecord | undefined {
   return ctx.store.activeSession(ctx.run.id, 'resolver', null);
+}
+
+function conflictToolContext(
+  ctx: LocalPhaseContext,
+  run: RunRecord,
+  conflict?: LocalToolContextInput['conflict'],
+): LocalToolContextInput {
+  const approvedPlan = ctx.store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary: approvedPlan?.summary ?? null,
+    ...(conflict !== undefined && { conflict }),
+  };
 }
 
 function conflictCommitMessage(run: RunRecord, pull: PullInfo): string {
@@ -516,6 +533,10 @@ async function handleActiveResolver(
         : 'The conflict resolver session failed. Automatic resolution will retry within the limit.'
     );
     await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true, 'Conflict resolver session failed');
+    if (turn.errorCode === 'AGENT_QUESTION') {
+      await failConflict(ctx, pull, code, note);
+      return;
+    }
     await retryOrFail(ctx, pull, code, note);
     return;
   }
@@ -858,11 +879,14 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
   const failureGuidance = conflictFailureGuidance(latestFailed?.problemCode ?? null)?.guidance ?? null;
 
+  const phaseAgent = resolvePhaseAgent('resolve_conflicts');
+  const agentScripts = phaseAgent.scripts.map((script) => script.name);
   const rendered = renderLocalInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
     baseBranch: currentRun.defaultBranch,
     workspacePath: ensured.workspacePath,
+    bundledScripts: phaseAgent.scripts,
     planDirectory: documentPaths(currentRun.parentIssueNumber).directory,
     baseSha: started.baseSha,
     headSha: pull.headSha,
@@ -948,6 +972,10 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
       runId: currentRun.id,
       passKind: 'resolve_conflicts',
       baseSha: pull.headSha,
+      agentPackage: phaseAgent.packageName,
+      agentName: phaseAgent.agentName,
+      agentSkills: phaseAgent.skills,
+      agentScripts,
     });
     return { session: created, run: latest };
   });
@@ -970,6 +998,13 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     reasoningEffort,
     prompt: rendered.text,
     promptSummary: resolvePromptSummary,
+    agent: phaseAgent,
+    toolContext: conflictToolContext(ctx, launched.run, {
+      pullNumber: pull.number,
+      baseBranch: currentRun.defaultBranch,
+      expectedBaseSha: started.baseSha,
+      expectedHeadSha: pull.headSha,
+    }),
     copilotToken: ctx.copilotToken,
   });
 }
@@ -1063,11 +1098,14 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
 
     await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
 
+    const phaseAgent = resolvePhaseAgent('fix_visual_evidence');
+    const agentScripts = phaseAgent.scripts.map((script) => script.name);
     const rendered = renderLocalInstruction({
       pass: 'fix_visual_evidence',
       pullNumber: pull.number,
       baseBranch: run.defaultBranch,
       workspacePath: ensured.workspacePath,
+      bundledScripts: phaseAgent.scripts,
       planDirectory: documentPaths(run.parentIssueNumber).directory,
       problem,
       customInstructions: run.customInstructions,
@@ -1114,6 +1152,10 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
         runId: current.id,
         passKind: 'fix_visual_evidence',
         baseSha: ensured.headSha,
+        agentPackage: phaseAgent.packageName,
+        agentName: phaseAgent.agentName,
+        agentSkills: phaseAgent.skills,
+        agentScripts,
       });
       store.addActivity(current.id, 'note', 'Requested Copilot to add before/after visual evidence');
       return { session: created, run: current };
@@ -1131,6 +1173,8 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       reasoningEffort: launched.run.implementer.reasoningEffort,
       prompt: rendered.text,
       promptSummary: `Capture before/after visual evidence for PR #${pull.number}`,
+      agent: phaseAgent,
+      toolContext: conflictToolContext(ctx, launched.run),
       prepareRetry: (retrySignal) => ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, retrySignal),
       copilotToken: ctx.copilotToken,
     });
@@ -1175,9 +1219,10 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
         await ctx.workspace.resetToHead(resolveWorkspacePath(ctx, ws.workspacePath), turn.baseSha, ctx.signal);
       }
       store.atomic(() => retireLocalSession(ctx, activeVisual));
-      await recheckOrHold(
-        'Copilot failed to add visual evidence. Update the pull request or retry with Copilot.',
-      );
+      const detail = turn.errorCode === 'AGENT_QUESTION' && turn.errorNote
+        ? turn.errorNote
+        : 'Copilot failed to add visual evidence. Update the pull request or retry with Copilot.';
+      await recheckOrHold(detail);
       return;
     }
 
