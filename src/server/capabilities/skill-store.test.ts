@@ -353,9 +353,15 @@ it('every built-in skill parses and stays within the description limit', () => {
   expect(mergerBody).toContain('Preparation may start while the pull request is a draft or required checks are not green.');
   expect(mergerBody).toContain('Before the owner-controlled final merge, verify the pull request is reviewed, not a draft, and required checks are green.');
   expect(mergerBody).toContain('the owner merge flow may mark it ready; do not mark it ready yourself.');
-  expect(mergerBody).toContain('record the exact resulting head SHA as the expected update from your own work.');
+  const conflictResolution = mergerBody.indexOf('For each conflict, inspect both sides');
+  const finishSynchronization = mergerBody.indexOf('Finish the authorized synchronization, then record its actual resulting local head SHA');
+  const verifyHeads = mergerBody.indexOf('Before publishing your update, recheck the live base and pull request heads');
+  expect(conflictResolution).toBeGreaterThan(mergerBody.indexOf('Start synchronizing the work branch'));
+  expect(finishSynchronization).toBeGreaterThan(conflictResolution);
+  expect(verifyHeads).toBeGreaterThan(finishSynchronization);
+  expect(mergerBody).toContain('after publication, check the pull request head against your recorded update.');
   expect(mergerBody).toContain('Stop and call `ask_requester` if either head moves unexpectedly.');
-  expect(mergerBody).toContain('stop and call `ask_requester` on any unexpected change.');
+  expect(mergerBody).toContain('Stop and call `ask_requester` on any unexpected change.');
   expect(mergerBody).toContain('verify the resulting base and pull request state as a separate follow-up.');
   const completion = mergerBody.match(/^- Complete only when (.+)$/m)![1]!;
   expect(completion).toContain('local validation passes');
