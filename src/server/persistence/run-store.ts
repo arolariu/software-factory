@@ -782,10 +782,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     "DELETE FROM run_local_session_events WHERE run_id IN (SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at<=?)",
   );
   const insertActivityEvent = db.prepare<unknown[], ActivityEventRow>(`
-    INSERT OR IGNORE INTO run_activity_events (
+    INSERT INTO run_activity_events (
       run_id, piece_id, session_row_id, runtime_source, event_id, source_version,
       parent_event_id, sdk_type, category, level, status, title, payload_json, occurred_at
     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT (run_id, source_version) WHERE source_version IS NOT NULL DO NOTHING
     RETURNING *
   `);
   const markActivityFinalizedStmt = db.prepare<[number, string]>(

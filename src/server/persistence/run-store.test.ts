@@ -2139,3 +2139,49 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
   db.prepare('DELETE FROM runs WHERE id = ?').run(runId);
   expect(store.activityEvents(runId, {})).toEqual([]);
 });
+
+it('throws on constraint violations in appendActivityEvent instead of returning null', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(104));
+  const validBase = {
+    runId,
+    runtimeSource: 'factory_managed' as const,
+    eventId: 'sdk:valid',
+    sdkType: 'session.start',
+    category: 'lifecycle' as const,
+    level: 3 as const,
+    status: 'info' as const,
+    title: 'Valid event',
+    payload: {},
+  };
+
+  // Foreign key violation (unknown run_id)
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    runId: 'missing-run-id',
+  })).toThrow(/FOREIGN KEY constraint failed/);
+
+  // CHECK violation: oversized payload_json (> 16384 bytes)
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    payload: { blob: 'x'.repeat(17_000) },
+  })).toThrow(/CHECK constraint failed/);
+
+  // CHECK violation: empty title
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    title: '',
+  })).toThrow(/CHECK constraint failed/);
+
+  // CHECK violation: out-of-range level
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    level: 6 as 3,
+  })).toThrow(/CHECK constraint failed/);
+
+  // CHECK violation: oversized event_id (> 256 chars)
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    eventId: 'e'.repeat(257),
+  })).toThrow(/CHECK constraint failed/);
+});
