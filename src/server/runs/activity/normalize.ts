@@ -342,8 +342,11 @@ function summarizeValue(
   if (typeof value === 'string') {
     return redactBounded(value, maxConsoleInlineChars, secrets).text;
   }
-  const safe = fitActivityPayload({ v: value }, maxConsoleInlineChars, secrets);
-  return JSON.stringify(safe['v']);
+  const safe = fitActivityPayload({ v: value }, Number.MAX_SAFE_INTEGER, secrets);
+  const serialized = JSON.stringify(safe['v']);
+  return serialized === undefined
+    ? undefined
+    : redactBounded(serialized, maxConsoleInlineChars, secrets).text;
 }
 
 function pickScalars(
@@ -579,22 +582,30 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       return [];
     }
 
+    const stream = asString(data['stream']);
     const nowMs = now();
+    const out: ActivityEventInput[] = [];
     const existing = shellBuffers.get(toolCallId);
     if (existing) {
-      existing.text += rawText;
-      existing.chunkCount += 1;
-      existing.occurredAt = occurredAt;
-      if (
-        nowMs - existing.firstAt >= SHELL_OUTPUT_FLUSH_MS ||
-        existing.text.length >= SHELL_OUTPUT_FLUSH_CHARS
-      ) {
-        return [emitShellBuffer(existing)];
+      if (existing.sdkType === event.type && existing.stream === stream) {
+        existing.text =
+          event.type === 'tool.execution_partial_result' ? rawText : existing.text + rawText;
+        existing.chunkCount += 1;
+        existing.occurredAt = occurredAt;
+        if (
+          nowMs - existing.firstAt >= SHELL_OUTPUT_FLUSH_MS ||
+          existing.text.length >= SHELL_OUTPUT_FLUSH_CHARS
+        ) {
+          return [emitShellBuffer(existing)];
+        }
+        return [];
       }
-      return [];
+      out.push(emitShellBuffer(existing));
+      if ((shellChunkCounts.get(toolCallId) ?? 0) >= MAX_SHELL_OUTPUT_CHUNKS_PER_TOOL) {
+        return out;
+      }
     }
 
-    const stream = asString(data['stream']);
     const parentEventId = resolveParentEventId(event, data, `tool:${toolCallId}`);
     const entry: ShellOutputBuffer = {
       toolCallId,
@@ -609,9 +620,9 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     shellBuffers.set(toolCallId, entry);
 
     if (entry.text.length >= SHELL_OUTPUT_FLUSH_CHARS) {
-      return [emitShellBuffer(entry)];
+      out.push(emitShellBuffer(entry));
     }
-    return [];
+    return out;
   }
 
   function extractKnownEvent(
@@ -1028,6 +1039,24 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         ]);
         if (isPlainRecord(data['codeChanges'])) payload['codeChanges'] = data['codeChanges'];
         title = formatDefaultTitle('Session shutdown', asString(data['shutdownType']));
+        break;
+      }
+      case 'system.message': {
+        // Omit raw system/developer prompt `content`; record only metadata and length.
+        payload = pickScalars(data, ['name', 'interactionId']);
+        if (typeof data['content'] === 'string') {
+          payload['contentChars'] = data['content'].length;
+        }
+        title = formatDefaultTitle('System message', asString(data['name']));
+        break;
+      }
+      case 'session.binary_asset': {
+        // Omit raw base64 `data` blob; record only content-addressed metadata.
+        payload = pickScalars(data, ['assetId', 'byteLength', 'description']);
+        title = formatDefaultTitle(
+          'Binary asset',
+          asString(data['description']) ?? asString(data['assetId']),
+        );
         break;
       }
       default: {

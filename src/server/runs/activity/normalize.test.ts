@@ -6,7 +6,7 @@ import {
   createSdkEventNormalizer,
   type RawSdkEvent,
 } from './normalize.js';
-import { MAX_ACTIVITY_PAYLOAD_JSON_CHARS } from './redact.js';
+import { MAX_ACTIVITY_PAYLOAD_JSON_CHARS, maxConsoleInlineChars } from './redact.js';
 import { ACTIVITY_CATEGORIES, type ActivityCategory } from './types.js';
 
 function readAllSdkEventTypes(): string[] {
@@ -780,6 +780,96 @@ describe('disallowed field stripping and secret redaction', () => {
     expect(mcpJson).not.toContain('secret-hdr');
     expect(mcpOauth!.payload['serverName']).toBe('linear');
   });
+
+  it('retains a redacted, truncated argumentsSummary for object arguments exceeding 4,000 chars', () => {
+    const runtimeSecret = 'large-arg-secret-token-987654';
+    const normalizer = makeNormalizer({ knownSecrets: () => [runtimeSecret] });
+    const hugeBody = `prefix ${runtimeSecret} ${'a'.repeat(5_000)}`;
+
+    const [evt] = normalizer.ingest({
+      id: 'big-arg-1',
+      type: 'tool.execution_start',
+      data: {
+        toolCallId: 'tc-big',
+        toolName: 'create',
+        arguments: {
+          path: 'src/large.ts',
+          file_text: hugeBody,
+          authorization: 'Bearer should-be-stripped',
+        },
+      },
+    });
+
+    const summary = evt!.payload['argumentsSummary'];
+    expect(typeof summary).toBe('string');
+    expect((summary as string).length).toBeLessThanOrEqual(maxConsoleInlineChars);
+    expect(summary as string).toContain('src/large.ts');
+    expect(summary as string).toContain('[REDACTED]');
+    expect(summary as string).toMatch(/… \[truncated\]$/);
+    expect(summary as string).not.toContain(runtimeSecret);
+    expect(summary as string).not.toContain('should-be-stripped');
+
+    // Non-serializable argument (function) still omits argumentsSummary cleanly
+    const [fnArgEvt] = normalizer.ingest({
+      id: 'fn-arg-1',
+      type: 'tool.execution_start',
+      data: {
+        toolCallId: 'tc-fn',
+        toolName: 'noop',
+        arguments: () => undefined,
+      },
+    });
+    expect('argumentsSummary' in fnArgEvt!.payload).toBe(false);
+  });
+
+  it('omits raw system prompt content from system.message and raw base64 data from session.binary_asset', () => {
+    const normalizer = makeNormalizer();
+    const rawSystemPrompt = 'CONFIDENTIAL_SYSTEM_PROMPT_TEXT '.repeat(500);
+
+    const [sysEvt] = normalizer.ingest({
+      id: 'sys-1',
+      type: 'system.message',
+      data: {
+        name: 'developer-instructions',
+        interactionId: 'int-42',
+        content: rawSystemPrompt,
+      },
+    });
+
+    expect(sysEvt!.level).toBe(5);
+    expect(sysEvt!.category).toBe('context');
+    expect(sysEvt!.title).toBe('System message · developer-instructions');
+    expect(sysEvt!.payload).toEqual({
+      name: 'developer-instructions',
+      interactionId: 'int-42',
+      contentChars: rawSystemPrompt.length,
+    });
+    expect('content' in sysEvt!.payload).toBe(false);
+    expect(JSON.stringify(sysEvt!.payload)).not.toContain('CONFIDENTIAL_SYSTEM_PROMPT_TEXT');
+
+    const rawBase64 = 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo='.repeat(1_000);
+    const [binEvt] = normalizer.ingest({
+      id: 'bin-1',
+      type: 'session.binary_asset',
+      data: {
+        assetId: 'sha256:deadbeef',
+        byteLength: 26_000,
+        description: 'Screenshot PNG',
+        data: rawBase64,
+      },
+    });
+
+    expect(binEvt!.level).toBe(5);
+    expect(binEvt!.category).toBe('context');
+    expect(binEvt!.title).toBe('Binary asset · Screenshot PNG');
+    expect(binEvt!.payload).toEqual({
+      assetId: 'sha256:deadbeef',
+      byteLength: 26_000,
+      description: 'Screenshot PNG',
+    });
+    expect('data' in binEvt!.payload).toBe(false);
+    expect(JSON.stringify(binEvt!.payload)).not.toContain('QUJDREVGR0hJ');
+  });
 });
 
 describe('stable eventId pairing and sub-agent parent correlation', () => {
@@ -1053,6 +1143,116 @@ describe('delta drop and shell-output coalescing', () => {
     emitted.push(...normalizer.flush());
 
     expect(emitted).toHaveLength(20);
+  });
+
+  it('replaces cumulative tool.execution_partial_result snapshots instead of concatenating them', () => {
+    let clock = 2_000;
+    const normalizer = makeNormalizer({ now: () => clock });
+
+    expect(
+      normalizer.ingest({
+        id: 'pr-a',
+        type: 'tool.execution_partial_result',
+        data: { toolCallId: 'sh-partial', partialOutput: 'step 1\n' },
+      }),
+    ).toEqual([]);
+
+    clock = 2_200;
+    expect(
+      normalizer.ingest({
+        id: 'pr-b',
+        type: 'tool.execution_partial_result',
+        data: { toolCallId: 'sh-partial', partialOutput: 'step 1\nstep 2\n' },
+      }),
+    ).toEqual([]);
+
+    clock = 2_600;
+    const flushed = normalizer.ingest({
+      id: 'pr-c',
+      type: 'tool.execution_partial_result',
+      data: { toolCallId: 'sh-partial', partialOutput: 'step 1\nstep 2\nstep 3\n' },
+    });
+
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0]!.sdkType).toBe('tool.execution_partial_result');
+    expect(flushed[0]!.payload['chunkCount']).toBe(3);
+    expect(flushed[0]!.payload['detail']).toBe('step 1\nstep 2\nstep 3\n');
+  });
+
+  it('flushes active buffer when stream or sdkType switches on the same toolCallId within 500 ms', () => {
+    let clock = 3_000;
+    const normalizer = makeNormalizer({ now: () => clock });
+
+    // Start with stdout on sh-mix
+    expect(
+      normalizer.ingest({
+        id: 'mx-1',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-mix', stream: 'stdout', sequence: 1, text: 'out-1\n' },
+      }),
+    ).toEqual([]);
+
+    // Switch to stderr within 500 ms -> flushes stdout buffer first
+    clock = 3_100;
+    const onStderr = normalizer.ingest({
+      id: 'mx-2',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'sh-mix', stream: 'stderr', sequence: 2, text: 'err-1\n' },
+    });
+    expect(onStderr).toHaveLength(1);
+    expect(onStderr[0]!.sdkType).toBe('tool.shell_output');
+    expect(onStderr[0]!.payload['stream']).toBe('stdout');
+    expect(onStderr[0]!.payload['detail']).toBe('out-1\n');
+
+    // Second stderr chunk appends to stderr buffer
+    clock = 3_150;
+    expect(
+      normalizer.ingest({
+        id: 'mx-3',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-mix', stream: 'stderr', sequence: 3, text: 'err-2\n' },
+      }),
+    ).toEqual([]);
+
+    // Switch to tool.execution_partial_result on same toolCallId -> flushes stderr buffer first
+    clock = 3_200;
+    const onPartial = normalizer.ingest({
+      id: 'mx-4',
+      type: 'tool.execution_partial_result',
+      data: { toolCallId: 'sh-mix', partialOutput: 'snapshot-1\n' },
+    });
+    expect(onPartial).toHaveLength(1);
+    expect(onPartial[0]!.sdkType).toBe('tool.shell_output');
+    expect(onPartial[0]!.payload['stream']).toBe('stderr');
+    expect(onPartial[0]!.payload['chunkCount']).toBe(2);
+    expect(onPartial[0]!.payload['detail']).toBe('err-1\nerr-2\n');
+
+    // Final flush emits the partial_result buffer with its own sdkType and no stream
+    const finalFlush = normalizer.flush();
+    expect(finalFlush).toHaveLength(1);
+    expect(finalFlush[0]!.sdkType).toBe('tool.execution_partial_result');
+    expect('stream' in finalFlush[0]!.payload).toBe(false);
+    expect(finalFlush[0]!.payload['detail']).toBe('snapshot-1\n');
+
+    // Switching streams right at the 20-chunk cap does not emit a 21st chunk
+    const capEvents = [];
+    for (let i = 0; i < 25; i += 1) {
+      clock += 10;
+      capEvents.push(
+        ...normalizer.ingest({
+          id: `sw-${i}`,
+          type: 'tool.shell_output',
+          data: {
+            toolCallId: 'sh-switch-cap',
+            stream: i % 2 === 0 ? 'stdout' : 'stderr',
+            sequence: i,
+            text: `line-${i}\n`,
+          },
+        }),
+      );
+    }
+    capEvents.push(...normalizer.flush());
+    expect(capEvents).toHaveLength(20);
   });
 });
 
