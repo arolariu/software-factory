@@ -9,7 +9,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
 import { buildApp, type BuildAppOptions, type BuildMetadata } from './build-app.js';
 import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
@@ -276,8 +276,10 @@ export async function startServer(options: StartupOptions) {
         ...(allowRequest && { allowRequest }),
       });
       const address = await app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port });
-      auth?.start();
-      management?.start();
+      context.with(ROOT_CONTEXT, () => {
+        auth?.start();
+        management?.start();
+      });
       const close = async () => {
         if (draining) return;
         draining = true;

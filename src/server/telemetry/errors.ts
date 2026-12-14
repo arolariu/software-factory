@@ -67,24 +67,35 @@ type ProcessErrorEvents = {
 };
 
 interface ProcessErrorHandlers {
-  escalate(reasonCode: string): void;
-  terminate(reasonCode: string): void;
+  terminate?: ((reasonCode: string) => void) | undefined;
+  stderr?: Pick<NodeJS.WriteStream, 'write'> | undefined;
 }
 
 export function installProcessErrorLogging(
   target: ProcessErrorEvents = process,
-  handlers: ProcessErrorHandlers = {
-    escalate: (reasonCode) => { setImmediate(() => { throw new Error(reasonCode); }); },
-    terminate: () => process.exit(1),
-  },
+  handlers: ProcessErrorHandlers = {},
 ): () => void {
+  const terminate = handlers.terminate ?? (() => process.exit(1));
+  const stderr = handlers.stderr ?? process.stderr;
+  let terminating = false;
+
+  const handleFatal = (reasonCode: 'UNHANDLED_REJECTION' | 'UNCAUGHT_EXCEPTION', error: unknown): void => {
+    recordSafeFailure(error, 'error', { 'error.code': reasonCode, 'reason.code': reasonCode });
+    if (terminating) return;
+    terminating = true;
+    try {
+      stderr.write(`Factory fatal error: ${reasonCode}\n`);
+    } catch {
+      // Never fail fatal error handling if stderr is closed or unwritable.
+    }
+    terminate(reasonCode);
+  };
+
   const onUnhandledRejection = (reason: unknown) => {
-    recordSafeFailure(reason, 'error', { 'error.code': 'UNHANDLED_REJECTION', 'reason.code': 'UNHANDLED_REJECTION' });
-    handlers.escalate('UNHANDLED_REJECTION');
+    handleFatal('UNHANDLED_REJECTION', reason);
   };
   const onUncaughtException = (error: Error) => {
-    recordSafeFailure(error, 'error', { 'error.code': 'UNCAUGHT_EXCEPTION', 'reason.code': 'UNCAUGHT_EXCEPTION' });
-    handlers.terminate('UNCAUGHT_EXCEPTION');
+    handleFatal('UNCAUGHT_EXCEPTION', error);
   };
   target.on('unhandledRejection', onUnhandledRejection);
   target.on('uncaughtException', onUncaughtException);

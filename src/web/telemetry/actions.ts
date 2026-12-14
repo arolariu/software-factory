@@ -14,6 +14,13 @@ function toActionSpanName(action: string): string {
   return `ui.action.${cleaned}`;
 }
 
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
 export async function trackAction<T>(
   action: string,
   attrs: Record<string, string | number | boolean>,
@@ -53,18 +60,31 @@ export async function trackAction<T>(
           });
           return result;
         } catch (error) {
-          const safeError = normalizeBrowserError(error, 'UI_ACTION_FAILED');
-          span.setStatus({ code: SpanStatusCode.ERROR });
-          span.setAttribute('error.code', safeError.code);
-          setSpanSafeError(span, safeError);
-          context.with(actionCtx, () => {
-            telemetry.recordMetric({
-              name: 'ui.actions.count',
-              kind: 'counter',
-              attrs: { 'ui.action': action, outcome: 'error', 'error.code': safeError.code },
-              value: 1,
+          if (isAbortError(error)) {
+            span.setAttribute('http.aborted', true);
+            span.setAttribute('outcome', 'aborted');
+            context.with(actionCtx, () => {
+              telemetry.recordMetric({
+                name: 'ui.actions.count',
+                kind: 'counter',
+                attrs: { 'ui.action': action, outcome: 'aborted' },
+                value: 1,
+              });
             });
-          });
+          } else {
+            const safeError = normalizeBrowserError(error, 'UI_ACTION_FAILED');
+            span.setStatus({ code: SpanStatusCode.ERROR });
+            span.setAttribute('error.code', safeError.code);
+            setSpanSafeError(span, safeError);
+            context.with(actionCtx, () => {
+              telemetry.recordMetric({
+                name: 'ui.actions.count',
+                kind: 'counter',
+                attrs: { 'ui.action': action, outcome: 'error', 'error.code': safeError.code },
+                value: 1,
+              });
+            });
+          }
           throw error;
         } finally {
           span.end();

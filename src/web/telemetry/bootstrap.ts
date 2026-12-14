@@ -38,6 +38,7 @@ const DEFAULT_FLUSH_INTERVAL_MS = 2_000;
 const DEFAULT_MAX_BATCH = 20;
 const DEFAULT_MAX_QUEUE = 200;
 const DEFAULT_BACKOFF_BASE_MS = 5_000;
+const DEFAULT_CSRF_TIMEOUT_MS = 5_000;
 const MAX_BACKOFF_MS = 60_000;
 const MAX_BODY_BYTES = 60_000;
 const MAX_ATTR_STRING_LENGTH = 512;
@@ -107,6 +108,7 @@ const SPAN_STATUS_TO_WIRE: Record<SpanStatusCode, 'ok' | 'error' | 'unset'> = {
 export interface BrowserTelemetryOptions {
   configUrl?: string | undefined;
   csrfUrl?: string | undefined;
+  csrfTimeoutMs?: number | undefined;
   flushIntervalMs?: number | undefined;
   maxBatch?: number | undefined;
   maxQueue?: number | undefined;
@@ -360,6 +362,7 @@ class BrowserIngestBatcher {
   readonly #maxBatch: number;
   readonly #maxQueue: number;
   readonly #backoffBaseMs: number;
+  readonly #csrfTimeoutMs: number;
   readonly #fetchFn: () => typeof fetch;
   readonly #flushIntervalOverride: number | undefined;
   readonly #sampler: DynamicRatioSampler;
@@ -389,6 +392,7 @@ class BrowserIngestBatcher {
     this.#maxBatch = Math.min(50, Math.max(1, options.maxBatch ?? DEFAULT_MAX_BATCH));
     this.#maxQueue = Math.max(this.#maxBatch, options.maxQueue ?? DEFAULT_MAX_QUEUE);
     this.#backoffBaseMs = Math.max(100, options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS);
+    this.#csrfTimeoutMs = Math.max(1, options.csrfTimeoutMs ?? DEFAULT_CSRF_TIMEOUT_MS);
     this.#flushIntervalOverride = options.flushIntervalMs;
     this.#fetchFn = () => options.fetchFn ?? globalThis.fetch;
     this.#sampler = sampler;
@@ -586,14 +590,44 @@ class BrowserIngestBatcher {
     }
   }
 
+  #raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) {
+      return Promise.reject(signal.reason);
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      void promise.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (err: unknown) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+    });
+  }
+
   async #refreshCsrfToken(): Promise<string | null> {
     const release = await this.#waitForCsrfTurn();
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       if (!this.enabled) return null;
       if (this.#cachedCsrfToken) return this.#cachedCsrfToken;
-      const response = await this.#fetchFn()(this.#csrfUrl, { cache: 'no-store' });
+      const controller = new AbortController();
+      timer = setTimeout(() => {
+        controller.abort(new DOMException('CSRF fetch timed out', 'AbortError'));
+      }, this.#csrfTimeoutMs);
+      const response = await this.#raceWithSignal(
+        this.#fetchFn()(this.#csrfUrl, { cache: 'no-store', signal: controller.signal }),
+        controller.signal,
+      );
       if (!response.ok) return null;
-      const data = (await response.json()) as { csrfToken?: unknown };
+      const data = (await this.#raceWithSignal(response.json(), controller.signal)) as { csrfToken?: unknown };
       if (typeof data.csrfToken === 'string' && data.csrfToken.length > 0) {
         this.#cachedCsrfToken = data.csrfToken;
         return this.#cachedCsrfToken;
@@ -602,6 +636,7 @@ class BrowserIngestBatcher {
     } catch {
       return null;
     } finally {
+      if (timer !== null) clearTimeout(timer);
       release();
     }
   }

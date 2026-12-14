@@ -30,7 +30,6 @@ const INGEST_RATE_WINDOW_MS = 60_000;
 const DEFAULT_FLUSH_INTERVAL_MS = 2_000;
 const MAX_QUERY_LIMIT = 500;
 const SSE_KEEPALIVE_MS = 15_000;
-const DEFAULT_MAX_PENDING_DELIVERIES = 256;
 const LAST_EVENT_ID_PATTERN = /^(?:0|[1-9][0-9]{0,14})$/;
 
 export interface TelemetryRoutesOptions {
@@ -41,7 +40,6 @@ export interface TelemetryRoutesOptions {
   management?: ManagementRoutes | undefined;
   clock?: (() => number) | undefined;
   keepaliveMs?: number | undefined;
-  maxPendingDeliveries?: number | undefined;
 }
 
 interface RateBucketEntry {
@@ -177,7 +175,6 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   const { telemetry, portal, management } = options;
   const consumeRate = createRecordRateLimiter(options.clock ?? Date.now);
   const keepaliveMs = options.keepaliveMs ?? SSE_KEEPALIVE_MS;
-  const maxPendingDeliveries = Math.max(1, Math.floor(options.maxPendingDeliveries ?? DEFAULT_MAX_PENDING_DELIVERIES));
   const expectedOrigin = portal?.publicOrigin ?? management?.origin;
   const assertOwner: (requester: Requester) => void =
     options.assertOwner
@@ -393,15 +390,28 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
 
     const currentLastSeq = telemetry.sink.lastSeq();
     const effectiveAfterSeq = afterSeq !== undefined && afterSeq > currentLastSeq ? 0 : afterSeq;
-    const shouldReplay = effectiveAfterSeq !== undefined || baseFilter.limit !== undefined;
-    const replayRecords = shouldReplay
+    const hasExplicitLimit = baseFilter.limit !== undefined;
+    const replayRecords = hasExplicitLimit
       ? telemetry.sink.query({
           ...liveFilter,
           ...(effectiveAfterSeq !== undefined ? { afterSeq: effectiveAfterSeq } : {}),
-          ...(baseFilter.limit !== undefined ? { limit: baseFilter.limit } : {}),
+          limit: baseFilter.limit,
         })
-      : [];
-    let lastSentSeq = effectiveAfterSeq ?? (shouldReplay ? 0 : currentLastSeq);
+      : null;
+
+    let lastSentSeq = effectiveAfterSeq ?? (hasExplicitLimit ? 0 : currentLastSeq);
+    let liveStarted = !hasExplicitLimit && effectiveAfterSeq === undefined;
+    let draining = false;
+    let drainScheduled = false;
+    let replayPending = replayRecords !== null;
+    let needsDrain = !hasExplicitLimit && effectiveAfterSeq !== undefined;
+    let keepalivePending = false;
+
+    const isLagging = (): boolean => {
+      if (!liveStarted || lastSentSeq <= 0) return false;
+      const oldest = telemetry.sink.oldestSeq();
+      return oldest !== undefined && lastSentSeq < oldest - 1;
+    };
 
     const writeRecord = async (record: TelemetryRecord): Promise<boolean> => {
       if (closed || record.seq <= lastSentSeq) return false;
@@ -409,58 +419,117 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
       return await writeChunk(`id: ${record.seq}\nevent: telemetry\ndata: ${JSON.stringify(record)}\n\n`);
     };
 
-    let deliveryChain = Promise.resolve();
-    let pendingDeliveries = 0;
-    const enqueue = (work: () => Promise<void>): void => {
+    const drain = async (): Promise<void> => {
+      if (closed || draining) return;
+      draining = true;
+      try {
+        await runWithTelemetrySuppressed(async () => {
+          if (replayPending && replayRecords !== null) {
+            replayPending = false;
+            for (const record of replayRecords) {
+              if (closed) return;
+              if (!(await stillAuthorized())) {
+                closeStream();
+                return;
+              }
+              if (!(await writeRecord(record))) {
+                if (closed) return;
+                break;
+              }
+            }
+            if (closed) return;
+            if (lastSentSeq < currentLastSeq) {
+              lastSentSeq = currentLastSeq;
+            }
+            liveStarted = true;
+          }
+
+          while (!closed && (needsDrain || keepalivePending)) {
+            if (needsDrain) {
+              needsDrain = false;
+              if (isLagging()) {
+                closeStream();
+                return;
+              }
+              const records = telemetry.sink.query({
+                ...liveFilter,
+                afterSeq: lastSentSeq,
+              });
+              for (const record of records) {
+                if (closed) return;
+                if (!(await stillAuthorized())) {
+                  closeStream();
+                  return;
+                }
+                const wrote = await writeRecord(record);
+                if (closed) return;
+                if (isLagging()) {
+                  closeStream();
+                  return;
+                }
+                if (!wrote) break;
+              }
+              if (!liveStarted) {
+                if (lastSentSeq < currentLastSeq) {
+                  lastSentSeq = currentLastSeq;
+                }
+                liveStarted = true;
+              }
+            }
+
+            if (keepalivePending && !closed) {
+              keepalivePending = false;
+              if (isLagging()) {
+                closeStream();
+                return;
+              }
+              if (!(await stillAuthorized())) {
+                closeStream();
+                return;
+              }
+              await writeChunk(': keepalive\n\n');
+            }
+          }
+        });
+      } catch {
+        closeStream();
+      } finally {
+        draining = false;
+        if (!closed && (replayPending || needsDrain || keepalivePending)) {
+          scheduleDrain();
+        }
+      }
+    };
+
+    const scheduleDrain = (): void => {
       if (closed) return;
-      if (pendingDeliveries >= maxPendingDeliveries) {
+      if (isLagging()) {
         closeStream();
         return;
       }
-      pendingDeliveries += 1;
-      deliveryChain = runWithTelemetrySuppressed(() => deliveryChain.then(async () => {
-        try {
-          if (closed) return;
-          await runWithTelemetrySuppressed(work);
-        } catch {
-          closeStream();
-        } finally {
-          pendingDeliveries -= 1;
-        }
-      }));
+      if (draining || drainScheduled) return;
+      drainScheduled = true;
+      runWithTelemetrySuppressed(() => {
+        queueMicrotask(() => {
+          drainScheduled = false;
+          void drain();
+        });
+      });
     };
 
-    if (replayRecords.length > 0) {
-      enqueue(async () => {
-        for (const record of replayRecords) {
-          if (!(await stillAuthorized())) {
-            closeStream();
-            return;
-          }
-          if (!(await writeRecord(record))) break;
-        }
-      });
-    }
-
-    // Subscribe synchronously immediately after querying replay so no record can slip between replay and live tail.
-    unsubscribe = telemetry.sink.subscribe(liveFilter, (record) => {
-      enqueue(async () => {
-        if (!(await stillAuthorized())) {
-          closeStream();
-          return;
-        }
-        await writeRecord(record);
-      });
+    // Subscribe synchronously immediately after snapshotting replay state so no record can slip between replay and live tail.
+    unsubscribe = telemetry.sink.subscribe(liveFilter, () => {
+      needsDrain = true;
+      scheduleDrain();
     });
 
+    if (replayPending || needsDrain) {
+      scheduleDrain();
+    }
+
     keepalive = setInterval(() => {
-      enqueue(async () => {
-        if (!(await stillAuthorized())) {
-          closeStream();
-          return;
-        }
-        await writeChunk(': keepalive\n\n');
-      });
+      keepalivePending = true;
+      scheduleDrain();
     }, keepaliveMs);
     keepalive.unref();
   });

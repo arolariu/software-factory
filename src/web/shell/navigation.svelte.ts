@@ -60,7 +60,10 @@ export function createNavigation(): Navigation {
       history[effectiveReplace ? 'replaceState' : 'pushState'](entry, '', next);
       sync();
       if (remount) visit += 1;
-      recordNavigation(from, routeTemplateOf(next), effectiveReplace ? 'replace' : 'push');
+      const to = routeTemplateOf(next);
+      if (remount || to !== from) {
+        recordNavigation(from, to, effectiveReplace ? 'replace' : 'push');
+      }
     },
     sync,
     dispose: () => removeEventListener('popstate', onPopState),

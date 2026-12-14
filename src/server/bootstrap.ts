@@ -4,7 +4,6 @@ import type { TelemetryStdoutStream } from './telemetry/sink.js';
 
 export const backendTelemetry = startBackendTelemetry(process.env);
 installProcessErrorLogging(process, {
-  escalate: (reasonCode) => { setImmediate(() => { throw new Error(reasonCode); }); },
   terminate: () => {
     const deadline = setTimeout(() => process.exit(1), 1_000);
     void backendTelemetry.shutdown().finally(() => {

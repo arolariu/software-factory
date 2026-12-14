@@ -130,23 +130,38 @@ it('creates a safe error span for failures without an active request span', asyn
   expect(log?.attributes['span_id']).toBe(span?.spanContext().spanId);
 });
 
-it('logs process failures without exposing rejection or exception content', () => {
+it('logs process failures once without rethrowing or exposing content, writes bounded stderr, and guards re-entrancy', () => {
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const processEvents = new EventEmitter();
-  const escalate = vi.fn();
-  const terminate = vi.fn();
-  const removeHandlers = installProcessErrorLogging(processEvents, { escalate, terminate });
-
+  const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
   const error = Object.assign(new Error('prompt-canary token-canary'), {
     cookie: 'cookie-canary', authorization: 'authorization-canary',
     cause: new Error('exception-property-canary'),
   });
-  processEvents.emit('unhandledRejection', error);
-  processEvents.emit('uncaughtException', error);
+
+  // 1) unhandledRejection records once, writes bounded stderr, calls terminate directly (no setImmediate rethrow),
+  //    and overlapping uncaughtException does not trigger a second flush/exit or stderr write.
+  const rejEvents = new EventEmitter();
+  const rejTerminate = vi.fn();
+  const rejStderr: string[] = [];
+  const removeRej = installProcessErrorLogging(rejEvents, {
+    terminate: rejTerminate,
+    stderr: { write: (chunk: string | Uint8Array) => { rejStderr.push(String(chunk)); return true; } },
+  });
+  const logsBeforeRej = logExporter.getFinishedLogRecords().length;
+
+  rejEvents.emit('unhandledRejection', error);
 
   expect(consoleError).not.toHaveBeenCalled();
-  expect(escalate).toHaveBeenCalledWith('UNHANDLED_REJECTION');
-  expect(terminate).toHaveBeenCalledWith('UNCAUGHT_EXCEPTION');
+  expect(immediateSpy).not.toHaveBeenCalled();
+  expect(rejTerminate).toHaveBeenCalledExactlyOnceWith('UNHANDLED_REJECTION');
+  expect(rejStderr.join('')).toBe('Factory fatal error: UNHANDLED_REJECTION\n');
+  expect(logExporter.getFinishedLogRecords().length).toBe(logsBeforeRej + 1);
+
+  // Overlapping fatal error must not invoke terminate a second time
+  rejEvents.emit('uncaughtException', error);
+  expect(rejTerminate).toHaveBeenCalledTimes(1);
+  expect(rejStderr.join('')).toBe('Factory fatal error: UNHANDLED_REJECTION\n');
+
   const recentLogs = logExporter.getFinishedLogRecords().slice(-2);
   const exported = JSON.stringify([recentLogs, spanExporter.getFinishedSpans()]);
   for (const canary of ['prompt-canary', 'token-canary', 'cookie-canary', 'authorization-canary', 'exception-property-canary']) {
@@ -155,9 +170,22 @@ it('logs process failures without exposing rejection or exception content', () =
   expect(recentLogs[0]?.attributes['error.code']).toBe('UNHANDLED_REJECTION');
   expect(recentLogs[1]?.attributes['error.code']).toBe('UNCAUGHT_EXCEPTION');
   expect(Array.isArray(recentLogs[0]?.attributes['error.frames'])).toBe(true);
-  removeHandlers();
-  expect(processEvents.listenerCount('unhandledRejection')).toBe(0);
-  expect(processEvents.listenerCount('uncaughtException')).toBe(0);
+  removeRej();
+  expect(rejEvents.listenerCount('unhandledRejection')).toBe(0);
+  expect(rejEvents.listenerCount('uncaughtException')).toBe(0);
+
+  // 2) uncaughtException independently writes bounded stderr and terminates
+  const excEvents = new EventEmitter();
+  const excTerminate = vi.fn();
+  const excStderr: string[] = [];
+  const removeExc = installProcessErrorLogging(excEvents, {
+    terminate: excTerminate,
+    stderr: { write: (chunk: string | Uint8Array) => { excStderr.push(String(chunk)); return true; } },
+  });
+  excEvents.emit('uncaughtException', error);
+  expect(excTerminate).toHaveBeenCalledExactlyOnceWith('UNCAUGHT_EXCEPTION');
+  expect(excStderr.join('')).toBe('Factory fatal error: UNCAUGHT_EXCEPTION\n');
+  removeExc();
 });
 
 it('records a Fastify failure with correlated, redacted exported telemetry', async () => {
@@ -291,24 +319,42 @@ it('still logs OPERATION_FAILED when active span recording throws', () => {
   expect(log?.attributes['error.code']).toBe('SPAN_BROKEN_CODE');
 });
 
-it('wires default process error handlers cleanly when custom handlers are omitted', () => {
+it('wires default process error handlers cleanly when custom handlers are omitted and tolerates stderr write failure', () => {
   const processEvents = new EventEmitter();
-  const scheduled: Array<() => void> = [];
-  const origSetImmediate = globalThis.setImmediate;
   const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-  vi.spyOn(globalThis, 'setImmediate').mockImplementation(((fn: () => void) => {
-    scheduled.push(fn);
-    return 0 as unknown as ReturnType<typeof origSetImmediate>;
-  }) as typeof origSetImmediate);
+  const stderrChunks: string[] = [];
+  const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+    stderrChunks.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write);
 
   const remove = installProcessErrorLogging(processEvents);
   try {
     processEvents.emit('unhandledRejection', new Error('rejection-canary'));
     processEvents.emit('uncaughtException', new Error('exception-canary'));
+    expect(exitSpy).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(scheduled).toHaveLength(1);
-    expect(() => scheduled[0]!()).toThrow('UNHANDLED_REJECTION');
+    expect(stderrChunks.join('')).toBe('Factory fatal error: UNHANDLED_REJECTION\n');
   } finally {
     remove();
+    stderrSpy.mockRestore();
+  }
+
+  // Unwritable stderr must not prevent terminate from running
+  const brokenEvents = new EventEmitter();
+  const terminate = vi.fn();
+  const removeBroken = installProcessErrorLogging(brokenEvents, {
+    terminate,
+    stderr: {
+      write() {
+        throw new Error('EPIPE');
+      },
+    },
+  });
+  try {
+    brokenEvents.emit('uncaughtException', new Error('boom'));
+    expect(terminate).toHaveBeenCalledExactlyOnceWith('UNCAUGHT_EXCEPTION');
+  } finally {
+    removeBroken();
   }
 });

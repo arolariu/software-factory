@@ -234,6 +234,19 @@ describe('sanitizeAttributes', () => {
       'http.route': `/${'a'.repeat(159)}`,
     });
   });
+
+  it('preserves outcome and operation.outcome values on both spans and metrics', () => {
+    for (const value of ['aborted', 'closed', 'done', 'error', 'ok', 'success', 'failure', 'uncertain']) {
+      expect(sanitizeAttributes({ outcome: value, 'operation.outcome': value })).toEqual({
+        outcome: value,
+        'operation.outcome': value,
+      });
+      expect(sanitizeAttributes({ outcome: value, 'operation.outcome': value }, { forMetric: true })).toEqual({
+        outcome: value,
+        'operation.outcome': value,
+      });
+    }
+  });
 });
 
 describe('sanitizeSpanName', () => {

@@ -581,6 +581,8 @@ type AggregatedBrowserSeries =
       attributes: Record<string, string | number | boolean>;
       startTime: HrTime;
       endTime: HrTime;
+      boundaries: readonly number[];
+      bucketCounts: number[];
       count: number;
       sum?: number | undefined;
       min?: number | undefined;
@@ -593,6 +595,41 @@ export interface BrowserMetricAggregator {
 }
 
 const DEFAULT_MAX_BROWSER_METRIC_SERIES = 2_000;
+const DEFAULT_HISTOGRAM_MS_BOUNDARIES: readonly number[] = [
+  5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000,
+];
+const DEFAULT_HISTOGRAM_S_BOUNDARIES: readonly number[] = [
+  0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
+];
+
+function histogramBoundariesForUnit(unit: string): readonly number[] {
+  return unit === 's' ? DEFAULT_HISTOGRAM_S_BOUNDARIES : DEFAULT_HISTOGRAM_MS_BOUNDARIES;
+}
+
+function addHistogramObservation(
+  boundaries: readonly number[],
+  bucketCounts: number[],
+  record: BrowserMetricIngestRecord,
+  countDelta: number,
+): void {
+  if (countDelta <= 0) return;
+  let obs: number | undefined;
+  if (record.value !== undefined && Number.isFinite(record.value)) {
+    obs = record.value;
+  } else if (record.sum !== undefined && Number.isFinite(record.sum)) {
+    obs = record.sum / countDelta;
+  }
+  let bucketIndex = boundaries.length;
+  if (obs !== undefined && Number.isFinite(obs)) {
+    for (let i = 0; i < boundaries.length; i += 1) {
+      if (obs <= boundaries[i]!) {
+        bucketIndex = i;
+        break;
+      }
+    }
+  }
+  bucketCounts[bucketIndex] = (bucketCounts[bucketIndex] ?? 0) + countDelta;
+}
 
 function compareHrTime(a: HrTime, b: HrTime): number {
   if (a[0] !== b[0]) return a[0] - b[0];
@@ -626,7 +663,7 @@ function seriesToMetricData(series: AggregatedBrowserSeries): MetricData {
         endTime: series.endTime,
         attributes: series.attributes,
         value: {
-          buckets: { boundaries: [], counts: [series.count] },
+          buckets: { boundaries: [...series.boundaries], counts: [...series.bucketCounts] },
           count: series.count,
           ...(series.sum !== undefined ? { sum: series.sum } : {}),
           ...(series.min !== undefined ? { min: series.min } : {}),
@@ -685,6 +722,7 @@ export function createBrowserMetricAggregator(
           if (entry.kind === 'histogram') {
             const countDelta = Math.max(0, record.count ?? 0);
             entry.count += countDelta;
+            addHistogramObservation(entry.boundaries, entry.bucketCounts, record, countDelta);
             if (record.sum !== undefined) {
               entry.sum = (entry.sum ?? 0) + record.sum;
             }
@@ -713,13 +751,19 @@ export function createBrowserMetricAggregator(
             valueType: ValueType.DOUBLE,
           };
           if (record.kind === 'histogram') {
+            const boundaries = histogramBoundariesForUnit(unit);
+            const bucketCounts = new Array<number>(boundaries.length + 1).fill(0);
+            const countDelta = Math.max(0, record.count ?? 0);
+            addHistogramObservation(boundaries, bucketCounts, record, countDelta);
             entry = {
               kind: 'histogram',
               descriptor,
               attributes,
               startTime: observedTime,
               endTime: observedTime,
-              count: Math.max(0, record.count ?? 0),
+              boundaries,
+              bucketCounts,
+              count: countDelta,
               ...(record.sum !== undefined ? { sum: record.sum } : {}),
               ...(record.min !== undefined ? { min: record.min } : {}),
               ...(record.max !== undefined ? { max: record.max } : {}),

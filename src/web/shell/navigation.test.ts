@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { BrowserIngestRecord } from '../../shared/api/telemetry-schemas.js';
 import { initBrowserTelemetry } from '../telemetry/bootstrap.js';
 import { createNavigation, type Navigation } from './navigation.svelte.js';
 import { routeTemplateOf } from './routes.js';
@@ -167,6 +168,72 @@ it('records ui.navigate metrics with normalized route templates when telemetry i
     for (const [path, expected] of samples) {
       expect(routeTemplateOf(new URL(path, location.origin))).toBe(expected);
     }
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('skips ui.navigate telemetry for same-route remount:false bookkeeping while recording route changes and remounts', async () => {
+  const ingested: BrowserIngestRecord[] = [];
+  const telemetry = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-nav-skip' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { records?: BrowserIngestRecord[] };
+        ingested.push(...(body.records ?? []));
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 204 });
+    }),
+  });
+  const metricSpy = vi.spyOn(telemetry, 'recordMetric');
+  try {
+    await telemetry.ready;
+    history.replaceState(null, '', '/issues?state=open');
+    navigation.sync();
+
+    // Same-route bookkeeping with remount: false -> must emit ZERO spans and ZERO metrics
+    navigation.go('/issues?state=closed', { replace: true, remount: false, state: { scope: 'r1' } });
+    expect(navigation.state).toEqual({ scope: 'r1' });
+    expect(metricSpy).not.toHaveBeenCalled();
+
+    await telemetry.flush();
+    expect(ingested.filter((r) => r.signal === 'trace' && r.name === 'ui.navigate')).toHaveLength(0);
+    expect(ingested.filter((r) => r.signal === 'metric' && r.name === 'ui.navigation.count')).toHaveLength(0);
+
+    // Route-changing go (even with remount: false) -> MUST record navigation
+    navigation.go('/runs/run-1', { replace: true, remount: false });
+    // Same-route remounting go (remount: true) -> MUST record navigation
+    navigation.go('/runs/run-2');
+
+    await telemetry.flush();
+    const navSpans = ingested.filter((r) => r.signal === 'trace' && r.name === 'ui.navigate');
+    const navMetrics = ingested.filter((r) => r.signal === 'metric' && r.name === 'ui.navigation.count');
+    expect(navSpans).toHaveLength(2);
+    expect(navMetrics).toHaveLength(2);
+    expect(navSpans[0]?.attrs).toEqual({
+      'ui.route.from': '/issues',
+      'ui.route.to': '/runs/:runId',
+      'ui.nav.trigger': 'replace',
+    });
+    expect(navSpans[1]?.attrs).toEqual({
+      'ui.route.from': '/runs/:runId',
+      'ui.route.to': '/runs/:runId',
+      'ui.nav.trigger': 'push',
+    });
   } finally {
     await telemetry.shutdown();
   }

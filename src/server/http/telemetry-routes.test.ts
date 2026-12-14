@@ -77,10 +77,13 @@ function sampleBrowserLog(overrides: Partial<Extract<BrowserIngestRecord, { sign
   };
 }
 
-function createFakeTelemetry(env: NodeJS.ProcessEnv = { NODE_ENV: 'production' }): BackendTelemetry & {
+function createFakeTelemetry(
+  env: NodeJS.ProcessEnv = { NODE_ENV: 'production' },
+  ringCapacity?: number,
+): BackendTelemetry & {
   forwardSpy: ReturnType<typeof vi.fn>;
 } {
-  const sink = createTelemetrySink();
+  const sink = createTelemetrySink(ringCapacity !== undefined ? { ringCapacity } : undefined);
   const forwardSpy = vi.fn();
   return {
     config: parseBackendTelemetryConfig(env),
@@ -1530,8 +1533,56 @@ describe('PR #147 review thread regressions', () => {
     expect(body).not.toContain('REPLAY_STALL_3');
   });
 
-  it('closes a lagging SSE stream promptly when pending deliveries reach maxPendingDeliveries', { timeout: 5_000 }, async () => {
-    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-max-pending-'));
+  it('delivers a synchronous burst of 350 records completely on a fast SSE stream without closing', { timeout: 5_000 }, async () => {
+    const { app, telemetry } = await createClaimedFixture();
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => { markReady = resolve; });
+    const chunks: string[] = [];
+    const bodyPromise = new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        markReady();
+        res.on('data', (chunk: string) => {
+          chunks.push(chunk);
+          if (chunks.join('').includes('"event":"BURST_350"')) {
+            telemetry.sink.closeAllStreams();
+          }
+        });
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await ready;
+    for (let i = 1; i <= 350; i += 1) {
+      telemetry.sink.write({
+        signal: 'log',
+        ts: '2026-12-13T12:00:00.000Z',
+        source: 'server',
+        service: 'software-factory',
+        level: 'info',
+        event: `BURST_${i}`,
+        attrs: {},
+      });
+    }
+
+    const body = await bodyPromise;
+    const ids = [...body.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]));
+    expect(ids).toHaveLength(350);
+    expect(ids[0]).toBe(1);
+    expect(ids[349]).toBe(350);
+    expect(body).toContain('"event":"BURST_1"');
+    expect(body).toContain('"event":"BURST_350"');
+  });
+
+  it('closes a genuinely stalled SSE client cleanly once ring eviction overtakes lastSentSeq', { timeout: 5_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-ring-lag-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
     const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
@@ -1544,7 +1595,8 @@ describe('PR #147 review thread regressions', () => {
     db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
       .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
     const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
-    const telemetry = createFakeTelemetry();
+    // Small ring capacity (4) so writing seq 2..6 evicts seq 2 past lastSentSeq=1 (oldestSeq=3 > lastSentSeq+1)
+    const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 4);
 
     const Fastify = (await import('fastify')).default;
     const cookiePlugin = (await import('@fastify/cookie')).default;
@@ -1572,7 +1624,6 @@ describe('PR #147 review thread regressions', () => {
       portal: management.portal,
       management,
       keepaliveMs: 60_000,
-      maxPendingDeliveries: 3,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     cleanups.push(async () => {
@@ -1611,7 +1662,7 @@ describe('PR #147 review thread regressions', () => {
       attrs: {},
     });
     await stalledPromise;
-    for (const event of ['LAG_EVENT_2', 'LAG_EVENT_3', 'LAG_EVENT_4', 'LAG_EVENT_5']) {
+    for (const event of ['LAG_EVENT_2', 'LAG_EVENT_3', 'LAG_EVENT_4', 'LAG_EVENT_5', 'LAG_EVENT_6']) {
       telemetry.sink.write({
         signal: 'log',
         ts: '2026-12-13T12:00:00.000Z',
@@ -1627,9 +1678,7 @@ describe('PR #147 review thread regressions', () => {
     expect(stalled).toBe(true);
     expect(body).toContain('"event":"LAG_EVENT_1"');
     expect(body).not.toContain('LAG_EVENT_2');
-    expect(body).not.toContain('LAG_EVENT_3');
-    expect(body).not.toContain('LAG_EVENT_4');
-    expect(body).not.toContain('LAG_EVENT_5');
+    expect(body).not.toContain('LAG_EVENT_6');
   });
 
   it('resets effectiveAfterSeq to 0 when Last-Event-ID exceeds sink.lastSeq() after a server restart', { timeout: 5_000 }, async () => {

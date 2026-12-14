@@ -1,7 +1,7 @@
 import { context, SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { readPortal } from '../portal-read.js';
-import { BROWSER_TRACER_NAME, getBrowserTelemetry } from '../telemetry/bootstrap.js';
+import { BROWSER_TRACER_NAME, getBrowserTelemetry, setSpanSafeError } from '../telemetry/bootstrap.js';
 import { logUiEvent } from '../telemetry/logger.js';
 
 export type ConsoleConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
@@ -59,6 +59,7 @@ export function openRunConsoleStream(
   let lastSeq = options.afterSeq ?? 0;
   let reconnects = 0;
   let doneState: string | null = null;
+  let terminalError = false;
   let spanEnded = false;
   const startedAt = performance.now();
 
@@ -82,9 +83,13 @@ export function openRunConsoleStream(
     if (!span || spanEnded) return;
     spanEnded = true;
     const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 1_000) / 1_000);
+    const outcome = terminalError ? 'error' : doneState ? 'done' : 'closed';
+    const opOutcome = terminalError ? 'failure' : 'success';
     span.setAttribute('ui.sse.state', 'closed');
     span.setAttribute('ui.sse.reconnects', reconnects);
     span.setAttribute('duration_ms', durationMs);
+    span.setAttribute('outcome', outcome);
+    span.setAttribute('operation.outcome', opOutcome);
     if (doneState) {
       span.setAttribute('run.state', doneState);
     }
@@ -92,8 +97,16 @@ export function openRunConsoleStream(
       'ui.sse.state': 'closed',
       'ui.sse.reconnects': reconnects,
       duration_ms: durationMs,
+      outcome,
+      'operation.outcome': opOutcome,
     });
-    span.setStatus({ code: SpanStatusCode.OK });
+    if (terminalError) {
+      span.setStatus({ code: SpanStatusCode.ERROR });
+      span.setAttribute('error.code', 'SSE_STREAM_ERROR');
+      setSpanSafeError(span, { type: 'EventSourceError', code: 'SSE_STREAM_ERROR' });
+    } else {
+      span.setStatus({ code: SpanStatusCode.OK });
+    }
     span.end();
     getBrowserTelemetry()?.recordMetric({
       name: 'ui.sse.console.duration',
@@ -101,6 +114,8 @@ export function openRunConsoleStream(
       unit: 'ms',
       attrs: {
         'ui.sse.state': 'closed',
+        outcome,
+        'operation.outcome': opOutcome,
         ...(doneState ? { 'run.state': doneState } : {}),
       },
       value: durationMs,
@@ -153,7 +168,12 @@ export function openRunConsoleStream(
   es.onerror = () => {
     if (closed) return;
     const closedState = typeof EventSource.CLOSED === 'number' ? EventSource.CLOSED : 2;
-    setState(es.readyState === closedState ? 'closed' : 'reconnecting');
+    if (es.readyState === closedState) {
+      terminalError = true;
+      setState('closed');
+    } else {
+      setState('reconnecting');
+    }
   };
 
   es.addEventListener('console', (raw: MessageEvent) => {

@@ -1511,7 +1511,10 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
     expect(finalHist.dataPoints[0]!.startTime).toEqual([1_700_000_010, 0]);
     expect(finalHist.dataPoints[0]!.endTime).toEqual([1_700_000_030, 0]);
     expect(finalHist.dataPoints[0]!.value).toEqual({
-      buckets: { boundaries: [], counts: [4] },
+      buckets: {
+        boundaries: [5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000],
+        counts: [0, 0, 2, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      },
       count: 4,
       sum: 175,
       min: 10,
@@ -1544,5 +1547,116 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
     expect(gauge.dataPoints[0]!.value).toBe(5);
     expect(gauge.dataPoints[0]!.startTime).toEqual([1_700_000_040, 0]);
     expect(gauge.dataPoints[0]!.endTime).toEqual([1_700_000_050, 0]);
+  });
+
+  it('accumulates finite latency bucket boundaries for ms/default and s-unit browser histograms', () => {
+    const aggregator = createBrowserMetricAggregator();
+
+    const msBatch1 = aggregator.ingest([
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000010000000000',
+        name: 'ui.sse.console.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: { outcome: 'done' },
+        count: 1,
+        value: 5,
+        sum: 5,
+        min: 5,
+        max: 5,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000011000000000',
+        name: 'ui.sse.console.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: { outcome: 'done' },
+        count: 1,
+        sum: 25000,
+        min: 25000,
+        max: 25000,
+      },
+    ]);
+
+    const msBatch2 = aggregator.ingest([
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000012000000000',
+        name: 'ui.sse.console.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: { outcome: 'done' },
+        count: 3,
+        sum: 180, // avg 60 -> bucket <= 75 (index 4)
+        min: 50,
+        max: 70,
+      },
+    ]);
+
+    expect(msBatch1).toHaveLength(1);
+    expect(msBatch2).toHaveLength(1);
+    const msMetric = msBatch2[0]!;
+    expect(msMetric.dataPointType).toBe(DataPointType.HISTOGRAM);
+    expect(msMetric.dataPoints[0]!.attributes).toEqual({ outcome: 'done' });
+    expect(msMetric.dataPoints[0]!.value).toEqual({
+      buckets: {
+        boundaries: [5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000],
+        counts: [1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+      },
+      count: 5,
+      sum: 25185,
+      min: 5,
+      max: 25000,
+    });
+
+    const secBatch = aggregator.ingest([
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000020000000000',
+        name: 'ui.action.duration',
+        kind: 'histogram',
+        unit: 's',
+        attrs: { outcome: 'aborted' },
+        count: 1,
+        value: 0.004, // <= 0.005 (index 0)
+        sum: 0.004,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000021000000000',
+        name: 'ui.action.duration',
+        kind: 'histogram',
+        unit: 's',
+        attrs: { outcome: 'aborted' },
+        count: 2,
+        sum: 1.5, // avg 0.75 -> <= 0.75 (index 8)
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000022000000000',
+        name: 'ui.action.duration',
+        kind: 'histogram',
+        unit: 's',
+        attrs: { outcome: 'aborted' },
+        count: 1,
+        value: 12.5, // overflow > 10 (index 14)
+        sum: 12.5,
+      },
+    ]);
+
+    expect(secBatch).toHaveLength(1);
+    const secMetric = secBatch[0]!;
+    expect(secMetric.dataPointType).toBe(DataPointType.HISTOGRAM);
+    expect(secMetric.dataPoints[0]!.attributes).toEqual({ outcome: 'aborted' });
+    expect(secMetric.dataPoints[0]!.value).toEqual({
+      buckets: {
+        boundaries: [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10],
+        counts: [1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1],
+      },
+      count: 4,
+      sum: 14.004,
+    });
   });
 });

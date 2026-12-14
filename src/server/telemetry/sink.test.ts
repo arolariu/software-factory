@@ -371,17 +371,21 @@ describe('TelemetrySink', () => {
     expect(dupLines).toHaveLength(1);
   });
 
-  it('caps ring buffer at ringCapacity, wraps cleanly, and filters query accurately', () => {
+  it('caps ring buffer at ringCapacity, wraps cleanly, tracks oldestSeq(), and filters query accurately', () => {
     const sink = createTelemetrySink({ ringCapacity: 5 });
+    expect(sink.oldestSeq()).toBeUndefined();
 
     sink.write(traceInput({ name: 'GET /api/old', traceId: '1'.repeat(32) }));
+    expect(sink.oldestSeq()).toBe(1);
     sink.write(traceInput({ name: 'GET /api/runs', source: 'server', traceId: '2'.repeat(32) }));
     sink.write(traceInput({ name: 'ui.action.launch', source: 'browser', service: 'software-factory-web', traceId: '2'.repeat(32) }));
     sink.write(metricInput({ name: 'factory.run.started', source: 'server' }));
     sink.write(logInput({ level: 'warn', event: 'DB_SLOW_QUERY', traceId: '3'.repeat(32) }));
+    expect(sink.oldestSeq()).toBe(1);
     sink.write(logInput({ level: 'error', event: 'DB_QUERY_FAILED', traceId: '2'.repeat(32) }));
 
     // Seq 1 evicted by capacity 5 -> ring holds seq 2..6
+    expect(sink.oldestSeq()).toBe(2);
     const all = sink.query();
     expect(all.map((r) => r.seq)).toEqual([2, 3, 4, 5, 6]);
 
@@ -471,8 +475,8 @@ describe('TelemetrySink', () => {
       once: vi.fn((_event: 'drain', listener: () => void) => {
         drainListeners.push(listener);
       }),
-      off: vi.fn((_event: 'drain', listener: () => void) => {
-        const idx = drainListeners.indexOf(listener);
+      off: vi.fn((_event: 'error' | 'drain', listener: (...args: any[]) => void) => {
+        const idx = drainListeners.indexOf(listener as () => void);
         if (idx >= 0) drainListeners.splice(idx, 1);
       }),
     };
@@ -515,5 +519,68 @@ describe('TelemetrySink', () => {
     await sink.flushAndClose();
     expect(backpressuredStdout.off).toHaveBeenCalledTimes(1);
     expect(drainListeners).toHaveLength(0);
+  });
+
+  it('disables stdout cleanly on async error (EPIPE), counts discarded pending lines, keeps file/ring/SSE intact, and cleans up listeners on replace/close', async () => {
+    const { EventEmitter } = await import('node:events');
+    const dataDir = await makeTempDir();
+    const sink = createTelemetrySink({ maxPendingStdoutLines: 10 });
+    sink.attachFileSink(dataDir);
+
+    const sseReceived: number[] = [];
+    sink.subscribe({}, (record) => sseReceived.push(record.seq));
+
+    const brokenStdout = Object.assign(new EventEmitter(), {
+      write: vi.fn(() => false),
+    });
+    sink.attachStdout(brokenStdout);
+    expect(brokenStdout.listenerCount('error')).toBe(1);
+
+    // Pause stdout and buffer 2 pending lines
+    sink.write(logInput({ event: 'BEFORE_EPIPE_1' }));
+    sink.write(logInput({ event: 'BEFORE_EPIPE_2' }));
+    sink.write(logInput({ event: 'BEFORE_EPIPE_3' }));
+    expect(brokenStdout.listenerCount('drain')).toBe(1);
+    expect(brokenStdout.write).toHaveBeenCalledTimes(1);
+    expect(sink.droppedCount()).toBe(0);
+
+    // Async EPIPE must not throw an uncaught error; disables stdout and accounts for the 2 discarded pending lines
+    expect(() => {
+      brokenStdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    }).not.toThrow();
+    expect(brokenStdout.listenerCount('error')).toBe(0);
+    expect(brokenStdout.listenerCount('drain')).toBe(0);
+    expect(sink.droppedCount()).toBe(2);
+
+    // Subsequent writes skip disabled stdout but still flow to ring buffer, SSE subscribers, and file sink
+    sink.write(logInput({ event: 'AFTER_EPIPE_4' }));
+    expect(brokenStdout.write).toHaveBeenCalledTimes(1);
+    expect(sink.query().map((r) => r.seq)).toEqual([1, 2, 3, 4]);
+    expect(sseReceived).toEqual([1, 2, 3, 4]);
+
+    // Replacing stdout detaches listeners from old stream and attaches to new stream, then flushAndClose cleans up
+    const secondStdout = Object.assign(new EventEmitter(), {
+      write: vi.fn(() => false),
+    });
+    const thirdStdout = Object.assign(new EventEmitter(), {
+      write: vi.fn(() => true),
+    });
+    sink.attachStdout(secondStdout);
+    expect(secondStdout.listenerCount('error')).toBe(1);
+    sink.write(logInput({ event: 'ON_SECOND_5' }));
+    expect(secondStdout.listenerCount('drain')).toBe(1);
+
+    sink.attachStdout(thirdStdout);
+    expect(secondStdout.listenerCount('error')).toBe(0);
+    expect(secondStdout.listenerCount('drain')).toBe(0);
+    expect(thirdStdout.listenerCount('error')).toBe(1);
+
+    await sink.flushAndClose();
+    expect(thirdStdout.listenerCount('error')).toBe(0);
+    expect(thirdStdout.listenerCount('drain')).toBe(0);
+
+    const fileContent = await readFile(path.join(dataDir, 'telemetry', 'otel.ndjson'), 'utf8');
+    const fileSeqs = fileContent.trim().split('\n').map((line) => (JSON.parse(line) as TelemetryRecord).seq);
+    expect(fileSeqs).toEqual([1, 2, 3, 4, 5]);
   });
 });

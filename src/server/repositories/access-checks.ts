@@ -22,8 +22,12 @@ export interface AccessCheckPorts {
   onError?: (error: unknown, connectionId: string) => void;
 }
 
-const logUnexpected = () => {
-  recordSafeFailure('REPOSITORY_ACCESS_CHECK_FAILED');
+const logUnexpected = (error: unknown, connectionId: string) => {
+  recordSafeFailure(error, 'error', {
+    'connection.id': connectionId,
+    'error.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+    'reason.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+  });
 };
 
 export function createAccessChecks(ports: AccessCheckPorts):

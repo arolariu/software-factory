@@ -324,6 +324,17 @@ describe('tracedFetch and normalizeApiRoute', () => {
     expect(normalizeApiRoute('/api/auth/github/start')).toBe('/api/auth/:provider/start');
     expect(normalizeApiRoute('/api/jobs/sync')).toBe('/api/jobs/sync');
     expect(normalizeApiRoute('/api/me')).toBe('/api/me');
+    // Registered static segments under parameterized parents must not be rewritten to :id
+    expect(normalizeApiRoute('/api/settings/skills/generate')).toBe('/api/settings/skills/generate');
+    expect(normalizeApiRoute('/api/settings/skills/skill-42')).toBe('/api/settings/skills/:id');
+    expect(normalizeApiRoute('/api/settings/agents/generate')).toBe('/api/settings/agents/generate');
+    expect(normalizeApiRoute('/api/settings/agents/agent-42')).toBe('/api/settings/agents/:id');
+    expect(normalizeApiRoute('/api/settings/plugins/import-zip')).toBe('/api/settings/plugins/import-zip');
+    expect(normalizeApiRoute('/api/settings/plugins/plugin-42/export')).toBe('/api/settings/plugins/:id/export');
+    expect(normalizeApiRoute('/api/settings/mcp-servers/import')).toBe('/api/settings/mcp-servers/import');
+    expect(normalizeApiRoute('/api/settings/mcp-servers/srv-42/versions')).toBe('/api/settings/mcp-servers/:id/versions');
+    expect(normalizeApiRoute('/api/copilot/accounts/default')).toBe('/api/copilot/accounts/default');
+    expect(normalizeApiRoute('/api/copilot/accounts/acct-42/catalog')).toBe('/api/copilot/accounts/:id/catalog');
   });
 
   it('passes through untouched when browser telemetry is not initialized', async () => {
@@ -526,6 +537,71 @@ describe('trackAction context propagation', () => {
 
     const actionCounts = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
     expect(actionCounts.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('records aborted trackAction with non-ERROR span status, outcome=aborted, and preserves the rejected AbortError', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-abort-act' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const domAbort = new DOMException('Cancelled by caller', 'AbortError');
+    let caughtDom: unknown;
+    try {
+      await trackAction('ui.action.abort_dom', { 'ui.component': 'Test' }, async () => {
+        throw domAbort;
+      });
+    } catch (err) {
+      caughtDom = err;
+    }
+    expect(caughtDom).toBe(domAbort);
+
+    const errAbort = new Error('Cancelled via Error');
+    errAbort.name = 'AbortError';
+    let caughtErr: unknown;
+    try {
+      await trackAction('ui.action.abort_err', { 'ui.component': 'Test' }, async () => {
+        throw errAbort;
+      });
+    } catch (err) {
+      caughtErr = err;
+    }
+    expect(caughtErr).toBe(errAbort);
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    for (const [spanName, actionName] of [
+      ['ui.action.abort_dom', 'ui.action.abort_dom'],
+      ['ui.action.abort_err', 'ui.action.abort_err'],
+    ] as const) {
+      const span = records.find((r) => r.signal === 'trace' && r.name === spanName);
+      expect(span).toBeDefined();
+      if (span?.signal === 'trace') {
+        expect(span.status).not.toBe('error');
+        expect(span.error).toBeUndefined();
+        expect(span.attrs['http.aborted']).toBe(true);
+        expect(span.attrs['outcome']).toBe('aborted');
+        expect(span.attrs['error.code']).toBeUndefined();
+      }
+      const metric = records.find(
+        (r) =>
+          r.signal === 'metric' &&
+          r.name === 'ui.actions.count' &&
+          r.attrs['ui.action'] === actionName,
+      );
+      expect(metric).toBeDefined();
+      if (metric?.signal === 'metric') {
+        expect(metric.attrs).toEqual({ 'ui.action': actionName, outcome: 'aborted' });
+      }
+    }
   });
 
   it('isolates overlapping concurrent async trackAction calls and keeps background polls unattributed', async () => {
@@ -1033,6 +1109,90 @@ describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and 
     expect(csrfCalls).toBe(beforeUiFirst + 1); // Telemetry reused the UI's token!
     expect(maxConcurrentCsrf).toBe(1);
     expect(ingestTokens.at(-1)).toBe('csrf-shared-ui');
+  });
+
+  it('aborts a stalled telemetry CSRF fetch or response body after csrfTimeoutMs and unblocks queued UI /api/auth/csrf requests', async () => {
+    vi.useFakeTimers();
+
+    // (a) Stalled fetch (never resolves until aborted via signal)
+    let csrfCall = 0;
+    let firstSignalAborted = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        csrfCall += 1;
+        if (csrfCall === 1) {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              firstSignalAborted = true;
+              reject(init.signal?.reason);
+            }, { once: true });
+          });
+        }
+        return Response.json({ csrfToken: 'csrf-ui-unblocked-1' });
+      }
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000, csrfTimeoutMs: 50 });
+    await activeHandle.ready;
+
+    logUiEvent('info', 'STALLED_CSRF_FETCH');
+    const flush1 = activeHandle.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(csrfCall).toBe(1);
+
+    const uiCsrf1 = tracedFetch('/api/auth/csrf');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(csrfCall).toBe(1); // Queued behind telemetry's stalled CSRF fetch
+
+    await vi.advanceTimersByTimeAsync(50);
+    const [uiResp1] = await Promise.all([uiCsrf1, flush1]);
+    expect(firstSignalAborted).toBe(true);
+    expect(csrfCall).toBe(2);
+    expect(await uiResp1.json()).toEqual({ csrfToken: 'csrf-ui-unblocked-1' });
+
+    // (b) Stalled response.json() body
+    await activeHandle.shutdown();
+    let bodyCsrfCall = 0;
+    const bodyFetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        bodyCsrfCall += 1;
+        if (bodyCsrfCall === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: () => new Promise<never>(() => {}),
+          } as unknown as Response;
+        }
+        return Response.json({ csrfToken: 'csrf-ui-unblocked-2' });
+      }
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', bodyFetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000, csrfTimeoutMs: 50 });
+    await activeHandle.ready;
+
+    logUiEvent('info', 'STALLED_CSRF_BODY');
+    const flush2 = activeHandle.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodyCsrfCall).toBe(1);
+
+    const uiCsrf2 = tracedFetch('/api/auth/csrf');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodyCsrfCall).toBe(1); // Queued behind telemetry's stalled response.json()
+
+    await vi.advanceTimersByTimeAsync(50);
+    const [uiResp2] = await Promise.all([uiCsrf2, flush2]);
+    expect(bodyCsrfCall).toBe(2);
+    expect(await uiResp2.json()).toEqual({ csrfToken: 'csrf-ui-unblocked-2' });
   });
 
   it('notifyAuthReady clears 401 auth backoff, but preserves 429 Retry-After and 500 server-error backoff', async () => {

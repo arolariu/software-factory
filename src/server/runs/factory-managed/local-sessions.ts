@@ -2,7 +2,7 @@ import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { trace } from '@opentelemetry/api';
+import { context, trace, type Context } from '@opentelemetry/api';
 import { ApiFailure } from '../../http/problems.js';
 import {
   domainOperation,
@@ -682,7 +682,7 @@ export function createLocalSessionSupervisor(deps: {
 
   const running = new Map<string, RunningTurn>();
   const runningByRun = new Map<string, string>();
-  const queue: LocalTurnLaunch[] = [];
+  const queue: Array<{ input: LocalTurnLaunch; parentContext: Context }> = [];
   const queuedIds = new Set<string>();
   let stopObservingSessions: (() => void) | null = null;
 
@@ -789,7 +789,7 @@ export function createLocalSessionSupervisor(deps: {
     );
   }
 
-  function startTurn(input: LocalTurnLaunch): void {
+  function startTurn(input: LocalTurnLaunch, parentContext: Context): void {
     const outerController = new AbortController();
     const entry: RunningTurn = {
       runId: input.runId,
@@ -807,15 +807,16 @@ export function createLocalSessionSupervisor(deps: {
     syncSessionObserver();
 
     const role = roleForPass(input.passKind);
-    recordSessionStarted(role, 'factory_managed');
-    entry.done = domainOperation('run.session', {
-      'run.id': input.runId,
-      'session.row_id': input.sessionRowId,
-      'session.role': role,
-      'run.mode': 'factory_managed',
-      'run.pass_kind': input.passKind,
-      'session.model': input.model,
-    }, async () => {
+    entry.done = context.with(parentContext, () => {
+      recordSessionStarted(role, 'factory_managed');
+      return domainOperation('run.session', {
+        'run.id': input.runId,
+        'session.row_id': input.sessionRowId,
+        'session.role': role,
+        'run.mode': 'factory_managed',
+        'run.pass_kind': input.passKind,
+        'session.model': input.model,
+      }, async () => {
       const sessionSpan = trace.getActiveSpan();
       const addSessionEvent = (name: string, attrs: Record<string, unknown> = {}): void => {
         sessionSpan?.addEvent(name, sanitizeAttributes(attrs));
@@ -1669,26 +1670,28 @@ export function createLocalSessionSupervisor(deps: {
       }
       return failed;
     }, (failed) => failed).then(() => undefined);
+    });
   }
 
   function pump(): void {
     while (running.size < currentConcurrencyLimit()) {
-      const nextIndex = queue.findIndex((item) => !runningByRun.has(item.runId));
+      const nextIndex = queue.findIndex((item) => !runningByRun.has(item.input.runId));
       if (nextIndex < 0) break;
       const [next] = queue.splice(nextIndex, 1);
-      queuedIds.delete(next!.sessionRowId);
-      startTurn(next!);
+      queuedIds.delete(next!.input.sessionRowId);
+      startTurn(next!.input, next!.parentContext);
     }
     syncSessionObserver();
   }
 
   function enqueue(input: LocalTurnLaunch): void {
     if (isLive(input.sessionRowId)) return;
+    const parentContext = context.active();
     store.updateSession(input.sessionRowId, {
       providerState: 'queued',
       observedAt: now(),
     });
-    queue.push(input);
+    queue.push({ input, parentContext });
     queuedIds.add(input.sessionRowId);
     syncSessionObserver();
     pump();
@@ -1696,10 +1699,10 @@ export function createLocalSessionSupervisor(deps: {
 
   async function abortForRun(runId: string): Promise<void> {
     for (let i = queue.length - 1; i >= 0; i -= 1) {
-      if (queue[i]!.runId !== runId) continue;
+      if (queue[i]!.input.runId !== runId) continue;
       const [removed] = queue.splice(i, 1);
-      queuedIds.delete(removed!.sessionRowId);
-      markQueuedAborted(removed!);
+      queuedIds.delete(removed!.input.sessionRowId);
+      markQueuedAborted(removed!.input);
     }
     syncSessionObserver();
 
@@ -1716,7 +1719,7 @@ export function createLocalSessionSupervisor(deps: {
     const removed = queue.splice(0, queue.length);
     queuedIds.clear();
     for (const item of removed) {
-      markQueuedAborted(item);
+      markQueuedAborted(item.input);
     }
 
     const entries = [...running.values()];

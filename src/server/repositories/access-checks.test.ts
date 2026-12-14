@@ -215,3 +215,49 @@ it('records failure outcome on repo.access_check spans and metrics for unexpecte
     context.disable();
   }
 });
+
+it('preserves safe error type, code/fallback, stack frames, and connection.id for unexpected access-check failures', async () => {
+  const { ports, checkAccess } = world();
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    ports.verify.mockImplementation(async ({ id }) => {
+      if (id === 'b') {
+        throw Object.assign(new TypeError('secret-canary-with-code'), { code: 'ECONNRESET' });
+      }
+      throw new RangeError('secret-canary-without-code');
+    });
+    await checkAccess(requester, null);
+
+    const errorLogs = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED',
+    );
+    expect(errorLogs).toHaveLength(2);
+
+    const coded = errorLogs.find((r) => r.attributes['connection.id'] === 'b');
+    expect(coded?.attributes).toMatchObject({
+      'connection.id': 'b',
+      'error.type': 'TypeError',
+      'error.code': 'ECONNRESET',
+      'reason.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+    });
+    expect(Array.isArray(coded?.attributes['error.frames'])).toBe(true);
+    expect((coded?.attributes['error.frames'] as string[]).length).toBeGreaterThan(0);
+
+    const fallback = errorLogs.find((r) => r.attributes['connection.id'] === 'c');
+    expect(fallback?.attributes).toMatchObject({
+      'connection.id': 'c',
+      'error.type': 'RangeError',
+      'error.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+      'reason.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+    });
+    expect(Array.isArray(fallback?.attributes['error.frames'])).toBe(true);
+    expect((fallback?.attributes['error.frames'] as string[]).length).toBeGreaterThan(0);
+
+    const serialized = JSON.stringify(errorLogs);
+    expect(serialized).not.toContain('secret-canary-with-code');
+    expect(serialized).not.toContain('secret-canary-without-code');
+  } finally {
+    logs.disable();
+  }
+});

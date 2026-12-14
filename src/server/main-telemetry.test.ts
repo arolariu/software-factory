@@ -296,38 +296,124 @@ it('exposes deferred attach helpers from bootstrap.ts without eagerly attaching 
   expect(fileSpy).toHaveBeenCalledExactlyOnceWith(dataDir);
   expect(shutdownSpy).toHaveBeenCalledOnce();
 
-  // Verify the process-level error callbacks wired by bootstrap.ts escalate and terminate cleanly
-  const scheduled: Array<() => void> = [];
-  const immediateSpy = vi.spyOn(globalThis, 'setImmediate').mockImplementation(((fn: () => void) => {
-    scheduled.push(fn);
-    return {} as NodeJS.Immediate;
-  }) as typeof setImmediate);
+  // Verify the process-level error callbacks wired by bootstrap.ts write bounded stderr,
+  // flush telemetry, and exit once without rethrowing unhandledRejection
+  const stderrChunks: string[] = [];
+  const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+    stderrChunks.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write);
+  const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
   const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+  const timeoutCallbacks: Array<() => void> = [];
+  const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+    timeoutCallbacks.push(fn);
+    return 0 as unknown as NodeJS.Timeout;
+  }) as typeof setTimeout);
   try {
     const rejListener = process.listeners('unhandledRejection').at(-1) as ((reason: unknown) => void) | undefined;
     expect(rejListener).toBeDefined();
+    shutdownSpy.mockClear();
     rejListener?.(new Error('rejection-canary'));
-    expect(scheduled).toHaveLength(1);
-    expect(() => scheduled[0]!()).toThrow('UNHANDLED_REJECTION');
+    expect(immediateSpy).not.toHaveBeenCalled();
+    expect(stderrChunks.join('')).toBe('Factory fatal error: UNHANDLED_REJECTION\n');
+    expect(shutdownSpy).toHaveBeenCalledOnce();
 
-    const timeoutCallbacks: Array<() => void> = [];
-    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
-      timeoutCallbacks.push(fn);
-      return 0 as unknown as NodeJS.Timeout;
-    }) as typeof setTimeout);
-    try {
-      const excListener = process.listeners('uncaughtException').at(-1) as ((err: Error) => void) | undefined;
-      expect(excListener).toBeDefined();
-      excListener?.(new Error('exception-canary'));
-      timeoutCallbacks.forEach((cb) => cb());
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(exitSpy).toHaveBeenCalledWith(1);
-    } finally {
-      timeoutSpy.mockRestore();
-    }
+    // Overlapping uncaughtException must not double-flush or double-write stderr
+    const excListener = process.listeners('uncaughtException').at(-1) as ((err: Error) => void) | undefined;
+    expect(excListener).toBeDefined();
+    excListener?.(new Error('exception-canary'));
+    expect(shutdownSpy).toHaveBeenCalledOnce();
+    expect(stderrChunks.join('')).toBe('Factory fatal error: UNHANDLED_REJECTION\n');
+
+    timeoutCallbacks.forEach((cb) => cb());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(exitSpy).toHaveBeenCalledWith(1);
   } finally {
+    timeoutSpy.mockRestore();
     immediateSpy.mockRestore();
     exitSpy.mockRestore();
+    stderrSpy.mockRestore();
+  }
+
+  // Also verify bounded stderr output works even when OTEL_SDK_DISABLED=true
+  const { EventEmitter } = await import('node:events');
+  const { installProcessErrorLogging } = await import('./telemetry/errors.js');
+  const disabledTelemetry = startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' }, { instrumentations: [] });
+  const disabledEvents = new EventEmitter();
+  const disabledStderr: string[] = [];
+  const disabledTerminate = vi.fn();
+  const removeDisabled = installProcessErrorLogging(disabledEvents, {
+    stderr: { write: (chunk: string | Uint8Array) => { disabledStderr.push(String(chunk)); return true; } },
+    terminate: disabledTerminate,
+  });
+  try {
+    disabledEvents.emit('unhandledRejection', new Error('disabled-rejection-canary'));
+    expect(disabledStderr.join('')).toBe('Factory fatal error: UNHANDLED_REJECTION\n');
+    expect(disabledTerminate).toHaveBeenCalledExactlyOnceWith('UNHANDLED_REJECTION');
+  } finally {
+    removeDisabled();
+    await disabledTelemetry.shutdown();
+  }
+});
+
+it('starts background workers in ROOT_CONTEXT so recurring timer spans do not inherit server.startup traceId or parentSpanId', async () => {
+  const telemetry = startBackendTelemetry({
+    NODE_ENV: 'development',
+    OTEL_TRACES_SAMPLER: 'always_on',
+  }, { instrumentations: [] });
+
+  const origSetInterval = globalThis.setInterval;
+  let acceleratedTimers = 0;
+  const setIntervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((
+    callback: (...args: unknown[]) => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    if (ms === 1_000) {
+      acceleratedTimers += 1;
+      return origSetInterval(callback, 10, ...args);
+    }
+    return origSetInterval(callback, ms, ...args);
+  }) as typeof setInterval);
+
+  const server = await startServer({
+    dataDir,
+    artifactDir,
+    port: 0,
+    loopback: true,
+    telemetry,
+    attachTelemetryFile: false,
+    management: {
+      publicOrigin: 'http://127.0.0.1:3000',
+      githubClientId: 'Iv23liltv4OpmsNxSuQU',
+    },
+  });
+  try {
+    expect(acceleratedTimers).toBeGreaterThan(0);
+    const afterStartSeq = telemetry.sink.lastSeq();
+    await vi.waitFor(() => {
+      const workerSpans = telemetry.sink.query({ signal: 'trace', afterSeq: afterStartSeq }).filter(
+        (r) => r.signal === 'trace' && r.name === 'sqlite.select.management_flows',
+      );
+      expect(workerSpans.length).toBeGreaterThan(0);
+    }, { timeout: 2_000 });
+  } finally {
+    setIntervalSpy.mockRestore();
+    await server.close();
+    await telemetry.shutdown();
+  }
+
+  const traceRecords = telemetry.sink.query({ signal: 'trace' }).filter((r) => r.signal === 'trace');
+  const startupSpan = traceRecords.find((r) => r.name === 'server.startup');
+  expect(startupSpan).toBeDefined();
+
+  const workerSpans = traceRecords.filter((r) => r.name === 'sqlite.select.management_flows');
+  expect(workerSpans.length).toBeGreaterThan(0);
+  for (const span of workerSpans) {
+    expect(span.traceId).not.toBe(startupSpan!.traceId);
+    expect(span.parentSpanId).not.toBe(startupSpan!.spanId);
+    expect(span.parentSpanId).toBeUndefined();
   }
 });

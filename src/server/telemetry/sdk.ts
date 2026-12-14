@@ -135,6 +135,7 @@ function createNoopTelemetrySink(): TelemetrySink {
     trackStream: () => () => undefined,
     closeAllStreams: () => undefined,
     droppedCount: () => 0,
+    oldestSeq: () => undefined,
     lastSeq: () => 0,
     flushAndClose: async () => undefined,
   };

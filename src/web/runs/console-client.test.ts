@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import type { BrowserIngestRecord } from '../../shared/api/telemetry-schemas.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
 import { openRunConsoleStream, readRunConsole, type ConsoleConnectionState } from './console-client.js';
 
@@ -180,4 +181,110 @@ it('records SSE lifecycle metrics and malformed frame warnings when browser tele
   }));
   expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({ name: 'ui.sse.reconnects' }));
   expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({ name: 'ui.sse.console.duration' }));
+});
+
+it('marks terminal EventSource onerror spans as ERROR with outcome=error while done and explicit close mark OK', async () => {
+  FakeEventSource.instances = [];
+  Object.assign(FakeEventSource, { CLOSED: 2 });
+  vi.stubGlobal('EventSource', FakeEventSource);
+
+  const ingested: BrowserIngestRecord[] = [];
+  const telemetry = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-sse-outcomes' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { records?: BrowserIngestRecord[] };
+        ingested.push(...(body.records ?? []));
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 204 });
+    }),
+  });
+  await telemetry.ready;
+
+  // 1. Terminal EventSource error (readyState === EventSource.CLOSED)
+  openRunConsoleStream('run-err', { onEvent: () => {} });
+  const esErr = FakeEventSource.instances[0]!;
+  Object.assign(esErr, { readyState: 2 });
+  esErr.onerror?.();
+
+  // 2. Normal done event
+  openRunConsoleStream('run-done', { onEvent: () => {}, onDone: () => {} });
+  const esDone = FakeEventSource.instances[1]!;
+  esDone.onopen?.();
+  esDone.emit('done', { state: 'completed' });
+
+  // 3. Explicit close() without done or terminal error
+  const handleClosed = openRunConsoleStream('run-closed', { onEvent: () => {} });
+  const esClosed = FakeEventSource.instances[2]!;
+  esClosed.onopen?.();
+  handleClosed.close();
+
+  await telemetry.flush();
+
+  const sseSpans = ingested.filter(
+    (r): r is Extract<BrowserIngestRecord, { signal: 'trace' }> =>
+      r.signal === 'trace' && r.name === 'ui.sse.console',
+  );
+  const sseMetrics = ingested.filter(
+    (r): r is Extract<BrowserIngestRecord, { signal: 'metric' }> =>
+      r.signal === 'metric' && r.name === 'ui.sse.console.duration',
+  );
+
+  const errSpan = sseSpans.find((s) => s.attrs['run.id'] === 'run-err');
+  expect(errSpan).toBeDefined();
+  expect(errSpan?.status).toBe('error');
+  expect(errSpan?.attrs['outcome']).toBe('error');
+  expect(errSpan?.attrs['operation.outcome']).toBe('failure');
+  expect(errSpan?.attrs['error.code']).toBe('SSE_STREAM_ERROR');
+  expect(errSpan?.error).toEqual({ type: 'EventSourceError', code: 'SSE_STREAM_ERROR' });
+  const errClosedEvent = errSpan?.events?.find((e) => e.name === 'ui.sse.closed');
+  expect(errClosedEvent?.attrs?.['outcome']).toBe('error');
+  expect(errClosedEvent?.attrs?.['operation.outcome']).toBe('failure');
+
+  const doneSpan = sseSpans.find((s) => s.attrs['run.id'] === 'run-done');
+  expect(doneSpan).toBeDefined();
+  expect(doneSpan?.status).toBe('ok');
+  expect(doneSpan?.attrs['outcome']).toBe('done');
+  expect(doneSpan?.attrs['operation.outcome']).toBe('success');
+  expect(doneSpan?.attrs['run.state']).toBe('completed');
+  expect(doneSpan?.error).toBeUndefined();
+  const doneClosedEvent = doneSpan?.events?.find((e) => e.name === 'ui.sse.closed');
+  expect(doneClosedEvent?.attrs?.['outcome']).toBe('done');
+  expect(doneClosedEvent?.attrs?.['operation.outcome']).toBe('success');
+
+  const closedSpan = sseSpans.find((s) => s.attrs['run.id'] === 'run-closed');
+  expect(closedSpan).toBeDefined();
+  expect(closedSpan?.status).toBe('ok');
+  expect(closedSpan?.attrs['outcome']).toBe('closed');
+  expect(closedSpan?.attrs['operation.outcome']).toBe('success');
+  expect(closedSpan?.error).toBeUndefined();
+  const closedEvent = closedSpan?.events?.find((e) => e.name === 'ui.sse.closed');
+  expect(closedEvent?.attrs?.['outcome']).toBe('closed');
+  expect(closedEvent?.attrs?.['operation.outcome']).toBe('success');
+
+  expect(sseMetrics).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      attrs: expect.objectContaining({ 'ui.sse.state': 'closed', outcome: 'error', 'operation.outcome': 'failure' }),
+    }),
+    expect.objectContaining({
+      attrs: expect.objectContaining({ 'ui.sse.state': 'closed', outcome: 'done', 'operation.outcome': 'success', 'run.state': 'completed' }),
+    }),
+    expect.objectContaining({
+      attrs: expect.objectContaining({ 'ui.sse.state': 'closed', outcome: 'closed', 'operation.outcome': 'success' }),
+    }),
+  ]));
 });
