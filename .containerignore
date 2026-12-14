@@ -170,6 +170,8 @@ src/server/byoc/**
 !src/server/byoc/runner-e2e.test.ts
 !src/server/byoc/store.ts
 !src/server/byoc/store.test.ts
+!src/server/byoc/token-broker.ts
+!src/server/byoc/token-broker.test.ts
 !src/server/byoc/worker-artifacts.ts
 !src/server/byoc/worker-artifacts.test.ts
 !src/server/capabilities/

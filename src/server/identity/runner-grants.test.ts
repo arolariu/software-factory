@@ -256,4 +256,168 @@ describe('createRunnerCopilotGrantStore', () => {
       ).get('runner-1')?.revoked_at,
     ).toBe(revokeAt);
   });
+
+  it('readGrant returns active grant with decrypted tokens and null for missing, needs_reauth, or revoked grants', () => {
+    expect(h.grants.readGrant('runner-1')).toBeNull();
+
+    const tokens: Tokens = {
+      accessToken: 'ghu_read_secret_token',
+      refreshToken: 'ghr_read_refresh_token',
+      expiresAt: h.now() + 7_200_000,
+    };
+    const upsert = h.grants.prepareUpsert({
+      runnerId: 'runner-1',
+      userId: 'u1',
+      identityId: 'id-1',
+      hostId: 'github.com',
+      registrationBinding: 'reg-read',
+      tokens,
+    });
+    h.db.transaction(() => upsert.applyInTransaction(h.now())).immediate();
+    upsert.cleanupAfterCommit();
+
+    const row = h.db.prepare<[string], { id: string; credential_ref: string }>(
+      'SELECT id, credential_ref FROM runner_copilot_grants WHERE runner_id = ?',
+    ).get('runner-1')!;
+
+    expect(h.grants.readGrant('runner-1')).toEqual({
+      grantId: row.id,
+      userId: 'u1',
+      identityId: 'id-1',
+      hostId: 'github.com',
+      registrationBinding: 'reg-read',
+      state: 'active',
+      tokens,
+    });
+
+    // Missing vault entry returns null safely
+    h.vault.delete(row.credential_ref);
+    expect(h.grants.readGrant('runner-1')).toBeNull();
+
+    // Restore grant, then verify needs_reauth and revoked return null
+    const upsert2 = h.grants.prepareUpsert({
+      runnerId: 'runner-1',
+      userId: 'u1',
+      identityId: 'id-1',
+      hostId: 'github.com',
+      registrationBinding: 'reg-read-2',
+      tokens,
+    });
+    h.db.transaction(() => upsert2.applyInTransaction(h.now())).immediate();
+    upsert2.cleanupAfterCommit();
+    const active = h.grants.readGrant('runner-1')!;
+    expect(active.state).toBe('active');
+
+    h.grants.markNeedsReauth('runner-1', 'wrong-grant-id');
+    expect(h.grants.getState('runner-1')).toBe('active');
+
+    h.grants.markNeedsReauth('runner-1', active.grantId);
+    expect(h.grants.getState('runner-1')).toBe('needs_reauth');
+    expect(h.grants.readGrant('runner-1')).toBeNull();
+
+    const revoke = h.grants.prepareRevoke('runner-1');
+    h.db.transaction(() => revoke.applyInTransaction(h.now())).immediate();
+    revoke.cleanupAfterCommit();
+    expect(h.grants.readGrant('runner-1')).toBeNull();
+  });
+
+  it('replaceTokens writes vault-first, updates SQLite, deletes old ref post-commit, and compensates on mismatch or tx failure', () => {
+    const tokens1: Tokens = {
+      accessToken: 'ghu_replace_v1',
+      refreshToken: 'ghr_replace_v1',
+      expiresAt: h.now() + 3_600_000,
+    };
+    const tokens2: Tokens = {
+      accessToken: 'ghu_replace_v2',
+      refreshToken: 'ghr_replace_v2',
+      expiresAt: h.now() + 10_800_000,
+    };
+    const tokens3: Tokens = {
+      accessToken: 'ghu_replace_v3',
+      refreshToken: 'ghr_replace_v3',
+      expiresAt: h.now() + 14_400_000,
+    };
+
+    const upsert = h.grants.prepareUpsert({
+      runnerId: 'runner-1',
+      userId: 'u1',
+      identityId: 'id-1',
+      hostId: 'github.com',
+      registrationBinding: 'reg-replace',
+      tokens: tokens1,
+    });
+    h.db.transaction(() => upsert.applyInTransaction(h.now())).immediate();
+    upsert.cleanupAfterCommit();
+
+    const initial = h.grants.readGrant('runner-1')!;
+    const initialRefs = h.vaultIds();
+    expect(initialRefs).toHaveLength(1);
+
+    // Mismatched expectedGrantId returns false without leaking vault entries
+    expect(h.grants.replaceTokens('runner-1', 'stale-grant-id', tokens2)).toBe(false);
+    expect(h.vaultIds()).toEqual(initialRefs);
+    expect(h.grants.readGrant('runner-1')?.tokens).toEqual(tokens1);
+
+    // Track vault ordering: new ref must be written before SQLite update and old ref deleted only after commit
+    const events: string[] = [];
+    const origPut = h.vault.put.bind(h.vault);
+    const origDelete = h.vault.delete.bind(h.vault);
+    const spyVault: CredentialVault = {
+      ...h.vault,
+      put(binding, payload) {
+        const ref = origPut(binding, payload);
+        events.push(`put:${ref}`);
+        return ref;
+      },
+      delete(ref) {
+        events.push(`delete:${ref}`);
+        origDelete(ref);
+      },
+    };
+    const spiedGrants = createRunnerCopilotGrantStore(h.db, spyVault, h.now);
+
+    h.setNow(h.now() + 5_000);
+    expect(spiedGrants.replaceTokens('runner-1', initial.grantId, tokens2)).toBe(true);
+    const afterRefs = h.vaultIds();
+    expect(afterRefs).toHaveLength(1);
+    expect(afterRefs[0]).not.toBe(initialRefs[0]);
+    expect(events).toEqual([`put:${afterRefs[0]}`, `delete:${initialRefs[0]}`]);
+    expect(h.grants.readGrant('runner-1')?.tokens).toEqual(tokens2);
+
+    // Transaction failure compensates by deleting the newly written vault ref and returning false
+    h.db.exec(`
+      CREATE TRIGGER fail_grant_replace BEFORE UPDATE ON runner_copilot_grants
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated update failure');
+      END;
+    `);
+    events.length = 0;
+    expect(spiedGrants.replaceTokens('runner-1', initial.grantId, tokens3)).toBe(false);
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatch(/^put:/);
+    expect(events[1]).toBe(`delete:${events[0]!.slice(4)}`);
+    expect(h.vaultIds()).toEqual(afterRefs);
+    expect(h.grants.readGrant('runner-1')?.tokens).toEqual(tokens2);
+    h.db.exec('DROP TRIGGER fail_grant_replace;');
+
+    // Concurrent state change between vault.put and SQLite UPDATE returns false and compensates
+    let injectedNewRef: string | null = null;
+    const racingVault: CredentialVault = {
+      ...h.vault,
+      put(binding, payload) {
+        injectedNewRef = origPut(binding, payload);
+        // Simulate another request marking the grant needs_reauth before our SQLite tx runs
+        h.db.prepare("UPDATE runner_copilot_grants SET state = 'needs_reauth' WHERE runner_id = ?").run('runner-1');
+        return injectedNewRef;
+      },
+      delete(ref) {
+        origDelete(ref);
+      },
+    };
+    const racingGrants = createRunnerCopilotGrantStore(h.db, racingVault, h.now);
+    expect(racingGrants.replaceTokens('runner-1', initial.grantId, tokens3)).toBe(false);
+    expect(injectedNewRef).not.toBeNull();
+    expect(h.vaultIds()).toEqual(afterRefs);
+    expect(h.grants.getState('runner-1')).toBe('needs_reauth');
+  });
 });
