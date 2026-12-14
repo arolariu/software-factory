@@ -225,6 +225,7 @@ it('imports after a dry run and sends the values the owner keeps as plain text',
   });
   const root = mountServers();
   await vi.waitFor(() => expect(rowOf(root, 'software-factory')).toBeDefined());
+  await expect.element(page.getByText(/Keep only non-sensitive values as plain text/)).toBeVisible();
   await page.getByRole('button', { name: 'Import JSON…' }).click();
   await expect.element(page.getByRole('button', { name: 'Preview' })).toBeDisabled();
   await page.getByLabelText('Configuration JSON').fill(config);

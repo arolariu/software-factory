@@ -358,7 +358,7 @@
             {#if servers.length > 0}
               <div class="overview-section">
                 <h3>Configured servers</h3>
-                <p class="section-lead">Select any server in the index or below to open its tools, live schema diffs, Vault cartridges, and version spine simultaneously.</p>
+                <p class="section-lead">Select a server to inspect its tools, pending schema changes, secret status and version history.</p>
                 <div class="deck">
                   {#each servers as server (server.id)}
                     <div class="deck-row" class:deck-review={server.reviewPending || server.listingNeeded}>
@@ -374,7 +374,7 @@
                       <div class="deck-info">
                         <div class="deck-top">
                           <code>{server.name}</code>
-                          <span class="meta-tag">{server.transport === 'builtin' ? 'runner core' : server.transport}</span>
+                          <span class="meta-tag">{server.transport === 'builtin' ? 'built-in' : server.transport}</span>
                           <span class="meta-tag" data-numeric>v{server.latestVersion}</span>
                           {#if server.reviewPending || server.listingNeeded}
                             <span class="meta-tag meta-decision">review owed</span>
@@ -387,9 +387,9 @@
                         <p class="deck-sub" data-numeric>
                           {toolCount(server.tools)}
                           {#if server.secrets.total > 0}
-                            {` · ${server.secrets.ready} of ${server.secrets.total} secrets confirmed`}
+                            {` · ${server.secrets.ready} of ${server.secrets.total} secrets set`}
                           {:else if server.transport === 'builtin'}
-                            {' · auto-wired into Planner, Implementer & Reviewer'}
+                            {' · included in the initial role loadouts'}
                           {/if}
                         </p>
                       </div>
@@ -412,7 +412,7 @@
                   </svg>
                   <div class="path-copy">
                     <strong>Import Copilot or VS Code JSON</strong>
-                    <p>Paste or upload an <code>mcpServers</code> block. Literal tokens become write-only Vault secrets automatically.</p>
+                    <p>Preview the <code>mcpServers</code> or <code>servers</code> block before importing. Literal environment and header values become write-only secrets by default. Keep only non-sensitive values as plain text.</p>
                   </div>
                   <button type="button" disabled={busy} onclick={openImport}>Open importer</button>
                 </li>
