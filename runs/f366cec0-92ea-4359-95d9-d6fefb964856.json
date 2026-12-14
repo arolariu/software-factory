@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T19:34:37.733Z"
+    "lastHeartbeatAt": "2026-12-14T19:35:07.834Z"
   },
-  "snapshotVersion": 393,
+  "snapshotVersion": 397,
   "updatedAt": "2026-12-14T19:34:36.442Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -246,7 +246,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-14T19:34:36.445Z"
+      "updatedAt": "2026-12-14T19:35:07.399Z"
     }
   ],
   "sessions": [
@@ -446,6 +446,28 @@
       },
       "createdAt": "2026-12-14T19:09:40.560Z",
       "updatedAt": "2026-12-14T19:34:36.441Z"
+    },
+    {
+      "id": "c73fc4a0-0215-4062-9e1f-7cac004f21b0",
+      "pieceId": "add-runtime-controls",
+      "role": "reviewer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "47bcb923d761814bb675b429f57547da2d1c9994",
+      "pendingTurnId": "review_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-14T19:35:07.403Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-14T19:35:07.397Z",
+      "updatedAt": "2026-12-14T19:35:07.404Z"
     }
   ],
   "reviewRounds": [
@@ -521,6 +543,26 @@
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:54:14.316Z",
       "updatedAt": "2026-12-13T13:20:11.000Z"
+    },
+    {
+      "pieceId": "add-runtime-controls",
+      "attempt": 2,
+      "headSha": "47bcb923d761814bb675b429f57547da2d1c9994",
+      "reviewerSession": "c73fc4a0-0215-4062-9e1f-7cac004f21b0",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-14T19:35:07.398Z",
+      "updatedAt": "2026-12-14T19:35:07.398Z"
     },
     {
       "pieceId": "expose-run-runtime",
