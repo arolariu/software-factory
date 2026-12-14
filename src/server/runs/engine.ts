@@ -6,7 +6,6 @@ import { localSessionEventRetentionMs, type RunStore } from '../persistence/run-
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
-import type { ConsoleEventBus } from './factory-managed/console-bus.js';
 import { enterFactoryConflictStage, factoryConflicts, recoverFactoryVisual } from './factory-managed/conflicts.js';
 import {
   resolveWorkspacePath, retireLocalSession, workspaceRetentionMs, type LocalPhaseContext,
@@ -35,17 +34,21 @@ import {
 } from './types.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { captureCost, costObservationMarker } from './costs.js';
-import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
+import type { ActivityIngestPort } from './activity/types.js';
+import { costTaskTakenUp, emitGithubTaskObservations, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 import { domainOperation, markActiveDomainFailure, recordConflictAttempt, recordSessionFinished } from '../telemetry/domain.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
+const FINALIZATION_MAX_ATTEMPTS = 3;
+const FINALIZATION_MAX_WINDOW_MS = 60_000;
+const FINALIZATION_BACKOFF_MS = [5_000, 15_000, 30_000] as const;
+const FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK = 3;
 
 export interface LocalEngineDeps {
   workspace: GitWorkspacePort;
   supervisor: LocalSessionSupervisor;
-  consoleBus?: ConsoleEventBus;
   workspacesRoot: string;
   visualUploader?: VisualEvidenceUploader | null;
 }
@@ -108,6 +111,7 @@ const accessLossProblem: Record<AccessLostCode, ApiFailure['code']> = {
 export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
   offered?: (run: RunRecord) => boolean; visualEvidenceEnabled?: () => boolean;
+  activityIngest?: ActivityIngestPort;
   local?: LocalEngineDeps;
   onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean }) => void;
   onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
@@ -119,13 +123,14 @@ export function createRunEngine(deps: {
   runNext(signal?: AbortSignal): Promise<void>;
   refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
   mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal): Promise<MergeRunResult>;
+  advanceFinalizations(signal?: AbortSignal): Promise<void>;
   cancelRun(runId: string): void;
   recoverInterrupted(): void;
   cleanupWorkspace(runId: string): Promise<void>;
 } {
   const {
     store, effects, access, workModes = defaultWorkMode, offered = () => true,
-    visualEvidenceEnabled = () => true, local, requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
+    visualEvidenceEnabled = () => true, activityIngest, local, requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
   } = deps;
   const phases = { githubPlanning, githubPieces, githubConflicts, githubWatch, ...deps.phases };
   const localPhase: Record<LocalPhaseName, LocalPhase> = {
@@ -272,6 +277,7 @@ export function createRunEngine(deps: {
 
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
     ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal,
+      ...(activityIngest && { activityIngest }),
       visualEvidenceEnabled: visualEvidenceEnabled(),
       ...(deps.onPieceIssueFiled && { onPieceIssueFiled: (issue: FiledPieceIssue) => deps.onPieceIssueFiled!(run, issue) }) });
 
@@ -283,7 +289,6 @@ export function createRunEngine(deps: {
       host: localPorts.host,
       workspace: local!.workspace,
       supervisor: local!.supervisor,
-      consoleBus: local!.consoleBus,
       store,
       effects: runner,
       phaseCtx,
@@ -316,11 +321,341 @@ export function createRunEngine(deps: {
   const eventPurgeIntervalMs = 3_600_000;
   let lastEventPurgeAt = -Infinity;
 
+  interface EngineActivityCursor {
+    wasFinalized: boolean;
+  }
+
+  interface FinalizationRetryState {
+    attempts: number;
+    backoffOffset: number;
+    nextAttemptAt: number;
+    startedAt: number;
+  }
+
+  const finalizationAttempts = new Map<string, FinalizationRetryState>();
+  const pendingImmediateFinalize = new Set<string>();
+
+  function captureEngineActivityCursor(runId: string): EngineActivityCursor | null {
+    const run = store.run(runId);
+    if (!run || run.syncMode === 'mirrored') return null;
+    return {
+      wasFinalized: run.activityFinalizedAt !== null,
+    };
+  }
+
+  function isOwnedTerminalAtEpoch(runId: string, expectedEpoch?: number): RunRecord | null {
+    const latest = store.run(runId);
+    if (!latest || latest.syncMode !== 'owned' || !isTerminal(latest.state)) return null;
+    if (expectedEpoch !== undefined && latest.ownershipEpoch !== expectedEpoch) return null;
+    return latest;
+  }
+
+  function finalizeRun(runId: string, _state: RunState, at = now(), expectedEpoch?: number): boolean {
+    finalizationAttempts.delete(runId);
+    return store.atomic(() => {
+      const latest = isOwnedTerminalAtEpoch(runId, expectedEpoch);
+      if (!latest) return false;
+      if (activityIngest) {
+        activityIngest.finalize(runId, latest.state, at);
+      } else {
+        store.markActivityFinalized(runId, at);
+      }
+      return true;
+    });
+  }
+
+  function recordFinalizationIncomplete(
+    run: RunRecord,
+    reason: string,
+    attempts: number,
+    at = now(),
+    expectedEpoch?: number,
+  ): boolean {
+    if (!activityIngest) return false;
+    return store.atomic(() => {
+      const latest = isOwnedTerminalAtEpoch(run.id, expectedEpoch);
+      if (!latest) return false;
+      activityIngest.record({
+        runId: latest.id,
+        pieceId: null,
+        sessionRowId: null,
+        runtimeSource: 'engine',
+        eventId: `engine:finalization_incomplete:${latest.id}`,
+        sourceVersion: `engine:finalization_incomplete:${latest.id}`,
+        sdkType: 'engine.finalization_incomplete',
+        category: 'lifecycle',
+        level: 2,
+        status: 'info',
+        title: 'Activity finalization completed with incomplete observations',
+        payload: {
+          reason,
+          attempts,
+          state: latest.state,
+        },
+        occurredAt: at,
+      });
+      return true;
+    });
+  }
+
+  function isPermanentFinalizationError(error: unknown): string | null {
+    if (error instanceof RunAccessLost) return error.code;
+    const lost = lostAccess(error);
+    if (lost) return lost;
+    if (
+      error instanceof ApiFailure
+      && (
+        error.code === 'NOT_FOUND'
+        || error.code === 'ACCESS_DENIED'
+        || error.code === 'GRANT_REAUTH_REQUIRED'
+        || error.code === 'ACCESS_UNVERIFIED'
+      )
+    ) {
+      return error.code;
+    }
+    return null;
+  }
+
+  function recentGithubSessionsToDrain(runId: string): SessionRecord[] {
+    const seenAt = (row: SessionRecord) => row.observedAt ?? row.createdAt;
+    const candidates = store.sessions(runId)
+      .filter((row) => row.workMode === 'github_managed' && row.sessionId !== null)
+      .sort((a, b) => seenAt(b) - seenAt(a));
+    const unique: SessionRecord[] = [];
+    const seenTaskIds = new Set<string>();
+    for (const row of candidates) {
+      const taskId = row.sessionId as string;
+      if (seenTaskIds.has(taskId)) continue;
+      seenTaskIds.add(taskId);
+      unique.push(row);
+      if (unique.length >= 3) break;
+    }
+    return unique;
+  }
+
+  async function drainGithubFinalObservations(
+    ports: RunPorts,
+    run: RunRecord,
+    expectedEpoch: number,
+  ): Promise<boolean> {
+    if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) return false;
+    const sessions = recentGithubSessionsToDrain(run.id);
+    if (sessions.length === 0) return true;
+    const at = now();
+    const observationMarker = costObservationMarker(store, run.id, at);
+    for (const row of sessions) {
+      if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) return false;
+      const task = await ports.tasks.task(row.sessionId as string);
+      if (!task) continue;
+      const sessionUrl = verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url });
+      const measured = pickUsage(task.usage, null);
+      const costEligible = costTaskTakenUp(store, row, task);
+      const conflictResolver = row.role === 'resolver' && !isVisualEvidenceSession(row);
+      const configuredModel = row.role === 'planner' ? run.planner.model
+        : row.role === 'implementer' ? run.implementer.model
+          : conflictResolver ? run.merger.model
+            : row.role === 'resolver' ? 'auto' : run.reviewer.model;
+      const providerPicked = (run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
+      const resolvedModel = providerPicked && task.model ? task.model : undefined;
+      const stillOwned = store.atomic(() => {
+        if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) return false;
+        const current = store.sessions(run.id).find((s) => s.id === row.id) ?? row;
+        store.updateSession(row.id, {
+          sessionId: task.id,
+          sessionUrl,
+          providerState: task.state,
+          observedAt: at,
+          ...(resolvedModel !== undefined && { model: resolvedModel }),
+          ...(providerPicked && resolvedModel !== undefined && { modelSource: 'provider' as const }),
+        });
+        if (measured && costEligible) {
+          captureCost(store, row, measured.source, task.id, measured.usage, observationMarker);
+        }
+        if (activityIngest) {
+          emitGithubTaskObservations({
+            ingest: activityIngest,
+            row,
+            task,
+            sessionUrl,
+            resolvedModel,
+            measured,
+            costEligible,
+            occurredAt: at,
+            store,
+            previousSessionId: current.sessionId,
+            previousProviderState: current.providerState,
+          });
+        }
+        return true;
+      });
+      if (!stillOwned) return false;
+    }
+    return isOwnedTerminalAtEpoch(run.id, expectedEpoch) !== null;
+  }
+
+  function hasLiveLocalSession(runId: string): boolean {
+    if (!local) return false;
+    return store.activeLocalTurns(runId).some((turn) => local.supervisor.isLive(turn.sessionRowId));
+  }
+
+  async function finalizeAfterTerminalTick(
+    runId: string,
+    cursor: EngineActivityCursor | null,
+    openedPorts: RunPorts | undefined,
+    immediate = false,
+    expectedEpoch?: number,
+  ): Promise<void> {
+    const after = isOwnedTerminalAtEpoch(runId, expectedEpoch);
+    if (!after) return;
+    const epoch = expectedEpoch ?? after.ownershipEpoch;
+    if (after.activityFinalizedAt !== null) {
+      if (cursor && !cursor.wasFinalized) {
+        finalizeRun(after.id, after.state, after.activityFinalizedAt, epoch);
+      }
+      return;
+    }
+    if (after.workMode === 'factory_managed' && hasLiveLocalSession(after.id)) {
+      return;
+    }
+    if (immediate) {
+      finalizeRun(after.id, after.state, now(), epoch);
+      return;
+    }
+    if (after.workMode === 'factory_managed') {
+      finalizeRun(after.id, after.state, now(), epoch);
+      return;
+    }
+    if (after.workMode === 'github_managed') {
+      const sessions = recentGithubSessionsToDrain(after.id);
+      if (sessions.length === 0) {
+        finalizeRun(after.id, after.state, now(), epoch);
+        return;
+      }
+      if (!openedPorts) return;
+      try {
+        const stillOwned = await drainGithubFinalObservations(openedPorts, after, epoch);
+        if (!stillOwned) {
+          finalizationAttempts.delete(after.id);
+          return;
+        }
+        finalizeRun(after.id, after.state, now(), epoch);
+      } catch (error) {
+        if (!isOwnedTerminalAtEpoch(after.id, epoch)) {
+          finalizationAttempts.delete(after.id);
+          return;
+        }
+        const permanent = isPermanentFinalizationError(error);
+        if (permanent !== null) {
+          const at = now();
+          recordFinalizationIncomplete(after, permanent, 1, at, epoch);
+          finalizeRun(after.id, after.state, at, epoch);
+          return;
+        }
+        const at = now();
+        finalizationAttempts.set(after.id, {
+          attempts: 0,
+          backoffOffset: 1,
+          nextAttemptAt: at + FINALIZATION_BACKOFF_MS[0],
+          startedAt: at,
+        });
+      }
+    }
+  }
+
+  async function advanceFinalizations(
+    signal?: AbortSignal,
+    maxProviderDrains = FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK,
+  ): Promise<void> {
+    const pending = store.runsPendingActivityFinalization();
+    let providerDrains = 0;
+    for (const run of pending) {
+      if (signal?.aborted) return;
+      if (run.syncMode === 'mirrored' || pendingImmediateFinalize.has(run.id)) continue;
+      const expectedEpoch = run.ownershipEpoch;
+      const current = now();
+      const state = finalizationAttempts.get(run.id);
+      const startedAt = state?.startedAt ?? current;
+
+      if (state !== undefined && current - state.startedAt >= FINALIZATION_MAX_WINDOW_MS) {
+        recordFinalizationIncomplete(run, 'FINALIZATION_TIMEOUT', state.attempts, current, expectedEpoch);
+        finalizeRun(run.id, run.state, current, expectedEpoch);
+        continue;
+      }
+
+      if (state !== undefined && current < state.nextAttemptAt) {
+        continue;
+      }
+
+      if (run.workMode === 'factory_managed') {
+        if (!hasLiveLocalSession(run.id)) {
+          finalizeRun(run.id, run.state, current, expectedEpoch);
+        }
+        continue;
+      }
+
+      const sessions = recentGithubSessionsToDrain(run.id);
+      if (sessions.length === 0) {
+        finalizeRun(run.id, run.state, current, expectedEpoch);
+        continue;
+      }
+
+      if (providerDrains >= maxProviderDrains) {
+        continue;
+      }
+      providerDrains += 1;
+
+      try {
+        const stillOwned = await domainOperation(
+          'run.finalize_activity',
+          { 'run.id': run.id, 'run.mode': run.workMode },
+          async () => {
+            const ports = await access.open(run, signal);
+            return await drainGithubFinalObservations(ports, run, expectedEpoch);
+          },
+        );
+        if (!stillOwned) {
+          finalizationAttempts.delete(run.id);
+          continue;
+        }
+        finalizeRun(run.id, run.state, now(), expectedEpoch);
+      } catch (error) {
+        if (signal?.aborted) return;
+        if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) {
+          finalizationAttempts.delete(run.id);
+          continue;
+        }
+        const attemptAt = now();
+        const nextAttempts = (state?.attempts ?? 0) + 1;
+        const permanent = isPermanentFinalizationError(error);
+        if (permanent !== null) {
+          recordFinalizationIncomplete(run, permanent, nextAttempts, attemptAt, expectedEpoch);
+          finalizeRun(run.id, run.state, attemptAt, expectedEpoch);
+          continue;
+        }
+        const elapsed = attemptAt - startedAt;
+        if (nextAttempts >= FINALIZATION_MAX_ATTEMPTS || elapsed >= FINALIZATION_MAX_WINDOW_MS) {
+          const reason = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
+          recordFinalizationIncomplete(run, reason, nextAttempts, attemptAt, expectedEpoch);
+          finalizeRun(run.id, run.state, attemptAt, expectedEpoch);
+          continue;
+        }
+        const backoffOffset = state?.backoffOffset ?? 0;
+        const backoffIndex = Math.min(nextAttempts - 1 + backoffOffset, FINALIZATION_BACKOFF_MS.length - 1);
+        finalizationAttempts.set(run.id, {
+          attempts: nextAttempts,
+          backoffOffset,
+          nextAttemptAt: attemptAt + FINALIZATION_BACKOFF_MS[backoffIndex]!,
+          startedAt,
+        });
+      }
+    }
+  }
+
   function purgeExpiredConsoleEvents(force = false): void {
     const current = now();
     if (!force && current - lastEventPurgeAt < eventPurgeIntervalMs) return;
     lastEventPurgeAt = current;
-    store.purgeExpiredLocalSessionEvents(current - localSessionEventRetentionMs);
+    store.pruneOldActivityEvents(current - localSessionEventRetentionMs);
   }
 
   async function sweepExpiredWorkspaces(): Promise<void> {
@@ -350,7 +685,10 @@ export function createRunEngine(deps: {
   }
 
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
-    store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
+    const transitioned = store.atomic(() =>
+      store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null }),
+    );
+    if (transitioned) pendingImmediateFinalize.add(runId);
   }
 
   function remediationRound(run: RunRecord, session: SessionRecord) {
@@ -397,13 +735,15 @@ export function createRunEngine(deps: {
   // A stopping run whose sessions can't be observed any more stops at once; the sessions finish on their own. Returns
   // false when the run isn't stopping.
   function endStopping(runId: string): boolean {
-    return store.atomic(() => {
+    const stopped = store.atomic(() => {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
       const run = store.run(runId) as RunRecord;
       for (const session of store.sessions(runId).filter(({ active }) => active)) detachRemediation(run, session);
       markWorkspaceForCleanup(runId);
       return true;
     });
+    if (stopped) pendingImmediateFinalize.add(runId);
+    return stopped;
   }
 
   // Blocks the run on the requester unless, by now, it is stopping or has ended: a stop can land while a tick awaits the
@@ -676,22 +1016,26 @@ export function createRunEngine(deps: {
   async function stopLocal(localCtx: LocalPhaseContext): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);
-    store.atomic(() => {
+    const stopped = store.atomic(() => {
       for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
-      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+      const transitioned = store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
       markWorkspaceForCleanup(run.id);
+      return transitioned;
     });
+    if (stopped) pendingImmediateFinalize.add(run.id);
     await cleanupWorkspace(run.id);
   }
 
   async function endLocal(localCtx: LocalPhaseContext, to: 'failed' | 'stopped', code: string): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);
-    store.atomic(() => {
+    const ended = store.atomic(() => {
       for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
-      end(run.id, to, code);
+      const transitioned = store.transition(run.id, liveStates, to, { attentionCode: code, attentionNote: null });
       markWorkspaceForCleanup(run.id);
+      return transitioned;
     });
+    if (ended) pendingImmediateFinalize.add(run.id);
     await cleanupWorkspace(run.id);
   }
 
@@ -703,8 +1047,47 @@ export function createRunEngine(deps: {
       const observationMarker = costObservationMarker(store, run.id, ctx.now());
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
       const measured = task ? pickUsage(task.usage, null) : null;
-      if (task && measured && (session.workMode !== 'github_managed' || costTaskTakenUp(store, session, task))) {
-        captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
+      const costEligible = task !== null && (session.workMode !== 'github_managed' || costTaskTakenUp(store, session, task));
+      if (task) {
+        const sessionUrl = verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url });
+        const conflictResolver = session.role === 'resolver' && !isVisualEvidenceSession(session);
+        const configuredModel = session.role === 'planner' ? run.planner.model
+          : session.role === 'implementer' ? run.implementer.model
+            : conflictResolver ? run.merger.model
+              : session.role === 'resolver' ? 'auto' : run.reviewer.model;
+        const providerPicked = (run.workMode === 'github_managed' && session.role !== 'planner') || configuredModel === 'auto';
+        const resolvedModel = providerPicked && task.model ? task.model : undefined;
+        store.atomic(() => {
+          const current = store.sessions(run.id).find((s) => s.id === session.id) ?? session;
+          store.updateSession(session.id, {
+            providerState: task.state,
+            observedAt: ctx.now(),
+            sessionUrl,
+            ...(resolvedModel !== undefined && { model: resolvedModel, modelSource: 'provider' as const }),
+            ...(measured && costEligible && { usageSource: measured.source, usage: measured.usage }),
+            ...((task.state === 'completed' || task.state === 'idle') && {
+              turnEndedAt: current.turnEndedAt ?? ctx.now(),
+            }),
+          });
+          if (measured && costEligible) {
+            captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
+          }
+          if (ctx.activityIngest && session.workMode === 'github_managed') {
+            emitGithubTaskObservations({
+              ingest: ctx.activityIngest,
+              row: session,
+              task,
+              sessionUrl,
+              resolvedModel,
+              measured,
+              costEligible,
+              occurredAt: ctx.now(),
+              store,
+              previousSessionId: current.sessionId,
+              previousProviderState: current.providerState,
+            });
+          }
+        });
       }
       if (task && busyTasks.has(task.state)) continue;
       const remediation = remediationRound(run, session);
@@ -713,13 +1096,6 @@ export function createRunEngine(deps: {
         continue;
       }
       const { piece, round } = remediation;
-      if (task) store.updateSession(session.id, {
-        providerState: task.state, observedAt: ctx.now(),
-        sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }),
-        ...(task.model && { model: task.model }),
-        ...(measured && { usageSource: measured.source, usage: measured.usage }),
-        ...((task.state === 'completed' || task.state === 'idle') && { turnEndedAt: session.turnEndedAt ?? ctx.now() }),
-      });
       let outcome: 'succeeded' | 'failed' | 'detached' = 'detached';
       if (task && ['failed', 'timed_out', 'cancelled'].includes(task.state)) outcome = 'failed';
       if (task && (task.state === 'completed' || task.state === 'idle')) {
@@ -745,7 +1121,10 @@ export function createRunEngine(deps: {
       });
     }
     if (store.sessions(run.id).every(({ active }) => !active)) {
-      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+      const stopped = store.atomic(() =>
+        store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null }),
+      );
+      if (stopped) pendingImmediateFinalize.add(run.id);
     }
   }
 
@@ -878,11 +1257,13 @@ export function createRunEngine(deps: {
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
     if (due.syncMode === 'mirrored') return;
     const before = deps.onRunChanged ? captureFingerprint(due.id) : null;
+    const activityCursor = captureEngineActivityCursor(due.id);
     const scope = createRunScope(due.id, signal);
     const linkedSignal = scope.controller.signal;
     let expectedEpoch = due.ownershipEpoch;
     let steppedDown = false;
     let ownershipUnverified = false;
+    let openedPorts: RunPorts | undefined;
     try {
       try {
         const ownership = await ensureOwnedBeforeWrite(due, linkedSignal);
@@ -910,6 +1291,7 @@ export function createRunEngine(deps: {
           return;
         }
         if (!opened) return;
+        openedPorts = opened.ctx.ports;
         if (active.state === 'needs_auth') {
           const ok = await reauthorized(opened.ctx, opened.localCtx);
           if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
@@ -957,18 +1339,24 @@ export function createRunEngine(deps: {
       }
     } finally {
       scope.dispose();
+      const shouldFinalizeImmediately = pendingImmediateFinalize.delete(due.id);
       if (steppedDown && due.workMode === 'factory_managed' && local) {
         await local.supervisor.abortForRun(due.id);
       }
-      if (!steppedDown) notifyIfChanged(due.id, before);
+      if (!steppedDown) {
+        await finalizeAfterTerminalTick(due.id, activityCursor, openedPorts, shouldFinalizeImmediately, expectedEpoch);
+        notifyIfChanged(due.id, before);
+      }
     }
   }
 
   async function advance(signal: AbortSignal | undefined) {
     await sweepExpiredWorkspaces();
     const due = store.nextDue(now());
-    if (!due) return;
-    await domainOperation('run.advance', { 'run.id': due.id }, () => advanceOne(due, signal));
+    if (due) {
+      await domainOperation('run.advance', { 'run.id': due.id }, () => advanceOne(due, signal));
+    }
+    await advanceFinalizations(signal, due ? 1 : FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK);
   }
 
   async function serialize<T>(work: () => Promise<T>): Promise<T> {
@@ -981,7 +1369,7 @@ export function createRunEngine(deps: {
   }
 
   function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
-    return store.atomic(() => {
+    const result = store.atomic(() => {
       for (const row of store.sessions(runId).filter(({ active }) => active)) retireSession(runId, row);
       const current = store.run(runId);
       // Once GitHub has merged the PR, complete the run even if Stop landed concurrently mid-request.
@@ -992,6 +1380,8 @@ export function createRunEngine(deps: {
       store.recordRequest(requesterId, requestId, 'action', signed, runId);
       return { status: 'merged' as const };
     });
+    pendingImmediateFinalize.add(runId);
+    return result;
   }
 
   function releaseFailed(runId: string, kind: EffectKind, subject: string) {
@@ -1038,6 +1428,7 @@ export function createRunEngine(deps: {
     if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
 
     const before = deps.onRunChanged ? captureFingerprint(runId) : null;
+    const activityCursor = captureEngineActivityCursor(runId);
     const scope = createRunScope(runId, signal);
     const linkedSignal = scope.controller.signal;
     let expectedEpoch = run.ownershipEpoch;
@@ -1198,7 +1589,22 @@ export function createRunEngine(deps: {
       throw error;
     } finally {
       scope.dispose();
-      if (!steppedDown) notifyIfChanged(runId, before);
+      const shouldFinalizeImmediately = pendingImmediateFinalize.delete(runId);
+      if (!steppedDown) {
+        const afterMerge = store.run(runId);
+        if (
+          afterMerge
+          && isTerminal(afterMerge.state)
+          && afterMerge.syncMode !== 'mirrored'
+          && (
+            (shouldFinalizeImmediately && afterMerge.activityFinalizedAt === null)
+            || (afterMerge.activityFinalizedAt !== null && activityCursor && !activityCursor.wasFinalized)
+          )
+        ) {
+          finalizeRun(afterMerge.id, afterMerge.state, afterMerge.activityFinalizedAt ?? now());
+        }
+        notifyIfChanged(runId, before);
+      }
     }
   }
 
@@ -1220,6 +1626,9 @@ export function createRunEngine(deps: {
       return serialize(() => domainOperation('merge.execute', { 'run.id': runId },
         () => executeMerge(requesterId, runId, input, signal),
         (result) => result.status === 'uncertain' ? 'uncertain' : false));
+    },
+    advanceFinalizations(signal?: AbortSignal) {
+      return serialize(() => advanceFinalizations(signal));
     },
     cancelRun,
     recoverInterrupted() {

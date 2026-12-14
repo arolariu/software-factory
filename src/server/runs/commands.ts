@@ -10,6 +10,7 @@ import type { FactoryInstanceIdentity } from '../management/instance.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persistence/run-store.js';
 import type { FileCommitProvenanceReason } from '../repositories/artifact-github.js';
+import type { ActivityIngestPort } from './activity/types.js';
 import type { RunCapabilities } from './capabilities.js';
 import { neutralizeGitHubText } from './instructions.js';
 import { compactRunBranchSnapshot } from './snapshot-codec.js';
@@ -112,13 +113,14 @@ function ensure(availability: Availability): void {
 export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
+  activityIngest?: ActivityIngestPort;
   onRejected?: (runId: string) => void;
   instance?: { get(): FactoryInstanceIdentity };
   takeover?: RunTakeoverPort;
   onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean }) => void;
   newId?: () => string; now?: () => number;
 }) {
-  const { store, effects, capabilities, requestKey, onRejected, newId = randomUUID, now = Date.now } = deps;
+  const { store, effects, capabilities, requestKey, activityIngest, onRejected, newId = randomUUID, now = Date.now } = deps;
   const fingerprint = (kind: RequestKind, target: string, input: unknown) =>
     createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
 
@@ -153,7 +155,9 @@ export function createRunCommands(deps: {
       store.schedule(runId, now());
       return { operationId: store.recordRequest(requester.id, input.requestId, kind, signed, runId).operationId };
     });
-    if (applied) deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
+    if (applied) {
+      deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
+    }
     return outcome;
   }
 
@@ -440,10 +444,17 @@ export function createRunCommands(deps: {
           if (ws && ws.state !== 'cleaned') {
             store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
           }
+          if (activityIngest) {
+            activityIngest.finalize(runId, 'rejected', now());
+          } else {
+            store.markActivityFinalized(runId, now());
+          }
           rejected = true;
         }
       });
-      if (rejected) onRejected?.(runId);
+      if (rejected) {
+        onRejected?.(runId);
+      }
       return result;
     },
     act(requester: Requester, runId: string, input: ApiDto<'runAction'>): ApiDto<'operationAccepted'> {

@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunStore, type NewRun, type RunStore } from '../../persistence/run-store.js';
+import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
+import { createActivityIngest } from '../activity/ingest.js';
 import { startBackendTelemetry } from '../../telemetry/sdk.js';
-import { createConsoleEventBus, type ConsoleStreamMessage } from './console-bus.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
@@ -1273,13 +1274,14 @@ describe('createLocalSessionSupervisor', () => {
 
   it('separates guard-rejected calls from runtime tool errors and trips tool_error / permission_denied circuit breakers (Review Focus #1)', async () => {
     const { store, clock } = createTestStore();
-    const bus = createConsoleEventBus();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
     const { factory, handles } = createFakeClientFactory();
     const logs: unknown[] = [];
     const supervisor = createLocalSessionSupervisor({
       store,
       createClient: factory,
-      consoleBus: bus,
+      activityIngest,
       maxConsecutiveToolFailures: 5,
       maxConsecutivePermissionDenials: 5,
       log: (entry) => logs.push(entry),
@@ -1288,7 +1290,7 @@ describe('createLocalSessionSupervisor', () => {
 
     // 1. A single guard-rejected git push does NOT increment runtime tool failures; session succeeds
     const turn1 = seedTurn(store, 940);
-    const busEvents1: ConsoleStreamMessage[] = [];
+    const busEvents1: ActivityStreamMessage[] = [];
     bus.subscribe(turn1.runId, (m) => busEvents1.push(m));
     supervisor.enqueue({ ...turn1, promptSummary: 'Plan issue #940' });
     await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
@@ -1314,8 +1316,8 @@ describe('createLocalSessionSupervisor', () => {
     expect(t1.toolCallCount).toBe(6);
     expect(t1.failedToolCount).toBe(4);
     expect(t1.lastOutputExcerpt).toContain('All done!');
-    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'permission')).toBe(true);
-    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'assistant_message')).toBe(true);
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.category === 'permission')).toBe(true);
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.category === 'message')).toBe(true);
 
     // 2. One native permission-orchestrator internal error trips tool_error immediately without retry
     const turn2 = seedTurn(store, 941);
@@ -1758,6 +1760,329 @@ describe('createLocalSessionSupervisor', () => {
     expect(hLinux[0]!.sessionConfig.excludedTools).toBeUndefined();
     hLinux[0]!.finish();
     await waitFor(() => !supLinux.isLive(tLinux.sessionRowId));
+  });
+
+  it('ingests full Copilot SDK events, sub-agent nesting, permissions, skills without raw content, retries, and flushed shell chunks via activityIngest', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createActivityEventBus();
+    const published: ActivityStreamMessage[] = [];
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory({
+      metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 3_000_000_000, totalPremiumRequestCost: 2 },
+    });
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+      now: () => (clock.now += 10),
+    });
+
+    const turn = seedTurn(store, 990, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    const unsub = bus.subscribe(turn.runId, (msg) => published.push(msg));
+    supervisor.enqueue({ ...turn, promptSummary: 'Implement piece p1' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    // Permission guard approve + reject
+    expect(h.sessionConfig.onPermissionRequest({ kind: 'read', path: 'src/a.ts', toolCallId: 'perm-ok' })).toEqual({ kind: 'approve-once' });
+    expect(h.sessionConfig.onPermissionRequest({ kind: 'url', url: 'https://evil.example', toolCallId: 'perm-deny' })).toMatchObject({ kind: 'reject' });
+
+    // Full SDK event breadth
+    h.emit({ type: 'assistant.turn_start', id: 'ev-turn-1', data: { turnId: 't1' } });
+    h.emit({ type: 'assistant.intent', id: 'ev-intent-1', data: { intent: 'Explore codebase' } });
+    h.emit({
+      type: 'subagent.started',
+      id: 'ev-sub-start',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'sub-tc-1', agentName: 'explore', agentDisplayName: 'Explore codebase' },
+    });
+    h.emit({
+      type: 'tool.execution_start',
+      id: 'ev-nested-start',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'nested-tc-1', parentToolCallId: 'sub-tc-1', toolName: 'grep', arguments: { pattern: 'foo' } },
+    });
+    h.emit({
+      type: 'tool.execution_complete',
+      id: 'ev-nested-done',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'nested-tc-1', parentToolCallId: 'sub-tc-1', toolName: 'grep', success: true, result: 'src/a.ts:1' },
+    });
+    h.emit({
+      type: 'subagent.completed',
+      id: 'ev-sub-done',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'sub-tc-1', agentName: 'explore', durationMs: 120, totalToolCalls: 1 },
+    });
+    h.emit({
+      type: 'skill.invoked',
+      id: 'ev-skill-1',
+      data: { name: 'test-runner', path: '.copilot/skills/test-runner/SKILL.md', content: 'SECRET_RAW_SKILL_CONTENT_NEVER_STORE' },
+    });
+    h.emit({
+      type: 'assistant.reasoning',
+      id: 'ev-reason-1',
+      data: { reasoningId: 'r1', content: 'Checking test assertions', encryptedContent: 'OPAQUE_ENC', reasoningOpaque: 'OPAQUE_RAW' },
+    });
+    h.emit({ type: 'session.compaction_start', id: 'ev-comp-1', data: { compactionAttemptId: 'cmp-1', trigger: 'auto' } });
+    h.emit({ type: 'session.compaction_complete', id: 'ev-comp-2', data: { compactionAttemptId: 'cmp-1', success: true, tokensRemoved: 1200 } });
+    h.emit({ type: 'session.warning', id: 'ev-warn-1', data: { warningType: 'context_near_limit', message: 'Approaching context limit' } });
+    h.emit({ type: 'hook.start', id: 'ev-hook-1', data: { hookInvocationId: 'hk-1', hookType: 'pre_tool' } });
+    h.emit({ type: 'hook.end', id: 'ev-hook-2', data: { hookInvocationId: 'hk-1', hookType: 'pre_tool', success: true } });
+    h.emit({ type: 'session.usage_info', id: 'ev-usage-1', data: { currentTokens: 4200, tokenLimit: 128000 } });
+    // Buffered shell output chunk that must flush on turn completion
+    h.emit({ type: 'tool.shell_output', id: 'ev-sh-1', data: { toolCallId: 'sh-tc-1', stream: 'stdout', text: 'vitest passing...' } });
+    // Dropped streaming delta must not persist
+    h.emit({ type: 'assistant.message_delta', id: 'ev-delta-1', data: { deltaContent: 'partial' } });
+    h.emit({ type: 'assistant.message', id: 'ev-msg-1', data: { content: 'Implemented piece p1.' } });
+
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+    unsub();
+
+    // Legacy console events stay empty when activityIngest is wired (Pre-flight Ruling 2)
+    expect(store.localSessionEvents(turn.runId)).toEqual([]);
+
+    // Coarse run_activity entries are still maintained
+    const coarse = store.activity(turn.runId, 20).map((a) => a.kind);
+    expect(coarse).toContain('turn_started');
+    expect(coarse).toContain('tool');
+    expect(coarse).toContain('turn_ended');
+
+    // Unified run_activity_events contains all normalized SDK + supervisor events
+    const events = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 200 });
+    expect(events.some((e) => e.sdkType === 'subagent.started' && e.eventId === 'subagent:sub-tc-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.execution_start' && e.parentEventId === 'subagent:sub-tc-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.execution_complete' && e.parentEventId === 'subagent:sub-tc-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'subagent.completed' && e.eventId === 'subagent:sub-tc-1')).toBe(true);
+
+    const skillEv = events.find((e) => e.sdkType === 'skill.invoked');
+    expect(skillEv).toBeDefined();
+    expect(skillEv!.category).toBe('skill');
+    expect(JSON.stringify(skillEv!.payload)).not.toContain('SECRET_RAW_SKILL_CONTENT_NEVER_STORE');
+    expect(skillEv!.payload['contentChars']).toBe('SECRET_RAW_SKILL_CONTENT_NEVER_STORE'.length);
+
+    const reasonEv = events.find((e) => e.sdkType === 'assistant.reasoning');
+    expect(reasonEv).toMatchObject({ category: 'reasoning', level: 4 });
+    expect(JSON.stringify(reasonEv!.payload)).not.toContain('OPAQUE_ENC');
+    expect(JSON.stringify(reasonEv!.payload)).not.toContain('OPAQUE_RAW');
+
+    expect(events.some((e) => e.sdkType === 'assistant.intent' && e.category === 'message')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.compaction_start' && e.eventId === 'compaction:cmp-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.compaction_complete' && e.eventId === 'compaction:cmp-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.warning' && e.level === 2)).toBe(true);
+    expect(events.some((e) => e.sdkType === 'hook.start' && e.eventId === 'hook:hk-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'hook.end' && e.eventId === 'hook:hk-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.usage_info' && e.category === 'usage')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.shell_output' && e.level === 5 && JSON.stringify(e.payload).includes('vitest passing...'))).toBe(true);
+    expect(events.some((e) => e.sdkType === 'assistant.message_delta')).toBe(false);
+
+    // Permission approve (info) & reject (error/denied)
+    expect(events.some((e) => e.category === 'permission' && e.level === 3 && e.status === 'succeeded')).toBe(true);
+    expect(events.some((e) => e.category === 'permission' && e.level === 1 && e.status === 'denied')).toBe(true);
+
+    // Supervisor prompt, usage, and completed status
+    expect(events.some((e) => e.sdkType === 'supervisor.prompt' && e.category === 'message')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'supervisor.usage' && e.category === 'usage' && e.level === 4)).toBe(true);
+    expect(events.some((e) => e.sdkType === 'supervisor.status' && e.status === 'succeeded')).toBe(true);
+
+    // Bus received live publications matching persisted events
+    expect(published.filter((m) => m.type === 'event').length).toBe(events.length);
+  });
+
+  it('flushes buffered shell output before marking turn completed and flushes late SDK events emitted during teardown unsubscribe', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+
+    let shellPresentWhenTurnCompleted = false;
+    const origUpdateLocalTurn = store.updateLocalTurn.bind(store);
+    const wrappedStore: RunStore = {
+      ...store,
+      updateLocalTurn(sessionRowId, patch) {
+        if (patch.status === 'completed') {
+          const rows = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+          shellPresentWhenTurnCompleted = rows.some(
+            (e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('before-complete'),
+          );
+        }
+        return origUpdateLocalTurn(sessionRowId, patch);
+      },
+    };
+
+    const lateClientFactory: LocalClientFactory = async (opts) => {
+      const client = await factory(opts);
+      return {
+        ...client,
+        async createSession(cfg) {
+          const session = await client.createSession(cfg);
+          return {
+            ...session,
+            on(listener) {
+              const realUnsub = session.on(listener);
+              return () => {
+                // Simulate a late buffered SDK chunk arriving right as unsubscribe runs inside teardownAttempt().
+                listener({
+                  type: 'tool.shell_output',
+                  id: 'ev-late-unsub',
+                  data: { toolCallId: 'sh-late', stream: 'stdout', text: 'late-during-teardown' },
+                });
+                realUnsub();
+              };
+            },
+          };
+        },
+      };
+    };
+
+    const supervisor = createLocalSessionSupervisor({
+      store: wrappedStore,
+      createClient: lateClientFactory,
+      activityIngest,
+      now: () => (clock.now += 10),
+    });
+
+    const turn = seedTurn(store, 991, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    supervisor.enqueue({ ...turn, promptSummary: 'Flush ordering check' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    h.emit({
+      type: 'tool.shell_output',
+      id: 'ev-before-complete',
+      data: { toolCallId: 'sh-order', stream: 'stdout', text: 'before-complete' },
+    });
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+
+    expect(shellPresentWhenTurnCompleted).toBe(true);
+    const finalEvents = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+    expect(
+      finalEvents.some(
+        (e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('late-during-teardown'),
+      ),
+    ).toBe(true);
+  });
+
+  it('deduplicates repeated SDK callbacks by delivery sourceVersion and flushes a single short shell line after 500ms while still running', async () => {
+    const { store } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus });
+    const { factory, handles } = createFakeClientFactory();
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+    });
+
+    const turn = seedTurn(store, 992, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    supervisor.enqueue({ ...turn, promptSummary: 'Timed flush & dedup check' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    // Repeated delivery of the same raw SDK event id produces only one persisted row
+    const dupEvent = {
+      id: 'sdk-dup-1',
+      type: 'tool.execution_start',
+      data: { toolCallId: 'tc-dup', toolName: 'powershell' },
+    };
+    h.emit(dupEvent);
+    h.emit(dupEvent);
+
+    // Emit one short shell line and do NOT finish the command yet
+    h.emit({
+      id: 'sdk-sh-single',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-dup', stream: 'stdout', text: 'single-line-output\n' },
+    });
+
+    await waitFor(
+      () =>
+        store
+          .activityEvents(turn.runId, { minLevel: 'trace', limit: 100 })
+          .some((e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('single-line-output')),
+      2_000,
+    );
+
+    const midEvents = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+    expect(midEvents.filter((e) => e.sdkType === 'tool.execution_start' && e.eventId === 'tool:tc-dup')).toHaveLength(1);
+    expect(supervisor.isLive(turn.sessionRowId)).toBe(true);
+
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+  });
+
+  it('records warn supervisor.retry and circuit-breaker error events through activityIngest while preserving retry and watchdog behavior', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    let attempts = 0;
+    const { factory: baseFactory, handles } = createFakeClientFactory();
+    const flakyFactory: LocalClientFactory = async (opts) => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('connect ECONNRESET'), { code: 'ECONNRESET' });
+      return baseFactory(opts);
+    };
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: flakyFactory,
+      activityIngest,
+      maxTransientRetries: 2,
+      retryBackoffMs: [1, 1],
+      maxConsecutiveToolFailures: 2,
+      now: () => (clock.now += 10),
+    });
+
+    const turn = seedTurn(store, 991);
+    supervisor.enqueue(turn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const h = handles[0]!;
+    h.emit({ type: 'tool.shell_output', data: { toolCallId: 'sh-fail', stream: 'stderr', text: 'boom before fail' } });
+    for (let i = 0; i < 2; i += 1) {
+      h.emit({ type: 'tool.execution_start', data: { toolCallId: `bf-${i}`, toolName: 'powershell' } });
+      h.emit({ type: 'tool.execution_complete', data: { toolCallId: `bf-${i}`, toolName: 'powershell', success: false, error: 'cmd failed' } });
+    }
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+
+    expect(store.localTurn(turn.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'tool_error',
+      errorCode: 'LOCAL_TOOL_ERROR_LOOP',
+      retryCount: 1,
+    });
+    const events = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 200 });
+    expect(events.some((e) => e.sdkType === 'supervisor.retry' && e.level === 2 && e.category === 'lifecycle')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('boom before fail'))).toBe(true);
+    expect(events.some((e) => e.sdkType === 'supervisor.error' && e.level === 1 && e.category === 'error')).toBe(true);
+
+    // Queued abort and recoverInterrupted emit supervisor events into activityIngest without touching legacy table
+    const { factory: fQ, handles: hQ } = createFakeClientFactory();
+    const supQ = createLocalSessionSupervisor({
+      store,
+      createClient: fQ,
+      activityIngest,
+      maxConcurrent: 1,
+      now: () => (clock.now += 10),
+    });
+    const tRun = seedTurn(store, 992);
+    const tQueued = seedTurn(store, 993);
+    supQ.enqueue(tRun);
+    supQ.enqueue(tQueued);
+    await waitFor(() => hQ.length === 1 && hQ[0]!.sendPrompt !== null);
+    await supQ.abortForRun(tQueued.runId);
+    expect(store.activityEvents(tQueued.runId, { minLevel: 'info' }).some((e) => e.sdkType === 'supervisor.status' && e.status === 'cancelled')).toBe(true);
+    expect(store.localSessionEvents(tQueued.runId)).toEqual([]);
+    await supQ.abortForRun(tRun.runId);
+
+    const tOrphan = seedTurn(store, 994);
+    store.updateLocalTurn(tOrphan.sessionRowId, { status: 'running', startedAt: clock.now, heartbeatAt: clock.now });
+    expect(supQ.recoverInterrupted()).toBe(1);
+    expect(store.activityEvents(tOrphan.runId, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.error' && e.payload['errorCode'] === 'LOCAL_SESSION_INTERRUPTED')).toBe(true);
+    expect(store.localSessionEvents(tOrphan.runId)).toEqual([]);
   });
 
   it('restores each queued turn enqueue-time parent trace context when pump() starts the next turn', async () => {

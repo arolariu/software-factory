@@ -11,6 +11,12 @@ import { registerJobRoutes } from './job-routes.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
+import {
+  levelToNumber,
+  numberToLevel,
+  type ActivityCategory,
+  type ActivityLevelName,
+} from '../runs/activity/types.js';
 import { logEvent } from '../telemetry/logger.js';
 
 const cookieName = 'factory_session';
@@ -190,16 +196,16 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     }
     return reply.redirect(target, 303);
   });
-  const activeConsoleStreams = new Set<{ sessionId: string | undefined; close: () => void }>();
+  const activeActivityStreams = new Set<{ sessionId: string | undefined; close: () => void }>();
   app.addHook('preClose', async () => {
-    for (const entry of [...activeConsoleStreams]) entry.close();
+    for (const entry of [...activeActivityStreams]) entry.close();
   });
 
   route('POST', '/api/auth/logout', { body: 'empty' }, async (request, reply) => {
     const principal = await requester(request);
     const sid = await verifyUnsafe(request);
     await modules().identity.logout(principal, sid);
-    for (const entry of [...activeConsoleStreams]) {
+    for (const entry of [...activeActivityStreams]) {
       if (entry.sessionId === sid) entry.close();
     }
     reply.clearCookie(cookieName, cookieOptionsFor(secureCookies));
@@ -261,31 +267,35 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     return readInsightsRuns(p, r.query);
   });
   read('/api/runs/:id', { params: 'byId' }, 'runDetail', (m, p, r) => runs(m).detail(p, r.params.id));
-  read('/api/runs/:id/console', { params: 'byId', querystring: 'runConsoleQuery' }, 'runConsole', (m, p, r) => {
-    const readConsole = runs(m).console;
-    if (!readConsole) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readConsole(p, r.params.id, r.query);
+  read('/api/runs/:id/activity', { params: 'byId', querystring: 'runActivityQuery' }, 'runActivity', (m, p, r) => {
+    const readActivity = runs(m).activity;
+    if (!readActivity) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readActivity(p, r.params.id, r.query);
   });
-  route('GET', '/api/runs/:id/console/stream', { params: 'byId', querystring: 'runConsoleQuery' }, async (request, reply) => {
+  route('GET', '/api/runs/:id/activity/stream', { params: 'byId', querystring: 'runActivityQuery' }, async (request, reply) => {
     const principal = await requester(request);
     const streamSessionId = sessionId(request);
-    const openConsoleStream = runs(modules()).consoleStream;
-    if (!openConsoleStream) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const openActivityStream = runs(modules()).activityStream;
+    if (!openActivityStream) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     const rawLastEventId = request.headers['last-event-id'];
     const lastEventHeader = Array.isArray(rawLastEventId) ? rawLastEventId[0] : rawLastEventId;
     const resumedAfterSeq =
       typeof lastEventHeader === 'string' && /^(?:0|[1-9][0-9]{0,14})$/.test(lastEventHeader.trim())
         ? lastEventHeader.trim()
         : undefined;
-    const query: ApiDto<'runConsoleQuery'> = {
+    const query: ApiDto<'runActivityQuery'> = {
       ...request.query,
       ...(resumedAfterSeq !== undefined ? { afterSeq: resumedAfterSeq } : {}),
     };
-    const stream = await openConsoleStream(principal, request.params.id, query);
+    const minLevelNum = levelToNumber((query.minLevel ?? 'info') as ActivityLevelName);
+    const categorySet = query.categories !== undefined
+      ? new Set(query.categories.split(',') as ActivityCategory[])
+      : null;
+    const stream = await openActivityStream(principal, request.params.id, query);
 
     reply.hijack();
     const raw = reply.raw;
-    const sseSpan = trace.getTracer('software-factory.sse').startSpan('sse.console.stream', {
+    const sseSpan = trace.getTracer('software-factory.sse').startSpan('sse.activity.stream', {
       attributes: {
         'run.id': request.params.id,
         'sse.state': 'connecting',
@@ -302,9 +312,13 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const closeStream = (): void => {
       if (closed) return;
       closed = true;
-      activeConsoleStreams.delete(streamEntry);
+      activeActivityStreams.delete(streamEntry);
+      request.raw.off('close', closeStream);
+      raw.off('close', closeStream);
+      raw.off('error', closeStream);
       clearInterval(keepalive);
       unsubscribe();
+      stream.dispose?.();
       untrack();
       for (const wake of [...drainWaiters]) wake();
       drainWaiters.clear();
@@ -356,7 +370,6 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     };
 
     if (request.raw.destroyed || raw.destroyed) {
-      unsubscribe = stream.subscribe(() => {});
       closeStream();
       return;
     }
@@ -369,22 +382,34 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     });
     raw.flushHeaders();
 
-    const writeEvent = async (event: ApiDto<'runConsoleEvent'>, countReplay = false): Promise<boolean> => {
+    let lastCountedSeq = lastSentSeq;
+
+    const writeEvent = async (event: ApiDto<'runActivityEvent'>, countReplay = false): Promise<boolean> => {
       if (closed || event.seq <= lastSentSeq) return !closed;
       if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return !closed;
+      if (query.pieceId !== undefined && event.pieceId !== query.pieceId) return !closed;
+      if (levelToNumber(event.level) > minLevelNum) return !closed;
+      if (categorySet !== null && !categorySet.has(event.category)) return !closed;
       lastSentSeq = event.seq;
-      const wrote = await writeChunk(`id: ${event.seq}\nevent: console\ndata: ${JSON.stringify(event)}\n\n`);
+      if (event.seq > lastCountedSeq) lastCountedSeq = event.seq;
+      const wrote = await writeChunk(`id: ${event.seq}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`);
       if (wrote && countReplay) replayedCount += 1;
       return wrote;
     };
 
-    const writeDone = async (state: string | null): Promise<void> => {
+    const writeCountUpdate = async (seq: number, level: ApiDto<'runActivityLevel'>): Promise<boolean> => {
+      if (closed || seq <= lastCountedSeq) return !closed;
+      lastCountedSeq = seq;
+      return await writeChunk(`event: count\ndata: ${JSON.stringify({ seq, level })}\n\n`);
+    };
+
+    const writeDone = async (state: string): Promise<void> => {
       if (closed) return;
-      await writeChunk(`event: done\ndata: ${JSON.stringify({ runId: request.params.id, state })}\n\n`);
+      await writeChunk(`event: done\ndata: ${JSON.stringify({ runId: request.params.id, state, finalized: true })}\n\n`);
       closeStream();
     };
 
-    activeConsoleStreams.add(streamEntry);
+    activeActivityStreams.add(streamEntry);
     request.raw.on('close', closeStream);
     raw.on('close', closeStream);
     raw.on('error', closeStream);
@@ -394,13 +419,19 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
 
     // Flush ALL persisted SQLite replay pages (honoring socket backpressure) BEFORE attaching the live subscriber.
     for (const event of stream.initial) {
-      if (!(await writeEvent(event, true))) return;
+      if (!(await writeEvent(event, true))) {
+        closeStream();
+        return;
+      }
     }
     if (stream.replayMore) {
       for (const page of stream.replayMore()) {
         if (closed) return;
         for (const event of page) {
-          if (!(await writeEvent(event, true))) return;
+          if (!(await writeEvent(event, true))) {
+            closeStream();
+            return;
+          }
         }
       }
     }
@@ -409,8 +440,26 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     sseSpan.setAttribute('sse.replayed_count', replayedCount);
     sseSpan.addEvent('sse.replayed', { 'sse.replayed_count': replayedCount });
 
+    // Reconcile scoped level counts at the replay boundary so excluded events committed during a disconnect stay accurate.
+    if (stream.countsSnapshot) {
+      const snapshot = stream.countsSnapshot();
+      if (snapshot.seq > lastCountedSeq) {
+        lastCountedSeq = snapshot.seq;
+      }
+      if (!(await writeChunk(`event: counts\ndata: ${JSON.stringify(snapshot)}\n\n`))) {
+        closeStream();
+        return;
+      }
+    }
+
+    if (closed) return;
+
     if (!stream.live) {
-      await writeDone(stream.terminalState);
+      if (stream.finalized && stream.terminalState !== null) {
+        await writeDone(stream.terminalState);
+      } else {
+        closeStream();
+      }
       return;
     }
 
@@ -429,15 +478,33 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const nextUnsubscribe = stream.subscribe((msg) => {
       enqueueAuthorized(async () => {
         if (msg.type === 'done') {
-          await writeDone(msg.state);
+          if (msg.finalized) {
+            await writeDone(msg.state);
+          }
+          return;
+        }
+        const ev = msg.event;
+        if (query.sessionId !== undefined && ev.sessionRowId !== query.sessionId) return;
+        if (query.pieceId !== undefined && ev.pieceId !== query.pieceId) return;
+        const levelName = numberToLevel(ev.level);
+        if (ev.level > minLevelNum || (categorySet !== null && !categorySet.has(ev.category))) {
+          await writeCountUpdate(ev.seq, levelName);
           return;
         }
         await writeEvent({
-          seq: msg.event.seq,
-          sessionRowId: msg.event.sessionRowId,
-          kind: msg.event.kind,
-          occurredAt: new Date(msg.event.occurredAt).toISOString(),
-          payload: msg.event.payload,
+          seq: ev.seq,
+          eventId: ev.eventId,
+          parentEventId: ev.parentEventId,
+          pieceId: ev.pieceId,
+          sessionRowId: ev.sessionRowId,
+          runtimeSource: ev.runtimeSource,
+          sdkType: ev.sdkType,
+          category: ev.category,
+          level: levelName,
+          status: ev.status,
+          title: ev.title,
+          occurredAt: new Date(ev.occurredAt).toISOString(),
+          payload: ev.payload,
         });
       });
     });

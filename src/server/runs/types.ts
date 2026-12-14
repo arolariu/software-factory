@@ -2,6 +2,26 @@ import type { LocalAuthor } from './factory-managed/context.js';
 import type { GitAuth } from './factory-managed/git-exec.js';
 import type { PullRequestHostPort } from './factory-managed/host-port.js';
 
+export {
+  ACTIVITY_LEVEL_NAMES,
+  ACTIVITY_CATEGORIES,
+  ACTIVITY_STATUSES,
+  RUNTIME_SOURCES,
+  levelToNumber,
+  numberToLevel,
+  type ActivityLevel,
+  type ActivityLevelName,
+  type ActivityCategory,
+  type ActivityStatus,
+  type RuntimeSource,
+  type ActivityEventInput,
+  type NewActivityEvent,
+  type ActivityEventRecord,
+  type ActivityEventQuery,
+  type ActivityLevelCounts,
+  type ActivityIngestPort,
+} from './activity/types.js';
+
 export const runLimits = {
   maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
   maxConflictAttempts: 3, conflictStageMs: 1_800_000,
@@ -169,6 +189,7 @@ export interface RunRecord {
   syncMode: RunSyncMode; ownerDeviceId: string | null; ownerDeviceName: string | null;
   ownershipEpoch: number; snapshotVersion: number; syncedSnapshotVersion: number;
   legacyFreeTextRedacted: boolean; remoteBlobSha: string | null;
+  activityFinalizedAt: number | null;
 }
 // A revision read from the run's pull request keeps the head commit it was read at and how many files outside the plan
 // documents the pull request changed then; a factory-managed revision has neither.

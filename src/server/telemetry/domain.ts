@@ -5,7 +5,7 @@ import { sanitizeAttributes } from './sanitize.js';
 
 export const domainScope = 'software-factory.domain';
 export const domainOperations = [
-  'run.advance', 'run.phase', 'run.session', 'run.hydrate_costs',
+  'run.advance', 'run.phase', 'run.session', 'run.hydrate_costs', 'run.finalize_activity',
   'effect.reserve', 'effect.perform', 'effect.confirm',
   'job.tick', 'job.schedule', 'job.execute', 'job.draft_publish', 'job.sync',
   'provider.github.request', 'provider.azure.request', 'artifact_branch.cas',
@@ -89,6 +89,21 @@ export function recordSessionStarted(role: string, mode: string): void {
 export function recordSessionFinished(role: string, outcome: string, mode: string): void {
   addCount('factory.run.session.finished', {
     'session.role': role, 'session.outcome': outcome, 'run.mode': mode,
+  });
+}
+
+export function recordActivityEvent(category: string, level: string, runtimeSource: string): void {
+  addCount('factory.activity.events', {
+    'activity.category': category,
+    'activity.level': level,
+    'activity.runtime_source': runtimeSource,
+  });
+}
+
+export function recordActivityTierCapped(tier: string, runtimeSource: string): void {
+  addCount('factory.activity.capped', {
+    'activity.tier': tier,
+    'activity.runtime_source': runtimeSource,
   });
 }
 

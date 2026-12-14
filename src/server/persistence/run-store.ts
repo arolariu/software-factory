@@ -2,14 +2,24 @@ import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
+import { buildLifecycleActivityEvent } from '../runs/activity/lifecycle.js';
+import { fitActivityPayload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS } from '../runs/activity/redact.js';
 import {
-  runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type EffectRecord, type PieceRecord, type PieceState,
+  ACTIVITY_CATEGORIES, levelToNumber, numberToLevel,
+  runLimits, terminalRunStates, type ActivityCategory, type ActivityEventInput, type ActivityEventQuery, type ActivityEventRecord,
+  type ActivityKind, type ActivityLevel, type ActivityLevelCounts, type ActivityRecord, type ActivityStatus,
+  type EffectRecord, type NewActivityEvent, type PieceRecord, type PieceState,
   type Plan, type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
-  type RoundRecord, type RunRecord, type RunState, type RunSyncMode, type SessionRecord, type SessionRole, type Verdict,
+  type RoundRecord, type RunRecord, type RunState, type RunSyncMode, type RuntimeSource, type SessionRecord, type SessionRole, type Verdict,
   type WorkMode, type NewRunCostCheckpoint, type RunCostCheckpoint, type WorkspaceRecord, type WorkspaceState,
   type LocalPassKind, type LocalTurnRecord, type LocalTurnStatus, type LocalFailureCategory,
   type LocalTurnStatusTransition, type LocalSessionEventKind, type LocalSessionEventRecord,
 } from '../runs/types.js';
+
+export interface RunStoreActivityBus {
+  publish(event: ActivityEventRecord): void;
+  notifyFinalized(runId: string, state: string): void;
+}
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop' | 'takeover';
 export interface Receipt { runId: string; operationId: string }
@@ -17,7 +27,7 @@ export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
   | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt' | 'customInstructions' | 'conflictLimits'
   | 'syncMode' | 'ownerDeviceId' | 'ownerDeviceName' | 'ownershipEpoch' | 'snapshotVersion' | 'syncedSnapshotVersion'
-  | 'legacyFreeTextRedacted' | 'remoteBlobSha'> & {
+  | 'legacyFreeTextRedacted' | 'remoteBlobSha' | 'activityFinalizedAt'> & {
   customInstructions?: string | null;
   ownerDeviceId?: string | null;
   ownerDeviceName?: string | null;
@@ -29,10 +39,11 @@ export type HydratedEffect = Omit<EffectRecord, 'runId' | 'connectionGeneration'
 };
 export type HydratedActivity = Omit<ActivityRecord, 'id' | 'runId'> & { runId?: string };
 export interface HydratedRunBundle {
-  run: Omit<RunRecord, 'syncMode' | 'syncedSnapshotVersion' | 'legacyFreeTextRedacted'> & {
+  run: Omit<RunRecord, 'syncMode' | 'syncedSnapshotVersion' | 'legacyFreeTextRedacted' | 'activityFinalizedAt'> & {
     syncMode?: RunSyncMode;
     syncedSnapshotVersion?: number;
     legacyFreeTextRedacted?: boolean;
+    activityFinalizedAt?: number | null;
   };
   revisions: RevisionRecord[];
   pieces: HydratedPiece[];
@@ -125,6 +136,7 @@ type RunRow = {
   sync_mode: RunSyncMode; owner_device_id: string | null; owner_device_name: string | null;
   ownership_epoch: number; snapshot_version: number; synced_snapshot_version: number;
   legacy_free_text_redacted: number; remote_blob_sha: string | null;
+  activity_finalized_at: number | null;
 };
 type RevisionRow = {
   run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
@@ -187,6 +199,23 @@ type LocalTurnRow = {
 };
 type LocalSessionEventRow = {
   seq: number; run_id: string; session_row_id: string; kind: LocalSessionEventKind; payload_json: string; occurred_at: number;
+};
+type ActivityEventRow = {
+  seq: number;
+  run_id: string;
+  piece_id: string | null;
+  session_row_id: string | null;
+  runtime_source: RuntimeSource;
+  event_id: string;
+  source_version: string | null;
+  parent_event_id: string | null;
+  sdk_type: string;
+  category: ActivityCategory;
+  level: ActivityLevel;
+  status: ActivityStatus;
+  title: string;
+  payload_json: string;
+  occurred_at: number;
 };
 type TakeoverIntentRow = {
   run_id: string; requester_id: string; request_id: string; fingerprint: string;
@@ -273,6 +302,7 @@ const toRun = (row: RunRow): RunRecord => ({
   ownershipEpoch: row.ownership_epoch, snapshotVersion: row.snapshot_version,
   syncedSnapshotVersion: row.synced_snapshot_version, legacyFreeTextRedacted: row.legacy_free_text_redacted === 1,
   remoteBlobSha: row.remote_blob_sha,
+  activityFinalizedAt: row.activity_finalized_at,
 });
 const toRevision = (row: RevisionRow): RevisionRecord => ({
   runId: row.run_id, revision: row.revision, plan: JSON.parse(row.plan_json) as Plan, headSha: row.head_sha,
@@ -356,6 +386,24 @@ const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
 });
 const toLocalSessionEvent = (row: LocalSessionEventRow): LocalSessionEventRecord => ({
   seq: row.seq, runId: row.run_id, sessionRowId: row.session_row_id, kind: row.kind,
+  payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+  occurredAt: row.occurred_at,
+});
+const ALLOWED_ACTIVITY_CATEGORIES: ReadonlySet<string> = new Set(ACTIVITY_CATEGORIES);
+const toActivityEvent = (row: ActivityEventRow): ActivityEventRecord => ({
+  seq: row.seq,
+  runId: row.run_id,
+  pieceId: row.piece_id,
+  sessionRowId: row.session_row_id,
+  runtimeSource: row.runtime_source,
+  eventId: row.event_id,
+  sourceVersion: row.source_version,
+  parentEventId: row.parent_event_id,
+  sdkType: row.sdk_type,
+  category: row.category,
+  level: row.level,
+  status: row.status,
+  title: row.title,
   payload: JSON.parse(row.payload_json) as Record<string, unknown>,
   occurredAt: row.occurred_at,
 });
@@ -740,15 +788,141 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const purgeExpiredLocalSessionEventsStmt = db.prepare<[number]>(
     "DELETE FROM run_local_session_events WHERE run_id IN (SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at<=?)",
   );
+  const insertActivityEvent = db.prepare<unknown[], ActivityEventRow>(`
+    INSERT INTO run_activity_events (
+      run_id, piece_id, session_row_id, runtime_source, event_id, source_version,
+      parent_event_id, sdk_type, category, level, status, title, payload_json, occurred_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT (run_id, source_version) WHERE source_version IS NOT NULL DO NOTHING
+    RETURNING *
+  `);
+  const countMatchingActivityStmt = db.prepare<[string, number, ActivityKind, string | null, string], { total: number }>(`
+    SELECT COUNT(*) AS total FROM run_activity
+    WHERE run_id=? AND occurred_at=? AND kind=? AND piece_id IS ? AND label=?
+  `);
+  const countActivityEventsByEventIdStmt = db.prepare<[string, string], { total: number }>(
+    'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND event_id=?',
+  );
+  const countActivityEventsBySdkTypeStmt = db.prepare<[string, string], { total: number }>(
+    'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type=?',
+  );
+  const localSdkCoverageWatermarkStmt = db.prepare<[string, string], { max_at: number | null }>(`
+    SELECT MAX(max_at) AS max_at FROM (
+      SELECT MAX(occurred_at) AS max_at
+      FROM run_activity_events
+      WHERE run_id = ? AND runtime_source IN ('factory_managed', 'byoc')
+      UNION ALL
+      SELECT MAX(updated_at) AS max_at
+      FROM run_local_turns
+      WHERE run_id = ?
+    )
+  `);
+  const countActivityEventsBySessionEventStmt = db.prepare<[string, string, string], { total: number }>(
+    'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND session_row_id=? AND event_id=?',
+  );
+  const markActivityFinalizedStmt = db.prepare<[number, string]>(
+    'UPDATE runs SET activity_finalized_at=? WHERE id=? AND activity_finalized_at IS NULL',
+  );
+  const pendingActivityFinalizationRows = db.prepare<[number], RunRow>(`
+    SELECT * FROM runs
+    WHERE activity_finalized_at IS NULL
+      AND state IN ('completed', 'rejected', 'stopped', 'failed')
+    ORDER BY updated_at ASC, id ASC
+    LIMIT ?
+  `);
+  const pruneOldActivityEventsStmt = db.prepare<[number]>(`
+    DELETE FROM run_activity_events
+    WHERE level >= 4
+      AND run_id IN (
+        SELECT id FROM runs
+        WHERE state IN ('completed', 'rejected', 'stopped', 'failed')
+          AND updated_at <= ?
+      )
+  `);
+  const pruneOldActivityEventsTxn = db.transaction((olderThanMs: number): number => (
+    pruneOldActivityEventsStmt.run(olderThanMs).changes
+    + purgeExpiredLocalSessionEventsStmt.run(olderThanMs).changes
+  ));
+
+  let activityBus: RunStoreActivityBus | null = null;
+  let txDepth = 0;
+  let pendingAfterCommit: Array<() => void> = [];
+
+  function afterCommit(fn: () => void): void {
+    if (txDepth > 0) {
+      pendingAfterCommit.push(fn);
+    } else {
+      fn();
+    }
+  }
+
+  function runInTx<Args extends unknown[], R>(work: (...args: Args) => R): (...args: Args) => R {
+    const txn = db.transaction(work);
+    return (...args: Args): R => {
+      txDepth += 1;
+      let committed = false;
+      try {
+        const result = txn.immediate(...args);
+        committed = true;
+        return result;
+      } finally {
+        txDepth -= 1;
+        if (txDepth === 0) {
+          const callbacks = pendingAfterCommit;
+          pendingAfterCommit = [];
+          if (committed) {
+            for (const callback of callbacks) {
+              callback();
+            }
+          }
+        }
+      }
+    };
+  }
+
+  function persistProjectedActivity(input: ActivityEventInput): ActivityEventRecord | null {
+    const at = input.occurredAt ?? now();
+    const row = insertActivityEvent.get(
+      input.runId,
+      input.pieceId ?? null,
+      input.sessionRowId ?? null,
+      input.runtimeSource,
+      input.eventId,
+      input.sourceVersion ?? null,
+      input.parentEventId ?? null,
+      input.sdkType,
+      input.category,
+      input.level,
+      input.status,
+      clip(input.title, 300),
+      JSON.stringify(fitActivityPayload(input.payload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS)),
+      at,
+    );
+    if (!row) return null;
+    const record = toActivityEvent(row);
+    afterCommit(() => activityBus?.publish(record));
+    return record;
+  }
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
     return row && toRun(row);
   }
   function insertActivityRow(runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void {
-    insertActivity.run(runId, pieceId, kind, clip(label, 200), now());
+    const clipped = clip(label, 200);
+    const at = now();
+    const shouldProject = kind === 'state' || kind === 'effect' || kind === 'note';
+    const occurrence = shouldProject
+      ? countMatchingActivityStmt.get(runId, at, kind, pieceId, clipped)!.total
+      : 0;
+    insertActivity.run(runId, pieceId, kind, clipped, at);
+    if (shouldProject) {
+      persistProjectedActivity(
+        buildLifecycleActivityEvent(runId, { occurredAt: at, kind, pieceId, label: clipped }, occurrence),
+      );
+    }
   }
-  const addActivity = db.transaction((runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void => {
+  const addActivity = runInTx((runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void => {
     insertActivityRow(runId, kind, label, pieceId);
     touchOwnedSnapshotVersion.run(runId);
   });
@@ -760,18 +934,18 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (to !== current.state) insertActivityRow(current.id, 'state', stateLabel(to));
   }
 
-  const transition = db.transaction((runId: string, from: readonly RunState[], to: RunState, patch: RunPatch = {}) => {
+  const transition = runInTx((runId: string, from: readonly RunState[], to: RunState, patch: RunPatch = {}) => {
     const current = load(runId);
     if (!current || !from.includes(current.state)) return false;
     move(current, to, patch);
     return true;
   });
-  const block = db.transaction((runId: string, to: 'needs_attention' | 'needs_auth' | 'needs_recovery', code: string,
+  const block = runInTx((runId: string, to: 'needs_attention' | 'needs_auth' | 'needs_recovery', code: string,
     note: string | null = null) => {
     const current = load(runId);
     if (current && !terminal.includes(current.state)) move(current, to, { attentionCode: code, attentionNote: note });
   });
-  const resume = db.transaction((runId: string): RunState | undefined => {
+  const resume = runInTx((runId: string): RunState | undefined => {
     const current = load(runId);
     if (!current?.resumeState) return undefined;
     const to = current.resumeState;
@@ -797,14 +971,15 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       JSON.stringify(piece.acceptanceChecks), JSON.stringify(piece.dependsOn), at));
     if (plan.pieces.length > 0) touchOwnedSnapshotVersion.run(runId);
   });
-  const updatePiece = db.transaction((runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
+  const updatePiece = runInTx((runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
     const row = pieceRow.get(runId, pieceId);
     if (!row || (expected && !expected.includes(row.state))) return false;
     const prev = toPiece(row);
     const next = { ...prev, ...patch };
+    const at = now();
     writePiece.run(next.state, next.blocker, next.issueNumber, next.issueId, next.issueUrl, next.prNumber, next.prUrl, next.headSha,
       next.headRef, next.roundsUsed, next.openFindings, next.checks, next.checksPassed, next.checksTotal, next.checksWaitStartedAt,
-      next.assignedAt, next.attempts, next.retryGuidance, now(), runId, pieceId);
+      next.assignedAt, next.attempts, next.retryGuidance, at, runId, pieceId);
     const changed = next.state !== prev.state || next.blocker !== prev.blocker || next.issueNumber !== prev.issueNumber
       || next.issueId !== prev.issueId || next.issueUrl !== prev.issueUrl || next.prNumber !== prev.prNumber
       || next.prUrl !== prev.prUrl || next.headSha !== prev.headSha || next.headRef !== prev.headRef
@@ -813,6 +988,56 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       || next.checksWaitStartedAt !== prev.checksWaitStartedAt || next.assignedAt !== prev.assignedAt
       || next.attempts !== prev.attempts || next.retryGuidance !== prev.retryGuidance;
     if (changed) touchOwnedSnapshotVersion.run(runId);
+    const checksChanged =
+      next.checks !== null &&
+      (next.checks !== prev.checks ||
+        next.checksPassed !== prev.checksPassed ||
+        next.checksTotal !== prev.checksTotal ||
+        next.headSha !== prev.headSha);
+    if (checksChanged) {
+      const run = load(runId);
+      if (run && run.syncMode === 'owned') {
+        const eventId = `engine:checks:${pieceId}:${next.headSha ?? 'none'}`.slice(0, 256);
+        const transitionOrdinal = countActivityEventsByEventIdStmt.get(runId, eventId)!.total + 1;
+        const sourceVersion =
+          `${eventId}:t${transitionOrdinal}:${next.checks}:${next.checksPassed ?? 'null'}:${next.checksTotal ?? 'null'}`.slice(
+            0,
+            256,
+          );
+        const summary =
+          next.checksTotal !== null
+            ? `Checks ${next.checks} (${next.checksPassed ?? 0}/${next.checksTotal})`
+            : `Checks ${next.checks}`;
+        persistProjectedActivity({
+          runId,
+          pieceId,
+          sessionRowId: null,
+          runtimeSource: 'engine',
+          eventId,
+          sourceVersion,
+          sdkType: 'engine.checks_updated',
+          category: 'lifecycle',
+          level: next.checks === 'failed' ? 2 : 3,
+          status:
+            next.checks === 'passed'
+              ? 'succeeded'
+              : next.checks === 'failed'
+                ? 'failed'
+                : next.checks === 'pending' || next.checks === 'awaiting_approval'
+                  ? 'running'
+                  : 'info',
+          title: summary,
+          payload: {
+            pieceId,
+            checks: next.checks,
+            checksPassed: next.checksPassed,
+            checksTotal: next.checksTotal,
+            headSha: next.headSha,
+          },
+          occurredAt: at,
+        });
+      }
+    }
     return true;
   });
   const addSessionTxn = db.transaction((session: NewSession): SessionRecord => {
@@ -846,15 +1071,16 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     touchOwnedSnapshotVersion.run(runId);
     return toRound(inserted);
   });
-  const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {
+  const updateRound = runInTx((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {
     const row = roundRow.get(runId, pieceId, attempt);
     if (!row) return;
     const prev = toRound(row);
     const next = { ...prev, ...patch };
     const nextVerdictJson = next.verdict === null ? null : JSON.stringify(next.verdict);
+    const at = now();
     writeRound.run(next.state, Number(next.counted), nextVerdictJson, next.commentId,
       next.followUpRef, next.apiReviewStatus, next.apiReviewHeadSha, next.apiReviewProviderRef, next.apiReviewRequestedAt,
-      next.apiReviewCompletedAt, next.apiReviewReason, next.apiReviewFindingCount, now(), runId, pieceId, attempt);
+      next.apiReviewCompletedAt, next.apiReviewReason, next.apiReviewFindingCount, at, runId, pieceId, attempt);
     const changed = next.state !== prev.state || next.counted !== prev.counted || nextVerdictJson !== row.verdict_json
       || next.commentId !== prev.commentId || next.followUpRef !== prev.followUpRef
       || next.apiReviewStatus !== prev.apiReviewStatus || next.apiReviewHeadSha !== prev.apiReviewHeadSha
@@ -862,6 +1088,35 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       || next.apiReviewCompletedAt !== prev.apiReviewCompletedAt || next.apiReviewReason !== prev.apiReviewReason
       || next.apiReviewFindingCount !== prev.apiReviewFindingCount;
     if (changed) touchOwnedSnapshotVersion.run(runId);
+    if (next.verdict !== null && nextVerdictJson !== row.verdict_json) {
+      const run = load(runId);
+      if (run && run.syncMode === 'owned') {
+        const eventId = `engine:review:${pieceId}:${attempt}`.slice(0, 256);
+        const transitionOrdinal = countActivityEventsByEventIdStmt.get(runId, eventId)!.total + 1;
+        const sourceVersion = `${eventId}:t${transitionOrdinal}:${next.verdict.verdict}`.slice(0, 256);
+        persistProjectedActivity({
+          runId,
+          pieceId,
+          sessionRowId: null,
+          runtimeSource: 'engine',
+          eventId,
+          sourceVersion,
+          sdkType: 'engine.review_verdict',
+          category: 'lifecycle',
+          level: 3,
+          status: next.verdict.verdict === 'approve' ? 'succeeded' : 'info',
+          title: `Review round ${attempt}: ${next.verdict.verdict}`,
+          payload: {
+            pieceId,
+            attempt,
+            headSha: next.headSha,
+            verdict: next.verdict.verdict,
+            findingsCount: next.verdict.findings.length,
+          },
+          occurredAt: at,
+        });
+      }
+    }
   });
   const startConflictStageTxn = db.transaction((runId: string, expectedHeadSha: string): ConflictStageRecord => {
     const at = now();
@@ -1100,8 +1355,32 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         effect.attempts, effect.reservedAt, effect.updatedAt,
       );
     }
+    const localSdkWatermark = existing
+      ? (localSdkCoverageWatermarkStmt.get(run.id, run.id)?.max_at ?? null)
+      : null;
+    const occurrenceCounts = new Map<string, number>();
     for (const item of bundle.activity) {
-      insertActivity.run(run.id, item.pieceId, item.kind, clip(item.label, 200), item.occurredAt);
+      const clipped = clip(item.label, 200);
+      insertActivity.run(run.id, item.pieceId, item.kind, clipped, item.occurredAt);
+      const isOwnedLifecycleKind = item.kind === 'state' || item.kind === 'effect' || item.kind === 'note';
+      if (localSdkWatermark !== null && !isOwnedLifecycleKind && item.occurredAt <= localSdkWatermark) continue;
+      const baseKey = `${item.occurredAt}\0${item.kind}\0${item.pieceId ?? ''}\0${clipped}`;
+      const occurrence = occurrenceCounts.get(baseKey) ?? 0;
+      occurrenceCounts.set(baseKey, occurrence + 1);
+      persistProjectedActivity(
+        buildLifecycleActivityEvent(
+          run.id,
+          { occurredAt: item.occurredAt, kind: item.kind, pieceId: item.pieceId, label: clipped },
+          occurrence,
+          { mirrored: true },
+        ),
+      );
+    }
+    if (terminal.includes(run.state)) {
+      const marked = markActivityFinalizedStmt.run(run.updatedAt, run.id).changes === 1;
+      if (marked) {
+        afterCommit(() => activityBus?.notifyFinalized(run.id, run.state));
+      }
     }
   }
 
@@ -1133,9 +1412,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     return 'updated';
   }
 
-  const hydrateMirroredRunTxn = db.transaction(applyHydratedRun);
+  const hydrateMirroredRunTxn = runInTx(applyHydratedRun);
 
-  const stepDownToMirroredTxn = db.transaction((runId: string, remote: HydratedRunBundle): RunRecord | undefined => {
+  const stepDownToMirroredTxn = runInTx((runId: string, remote: HydratedRunBundle): RunRecord | undefined => {
     if (remote.run.id !== runId) return undefined;
     const local = load(runId);
     if (!local) return undefined;
@@ -1145,7 +1424,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     return load(runId);
   });
 
-  const claimTakeoverTxn = db.transaction((runId: string, patch: ClaimTakeoverPatch): RunRecord => {
+  const claimTakeoverTxn = runInTx((runId: string, patch: ClaimTakeoverPatch): RunRecord => {
     const current = load(runId);
     if (!current) throw new ApiFailure('NOT_FOUND');
     const at = now();
@@ -1302,8 +1581,48 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     );
   });
 
+  const setPullTxn = runInTx((runId: string, pull: PullRef): void => {
+    const prev = load(runId);
+    const draft = pull.draft === undefined ? null : Number(pull.draft);
+    const at = now();
+    writePull.run(pull.number, pull.url, pull.headSha, draft, at, pull.number, pull.url, pull.headSha, draft, runId);
+    if (prev && prev.syncMode === 'owned' && prev.pull?.headSha !== pull.headSha) {
+      const transitionOrdinal = countActivityEventsBySdkTypeStmt.get(runId, 'engine.pull_head_changed')!.total + 1;
+      const pullKey = `engine:pull:${pull.number}:${pull.headSha}:t${transitionOrdinal}`.slice(0, 256);
+      persistProjectedActivity({
+        runId,
+        pieceId: null,
+        sessionRowId: null,
+        runtimeSource: 'engine',
+        eventId: pullKey,
+        sourceVersion: pullKey,
+        sdkType: 'engine.pull_head_changed',
+        category: 'lifecycle',
+        level: 3,
+        status: 'info',
+        title: `Pull request #${pull.number} head updated`,
+        payload: {
+          pullNumber: pull.number,
+          headSha: pull.headSha,
+          pullUrl: pull.url,
+        },
+        occurredAt: at,
+      });
+    }
+  });
+
   return {
-    atomic<T>(work: () => T): T { return db.transaction(work).immediate(); },
+    atomic<T>(work: () => T): T { return runInTx(work)(); },
+    afterCommit,
+    setActivityBus(bus: RunStoreActivityBus | null): void {
+      activityBus = bus;
+    },
+    countActivityEventsByEventId(runId: string, eventId: string): number {
+      return countActivityEventsByEventIdStmt.get(runId, eventId)!.total;
+    },
+    countActivityEventsBySessionEvent(runId: string, sessionRowId: string, eventId: string): number {
+      return countActivityEventsBySessionEventStmt.get(runId, sessionRowId, eventId)!.total;
+    },
     receipt(requesterId: string, requestId: string, kind: RequestKind, fingerprint: string): Receipt | undefined {
       const row = requestRow.get(requesterId, requestId);
       if (!row) return undefined;
@@ -1344,8 +1663,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         id: row.id, requesterId: row.requester_id, connectionId: row.connection_id, snapshotVersion: row.snapshot_version,
       }));
     },
-    hydrateMirroredRun: hydrateMirroredRunTxn.immediate,
-    claimTakeover: claimTakeoverTxn.immediate,
+    hydrateMirroredRun: hydrateMirroredRunTxn,
+    claimTakeover: claimTakeoverTxn,
     getTakeoverIntent(runId: string): RunTakeoverIntent | undefined {
       const row = takeoverIntentRow.get(runId);
       return row && toTakeoverIntent(row);
@@ -1366,7 +1685,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     listTakeoverIntents(): RunTakeoverIntent[] {
       return takeoverIntentRows.all().map(toTakeoverIntent);
     },
-    stepDownToMirrored: stepDownToMirroredTxn.immediate,
+    stepDownToMirrored: stepDownToMirroredTxn,
     collidingActiveRun(repoId: string, workItemKey: string, excludeRunId: string): RunRecord | undefined {
       const row = collidingActive.get(repoId, workItemKey, excludeRunId);
       return row && toRun(row);
@@ -1457,14 +1776,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     incompatiblePlanRuns(): RunRecord[] { return incompatibleRuns.all().map(toRun); },
     schedule(runId: string, at: number): void { scheduleRun.run(at, runId); },
-    transition: transition.immediate,
-    block: block.immediate,
-    resume: resume.immediate,
+    transition,
+    block,
+    resume,
     advanceGeneration(runId: string, generation: number): void { advance.run(generation, now(), runId, generation); },
-    setPull(runId: string, pull: PullRef): void {
-      const draft = pull.draft === undefined ? null : Number(pull.draft);
-      writePull.run(pull.number, pull.url, pull.headSha, draft, now(), pull.number, pull.url, pull.headSha, draft, runId);
-    },
+    setPull: setPullTxn,
     setPullDraft(runId: string, draft: boolean): void {
       const value = Number(draft);
       writePullDraft.run(value, now(), runId, value);
@@ -1474,7 +1790,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     decideRevision: decideRevisionTxn.immediate,
     createPieces: createPieces.immediate,
     pieces(runId: string): PieceRecord[] { return pieceRows.all(runId).map(toPiece); },
-    updatePiece: updatePiece.immediate,
+    updatePiece,
     sessions(runId: string): SessionRecord[] { return sessionRows.all(runId).map(toSession); },
     activeSession(runId: string, role: SessionRole, pieceId: string | null): SessionRecord | undefined {
       const row = activeSessionRow.get(runId, role, pieceId);
@@ -1484,8 +1800,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     updateSession: updateSession.immediate,
     rounds(runId: string, pieceId: string): RoundRecord[] { return roundRows.all(runId, pieceId).map(toRound); },
     addRound: addRoundTxn.immediate,
-    updateRound: updateRound.immediate,
-    addActivity: addActivity.immediate,
+    updateRound,
+    addActivity,
     activity(runId: string, limit: number): ActivityRecord[] { return activityRows.all(runId, limit).map(toActivity); },
     // The latest note recorded for each of the run's pieces, by piece ID.
     latestNotes(runId: string): Map<string, ActivityRecord> {
@@ -1582,6 +1898,114 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     purgeExpiredLocalSessionEvents(cutoffAt: number): number {
       return purgeExpiredLocalSessionEventsStmt.run(cutoffAt).changes;
     },
+    appendActivityEvent(input: NewActivityEvent): ActivityEventRecord | null {
+      const at = input.occurredAt ?? now();
+      const row = insertActivityEvent.get(
+        input.runId,
+        input.pieceId ?? null,
+        input.sessionRowId ?? null,
+        input.runtimeSource,
+        input.eventId,
+        input.sourceVersion ?? null,
+        input.parentEventId ?? null,
+        input.sdkType,
+        input.category,
+        input.level,
+        input.status,
+        clip(input.title, 300),
+        JSON.stringify(input.payload),
+        at,
+      );
+      return row ? toActivityEvent(row) : null;
+    },
+    activityEvents(runId: string, query: ActivityEventQuery = {}): ActivityEventRecord[] {
+      const limit = Math.min(501, Math.max(1, query.limit ?? 200));
+      const clauses = ['run_id = ?'];
+      const params: unknown[] = [runId];
+      if (query.minLevel !== undefined) {
+        const numeric = typeof query.minLevel === 'string' ? levelToNumber(query.minLevel) : query.minLevel;
+        clauses.push('level <= ?');
+        params.push(numeric);
+      }
+      if (query.categories !== undefined && query.categories.length > 0) {
+        const allowed = query.categories.filter((category) => ALLOWED_ACTIVITY_CATEGORIES.has(category));
+        if (allowed.length === 0) return [];
+        clauses.push(`category IN (${allowed.map(() => '?').join(',')})`);
+        params.push(...allowed);
+      }
+      if (query.sessionRowId !== undefined) {
+        clauses.push('session_row_id = ?');
+        params.push(query.sessionRowId);
+      }
+      if (query.pieceId !== undefined) {
+        clauses.push('piece_id = ?');
+        params.push(query.pieceId);
+      }
+      if (query.afterSeq !== undefined) {
+        clauses.push('seq > ?');
+        params.push(query.afterSeq);
+      }
+      if (query.beforeSeq !== undefined) {
+        clauses.push('seq < ?');
+        params.push(query.beforeSeq);
+      }
+      const descending = query.tail === true || (query.beforeSeq !== undefined && query.afterSeq === undefined);
+      const sql = `SELECT * FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
+      params.push(limit);
+      const rows = db.prepare<unknown[], ActivityEventRow>(sql).all(...params);
+      return (descending ? rows.reverse() : rows).map(toActivityEvent);
+    },
+    activityLevelCounts(runId: string, scope?: { sessionRowId?: string; pieceId?: string }): ActivityLevelCounts {
+      const clauses = ['run_id = ?'];
+      const params: unknown[] = [runId];
+      if (scope?.sessionRowId !== undefined) {
+        clauses.push('session_row_id = ?');
+        params.push(scope.sessionRowId);
+      }
+      if (scope?.pieceId !== undefined) {
+        clauses.push('piece_id = ?');
+        params.push(scope.pieceId);
+      }
+      const counts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
+      const rows = db.prepare<unknown[], { level: ActivityLevel; total: number }>(
+        `SELECT level, COUNT(*) AS total FROM run_activity_events WHERE ${clauses.join(' AND ')} GROUP BY level`,
+      ).all(...params);
+      for (const row of rows) counts[numberToLevel(row.level)] = row.total;
+      return counts;
+    },
+    activityLevelCountsSnapshot(
+      runId: string,
+      scope?: { sessionRowId?: string; pieceId?: string },
+    ): { seq: number; levelCounts: ActivityLevelCounts } {
+      const clauses = ['run_id = ?'];
+      const params: unknown[] = [runId];
+      if (scope?.sessionRowId !== undefined) {
+        clauses.push('session_row_id = ?');
+        params.push(scope.sessionRowId);
+      }
+      if (scope?.pieceId !== undefined) {
+        clauses.push('piece_id = ?');
+        params.push(scope.pieceId);
+      }
+      const levelCounts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
+      let maxSeq = 0;
+      const rows = db.prepare<unknown[], { level: ActivityLevel; total: number; max_seq: number | null }>(
+        `SELECT level, COUNT(*) AS total, MAX(seq) AS max_seq FROM run_activity_events WHERE ${clauses.join(' AND ')} GROUP BY level`,
+      ).all(...params);
+      for (const row of rows) {
+        levelCounts[numberToLevel(row.level)] = row.total;
+        if (row.max_seq !== null && row.max_seq > maxSeq) maxSeq = row.max_seq;
+      }
+      return { seq: maxSeq, levelCounts };
+    },
+    markActivityFinalized(runId: string, at?: number): boolean {
+      return markActivityFinalizedStmt.run(at ?? now(), runId).changes === 1;
+    },
+    runsPendingActivityFinalization(limit = 50): RunRecord[] {
+      if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+      return pendingActivityFinalizationRows.all(limit).map(toRun);
+    },
+    pruneOldActivityEvents: pruneOldActivityEventsTxn.immediate,
   };
 }
 export const localSessionEventRetentionMs = 30 * 86_400_000;

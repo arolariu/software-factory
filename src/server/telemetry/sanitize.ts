@@ -73,6 +73,7 @@ const CORRELATION_ID_KEYS = new Set([
 // High/unbounded-cardinality keys allowed on spans and logs but never emitted as metric labels.
 const NON_METRIC_KEYS = new Set([
   'byoc.restart_attempt',
+  'activity.sdk_type',
 ]);
 
 const ALLOWED_ATTRIBUTE_KEYS = new Set([
@@ -131,6 +132,11 @@ const ALLOWED_ATTRIBUTE_KEYS = new Set([
   'auth.flow_state',
   'sse.state',
   'sse.replayed_count',
+  'activity.category',
+  'activity.level',
+  'activity.runtime_source',
+  'activity.tier',
+  'activity.sdk_type',
   'operation.name',
   'operation.outcome',
   'reason.code',

@@ -365,10 +365,6 @@ const localPassKind = names(
   'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence',
 );
 const localTurnStatus = names('queued', 'running', 'completed', 'failed', 'timed_out', 'aborted');
-const localSessionEventKind = names(
-  'status', 'prompt', 'assistant_message', 'tool_start', 'tool_result',
-  'permission', 'retry', 'usage', 'error', 'truncated',
-);
 const localTurnStatusTransition = object({
   status: nonempty,
   at,
@@ -393,25 +389,50 @@ const localSessionDetail = object({
   lastOutputExcerpt: nullable(text),
   statusHistory: Type.Array(localTurnStatusTransition, { maxItems: 64 }),
 });
-const runConsoleEvent = object({
+const activityLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
+const activitySeq = Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0,14})$' }));
+const runActivityLevel = Type.Enum(['error', 'warn', 'info', 'debug', 'trace']);
+const runActivityCategory = Type.Enum([
+  'lifecycle', 'tool', 'subagent', 'skill', 'message', 'reasoning',
+  'permission', 'hook', 'mcp', 'context', 'usage', 'error', 'other',
+]);
+const runActivityStatus = Type.Enum(['running', 'succeeded', 'failed', 'denied', 'cancelled', 'info']);
+const runActivityRuntimeSource = Type.Enum(['factory_managed', 'byoc', 'github_managed', 'engine']);
+const activityCategoryAtom = 'lifecycle|tool|subagent|skill|message|reasoning|permission|hook|mcp|context|usage|error|other';
+const runActivityQuery = object({
+  minLevel: Type.Optional(runActivityLevel),
+  categories: Type.Optional(Type.String({
+    pattern: `^(?:${activityCategoryAtom})(?:,(?:${activityCategoryAtom}))*$`,
+    maxLength: 256,
+  })),
+  sessionId: Type.Optional(id),
+  pieceId: Type.Optional(id),
+  afterSeq: activitySeq,
+  beforeSeq: activitySeq,
+  tail: Type.Optional(names('1', 'true')),
+  limit: activityLimit,
+});
+const runActivityEvent = object({
   seq: count,
-  sessionRowId: id,
-  kind: localSessionEventKind,
+  eventId: nonempty,
+  parentEventId: nullable(nonempty),
+  pieceId: nullable(id),
+  sessionRowId: nullable(id),
+  runtimeSource: runActivityRuntimeSource,
+  sdkType: nonempty,
+  category: runActivityCategory,
+  level: runActivityLevel,
+  status: runActivityStatus,
+  title: text,
   occurredAt: at,
   payload: Type.Record(Type.String(), Type.Unknown()),
 });
-const consoleLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
-const consoleAfterSeq = Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0,14})$' }));
-const runConsoleQuery = object({
-  sessionId: Type.Optional(id),
-  afterSeq: consoleAfterSeq,
-  beforeSeq: consoleAfterSeq,
-  tail: Type.Optional(names('1', 'true')),
-  limit: consoleLimit,
-});
-const runConsole = object({
+const runActivity = object({
   runId: id,
+  workMode,
   live: Type.Boolean(),
+  finalized: Type.Boolean(),
+  mirrored: Type.Boolean(),
   sessions: Type.Array(object({
     id,
     sessionId: nullable(nonempty),
@@ -424,10 +445,17 @@ const runConsole = object({
     startedAt: nullable(at),
     endedAt: nullable(at),
   })),
-  events: Type.Array(runConsoleEvent, { maxItems: 500 }),
-  firstSeq: Type.Optional(nullable(count)),
+  levelCounts: object({
+    error: count,
+    warn: count,
+    info: count,
+    debug: count,
+    trace: count,
+  }),
+  events: Type.Array(runActivityEvent, { maxItems: 500 }),
+  firstSeq: nullable(count),
   nextSeq: nullable(count),
-  hasEarlier: Type.Optional(Type.Boolean()),
+  hasEarlier: Type.Boolean(),
   hasMore: Type.Boolean(),
 });
 
@@ -825,9 +853,12 @@ export const ApiSchemas = {
     object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
   ]),
   mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
-  runConsoleQuery,
-  runConsoleEvent,
-  runConsole,
+  runActivityLevel,
+  runActivityCategory,
+  runActivityStatus,
+  runActivityQuery,
+  runActivityEvent,
+  runActivity,
   runPull: object({
     pull: nullable(object({
       number: count,

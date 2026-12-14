@@ -1071,13 +1071,15 @@ describe('factoryPlanning', () => {
     const { existsSync, mkdirSync, mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
-    const { createConsoleEventBus } = await import('./console-bus.js');
+    const { createActivityEventBus } = await import('../activity/bus.js');
+    const { createActivityIngest } = await import('../activity/ingest.js');
 
     const tempRoot = mkdtempSync(join(tmpdir(), 'factory-plan-dir-'));
     try {
-      const bus = createConsoleEventBus();
+      const bus = createActivityEventBus();
       const published: unknown[] = [];
       const f = fixture();
+      const activityIngest = createActivityIngest({ store: f.store, bus, now: () => f.clock.now });
       bus.subscribe(f.run.id, (msg) => published.push(msg));
       const realWsPath = join(tempRoot, f.run.id);
       mkdirSync(realWsPath, { recursive: true });
@@ -1091,15 +1093,18 @@ describe('factoryPlanning', () => {
 
       const baseCtx = f.ctx();
       const realWsPort = (await import('./workspace.js')).createGitWorkspacePort({ workspacesRoot: tempRoot });
-      const ctxWithRealRoot = (): LocalPhaseContext => ({
-        ...f.ctx(),
-        workspace: {
-          ...f.mockWs.workspace,
-          ...(realWsPort.ensureDirectory ? { ensureDirectory: realWsPort.ensureDirectory } : {}),
-        },
-        workspacesRoot: tempRoot,
-        consoleBus: bus,
-      });
+      const ctxWithRealRoot = (): LocalPhaseContext => {
+        const next = f.ctx();
+        return {
+          ...next,
+          workspace: {
+            ...f.mockWs.workspace,
+            ...(realWsPort.ensureDirectory ? { ensureDirectory: realWsPort.ensureDirectory } : {}),
+          },
+          workspacesRoot: tempRoot,
+          phaseCtx: { ...next.phaseCtx, activityIngest },
+        };
+      };
       expect(baseCtx).toBeDefined();
 
       // Tick 1: planner_initial pre-creates docs/plans/issue-42/, passes workspacePath & promptSummary & prepareRetry
@@ -1148,7 +1153,8 @@ describe('factoryPlanning', () => {
         failureCategory: 'validation',
         errorCode: 'PLAN_INVALID',
       });
-      expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+      expect(f.store.activityEvents(f.run.id, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
+      expect(f.store.localSessionEvents(f.run.id)).toEqual([]);
       expect(published.length).toBeGreaterThan(0);
 
       // Thread 9 regression: WORKSPACE_ESCAPE from ensureDirectory holds WORKSPACE_ERROR and retains workspace

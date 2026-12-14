@@ -74,6 +74,7 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
     syncedSnapshotVersion: 6,
     legacyFreeTextRedacted: false,
     remoteBlobSha: '0123456789abcdef0123456789abcdef01234567',
+    activityFinalizedAt: null,
     ...overrides,
   };
 }

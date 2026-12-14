@@ -19,10 +19,11 @@ import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositor
 import type { MetadataStore } from '../repositories/metadata-store.js';
 import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
+import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
+import { createActivityIngest } from './activity/ingest.js';
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
 import { createRunEngine } from './engine.js';
-import { createConsoleEventBus } from './factory-managed/console-bus.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';
 import {
   createLocalSessionSupervisor,
@@ -35,7 +36,12 @@ import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
-import { createRunReads, toConsoleEventDto } from './reads.js';
+import {
+  createRunReads,
+  parseActivityCategories,
+  parseActivityMinLevel,
+  toActivityEventDto,
+} from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
 import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
@@ -87,6 +93,7 @@ export function createRuns(deps: {
   metadata?: Pick<MetadataStore, 'recordSyncedBlobs' | 'cancelOutbox'>;
   metadataSync?: RunMetadataSync;
   verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>;
+  activityBus?: ActivityEventBus;
   now?: () => number;
 }) {
   const { db, options, cursorKey, identity, catalog, artifacts, metadata, metadataSync, now = Date.now } = deps;
@@ -95,14 +102,15 @@ export function createRuns(deps: {
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
-  const consoleBus = createConsoleEventBus();
+  const activityBus = deps.activityBus ?? createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus: activityBus, now });
   const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
   const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
   const supervisor = deps.supervisor
     ?? (workspace
       ? createLocalSessionSupervisor({
         store,
-        consoleBus,
+        activityIngest,
         maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? defaultMaxConcurrentLocalSessions,
         now,
         ...deps.localSessionOptions,
@@ -112,7 +120,6 @@ export function createRuns(deps: {
     ? {
       workspace,
       supervisor,
-      consoleBus,
       workspacesRoot: workspacesRoot ?? '',
       visualUploader: deps.visualUploader ?? null,
     }
@@ -125,9 +132,6 @@ export function createRuns(deps: {
     change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
   ): void {
     const run = store.run(runId);
-    if (run && change.stateChanged && isTerminal(run.state)) {
-      consoleBus.notifyDone(runId, run.state);
-    }
     if (!run || run.syncMode !== 'owned') return;
     if (change.initial) recordRunStarted(run.workMode);
     else if (change.stateChanged && isTerminal(run.state)) recordRunTerminal(run.state, run.workMode);
@@ -272,6 +276,7 @@ export function createRuns(deps: {
       requesterId: input.requesterId,
       localInstanceId: factoryInstance.get().instanceId,
       store,
+      activityIngest,
       onSteppedDown: (runId) => {
         cancelInFlightRun(runId);
         input.onSteppedDown?.(runId);
@@ -295,7 +300,7 @@ export function createRuns(deps: {
     now,
   });
   const engine = createRunEngine({
-    store, effects, access, requestKey, now,
+    store, effects, access, requestKey, now, activityIngest,
     ...(local && { local }),
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
@@ -432,7 +437,7 @@ export function createRuns(deps: {
   };
 
   const commands = createRunCommands({
-    store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance,
+    store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance, activityIngest,
     ...(takeoverPort && { takeover: takeoverPort }),
     onRunChanged: publishRunChange,
     onRejected: (runId) => { void engine.cleanupWorkspace(runId); },
@@ -522,16 +527,28 @@ export function createRuns(deps: {
     insights: insights.insights,
     insightsRuns: insights.insightsRuns,
     detail: reads.detail,
-    console: reads.console,
-    consoleStream(requester, runId, query) {
+    activity: reads.activity,
+    activityStream(requester, runId, query) {
       visibleRun(requester, runId);
+      const minLevel = parseActivityMinLevel(query.minLevel);
+      const categories = parseActivityCategories(query.categories);
       let cursor = Number(query.afterSeq ?? 0);
-      const buffered: import('./factory-managed/console-bus.js').ConsoleStreamMessage[] = [];
-      let liveListener: ((msg: import('./factory-managed/console-bus.js').ConsoleStreamMessage) => void) | null = null;
+      const buffered: ActivityStreamMessage[] = [];
+      let liveListener: ((msg: ActivityStreamMessage) => void) | null = null;
       let busUnsubscribed = false;
 
+      const matchesLiveScope = (msg: ActivityStreamMessage): boolean => {
+        if (msg.type === 'done') return true;
+        const { event } = msg;
+        if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return false;
+        if (query.pieceId !== undefined && event.pieceId !== query.pieceId) return false;
+        return true;
+      };
+
       // Subscribe BEFORE querying SQLite so zero live events or `done` signals can slip past the replay boundary.
-      const unsubBus = consoleBus.subscribe(runId, (msg) => {
+      const unsubBus = activityBus.subscribe(runId, (msg) => {
+        if (busUnsubscribed) return;
+        if (!matchesLiveScope(msg)) return;
         if (liveListener) {
           liveListener(msg);
         } else {
@@ -539,13 +556,24 @@ export function createRuns(deps: {
         }
       });
 
-      const readPage = (): ApiDto<'runConsoleEvent'>[] => {
-        const page = store.localSessionEvents(runId, {
+      const releaseBus = (): void => {
+        if (busUnsubscribed) return;
+        busUnsubscribed = true;
+        liveListener = null;
+        buffered.length = 0;
+        unsubBus();
+      };
+
+      const readPage = (): ApiDto<'runActivityEvent'>[] => {
+        const page = store.activityEvents(runId, {
+          minLevel,
+          ...(categories !== undefined ? { categories } : {}),
           ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          ...(query.pieceId !== undefined ? { pieceId: query.pieceId } : {}),
           afterSeq: cursor,
           limit: 500,
         });
-        const dtos = page.map(toConsoleEventDto);
+        const dtos = page.map(toActivityEventDto);
         const last = page.at(-1);
         if (last) cursor = last.seq;
         return dtos;
@@ -554,7 +582,7 @@ export function createRuns(deps: {
       const firstPage = readPage();
       let hasMorePages = firstPage.length === 500;
 
-      function* replayMore(): Iterable<ApiDto<'runConsoleEvent'>[]> {
+      function* replayMore(): Iterable<ApiDto<'runActivityEvent'>[]> {
         while (hasMorePages) {
           const nextPage = readPage();
           if (nextPage.length === 0) {
@@ -570,18 +598,23 @@ export function createRuns(deps: {
       }
 
       const latestRun = store.run(runId);
-      const canStream =
-        latestRun !== undefined && !isTerminal(latestRun.state) && latestRun.syncMode === 'owned';
-      const terminalState = canStream ? null : (latestRun?.state ?? null);
+      const finalized = latestRun !== undefined && latestRun.activityFinalizedAt !== null;
+      const terminalAndFinalized = latestRun !== undefined && isTerminal(latestRun.state) && finalized;
+      const canStream = latestRun !== undefined && !terminalAndFinalized;
+      const terminalState = terminalAndFinalized ? latestRun.state : null;
       if (!canStream) {
-        busUnsubscribed = true;
-        unsubBus();
+        releaseBus();
       }
 
       return {
         initial: firstPage,
         replayMore,
+        countsSnapshot: () => store.activityLevelCountsSnapshot(runId, {
+          ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          ...(query.pieceId !== undefined ? { pieceId: query.pieceId } : {}),
+        }),
         live: canStream,
+        finalized,
         terminalState,
         isAuthorized() {
           const current = store.run(runId);
@@ -599,14 +632,13 @@ export function createRuns(deps: {
             if (busUnsubscribed) break;
             listener(msg);
           }
-          return () => {
-            if (busUnsubscribed) return;
-            busUnsubscribed = true;
-            liveListener = null;
-            unsubBus();
-          };
+          return releaseBus;
         },
-        trackStream: (close) => consoleBus.trackStream(close),
+        trackStream: (close) => activityBus.trackStream(() => {
+          releaseBus();
+          close();
+        }),
+        dispose: releaseBus,
       };
     },
     async pull(requester, runId) {
@@ -725,6 +757,7 @@ export function createRuns(deps: {
   return {
     port,
     runNext: engine.runNext,
+    advanceFinalizations: engine.advanceFinalizations,
     cancelRun: engine.cancelRun,
     recoverInterrupted: engine.recoverInterrupted,
     hydrateCosts: (signal: AbortSignal, signalScope: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) =>
@@ -762,10 +795,10 @@ export function createRuns(deps: {
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
     closeStreams(): void {
-      consoleBus.closeAllStreams();
+      activityBus.closeAllStreams();
     },
     async close(): Promise<void> {
-      consoleBus.closeAllStreams();
+      activityBus.closeAllStreams();
       await supervisor?.abortAll();
     },
   };

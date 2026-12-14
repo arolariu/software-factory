@@ -1,8 +1,8 @@
 import { metrics } from '@opentelemetry/api';
-import type { LocalSessionEventRecord } from '../types.js';
+import type { ActivityEventRecord } from './types.js';
 
 const SSE_SCOPE = 'software-factory.sse';
-const activeBuses = new Set<ConsoleEventBus>();
+const activeBuses = new Set<ActivityEventBus>();
 const registeredMeters = new WeakSet<object>();
 
 function ensureSseGaugeRegistered(): void {
@@ -10,7 +10,7 @@ function ensureSseGaugeRegistered(): void {
   if (registeredMeters.has(meter)) return;
   registeredMeters.add(meter);
   const gauge = meter.createObservableGauge('factory.sse.streams.active', {
-    description: 'Active run console SSE streams',
+    description: 'Active run activity SSE streams',
   });
   gauge.addCallback((result) => {
     let total = 0;
@@ -19,25 +19,25 @@ function ensureSseGaugeRegistered(): void {
   });
 }
 
-export type ConsoleStreamMessage =
-  | { type: 'event'; event: LocalSessionEventRecord }
-  | { type: 'done'; runId: string; state: string };
+export type ActivityStreamMessage =
+  | { type: 'event'; event: ActivityEventRecord }
+  | { type: 'done'; runId: string; state: string; finalized: true };
 
-export interface ConsoleEventBus {
-  publish(event: LocalSessionEventRecord): void;
-  notifyDone(runId: string, state: string): void;
-  subscribe(runId: string, listener: (msg: ConsoleStreamMessage) => void): () => void;
+export interface ActivityEventBus {
+  publish(event: ActivityEventRecord): void;
+  notifyFinalized(runId: string, state: string): void;
+  subscribe(runId: string, listener: (msg: ActivityStreamMessage) => void): () => void;
   trackStream(closeFn: () => void): () => void;
   closeAllStreams(): void;
   activeStreamCount(): number;
 }
 
-export function createConsoleEventBus(): ConsoleEventBus {
+export function createActivityEventBus(): ActivityEventBus {
   ensureSseGaugeRegistered();
-  const listenersByRun = new Map<string, Set<(msg: ConsoleStreamMessage) => void>>();
+  const listenersByRun = new Map<string, Set<(msg: ActivityStreamMessage) => void>>();
   const streams = new Set<() => void>();
 
-  function dispatch(runId: string, message: ConsoleStreamMessage): void {
+  function dispatch(runId: string, message: ActivityStreamMessage): void {
     const set = listenersByRun.get(runId);
     if (!set) return;
     for (const listener of [...set]) {
@@ -49,14 +49,14 @@ export function createConsoleEventBus(): ConsoleEventBus {
     }
   }
 
-  const bus: ConsoleEventBus = {
-    publish(event: LocalSessionEventRecord): void {
+  const bus: ActivityEventBus = {
+    publish(event: ActivityEventRecord): void {
       dispatch(event.runId, { type: 'event', event });
     },
-    notifyDone(runId: string, state: string): void {
-      dispatch(runId, { type: 'done', runId, state });
+    notifyFinalized(runId: string, state: string): void {
+      dispatch(runId, { type: 'done', runId, state, finalized: true });
     },
-    subscribe(runId: string, listener: (msg: ConsoleStreamMessage) => void): () => void {
+    subscribe(runId: string, listener: (msg: ActivityStreamMessage) => void): () => void {
       let set = listenersByRun.get(runId);
       if (!set) {
         set = new Set();

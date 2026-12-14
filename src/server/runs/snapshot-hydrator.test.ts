@@ -5,6 +5,8 @@ import { RUN_SNAPSHOT_MAX_BYTES, type RunBranchSnapshot } from '../../shared/bra
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun } from '../persistence/run-store.js';
+import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
+import { createActivityIngest } from './activity/ingest.js';
 import type { RunConnection } from './capabilities.js';
 import { hydrateRunBlob, hydrateRunSnapshot, type HydratorConnection } from './snapshot-hydrator.js';
 
@@ -1481,5 +1483,196 @@ it('rejects invalid timestamps, malformed snapshots passed directly to hydrateRu
   expect(store.run('run-optional-fields')?.issueUrl).toBe('https://dev.azure.com/org//_workitems/edit/42');
   expect(store.pieces('run-optional-fields')[0]?.prUrl).toBeNull();
   expect(store.conflictStage('run-optional-fields')?.manualRecheck).toBe(false);
+});
+
+it('projects mirrored activity into run_activity_events idempotently with mirror: SHA-256 sourceVersion, notifies bus, and finalizes terminal runs', () => {
+  const { store, clock } = fixture();
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+  const received: ActivityStreamMessage[] = [];
+  const runId = 'run-mirror-activity-1';
+  const unsub = bus.subscribe(runId, (msg) => received.push(msg));
+
+  const snap1 = makeSnapshot({
+    runId,
+    snapshotVersion: 4,
+    status: { ...makeSnapshot().status, state: 'working' },
+    activity: [
+      { pieceId: null, kind: 'state', label: 'Planning', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: 'p1', kind: 'note', label: 'Piece 1 started', occurredAt: '2026-12-10T10:02:00.000Z' },
+    ],
+  });
+
+  expect(hydrateRunSnapshot({
+    snapshot: snap1,
+    blobSha: shaOf('snap1'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    activityIngest,
+  })).toBe('inserted');
+
+  const events1 = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
+  expect(events1).toHaveLength(2);
+  expect(events1[0]).toMatchObject({
+    runtimeSource: 'engine',
+    category: 'lifecycle',
+    level: 3,
+    title: 'Planning',
+  });
+  expect(events1[0]!.sourceVersion).toMatch(/^lifecycle:[0-9a-f]{64}$/);
+  expect(events1[1]!.sourceVersion).toMatch(/^lifecycle:[0-9a-f]{64}$/);
+  expect(store.run(runId)?.activityFinalizedAt).toBeNull();
+  expect(received.filter((m) => m.type === 'event')).toHaveLength(2);
+  expect(received.some((m) => m.type === 'done')).toBe(false);
+
+  // Re-hydrating with a bumped version containing the same activity rows + 1 new row inserts ONLY the 1 new row
+  const snap2 = makeSnapshot({
+    runId,
+    snapshotVersion: 5,
+    updatedAt: '2026-12-10T10:10:00.000Z',
+    status: { ...makeSnapshot().status, state: 'completed' },
+    activity: [
+      ...snap1.activity,
+      { pieceId: null, kind: 'state', label: 'Completed', occurredAt: '2026-12-10T10:10:00.000Z' },
+    ],
+  });
+
+  expect(hydrateRunSnapshot({
+    snapshot: snap2,
+    blobSha: shaOf('snap2'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    activityIngest,
+  })).toBe('updated');
+  unsub();
+
+  const events2 = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
+  expect(events2).toHaveLength(3);
+  expect(store.run(runId)?.activityFinalizedAt).toBe(Date.parse('2026-12-10T10:10:00.000Z'));
+  expect(received.filter((m) => m.type === 'event')).toHaveLength(3);
+  expect(received.at(-1)).toEqual({ type: 'done', runId, state: 'completed', finalized: true });
+});
+
+it('does not duplicate lifecycle activity when a local owned run steps down to mirrored and hydrates its own history', () => {
+  const { store, clock } = fixture();
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+  clock.now = Date.parse('2026-12-10T10:00:00.000Z');
+  const localRunId = store.createRun({
+    requesterId: 'alice',
+    connectionId: 'conn-local',
+    repoId: 'repo-local',
+    identityId: 'identity-local',
+    connectionGeneration: 3,
+    copilotAccountId: 'cop-1',
+    repoOwner: 'org',
+    repoName: 'repo',
+    providerRepoId: '777',
+    defaultBranch: 'main',
+    requesterLogin: 'alice',
+    requesterGithubId: '14',
+    workItemKey: '42',
+    parentIssueNumber: 42,
+    title: 'Owned then stepped down',
+    issueUrl: 'https://github.com/org/repo/issues/42',
+    workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null },
+    implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'auto', reasoningEffort: null },
+    ownerDeviceId: 'device-local-a',
+    ownerDeviceName: 'Local A',
+  });
+  store.addActivity(localRunId, 'note', 'Shared note');
+  store.addActivity(localRunId, 'tool', 'Edited files');
+  store.appendActivityEvent({
+    runId: localRunId,
+    pieceId: null,
+    sessionRowId: 'local-sess-1',
+    runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-local-1',
+    sourceVersion: 'sdk:local-sess-1:tool.execution_start:ev-1',
+    sdkType: 'tool.execution_start',
+    category: 'tool',
+    level: 3,
+    status: 'running',
+    title: 'edit · started',
+    payload: { toolName: 'edit' },
+    occurredAt: clock.now,
+  });
+  const beforeStepDown = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
+  expect(beforeStepDown).toHaveLength(2);
+
+  const remoteSnap = makeSnapshot({
+    runId: localRunId,
+    snapshotVersion: 3,
+    activity: [
+      { pieceId: null, kind: 'note', label: 'Shared note', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'tool', label: 'Edited files', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'turn_started', label: 'Turn started', occurredAt: '2026-12-10T10:00:00.000Z' },
+    ],
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: remoteSnap,
+    blobSha: shaOf('step-down'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    activityIngest,
+  })).toBe('stepped_down');
+
+  const afterStepDown = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
+  expect(afterStepDown.filter((e) => e.title === 'Shared note')).toHaveLength(1);
+  // Local SDK history suppresses historical coarse tool/turn_started entries at or before the local SDK watermark
+  expect(afterStepDown.some((e) => e.sdkType === 'engine.tool' || e.sdkType === 'engine.turn_started')).toBe(false);
+
+  // Subsequent remote coarse activity produced by the new owner AFTER step-down IS projected cleanly
+  const laterRemoteSnap = makeSnapshot({
+    runId: localRunId,
+    snapshotVersion: 4,
+    updatedAt: '2026-12-10T10:15:00.000Z',
+    activity: [
+      { pieceId: null, kind: 'note', label: 'Shared note', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'tool', label: 'Edited files', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: 'p1', kind: 'tool', label: 'Ran a command', occurredAt: '2026-12-10T10:15:00.000Z' },
+    ],
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: laterRemoteSnap,
+    blobSha: shaOf('step-down-later'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    activityIngest,
+  })).toBe('updated');
+  const afterLaterUpdate = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
+  expect(afterLaterUpdate.filter((e) => e.sdkType === 'engine.tool').map((e) => e.title)).toEqual(['Ran a command']);
+
+  // A fresh mirrored device with no local SDK history still preserves coarse tool/turn entries
+  const fresh = fixture();
+  const freshSnap = makeSnapshot({
+    runId: 'run-fresh-mirror-coarse',
+    snapshotVersion: 2,
+    activity: [
+      { pieceId: null, kind: 'state', label: 'Working', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'tool', label: 'Edited files', occurredAt: '2026-12-10T10:01:00.000Z' },
+    ],
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: freshSnap,
+    blobSha: shaOf('fresh-coarse'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store: fresh.store,
+  })).toBe('inserted');
+  const freshEvents = fresh.store.activityEvents('run-fresh-mirror-coarse', { minLevel: 'trace', limit: 50 });
+  expect(freshEvents.map((e) => e.sdkType)).toEqual(['engine.state_changed', 'engine.tool']);
 });
 

@@ -36,6 +36,7 @@ import {
   PROTOCOL_VERSION,
   RPC_INVALID_PAIRING,
   RPC_INVALID_REQUEST,
+  RPC_METHOD_NOT_FOUND,
   RPC_RUNNER_MISMATCH,
   RPC_UNSUPPORTED_PROTOCOL,
   sanitizeRunnerName,
@@ -575,6 +576,16 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         scheduleClose(connId, false);
         rotateUnpairedTokens(unpaired.priorTokens, unpaired.canceledFlowTokens);
         publishRunnerAsync({ id: unpaired.runner.userId }, unpaired.runner);
+        return;
+      }
+
+      case 'session.activity_batch': {
+        if (!conn.authenticated) {
+          gateway.send(connId, jsonRpcError(parsed.id, RPC_INVALID_REQUEST, 'Authentication required'));
+          scheduleClose(connId, false);
+          return;
+        }
+        gateway.send(connId, jsonRpcError(parsed.id, RPC_METHOD_NOT_FOUND, 'Method not found'));
         return;
       }
     }

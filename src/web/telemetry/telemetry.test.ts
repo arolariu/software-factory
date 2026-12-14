@@ -9,7 +9,7 @@ import { readPortal } from '../portal-read.js';
 import { listJobs } from '../jobs/jobs-client.js';
 import { loadFactoryCatalogs } from '../jobs/jobs-model.js';
 import JobsPage from '../jobs/JobsPage.svelte';
-import { openRunConsoleStream } from '../runs/console-client.js';
+import { openRunActivityStream } from '../runs/activity-client.js';
 import RunLaunch from '../runs/RunLaunch.svelte';
 import RunView from '../runs/RunView.svelte';
 import { sendStore } from '../settings/capability-client.js';
@@ -793,7 +793,7 @@ describe('navigation and SSE console instrumentation', () => {
     expect(navMetrics).toHaveLength(3);
   });
 
-  it('emits ui.sse.console lifecycle spans, malformed frame warning log, and reconnect/duration metrics', async () => {
+  it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and reconnect/duration metrics', async () => {
     class FakeEventSource {
       static CLOSED = 2;
       static latest: FakeEventSource | null = null;
@@ -833,7 +833,7 @@ describe('navigation and SSE console instrumentation', () => {
     activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
     await activeHandle.ready;
 
-    const handle = openRunConsoleStream('run-sse-1', {
+    const handle = openRunActivityStream('run-sse-1', {
       onEvent: () => {},
       onDone: () => {},
     });
@@ -841,14 +841,14 @@ describe('navigation and SSE console instrumentation', () => {
     es.onopen?.();
     es.onerror?.(); // reconnecting
     es.onopen?.(); // live again
-    es.emit('console', '{bad-json');
+    es.emit('activity', '{bad-json');
     es.emit('done', { state: 'completed' });
     handle.close();
 
     await activeHandle.flush();
     const records = allIngestedRecords(fetchMock.mock.calls);
 
-    const sseSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.sse.console');
+    const sseSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.sse.activity');
     expect(sseSpan).toBeDefined();
     if (sseSpan?.signal === 'trace') {
       expect(sseSpan.attrs['run.id']).toBe('run-sse-1');
@@ -870,7 +870,7 @@ describe('navigation and SSE console instrumentation', () => {
       expect(malformedLog.attrs['run.id']).toBe('run-sse-1');
     }
 
-    const durationMetric = records.find((r) => r.signal === 'metric' && r.name === 'ui.sse.console.duration');
+    const durationMetric = records.find((r) => r.signal === 'metric' && r.name === 'ui.sse.activity.duration');
     expect(durationMetric).toBeDefined();
   });
 });

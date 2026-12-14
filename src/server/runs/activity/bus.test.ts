@@ -2,74 +2,96 @@ import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { describe, expect, it, vi } from 'vitest';
 import { startBackendTelemetry } from '../../telemetry/sdk.js';
-import type { LocalSessionEventRecord } from '../types.js';
-import { createConsoleEventBus, type ConsoleStreamMessage } from './console-bus.js';
+import type { ActivityEventRecord } from './types.js';
+import { createActivityEventBus, type ActivityStreamMessage } from './bus.js';
 
-function makeEvent(runId: string, seq: number): LocalSessionEventRecord {
+function makeEvent(runId: string, seq: number): ActivityEventRecord {
   return {
     seq,
     runId,
+    pieceId: null,
     sessionRowId: 'sess-1',
-    kind: 'status',
-    payload: { status: 'running' },
+    runtimeSource: 'factory_managed',
+    eventId: `sdk:evt-${seq}`,
+    sourceVersion: null,
+    parentEventId: null,
+    sdkType: 'tool.execution_start',
+    category: 'tool',
+    level: 3,
+    status: 'running',
+    title: `Tool start #${seq}`,
+    payload: { toolName: 'view' },
     occurredAt: 1_000 + seq,
   };
 }
 
-describe('createConsoleEventBus', () => {
-  it('delivers published events and done notices strictly to subscribers of that run', () => {
-    const bus = createConsoleEventBus();
-    const run1Events: ConsoleStreamMessage[] = [];
-    const run2Events: ConsoleStreamMessage[] = [];
+describe('createActivityEventBus', () => {
+  it('delivers published events and finalized notices strictly to subscribers of that run', () => {
+    const bus = createActivityEventBus();
+    const run1Messages: ActivityStreamMessage[] = [];
+    const run2Messages: ActivityStreamMessage[] = [];
 
-    const unsub1 = bus.subscribe('run-1', (msg) => run1Events.push(msg));
-    const unsub2 = bus.subscribe('run-2', (msg) => run2Events.push(msg));
+    const unsub1 = bus.subscribe('run-1', (msg) => run1Messages.push(msg));
+    const unsub2 = bus.subscribe('run-2', (msg) => run2Messages.push(msg));
 
     const ev1 = makeEvent('run-1', 1);
     const ev2 = makeEvent('run-2', 2);
     bus.publish(ev1);
     bus.publish(ev2);
-    bus.notifyDone('run-1', 'completed');
+    bus.notifyFinalized('run-1', 'completed');
 
-    expect(run1Events).toEqual([
+    expect(run1Messages).toEqual([
       { type: 'event', event: ev1 },
-      { type: 'done', runId: 'run-1', state: 'completed' },
+      { type: 'done', runId: 'run-1', state: 'completed', finalized: true },
     ]);
-    expect(run2Events).toEqual([{ type: 'event', event: ev2 }]);
+    expect(run2Messages).toEqual([{ type: 'event', event: ev2 }]);
 
     unsub1();
-    // Double unsubscribe is a safe no-op
+    // Double unsubscribe is a safe no-op.
     unsub1();
     bus.publish(makeEvent('run-1', 3));
-    expect(run1Events).toHaveLength(2);
+    expect(run1Messages).toHaveLength(2);
 
-    const extra: ConsoleStreamMessage[] = [];
+    const extra: ActivityStreamMessage[] = [];
     const unsub2b = bus.subscribe('run-2', (msg) => extra.push(msg));
     unsub2();
     const ev2b = makeEvent('run-2', 4);
     bus.publish(ev2b);
     expect(extra).toEqual([{ type: 'event', event: ev2b }]);
+
     unsub2b();
-    // Publishing with zero subscribers is a clean no-op
+    // Publishing or notifying with zero subscribers is a clean no-op.
     bus.publish(makeEvent('run-2', 5));
-    bus.notifyDone('run-2', 'stopped');
+    bus.notifyFinalized('run-2', 'stopped');
   });
 
-  it('isolates throwing listeners so other subscribers still receive events', () => {
-    const bus = createConsoleEventBus();
-    const received: ConsoleStreamMessage[] = [];
+  it('isolates throwing listeners and handles unsubscribe during dispatch', () => {
+    const bus = createActivityEventBus();
+    const received: ActivityStreamMessage[] = [];
+
     bus.subscribe('run-1', () => {
       throw new Error('broken socket');
     });
+
+    let unsubSelf: (() => void) | undefined;
+    unsubSelf = bus.subscribe('run-1', () => {
+      unsubSelf?.();
+    });
+
     bus.subscribe('run-1', (msg) => received.push(msg));
 
     const ev = makeEvent('run-1', 10);
     bus.publish(ev);
-    expect(received).toEqual([{ type: 'event', event: ev }]);
+    bus.notifyFinalized('run-1', 'failed');
+
+    expect(received).toEqual([
+      { type: 'event', event: ev },
+      { type: 'done', runId: 'run-1', state: 'failed', finalized: true },
+    ]);
   });
 
   it('tracks active streams and closes all cleanly on shutdown', () => {
-    const bus = createConsoleEventBus();
+    const bus = createActivityEventBus();
     const close1 = vi.fn(() => {
       throw new Error('already closed');
     });
@@ -85,7 +107,7 @@ describe('createConsoleEventBus', () => {
     expect(close2).toHaveBeenCalledOnce();
     expect(bus.activeStreamCount()).toBe(0);
 
-    // Untracking after closeAllStreams is safe and idempotent
+    // Untracking after closeAllStreams is safe and idempotent.
     untrack1();
     untrack2();
     expect(bus.activeStreamCount()).toBe(0);
@@ -109,8 +131,8 @@ describe('createConsoleEventBus', () => {
       instrumentations: [],
     });
 
-    const bus1 = createConsoleEventBus();
-    const bus2 = createConsoleEventBus();
+    const bus1 = createActivityEventBus();
+    const bus2 = createActivityEventBus();
     try {
       const u1 = bus1.trackStream(() => {});
       const u2 = bus2.trackStream(() => {});
