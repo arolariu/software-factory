@@ -51,7 +51,7 @@ function failUsage(message) {
 }
 
 function normalizeRelPath(raw) {
-  let normalized = raw.replace(/\\/g, '/');
+  let normalized = process.platform === 'win32' ? raw.replace(/\\/g, '/') : raw;
   while (normalized.startsWith('./')) {
     normalized = normalized.slice(2);
   }
@@ -59,6 +59,10 @@ function normalizeRelPath(raw) {
     normalized = normalized.slice(0, -1);
   }
   return normalized;
+}
+
+function normalizeTargetPath(raw) {
+  return normalizeRelPath(raw.replace(/\\/g, '/'));
 }
 
 function normalizeForCompare(pathValue) {
@@ -100,12 +104,12 @@ function parseTargetPaths(raw) {
     if (!Array.isArray(parsed) || !parsed.every((entry) => typeof entry === 'string')) {
       failUsage('--target-paths JSON value must be an array of strings.');
     }
-    return parsed.map((entry) => normalizeRelPath(entry.trim())).filter(Boolean);
+    return parsed.map((entry) => normalizeTargetPath(entry.trim())).filter(Boolean);
   }
 
   return trimmed
     .split(',')
-    .map((entry) => normalizeRelPath(entry.trim()))
+    .map((entry) => normalizeTargetPath(entry.trim()))
     .filter(Boolean);
 }
 

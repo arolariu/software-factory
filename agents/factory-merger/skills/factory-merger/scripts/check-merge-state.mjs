@@ -59,7 +59,7 @@ function failUsage(message, mode = 'clean') {
 }
 
 function normalizeRelPath(raw) {
-  let normalized = raw.replace(/\\/g, '/');
+  let normalized = process.platform === 'win32' ? raw.replace(/\\/g, '/') : raw;
   while (normalized.startsWith('./')) {
     normalized = normalized.slice(2);
   }

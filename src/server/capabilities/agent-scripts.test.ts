@@ -786,6 +786,33 @@ describe('check-scope.mjs', () => {
         escapingSymlinks: expect.arrayContaining(['src/dangling-via-bridge.txt']),
       });
     }
+
+    // 3. On POSIX, literal backslashes in Git filenames must be preserved so symlink/marker checks inspect the real file.
+    if (process.platform !== 'win32') {
+      const dirPosix = makeDir();
+      const outsidePosix = makeDir();
+      const outsideTarget = join(outsidePosix, 'secret.txt');
+      writeFileSync(outsideTarget, 'secret', 'utf8');
+      initGitRepo(dirPosix);
+      const backslashLink = join(dirPosix, 'src', 'bad\\escape');
+      symlinkSync(outsideTarget, backslashLink);
+      const posixScope = runScript(CHECK_SCOPE, ['--workspace', dirPosix]);
+      expect(posixScope.exitCode).toBe(1);
+      expect(posixScope.json).toMatchObject({
+        ok: false,
+        escapingSymlinks: ['src/bad\\escape'],
+      });
+      rmSync(backslashLink, { force: true });
+
+      const backslashConflict = join(dirPosix, 'src', 'bad\\conflict.txt');
+      writeFileSync(backslashConflict, '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n', 'utf8');
+      const posixMerge = runScript(CHECK_MERGE_STATE, ['--workspace', dirPosix, '--mode', 'clean']);
+      expect(posixMerge.exitCode).toBe(1);
+      expect(posixMerge.json).toMatchObject({
+        ok: false,
+        conflictMarkers: expect.arrayContaining([expect.objectContaining({ path: 'src/bad\\conflict.txt' })]),
+      });
+    }
   }, 20_000);
 });
 
