@@ -736,7 +736,6 @@ function main() {
       try {
         const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', baseSha, headSha]);
         for (const p of parseNullPathList(diffOut)) {
-          candidateSet.add(p);
           committedDiffSet.add(p);
         }
       } catch {
@@ -748,7 +747,6 @@ function main() {
       try {
         const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', preSyncHead, headSha]);
         for (const p of parseNullPathList(diffOut)) {
-          candidateSet.add(p);
           committedDiffSet.add(p);
         }
       } catch {
@@ -760,12 +758,28 @@ function main() {
       try {
         const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', 'HEAD^1', 'HEAD']);
         for (const p of parseNullPathList(diffOut)) {
-          candidateSet.add(p);
           committedDiffSet.add(p);
         }
       } catch {
         inspectionFailed = true;
         diagnostics.push('Could not diff merge commit changes for conflict marker scan.');
+      }
+    }
+  }
+
+  // Only verified base/pre-sync commits (never arbitrary merge parents HEAD^1 / HEAD^2) are trusted baselines.
+  const verifiedBaselineRefs = [];
+  if (baseSha !== null) verifiedBaselineRefs.push(baseSha);
+  if (preSyncHead !== null) verifiedBaselineRefs.push(preSyncHead);
+
+  if (mode === 'clean' && headSha !== null) {
+    for (const p of committedDiffSet) {
+      const headOid = readGitObjectOid(workspaceCanonical, `HEAD:${p}`);
+      const unchangedFromVerifiedBaseline =
+        headOid !== null &&
+        verifiedBaselineRefs.some((ref) => readGitObjectOid(workspaceCanonical, `${ref}:${p}`) === headOid);
+      if (!unchangedFromVerifiedBaseline) {
+        candidateSet.add(p);
       }
     }
   }
@@ -796,13 +810,7 @@ function main() {
         forbiddenSet.add(relPath);
       } else if (isWorkflowPath(relPath)) {
         const headOid = readGitObjectOid(workspaceCanonical, `HEAD:${relPath}`);
-        const trustedRefs = [];
-        if (baseSha !== null) trustedRefs.push(baseSha);
-        if (preSyncHead !== null) trustedRefs.push(preSyncHead);
-        if (hasSecondParent) {
-          trustedRefs.push('HEAD^1', 'HEAD^2');
-        }
-        const matchesTrustedBaseline = trustedRefs.some(
+        const matchesTrustedBaseline = verifiedBaselineRefs.some(
           (ref) => readGitObjectOid(workspaceCanonical, `${ref}:${relPath}`) === headOid,
         );
         if (!matchesTrustedBaseline) {

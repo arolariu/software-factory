@@ -486,11 +486,20 @@ const STAGE_EVIDENCE = 'agents/factory-implementer/skills/factory-visual-evidenc
 const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 function git(cwd: string, args: string[]): string {
-  return execFileSync('git', ['-c', `core.hooksPath=${NULL_HOOKS_PATH}`, ...args], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+  return execFileSync(
+    'git',
+    [
+      '-c', `core.hooksPath=${NULL_HOOKS_PATH}`,
+      '-c', 'user.email=test@example.com',
+      '-c', 'user.name=Test User',
+      ...args,
+    ],
+    {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  ).trim();
 }
 
 function initGitRepo(dir: string): string {
@@ -2285,13 +2294,19 @@ describe('check-merge-state.mjs', () => {
     const preSyncHead = gitCommit(dir, 'feature change');
 
     git(dir, ['checkout', 'main']);
+    mkdirSync(join(dir, 'fixtures'), { recursive: true });
+    writeFileSync(
+      join(dir, 'fixtures', 'base-example.txt'),
+      '<<<<<<< HEAD\nbase example ours\n=======\nbase example theirs\n>>>>>>> main\n',
+      'utf8',
+    );
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push, pull_request]\n', 'utf8');
     git(dir, ['add', '.']);
-    const baseSha = gitCommit(dir, 'base workflow update');
+    const baseSha = gitCommit(dir, 'base workflow and conflict-example fixture update');
 
-    // 1. Clean committed merge that inherits base workflow unchanged -> passes clean mode!
+    // 1. Clean committed merge inheriting base workflow AND base conflict-marker fixture unchanged -> passes clean mode!
     git(dir, ['checkout', 'feature']);
-    git(dir, ['-c', 'user.email=test@example.com', '-c', 'user.name=Test User', 'merge', '--no-ff', 'main', '-m', 'merge main']);
+    git(dir, ['merge', '--no-ff', 'main', '-m', 'merge main']);
     const cleanMergeHead = git(dir, ['rev-parse', 'HEAD']);
     const inheritedOk = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
@@ -2302,9 +2317,32 @@ describe('check-merge-state.mjs', () => {
       '--pre-sync-head', preSyncHead,
     ]);
     expect(inheritedOk.exitCode).toBe(0);
-    expect(inheritedOk.json).toMatchObject({ ok: true, forbiddenPaths: [] });
+    expect(inheritedOk.json).toMatchObject({ ok: true, forbiddenPaths: [], conflictMarkers: [] });
 
-    // 2. Agent commits an unauthorized workflow edit during sync -> clean mode MUST reject it in forbiddenPaths!
+    // 2. Agent commits an unauthorized workflow edit BEFORE merging main (so it matches HEAD^1, differing from both
+    //    preSyncHead and baseSha) -> clean mode MUST reject it rather than trusting HEAD^1!
+    git(dir, ['reset', '--hard', preSyncHead]);
+    writeFileSync(join(dir, '.github', 'workflows', 'evil.yml'), 'name: Evil\non: push\n', 'utf8');
+    git(dir, ['add', '.github/workflows/evil.yml']);
+    gitCommit(dir, 'sneaky workflow edit before merge');
+    git(dir, ['merge', '--no-ff', 'main', '-m', 'merge main after sneaky edit']);
+    const sneakyMergeHead = git(dir, ['rev-parse', 'HEAD']);
+    const preMergeTamper = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--base-ref', 'main',
+      '--expected-head', sneakyMergeHead,
+      '--expected-base', baseSha,
+      '--pre-sync-head', preSyncHead,
+    ]);
+    expect(preMergeTamper.exitCode).toBe(1);
+    expect(preMergeTamper.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.github/workflows/evil.yml'],
+    });
+
+    // 3. Agent commits an unauthorized workflow edit after sync -> clean mode MUST reject it in forbiddenPaths!
+    git(dir, ['reset', '--hard', cleanMergeHead]);
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\n# agent tamper\n', 'utf8');
     git(dir, ['add', '.github/workflows/ci.yml']);
     const tamperedHead = gitCommit(dir, 'tamper workflow');
