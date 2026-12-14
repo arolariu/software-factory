@@ -9,9 +9,11 @@ interface Migration {
   after?: (db: SQLite.Database) => void;
 }
 
+const BACKFILL_SANITIZE_BATCH_SIZE = 500;
+
 function sanitizeBackfilledActivityEvents(db: SQLite.Database): void {
-  const rows = db.prepare<
-    [],
+  const selectBatch = db.prepare<
+    [number, number],
     {
       seq: number;
       run_id: string;
@@ -23,11 +25,8 @@ function sanitizeBackfilledActivityEvents(db: SQLite.Database): void {
       occurred_at: number;
     }
   >(
-    'SELECT seq, run_id, piece_id, sdk_type, source_version, title, payload_json, occurred_at FROM run_activity_events ORDER BY seq ASC',
-  ).all();
-
-  if (rows.length === 0) return;
-
+    'SELECT seq, run_id, piece_id, sdk_type, source_version, title, payload_json, occurred_at FROM run_activity_events WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+  );
   const updateRow = db.prepare(
     'UPDATE run_activity_events SET event_id = ?, source_version = ?, title = ?, payload_json = ? WHERE seq = ?',
   );
@@ -35,35 +34,50 @@ function sanitizeBackfilledActivityEvents(db: SQLite.Database): void {
     'UPDATE run_activity_events SET title = ?, payload_json = ? WHERE seq = ?',
   );
   const occurrenceCounts = new Map<string, number>();
+  let currentOccurredAt: number | null = null;
+  let lastSeq = 0;
 
-  for (const row of rows) {
-    let parsed: Record<string, unknown> = {};
-    try {
-      const candidate: unknown = JSON.parse(row.payload_json);
-      if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
-        parsed = candidate as Record<string, unknown>;
+  while (true) {
+    const batch = selectBatch.all(lastSeq, BACKFILL_SANITIZE_BATCH_SIZE);
+    if (batch.length === 0) break;
+
+    for (const row of batch) {
+      lastSeq = row.seq;
+      if (currentOccurredAt !== row.occurred_at) {
+        occurrenceCounts.clear();
+        currentOccurredAt = row.occurred_at;
       }
-    } catch {
-      parsed = {};
+
+      let parsed: Record<string, unknown> = {};
+      try {
+        const candidate: unknown = JSON.parse(row.payload_json);
+        if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsed = candidate as Record<string, unknown>;
+        }
+      } catch {
+        parsed = {};
+      }
+
+      const sanitizedPayload = fitActivityPayload(parsed, MAX_ACTIVITY_PAYLOAD_JSON_CHARS);
+      const sanitizedTitle = (redactSecrets(row.title).trim() || row.sdk_type || 'Activity event').slice(0, 300);
+
+      if (row.source_version?.startsWith('legacy-activity:')) {
+        const kind = typeof parsed['kind'] === 'string' ? parsed['kind'] : row.sdk_type.replace(/^engine\./, '');
+        const label = typeof parsed['label'] === 'string' ? parsed['label'] : row.title;
+        const baseKey = `${row.run_id}\0${row.occurred_at}\0${kind}\0${row.piece_id ?? ''}\0${label}`;
+        const occurrence = occurrenceCounts.get(baseKey) ?? 0;
+        occurrenceCounts.set(baseKey, occurrence + 1);
+        const canonical = lifecycleActivitySourceVersion(
+          { occurredAt: row.occurred_at, kind, pieceId: row.piece_id, label },
+          occurrence,
+        );
+        updateRow.run(canonical, canonical, sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
+      } else {
+        updateSanitizedOnly.run(sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
+      }
     }
 
-    const sanitizedPayload = fitActivityPayload(parsed, MAX_ACTIVITY_PAYLOAD_JSON_CHARS);
-    const sanitizedTitle = (redactSecrets(row.title).trim() || row.sdk_type || 'Activity event').slice(0, 300);
-
-    if (row.source_version?.startsWith('legacy-activity:')) {
-      const kind = typeof parsed['kind'] === 'string' ? parsed['kind'] : row.sdk_type.replace(/^engine\./, '');
-      const label = typeof parsed['label'] === 'string' ? parsed['label'] : row.title;
-      const baseKey = `${row.run_id}\0${row.occurred_at}\0${kind}\0${row.piece_id ?? ''}\0${label}`;
-      const occurrence = occurrenceCounts.get(baseKey) ?? 0;
-      occurrenceCounts.set(baseKey, occurrence + 1);
-      const canonical = lifecycleActivitySourceVersion(
-        { occurredAt: row.occurred_at, kind, pieceId: row.piece_id, label },
-        occurrence,
-      );
-      updateRow.run(canonical, canonical, sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
-    } else {
-      updateSanitizedOnly.run(sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
-    }
+    if (batch.length < BACKFILL_SANITIZE_BATCH_SIZE) break;
   }
 }
 

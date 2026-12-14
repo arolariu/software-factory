@@ -970,13 +970,29 @@ it('updates live scoped levelCounts via SSE count events and renders structured-
   // Filtered-out debug/trace events arrive as SSE `count` events and increment badges live
   const es = FakeEventSource.instances.at(-1)!;
   es.onopen?.();
-  // Replay-boundary `counts` event reconciles missed events committed during disconnect
-  es.emit('counts', { seq: 3, levelCounts: { error: 0, warn: 0, info: 2, debug: 3, trace: 1 } });
+  // Replay-boundary `counts` event reconciles missed events committed during disconnect (covering up to seq 5)
+  es.emit('counts', { seq: 5, levelCounts: { error: 0, warn: 0, info: 3, debug: 3, trace: 1 } });
+  await expect.element(page.getByRole('button', { name: /Info\s+3/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: /Debug\s+3/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: /Trace\s+1/ })).toBeVisible();
-  // Duplicate seq <= 3 count frame is ignored; seq 4 increments cleanly
-  es.emit('count', { seq: 3, level: 'debug' });
-  es.emit('count', { seq: 4, level: 'trace' });
+  // Buffered live event already covered by the watermark (seq 5 <= 5) still renders without double-incrementing Info
+  es.emit(
+    'activity',
+    makeEvent({
+      seq: 5,
+      eventId: 'sdk:overlap-5',
+      sdkType: 'assistant.message',
+      category: 'message',
+      level: 'info',
+      status: 'info',
+      title: 'Overlap buffered event',
+    }),
+  );
+  await expect.element(page.getByText('Overlap buffered event')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: /Info\s+3/ })).toBeVisible();
+  // Duplicate seq <= 5 count frame is ignored; seq 6 increments cleanly
+  es.emit('count', { seq: 5, level: 'debug' });
+  es.emit('count', { seq: 6, level: 'trace' });
   await expect.element(page.getByRole('button', { name: /Debug\s+3/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: /Trace\s+2/ })).toBeVisible();
 

@@ -36,7 +36,7 @@ export interface OpenRunActivityStreamOptions {
   stableConnectionMs?: number | undefined;
   onEvent: (event: ApiDto<'runActivityEvent'>) => void;
   onLevelCount?: ((update: ActivityLevelCountUpdate) => void) | undefined;
-  onLevelCounts?: ((counts: ApiDto<'runActivity'>['levelCounts']) => void) | undefined;
+  onLevelCounts?: ((counts: ApiDto<'runActivity'>['levelCounts'], watermarkSeq?: number) => void) | undefined;
   onDone?: ((state: string | null) => void) | undefined;
   onError?: ((error: unknown) => void) | undefined;
   onStateChange?: ((state: ActivityConnectionState) => void) | undefined;
@@ -181,7 +181,7 @@ export function openRunActivityStream(
         emitEvent(event);
       }
       // Deliver authoritative server totals AFTER emitEvent so appendEvent never double-increments polled counts.
-      options.onLevelCounts?.(response.levelCounts);
+      options.onLevelCounts?.(response.levelCounts, response.nextSeq ?? lastSeq);
       if (response.finalized && (!response.hasMore || response.events.length === 0)) {
         options.onDone?.(null);
         close();
@@ -242,7 +242,9 @@ export function openRunActivityStream(
     try {
       const parsed = JSON.parse(String(raw.data)) as ApiDto<'runActivityEvent'>;
       if (typeof parsed.seq !== 'number') return;
-      markConnectionHealthy();
+      if (parsed.seq > lastSeq) {
+        markConnectionHealthy();
+      }
       emitEvent(parsed);
     } catch {
       // Ignore malformed SSE frames.
@@ -259,9 +261,9 @@ export function openRunActivityStream(
       if (typeof parsed.seq !== 'number' || !parsed.levelCounts || typeof parsed.levelCounts !== 'object') {
         return;
       }
-      markConnectionHealthy();
+      // Do not mark connection healthy on replay-boundary snapshots; short-lived reconnect flaps must still fall back to polling.
       if (parsed.seq > lastCountSeq) lastCountSeq = parsed.seq;
-      options.onLevelCounts?.(parsed.levelCounts);
+      options.onLevelCounts?.(parsed.levelCounts, parsed.seq);
     } catch {
       // Ignore malformed SSE frames.
     }

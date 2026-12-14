@@ -14,8 +14,39 @@ import type {
 } from './types.js';
 
 export const SHELL_OUTPUT_FLUSH_MS = 500;
+const SHELL_OUTPUT_MAX_HOLD_MS = 5_000;
 export const SHELL_OUTPUT_FLUSH_CHARS = 4_000;
 export const MAX_SHELL_OUTPUT_CHUNKS_PER_TOOL = 20;
+const MAX_STREAM_CARRY_CHARS = 256;
+
+const INCOMPLETE_SENSITIVE_TAIL_PATTERNS: readonly RegExp[] = [
+  /(?:^|[\s;,({])(?:export\s+)?(?:[A-Za-z0-9_.-]{0,64}(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|passphrase|private[_-]?key|token|signing[_-]?key|credentials?))\s*=\s*(?:["'][^"'\r\n]*|[^\s"'`,;)}\]\\]*)$/i,
+  /(?:\\?["'])?\b(?:Authorization|x-api-key|api-key|x-auth-token|x-access-token|proxy-authorization|set-cookie|cookie)(?:\\?["'])?\s*:\s*[^\r\n]*$/i,
+  /(?:\\?")(?:[a-z0-9_-]{0,64}(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|private[_-]?key|token)|pwd|signing[_-]?key|client[_-]?assertion|credentials?|set[_-]?cookie|cookie|authorization)(?:\\?")\s*:\s*(?:\\?")?(?:\\.|[^"\r\n\\])*$/i,
+  /[?&](?:token|access_token|refresh_token|oauth_token|auth_token|id_token|client_secret|key|api_key|apikey|secret|password|passwd|passphrase|private_key|sig|signature|auth|credential)=[^&\s\r\n]*$/i,
+  /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s@:?#]+:[^/\s@\r\n]*$/i,
+  /\b(?:gh[pousr]_[A-Za-z0-9_]*|github_pat_[A-Za-z0-9_]*|eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*){0,2})$/,
+];
+
+function findIncompleteSensitiveSpanStart(text: string): number | null {
+  const beginIdx = text.lastIndexOf('-----BEGIN ');
+  if (beginIdx !== -1 && text.indexOf('-----END ', beginIdx) === -1) {
+    return beginIdx;
+  }
+  const lineStart = text.lastIndexOf('\n') + 1;
+  const tail = text.slice(lineStart);
+  if (tail.length === 0) return null;
+
+  let earliest: number | null = null;
+  for (const pattern of INCOMPLETE_SENSITIVE_TAIL_PATTERNS) {
+    const match = pattern.exec(tail);
+    if (match !== null) {
+      const idx = lineStart + match.index;
+      if (earliest === null || idx < earliest) earliest = idx;
+    }
+  }
+  return earliest;
+}
 
 const MAX_EVENT_ID_CHARS = 256;
 const MAX_SDK_TYPE_CHARS = 128;
@@ -407,8 +438,43 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
   const toolParentByCallId = new Map<string, string>();
   const shellBuffers = new Map<string, ShellOutputBuffer>();
   const shellChunkCounts = new Map<string, number>();
+  const shellStreamCarry = new Map<string, string>();
   const seenCoalescedOrigins = new Set<string>();
   let fallbackCounter = 0;
+
+  function redactStreamingShellText(
+    ctxKey: string,
+    emitText: string,
+    secrets: readonly string[] | undefined,
+  ): { text: string; truncated: boolean; originalChars?: number } {
+    const carry = shellStreamCarry.get(ctxKey) ?? '';
+    let redacted: string;
+    if (carry.length > 0) {
+      const combined = redactSecrets(carry + emitText, secrets);
+      const redactedCarry = redactSecrets(carry, secrets);
+      if (combined.startsWith(redactedCarry)) {
+        redacted = combined.slice(redactedCarry.length);
+      } else {
+        redacted = combined;
+      }
+    } else {
+      redacted = redactSecrets(emitText, secrets);
+    }
+
+    const carryCandidate =
+      carry.length > 0 && !emitText.includes('\n') ? carry + emitText : emitText;
+    const tailStart = findIncompleteSensitiveSpanStart(carryCandidate);
+    if (tailStart !== null) {
+      shellStreamCarry.set(ctxKey, carryCandidate.slice(tailStart).slice(-MAX_STREAM_CARRY_CHARS));
+    } else {
+      shellStreamCarry.delete(ctxKey);
+    }
+
+    return redactAndTruncate(redacted, {
+      maxChars: SHELL_OUTPUT_FLUSH_CHARS,
+      ...(secrets ? { knownSecrets: secrets } : {}),
+    });
+  }
 
   function coalescedOriginKey(
     sdkType: string,
@@ -584,17 +650,51 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     };
   }
 
-  function emitShellBuffer(buf: ShellOutputBuffer): ActivityEventInput {
-    shellBuffers.delete(buf.toolCallId);
+  function emitShellBuffer(buf: ShellOutputBuffer, final = true): ActivityEventInput | null {
+    const nowMs = now();
+    let emitText = buf.text;
+    let emitOriginIds = buf.originIds;
+    let emitChunkCount = buf.chunkCount;
+    let retainedTail: string | null = null;
+
+    if (!final && buf.sdkType === 'tool.shell_output') {
+      const spanStart = findIncompleteSensitiveSpanStart(buf.text);
+      if (spanStart !== null) {
+        const heldChars = buf.text.length - spanStart;
+        const withinHoldWindow = nowMs - buf.firstAt < SHELL_OUTPUT_MAX_HOLD_MS;
+        if (spanStart === 0 && withinHoldWindow && buf.text.length < SHELL_OUTPUT_FLUSH_CHARS) {
+          return null;
+        }
+        if (spanStart > 0 && heldChars < SHELL_OUTPUT_FLUSH_CHARS) {
+          emitText = buf.text.slice(0, spanStart);
+          retainedTail = buf.text.slice(spanStart);
+          emitOriginIds = buf.originIds.map((id) => `${id}:head`);
+        }
+      }
+    }
+
+    if (retainedTail !== null) {
+      buf.text = retainedTail;
+      buf.chunkCount = 1;
+      buf.firstAt = nowMs;
+      buf.originIds = buf.originIds.slice(-1);
+    } else {
+      shellBuffers.delete(buf.toolCallId);
+    }
+
     const prevCount = shellChunkCounts.get(buf.toolCallId) ?? 0;
     const chunkOrdinal = prevCount + 1;
     shellChunkCounts.set(buf.toolCallId, chunkOrdinal);
 
     const secrets = getSecrets();
-    const bounded = redactBounded(buf.text, SHELL_OUTPUT_FLUSH_CHARS, secrets);
+    const ctxKey = `${buf.toolCallId}\0${buf.stream ?? ''}`;
+    const bounded =
+      buf.sdkType === 'tool.shell_output'
+        ? redactStreamingShellText(ctxKey, emitText, secrets)
+        : redactBounded(emitText, SHELL_OUTPUT_FLUSH_CHARS, secrets);
     const payload: Record<string, unknown> = {
       toolCallId: buf.toolCallId,
-      chunkCount: buf.chunkCount,
+      chunkCount: emitChunkCount,
       detail: bounded.text,
     };
     if (buf.stream) payload['stream'] = buf.stream;
@@ -604,12 +704,12 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     }
 
     const originMaterial =
-      buf.originIds.length > 0
-        ? buf.originIds.join('\0')
-        : `${buf.firstAt}\0${buf.occurredAt}\0${buf.chunkCount}\0${buf.text}`;
+      emitOriginIds.length > 0
+        ? emitOriginIds.join('\0')
+        : `${buf.firstAt}\0${buf.occurredAt}\0${emitChunkCount}\0${emitText}`;
     const originDigest = createHash('sha256').update(originMaterial).digest('hex').slice(0, 24);
     const sourceVersion = boundedVersionKey(
-      buf.originIds.length > 0
+      emitOriginIds.length > 0
         ? `sdk:${options.sessionRowId}:shell:${buf.toolCallId}:${buf.sdkType}:${buf.stream ?? 'default'}:${originDigest}`
         : `sdk:${options.sessionRowId}:shell:${buf.toolCallId}:${buf.sdkType}:${buf.stream ?? 'default'}:c${chunkOrdinal}:${originDigest}`,
     );
@@ -667,11 +767,13 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
           nowMs - existing.firstAt >= SHELL_OUTPUT_FLUSH_MS ||
           existing.text.length >= SHELL_OUTPUT_FLUSH_CHARS
         ) {
-          return [emitShellBuffer(existing)];
+          const emitted = emitShellBuffer(existing, false);
+          return emitted ? [emitted] : [];
         }
         return [];
       }
-      out.push(emitShellBuffer(existing));
+      const switched = emitShellBuffer(existing, true);
+      if (switched) out.push(switched);
       if ((shellChunkCounts.get(toolCallId) ?? 0) >= MAX_SHELL_OUTPUT_CHUNKS_PER_TOOL) {
         return out;
       }
@@ -692,7 +794,8 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     shellBuffers.set(toolCallId, entry);
 
     if (entry.text.length >= SHELL_OUTPUT_FLUSH_CHARS) {
-      out.push(emitShellBuffer(entry));
+      const emitted = emitShellBuffer(entry, false);
+      if (emitted) out.push(emitted);
     }
     return out;
   }
@@ -793,6 +896,10 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
           toolStartedAtByCallId.delete(toolCallId);
           toolParentByCallId.delete(toolCallId);
           shellChunkCounts.delete(toolCallId);
+          const prefix = `${toolCallId}\0`;
+          for (const key of shellStreamCarry.keys()) {
+            if (key.startsWith(prefix)) shellStreamCarry.delete(key);
+          }
         }
 
         if (!success) {
@@ -1206,7 +1313,10 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         if (sdkType === 'tool.execution_complete') {
           const tcId = asString(data['toolCallId']);
           const pending = tcId ? shellBuffers.get(tcId) : undefined;
-          if (pending) out.push(emitShellBuffer(pending));
+          if (pending) {
+            const flushed = emitShellBuffer(pending, true);
+            if (flushed) out.push(flushed);
+          }
         }
 
         const eventId = deriveEventId(sdkType, event, data);
@@ -1306,7 +1416,8 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     flush(): ActivityEventInput[] {
       const results: ActivityEventInput[] = [];
       for (const buf of [...shellBuffers.values()]) {
-        results.push(emitShellBuffer(buf));
+        const emitted = emitShellBuffer(buf, true);
+        if (emitted) results.push(emitted);
       }
       return results;
     },
@@ -1316,7 +1427,8 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       const results: ActivityEventInput[] = [];
       for (const buf of [...shellBuffers.values()]) {
         if (refNow - buf.firstAt >= SHELL_OUTPUT_FLUSH_MS) {
-          results.push(emitShellBuffer(buf));
+          const emitted = emitShellBuffer(buf, false);
+          if (emitted) results.push(emitted);
         }
       }
       return results;
@@ -1327,7 +1439,12 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       const refNow = atMs ?? now();
       let minDelay = Number.POSITIVE_INFINITY;
       for (const buf of shellBuffers.values()) {
-        const remaining = Math.max(0, SHELL_OUTPUT_FLUSH_MS - (refNow - buf.firstAt));
+        const isHeldSensitive =
+          buf.sdkType === 'tool.shell_output' &&
+          findIncompleteSensitiveSpanStart(buf.text) === 0 &&
+          buf.text.length < SHELL_OUTPUT_FLUSH_CHARS;
+        const targetMs = isHeldSensitive ? SHELL_OUTPUT_MAX_HOLD_MS : SHELL_OUTPUT_FLUSH_MS;
+        const remaining = Math.max(0, targetMs - (refNow - buf.firstAt));
         if (remaining < minDelay) minDelay = remaining;
       }
       return Number.isFinite(minDelay) ? minDelay : null;

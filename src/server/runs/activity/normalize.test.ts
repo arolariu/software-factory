@@ -1535,4 +1535,73 @@ describe('unknown event and malformed payload safety', () => {
     expect(strToolErr!.status).toBe('failed');
     expect(strToolErr!.payload['error']).toBe('cmd failed: x-api-key: [REDACTED]');
   });
+
+  it('withholds incomplete sensitive spans across 500ms / 4KB shell flushes and preserves streaming redaction context across forced flushes', () => {
+    let clock = 50_000;
+    const normalizer = createSdkEventNormalizer({
+      runId: 'run-stream-redact',
+      sessionRowId: 'sess-stream-redact',
+      pieceId: 'p1',
+      runtimeSource: 'factory_managed',
+      now: () => clock,
+    });
+
+    // Case 1: 500ms timer boundary splits "TOKEN=" from its opaque value
+    normalizer.ingest({
+      id: 'sp-1',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-split-1', stream: 'stdout', text: 'TOKEN=' },
+    });
+    clock += 500;
+    // Withheld at 500ms instead of leaking prefix/value separately
+    expect(normalizer.flushExpired()).toEqual([]);
+    expect(normalizer.nextFlushDelayMs()).toBe(4_500);
+
+    clock += 200;
+    const emittedOnValue = normalizer.ingest({
+      id: 'sp-2',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-split-1', stream: 'stdout', text: 'opaque-secret-value\nready\n' },
+    });
+    expect(emittedOnValue).toHaveLength(1);
+    expect(emittedOnValue[0]!.payload['detail']).toBe('TOKEN=[REDACTED]\nready\n');
+    expect(JSON.stringify(emittedOnValue[0])).not.toContain('opaque-secret-value');
+
+    // Case 2: 4KB size boundary splits safe prefix + "API_KEY=" from its value
+    const prefix = `${'a'.repeat(3_996)}\nAPI_KEY=`;
+    const sizeEmitted = normalizer.ingest({
+      id: 'sp-3',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-split-2', stream: 'stdout', text: prefix },
+    });
+    expect(sizeEmitted).toHaveLength(1);
+    expect(sizeEmitted[0]!.payload['detail']).toBe(`${'a'.repeat(3_996)}\n`);
+    const nextChunk = normalizer.ingest({
+      id: 'sp-4',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-split-2', stream: 'stdout', text: 'split-4kb-secret\ndone\n' },
+    });
+    const finalSplit2 = [...nextChunk, ...normalizer.flush()];
+    const combined2 = finalSplit2.map((e) => String(e.payload['detail'])).join('');
+    expect(combined2).toContain('API_KEY=[REDACTED]\ndone\n');
+    expect(combined2).not.toContain('split-4kb-secret');
+
+    // Case 3: Forced flush (e.g. hold expiry) still redacts the continuation value in the next chunk
+    normalizer.ingest({
+      id: 'sp-5',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-split-3', stream: 'stdout', text: 'SECRET_TOKEN=' },
+    });
+    const forcedFirst = normalizer.flush();
+    expect(forcedFirst).toHaveLength(1);
+    normalizer.ingest({
+      id: 'sp-6',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-split-3', stream: 'stdout', text: 'delayed-secret-999\nok\n' },
+    });
+    const forcedSecond = normalizer.flush();
+    expect(forcedSecond).toHaveLength(1);
+    expect(forcedSecond[0]!.payload['detail']).toBe('[REDACTED]\nok\n');
+    expect(JSON.stringify(forcedSecond[0])).not.toContain('delayed-secret-999');
+  });
 });

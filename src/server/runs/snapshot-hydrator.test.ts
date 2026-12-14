@@ -1628,8 +1628,31 @@ it('does not duplicate lifecycle activity when a local owned run steps down to m
 
   const afterStepDown = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
   expect(afterStepDown.filter((e) => e.title === 'Shared note')).toHaveLength(1);
-  // Local SDK history suppresses coarse tool/turn_started projection on step-down
+  // Local SDK history suppresses historical coarse tool/turn_started entries at or before the local SDK watermark
   expect(afterStepDown.some((e) => e.sdkType === 'engine.tool' || e.sdkType === 'engine.turn_started')).toBe(false);
+
+  // Subsequent remote coarse activity produced by the new owner AFTER step-down IS projected cleanly
+  const laterRemoteSnap = makeSnapshot({
+    runId: localRunId,
+    snapshotVersion: 4,
+    updatedAt: '2026-12-10T10:15:00.000Z',
+    activity: [
+      { pieceId: null, kind: 'note', label: 'Shared note', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'tool', label: 'Edited files', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: 'p1', kind: 'tool', label: 'Ran a command', occurredAt: '2026-12-10T10:15:00.000Z' },
+    ],
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: laterRemoteSnap,
+    blobSha: shaOf('step-down-later'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    activityIngest,
+  })).toBe('updated');
+  const afterLaterUpdate = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
+  expect(afterLaterUpdate.filter((e) => e.sdkType === 'engine.tool').map((e) => e.title)).toEqual(['Ran a command']);
 
   // A fresh mirrored device with no local SDK history still preserves coarse tool/turn entries
   const fresh = fixture();

@@ -407,13 +407,16 @@ describe('openRunActivityStream', () => {
     es.emit('count', { seq: 1, level: 'debug' });
     expect(countUpdates).toEqual([{ seq: 1, level: 'debug' }]);
 
-    // Repeated open -> immediate error flaps do NOT reset consecutiveErrors and fall back after 3
+    // Repeated open -> replay-boundary counts -> immediate error flaps do NOT reset consecutiveErrors and fall back after 3
     es.onopen?.();
+    es.emit('counts', { seq: 1, levelCounts: { error: 0, warn: 0, info: 1, debug: 1, trace: 0 } });
     es.onerror?.();
     es.onopen?.();
+    es.emit('counts', { seq: 1, levelCounts: { error: 0, warn: 0, info: 1, debug: 1, trace: 0 } });
     es.onerror?.();
     expect(es.closed).toBe(false);
     es.onopen?.();
+    es.emit('counts', { seq: 1, levelCounts: { error: 0, warn: 0, info: 1, debug: 1, trace: 0 } });
     es.onerror?.();
     expect(es.closed).toBe(true);
     expect(states.at(-1)).toBe('polling');
@@ -431,7 +434,7 @@ describe('openRunActivityStream', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(latestCounts).toEqual([{ error: 0, warn: 0, info: 1, debug: 2, trace: 0 }]);
+    expect(latestCounts.at(-1)).toEqual({ error: 0, warn: 0, info: 1, debug: 2, trace: 0 });
 
     // Success resets backoff to 200ms -> Poll 4 hits 401 -> stops polling and surfaces error
     await vi.advanceTimersByTimeAsync(200);

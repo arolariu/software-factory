@@ -104,6 +104,7 @@
   let browsingHistory = $state(false);
   let reloadNonce = $state(0);
   const countedLiveSeqs = new Set<number>();
+  let countsWatermarkSeq = 0;
 
   let isLiveRun = $state(false);
   let finalized = $state(false);
@@ -173,7 +174,7 @@
   }
 
   function incrementLevelCount(seq: number, level: ActivityLevelName): void {
-    if (countedLiveSeqs.has(seq)) return;
+    if (seq <= countsWatermarkSeq || countedLiveSeqs.has(seq)) return;
     countedLiveSeqs.add(seq);
     levelCounts = { ...levelCounts, [level]: levelCounts[level] + 1 };
   }
@@ -396,6 +397,7 @@
 
         events = collected;
         countedLiveSeqs.clear();
+        countsWatermarkSeq = snapshot.nextSeq ?? 0;
         for (const ev of collected) countedLiveSeqs.add(ev.seq);
         levelCounts = { ...snapshot.levelCounts };
         streamError = '';
@@ -425,7 +427,10 @@
             onLevelCount: ({ seq, level }) => {
               incrementLevelCount(seq, level);
             },
-            onLevelCounts: (counts) => {
+            onLevelCounts: (counts, watermarkSeq) => {
+              if (watermarkSeq !== undefined && watermarkSeq > countsWatermarkSeq) {
+                countsWatermarkSeq = watermarkSeq;
+              }
               levelCounts = { ...counts };
             },
             onDone: () => {

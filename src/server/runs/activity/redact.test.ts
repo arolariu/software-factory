@@ -457,5 +457,37 @@ describe('fitActivityPayload', () => {
     expect(bounded.text).not.toContain('late-tail-secret');
     expect(bounded.text).toContain('"token":"[REDACTED]"');
     expect(bounded.text).toContain('"dbPassword":"[REDACTED]"');
+
+    // 4. refresh_token / client_secret URL query params, compound *Token fields, and linear-time 40KB hex/base64 scanning
+    const oauthUrl = 'https://oauth.example.com/token?refresh_token=ref_tok_123&client_secret=cli_sec_456&scope=repo';
+    const redactedOauthUrl = redactSecrets(oauthUrl);
+    expect(redactedOauthUrl).not.toContain('ref_tok_123');
+    expect(redactedOauthUrl).not.toContain('cli_sec_456');
+    expect(redactedOauthUrl).toContain('refresh_token=[REDACTED]');
+    expect(redactedOauthUrl).toContain('client_secret=[REDACTED]');
+    expect(redactedOauthUrl).toContain('scope=repo');
+
+    const compoundPayload = fitActivityPayload({
+      githubToken: 'gh-opaque-1',
+      personal_access_token: 'pat-opaque-2',
+      nestedJson: JSON.stringify({ copilotToken: 'cop-opaque-3', inputTokens: 900 }),
+      mixedLog: 'Auth {"githubToken":"gh-inline-4","personal_access_token":"pat-inline-5"}',
+      inputTokens: 1200,
+      outputTokens: 300,
+    });
+    const compoundSerialized = JSON.stringify(compoundPayload);
+    for (const secret of ['gh-opaque-1', 'pat-opaque-2', 'cop-opaque-3', 'gh-inline-4', 'pat-inline-5']) {
+      expect(compoundSerialized).not.toContain(secret);
+    }
+    expect(compoundPayload['githubToken']).toBe('[REDACTED]');
+    expect(compoundPayload['personal_access_token']).toBe('[REDACTED]');
+    expect(compoundPayload['inputTokens']).toBe(1200);
+    expect(compoundPayload['outputTokens']).toBe(300);
+
+    // 40,000-character hex/base64 run without "://" must complete in linear time (well under 100ms)
+    const longHex = 'a1b2c3d4'.repeat(5_000);
+    const startMs = performance.now();
+    expect(redactSecrets(longHex)).toBe(longHex);
+    expect(performance.now() - startMs).toBeLessThan(250);
   });
 });

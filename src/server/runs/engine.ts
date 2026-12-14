@@ -42,6 +42,7 @@ export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 6
 const FINALIZATION_MAX_ATTEMPTS = 3;
 const FINALIZATION_MAX_WINDOW_MS = 60_000;
 const FINALIZATION_BACKOFF_MS = [5_000, 15_000, 30_000] as const;
+const FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK = 3;
 
 export interface LocalEngineDeps {
   workspace: GitWorkspacePort;
@@ -340,35 +341,58 @@ export function createRunEngine(deps: {
     };
   }
 
-  function finalizeRun(runId: string, state: RunState, at = now()): void {
-    finalizationAttempts.delete(runId);
-    if (activityIngest) {
-      activityIngest.finalize(runId, state, at);
-    } else {
-      store.markActivityFinalized(runId, at);
-    }
+  function isOwnedTerminalAtEpoch(runId: string, expectedEpoch?: number): RunRecord | null {
+    const latest = store.run(runId);
+    if (!latest || latest.syncMode !== 'owned' || !isTerminal(latest.state)) return null;
+    if (expectedEpoch !== undefined && latest.ownershipEpoch !== expectedEpoch) return null;
+    return latest;
   }
 
-  function recordFinalizationIncomplete(run: RunRecord, reason: string, attempts: number, at = now()): void {
-    if (!activityIngest) return;
-    activityIngest.record({
-      runId: run.id,
-      pieceId: null,
-      sessionRowId: null,
-      runtimeSource: 'engine',
-      eventId: `engine:finalization_incomplete:${run.id}`,
-      sourceVersion: `engine:finalization_incomplete:${run.id}`,
-      sdkType: 'engine.finalization_incomplete',
-      category: 'lifecycle',
-      level: 2,
-      status: 'info',
-      title: 'Activity finalization completed with incomplete observations',
-      payload: {
-        reason,
-        attempts,
-        state: run.state,
-      },
-      occurredAt: at,
+  function finalizeRun(runId: string, _state: RunState, at = now(), expectedEpoch?: number): boolean {
+    finalizationAttempts.delete(runId);
+    return store.atomic(() => {
+      const latest = isOwnedTerminalAtEpoch(runId, expectedEpoch);
+      if (!latest) return false;
+      if (activityIngest) {
+        activityIngest.finalize(runId, latest.state, at);
+      } else {
+        store.markActivityFinalized(runId, at);
+      }
+      return true;
+    });
+  }
+
+  function recordFinalizationIncomplete(
+    run: RunRecord,
+    reason: string,
+    attempts: number,
+    at = now(),
+    expectedEpoch?: number,
+  ): boolean {
+    if (!activityIngest) return false;
+    return store.atomic(() => {
+      const latest = isOwnedTerminalAtEpoch(run.id, expectedEpoch);
+      if (!latest) return false;
+      activityIngest.record({
+        runId: latest.id,
+        pieceId: null,
+        sessionRowId: null,
+        runtimeSource: 'engine',
+        eventId: `engine:finalization_incomplete:${latest.id}`,
+        sourceVersion: `engine:finalization_incomplete:${latest.id}`,
+        sdkType: 'engine.finalization_incomplete',
+        category: 'lifecycle',
+        level: 2,
+        status: 'info',
+        title: 'Activity finalization completed with incomplete observations',
+        payload: {
+          reason,
+          attempts,
+          state: latest.state,
+        },
+        occurredAt: at,
+      });
+      return true;
     });
   }
 
@@ -407,12 +431,18 @@ export function createRunEngine(deps: {
     return unique;
   }
 
-  async function drainGithubFinalObservations(ports: RunPorts, run: RunRecord): Promise<void> {
+  async function drainGithubFinalObservations(
+    ports: RunPorts,
+    run: RunRecord,
+    expectedEpoch: number,
+  ): Promise<boolean> {
+    if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) return false;
     const sessions = recentGithubSessionsToDrain(run.id);
-    if (sessions.length === 0) return;
+    if (sessions.length === 0) return true;
     const at = now();
     const observationMarker = costObservationMarker(store, run.id, at);
     for (const row of sessions) {
+      if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) return false;
       const task = await ports.tasks.task(row.sessionId as string);
       if (!task) continue;
       const sessionUrl = verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url });
@@ -425,7 +455,8 @@ export function createRunEngine(deps: {
             : row.role === 'resolver' ? 'auto' : run.reviewer.model;
       const providerPicked = (run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
       const resolvedModel = providerPicked && task.model ? task.model : undefined;
-      store.atomic(() => {
+      const stillOwned = store.atomic(() => {
+        if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) return false;
         const current = store.sessions(run.id).find((s) => s.id === row.id) ?? row;
         store.updateSession(row.id, {
           sessionId: task.id,
@@ -453,8 +484,11 @@ export function createRunEngine(deps: {
             previousProviderState: current.providerState,
           });
         }
+        return true;
       });
+      if (!stillOwned) return false;
     }
+    return isOwnedTerminalAtEpoch(run.id, expectedEpoch) !== null;
   }
 
   function hasLiveLocalSession(runId: string): boolean {
@@ -467,12 +501,14 @@ export function createRunEngine(deps: {
     cursor: EngineActivityCursor | null,
     openedPorts: RunPorts | undefined,
     immediate = false,
+    expectedEpoch?: number,
   ): Promise<void> {
-    const after = store.run(runId);
-    if (!after || !isTerminal(after.state) || after.syncMode === 'mirrored') return;
+    const after = isOwnedTerminalAtEpoch(runId, expectedEpoch);
+    if (!after) return;
+    const epoch = expectedEpoch ?? after.ownershipEpoch;
     if (after.activityFinalizedAt !== null) {
       if (cursor && !cursor.wasFinalized) {
-        finalizeRun(after.id, after.state, after.activityFinalizedAt);
+        finalizeRun(after.id, after.state, after.activityFinalizedAt, epoch);
       }
       return;
     }
@@ -480,29 +516,37 @@ export function createRunEngine(deps: {
       return;
     }
     if (immediate) {
-      finalizeRun(after.id, after.state);
+      finalizeRun(after.id, after.state, now(), epoch);
       return;
     }
     if (after.workMode === 'factory_managed') {
-      finalizeRun(after.id, after.state);
+      finalizeRun(after.id, after.state, now(), epoch);
       return;
     }
     if (after.workMode === 'github_managed') {
       const sessions = recentGithubSessionsToDrain(after.id);
       if (sessions.length === 0) {
-        finalizeRun(after.id, after.state);
+        finalizeRun(after.id, after.state, now(), epoch);
         return;
       }
       if (!openedPorts) return;
       try {
-        await drainGithubFinalObservations(openedPorts, after);
-        finalizeRun(after.id, after.state);
+        const stillOwned = await drainGithubFinalObservations(openedPorts, after, epoch);
+        if (!stillOwned) {
+          finalizationAttempts.delete(after.id);
+          return;
+        }
+        finalizeRun(after.id, after.state, now(), epoch);
       } catch (error) {
+        if (!isOwnedTerminalAtEpoch(after.id, epoch)) {
+          finalizationAttempts.delete(after.id);
+          return;
+        }
         const permanent = isPermanentFinalizationError(error);
         if (permanent !== null) {
           const at = now();
-          recordFinalizationIncomplete(after, permanent, 1, at);
-          finalizeRun(after.id, after.state, at);
+          recordFinalizationIncomplete(after, permanent, 1, at, epoch);
+          finalizeRun(after.id, after.state, at, epoch);
           return;
         }
         const at = now();
@@ -516,18 +560,23 @@ export function createRunEngine(deps: {
     }
   }
 
-  async function advanceFinalizations(signal?: AbortSignal): Promise<void> {
+  async function advanceFinalizations(
+    signal?: AbortSignal,
+    maxProviderDrains = FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK,
+  ): Promise<void> {
     const pending = store.runsPendingActivityFinalization();
+    let providerDrains = 0;
     for (const run of pending) {
       if (signal?.aborted) return;
       if (run.syncMode === 'mirrored' || pendingImmediateFinalize.has(run.id)) continue;
+      const expectedEpoch = run.ownershipEpoch;
       const current = now();
       const state = finalizationAttempts.get(run.id);
       const startedAt = state?.startedAt ?? current;
 
       if (state !== undefined && current - state.startedAt >= FINALIZATION_MAX_WINDOW_MS) {
-        recordFinalizationIncomplete(run, 'FINALIZATION_TIMEOUT', state.attempts, current);
-        finalizeRun(run.id, run.state, current);
+        recordFinalizationIncomplete(run, 'FINALIZATION_TIMEOUT', state.attempts, current, expectedEpoch);
+        finalizeRun(run.id, run.state, current, expectedEpoch);
         continue;
       }
 
@@ -537,36 +586,49 @@ export function createRunEngine(deps: {
 
       if (run.workMode === 'factory_managed') {
         if (!hasLiveLocalSession(run.id)) {
-          finalizeRun(run.id, run.state, current);
+          finalizeRun(run.id, run.state, current, expectedEpoch);
         }
         continue;
       }
 
       const sessions = recentGithubSessionsToDrain(run.id);
       if (sessions.length === 0) {
-        finalizeRun(run.id, run.state, current);
+        finalizeRun(run.id, run.state, current, expectedEpoch);
         continue;
       }
 
+      if (providerDrains >= maxProviderDrains) {
+        continue;
+      }
+      providerDrains += 1;
+
       try {
         const ports = await access.open(run, signal);
-        await drainGithubFinalObservations(ports, run);
-        finalizeRun(run.id, run.state, now());
+        const stillOwned = await drainGithubFinalObservations(ports, run, expectedEpoch);
+        if (!stillOwned) {
+          finalizationAttempts.delete(run.id);
+          continue;
+        }
+        finalizeRun(run.id, run.state, now(), expectedEpoch);
       } catch (error) {
         if (signal?.aborted) return;
+        if (!isOwnedTerminalAtEpoch(run.id, expectedEpoch)) {
+          finalizationAttempts.delete(run.id);
+          continue;
+        }
         const attemptAt = now();
         const nextAttempts = (state?.attempts ?? 0) + 1;
         const permanent = isPermanentFinalizationError(error);
         if (permanent !== null) {
-          recordFinalizationIncomplete(run, permanent, nextAttempts, attemptAt);
-          finalizeRun(run.id, run.state, attemptAt);
+          recordFinalizationIncomplete(run, permanent, nextAttempts, attemptAt, expectedEpoch);
+          finalizeRun(run.id, run.state, attemptAt, expectedEpoch);
           continue;
         }
         const elapsed = attemptAt - startedAt;
         if (nextAttempts >= FINALIZATION_MAX_ATTEMPTS || elapsed >= FINALIZATION_MAX_WINDOW_MS) {
           const reason = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
-          recordFinalizationIncomplete(run, reason, nextAttempts, attemptAt);
-          finalizeRun(run.id, run.state, attemptAt);
+          recordFinalizationIncomplete(run, reason, nextAttempts, attemptAt, expectedEpoch);
+          finalizeRun(run.id, run.state, attemptAt, expectedEpoch);
           continue;
         }
         const backoffOffset = state?.backoffOffset ?? 0;
@@ -1246,7 +1308,7 @@ export function createRunEngine(deps: {
         await local.supervisor.abortForRun(due.id);
       }
       if (!steppedDown) {
-        await finalizeAfterTerminalTick(due.id, activityCursor, openedPorts, shouldFinalizeImmediately);
+        await finalizeAfterTerminalTick(due.id, activityCursor, openedPorts, shouldFinalizeImmediately, expectedEpoch);
         notifyIfChanged(due.id, before);
       }
     }
@@ -1254,10 +1316,11 @@ export function createRunEngine(deps: {
 
   async function advance(signal: AbortSignal | undefined) {
     await sweepExpiredWorkspaces();
-    await advanceFinalizations(signal);
     const due = store.nextDue(now());
-    if (!due) return;
-    await advanceOne(due, signal);
+    if (due) {
+      await advanceOne(due, signal);
+    }
+    await advanceFinalizations(signal, due ? 1 : FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK);
   }
 
   async function serialize<T>(work: () => Promise<T>): Promise<T> {

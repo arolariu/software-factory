@@ -8,16 +8,17 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /((?:\\?["'])?\bAuthorization(?:\\?["'])?\s*:\s*(?:\\?["'])?(?:Bearer|Basic|token)\s+)[^\s"',}\\]+/gi,
 ];
 
-const URL_USERINFO_SECRET_PATTERN = /([a-z][a-z0-9+.-]*:\/\/[^/\s@:?#]+:)([^/\s@]+)(@)/gi;
+const URL_USERINFO_SECRET_PATTERN =
+  /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s@:?#]+:)([^/\s@]+)(@)/gi;
 
 const HEADER_CREDENTIAL_PATTERN =
   /((?:\\?["'])?\b(?:x-api-key|api-key|x-auth-token|x-access-token|proxy-authorization|set-cookie|cookie)(?:\\?["'])?\s*:\s*(?:\\?["'])?)(\[REDACTED\]|[^\r\n"',}\\]+)/gi;
 
 const ENV_ASSIGNMENT_CREDENTIAL_PATTERN =
-  /((?:^|[\s;,({])(?:export\s+)?(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|passphrase|private[_-]?key|(?:access|refresh|oauth|auth|bearer|id|session)[_-]?token|signing[_-]?key|client[_-]?secret|credentials?)|token)\s*=\s*)(?:(")((?:\\.|[^"\\])*)(")|(')((?:\\.|[^'\\])*)(')|(\[REDACTED\]|[^\s"'`,;)}\]\\]+))/gim;
+  /((?:^|[\s;,({])(?:export\s+)?(?:[A-Za-z0-9_.-]{0,64}(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|passphrase|private[_-]?key|token|signing[_-]?key|credentials?))\s*=\s*)(?:(")((?:\\.|[^"\\])*)(")|(')((?:\\.|[^'\\])*)(')|(\[REDACTED\]|[^\s"'`,;)}\]\\]+))/gim;
 
 const URL_QUERY_SECRET_PATTERN =
-  /([?&](?:token|access_token|key|api_key|apikey|secret|password|passwd|sig|signature|auth|credential)=)(\[REDACTED\]|[^&#\s"'`)}\]>\\,;]+)/gi;
+  /([?&](?:token|access_token|refresh_token|oauth_token|auth_token|id_token|client_secret|key|api_key|apikey|secret|password|passwd|passphrase|private_key|sig|signature|auth|credential)=)(\[REDACTED\]|[^&#\s"'`)}\]>\\,;]+)/gi;
 
 const DISALLOWED_PAYLOAD_KEYS = new Set([
   'encryptedcontent',
@@ -57,7 +58,7 @@ const CREDENTIAL_VALUE_KEYS = new Set([
 ]);
 
 const INLINE_JSON_CREDENTIAL_PATTERN =
-  /((?:\\?")(?:token|[a-z0-9_-]*(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|private[_-]?key|[_-]token)|(?:access|refresh|oauth|auth|bearer|id|session)token|pwd|signing[_-]?key|client[_-]?assertion|credentials?|set[_-]?cookie|cookie|authorization)(?:\\?")\s*:\s*(?:\\?"))((?:\\.|[^"\\])*)((?:\\?"))/gi;
+  /((?:\\?")(?:[a-z0-9_-]{0,64}(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|private[_-]?key|token)|pwd|signing[_-]?key|client[_-]?assertion|credentials?|set[_-]?cookie|cookie|authorization)(?:\\?")\s*:\s*(?:\\?"))((?:\\.|[^"\\])*)((?:\\?"))/gi;
 
 const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -76,7 +77,13 @@ function isCredentialValueKey(key: string): boolean {
   if (normalized.endsWith('password') || normalized.endsWith('passwd') || normalized.endsWith('passphrase')) {
     return true;
   }
-  if (normalized.endsWith('secret') || normalized.endsWith('secretkey') || normalized.endsWith('apikey') || normalized.endsWith('privatekey')) {
+  if (
+    normalized.endsWith('secret') ||
+    normalized.endsWith('secretkey') ||
+    normalized.endsWith('apikey') ||
+    normalized.endsWith('privatekey') ||
+    normalized.endsWith('token')
+  ) {
     return true;
   }
   return false;

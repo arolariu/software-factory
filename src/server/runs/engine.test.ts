@@ -3708,6 +3708,50 @@ it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS
   localLive = false;
   await liveEngine.advanceFinalizations();
   expect(store.run(liveRun.id)?.activityFinalizedAt).toBe(clock.now);
+
+  // 12. Ownership epoch step-down during an awaited final drain aborts writes and never emits stale terminal done
+  ensureIssue(53);
+  const rEpoch = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 53 });
+  const epochTaskId = ports.copilot.newTask(44, 'completed');
+  store.addSession({
+    runId: rEpoch.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: epochTaskId, headSha: null, pendingTurnId: null,
+  });
+  store.transition(rEpoch.id, ['planning'], 'stopped');
+  const epochDone: ActivityStreamMessage[] = [];
+  const unsubEpoch = bus.subscribe(rEpoch.id, (m) => epochDone.push(m));
+  const realTask = ports.tasks.task.bind(ports.tasks);
+  const epochSpy = vi.spyOn(ports.tasks, 'task').mockImplementationOnce(async (id) => {
+    // Simulate remote takeover flipping the run to active mirrored at a higher epoch while awaiting GitHub
+    db.prepare("UPDATE runs SET sync_mode='mirrored', ownership_epoch=ownership_epoch+1, state='working' WHERE id=?").run(rEpoch.id);
+    return realTask(id);
+  });
+  await engine.advanceFinalizations();
+  epochSpy.mockRestore();
+  unsubEpoch();
+  expect(store.run(rEpoch.id)?.activityFinalizedAt).toBeNull();
+  expect(store.activityEvents(rEpoch.id, { minLevel: 'trace', limit: 50 }).some((e) => e.sdkType === 'github.task_state')).toBe(false);
+  expect(epochDone.some((m) => m.type === 'done')).toBe(false);
+
+  // 13. advanceFinalizations bounds per-tick provider drains (default 3) so a backlog cannot stall active runs
+  const backlogIds: string[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    ensureIssue(60 + i);
+    const bRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 60 + i });
+    const bTask = ports.copilot.newTask(44, 'completed');
+    store.addSession({
+      runId: bRun.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+      model: 'gpt-5', reasoningEffort: null, sessionId: bTask, headSha: null, pendingTurnId: null,
+    });
+    store.transition(bRun.id, ['planning'], 'stopped');
+    backlogIds.push(bRun.id);
+  }
+  await engine.advanceFinalizations();
+  const finalizedAfterTick1 = backlogIds.filter((id) => store.run(id)?.activityFinalizedAt !== null);
+  expect(finalizedAfterTick1).toHaveLength(3);
+  await engine.advanceFinalizations();
+  const finalizedAfterTick2 = backlogIds.filter((id) => store.run(id)?.activityFinalizedAt !== null);
+  expect(finalizedAfterTick2).toHaveLength(5);
 });
 
 it('prunes debug and trace activity events after 30 days while retaining error, warn, and info events', async () => {

@@ -806,9 +806,17 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const countActivityEventsBySdkTypeStmt = db.prepare<[string, string], { total: number }>(
     'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type=?',
   );
-  const hasLocalSdkActivityStmt = db.prepare<[string], { present: number }>(
-    "SELECT 1 AS present FROM run_activity_events WHERE run_id=? AND runtime_source IN ('factory_managed', 'byoc') LIMIT 1",
-  );
+  const localSdkCoverageWatermarkStmt = db.prepare<[string, string], { max_at: number | null }>(`
+    SELECT MAX(max_at) AS max_at FROM (
+      SELECT MAX(occurred_at) AS max_at
+      FROM run_activity_events
+      WHERE run_id = ? AND runtime_source IN ('factory_managed', 'byoc')
+      UNION ALL
+      SELECT MAX(updated_at) AS max_at
+      FROM run_local_turns
+      WHERE run_id = ?
+    )
+  `);
   const countActivityEventsBySessionEventStmt = db.prepare<[string, string, string], { total: number }>(
     'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND session_row_id=? AND event_id=?',
   );
@@ -1347,13 +1355,15 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         effect.attempts, effect.reservedAt, effect.updatedAt,
       );
     }
-    const hasLocalSdkHistory = existing && hasLocalSdkActivityStmt.get(run.id) !== undefined;
+    const localSdkWatermark = existing
+      ? (localSdkCoverageWatermarkStmt.get(run.id, run.id)?.max_at ?? null)
+      : null;
     const occurrenceCounts = new Map<string, number>();
     for (const item of bundle.activity) {
       const clipped = clip(item.label, 200);
       insertActivity.run(run.id, item.pieceId, item.kind, clipped, item.occurredAt);
       const isOwnedLifecycleKind = item.kind === 'state' || item.kind === 'effect' || item.kind === 'note';
-      if (hasLocalSdkHistory && !isOwnedLifecycleKind) continue;
+      if (localSdkWatermark !== null && !isOwnedLifecycleKind && item.occurredAt <= localSdkWatermark) continue;
       const baseKey = `${item.occurredAt}\0${item.kind}\0${item.pieceId ?? ''}\0${clipped}`;
       const occurrence = occurrenceCounts.get(baseKey) ?? 0;
       occurrenceCounts.set(baseKey, occurrence + 1);
