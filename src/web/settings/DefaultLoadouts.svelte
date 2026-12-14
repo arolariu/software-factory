@@ -42,7 +42,7 @@
   type Tool = RoleLoadout['tools'][number];
   type Problem = RolePreview['problems'][number];
   type Source = RolePreview['tools'][number]['source'];
-  type Subject = 'skill' | 'server' | 'tool' | 'secret';
+  type Subject = 'skill' | 'plugin' | 'server' | 'tool' | 'secret';
   interface Offer { name: string; source: 'listed' | 'declared'; hiddenCharacters: number; roles: readonly Role[] | undefined }
   // An active server's tools, with the reason none of them can be added now, if there is one, and the tools its pending listing
   // changes or removes.
@@ -63,11 +63,14 @@
   const problemTexts: Record<Problem['code'], { about: Subject; sentence: (subject: string) => string }> = {
     SKILL_ARCHIVED: { about: 'skill', sentence: (skill) => `Skill ${skill} is archived.` },
     SKILL_MISSING: { about: 'skill', sentence: (skill) => `Skill ${skill} no longer exists.` },
+    PLUGIN_ARCHIVED: { about: 'plugin', sentence: (plugin) => `Plugin ${plugin} is archived.` },
+    PLUGIN_MISSING: { about: 'plugin', sentence: (plugin) => `Plugin ${plugin} no longer exists.` },
     SERVER_ARCHIVED: { about: 'server', sentence: (server) => `Server ${server} is archived.` },
     SECRET_UNSET: { about: 'secret', sentence: (secret) => `Secret ${secret} isn't set.` },
     SECRET_UNCONFIRMED: { about: 'secret', sentence: (secret) => `Secret ${secret} must be confirmed for the server's new address.` },
     TOOL_MISSING: { about: 'tool', sentence: (tool) => `Tool ${tool} is no longer offered.` },
     LISTING_NEEDED: { about: 'server', sentence: (server) => `Server ${server} needs its tools listed and accepted.` },
+    LOCAL_MCP_UNSUPPORTED: { about: 'server', sentence: (server) => `Local MCP server ${server} is not supported on BYOC.` },
   };
   const sourceLabels: Record<Source, string> = { listed: 'listed', declared: 'declared, not verified', missing: 'missing' };
   const secretLabels = { set: 'set', unset: 'not set', unconfirmed: 'unconfirmed' } as const;

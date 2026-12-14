@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import {
   AddAgentVersion, AddServerVersion, AddSkillVersion, AgentPage, AgentSaved, AgentVersionContent, CreateAgent, CreateServer,
   CreateSkill, DefaultLoadouts, DuplicateAgent, DuplicateSkill, GenerateAgent, GeneratedAgent, ImportServers, McpServerPage,
-  McpServerSaved, SetSecret, SkillFile, SkillListQuery, SkillSaved, SkillVersionFiles,
+  McpServerSaved, RoleLoadout, RolePreview, SetSecret, SkillFile, SkillListQuery, SkillSaved, SkillVersionFiles,
 } from './capability-schemas.js';
 
 const at = '1970-01-01T00:00:01.000Z';
@@ -160,6 +160,29 @@ it('bounds default loadouts and refuses a repeated skill or tool', () => {
   expect(Value.Check(DefaultLoadouts, { ...defaults, version: -1 })).toBe(false);
   expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, extra: [] }))).toBe(false);
   expect(Value.Check(DefaultLoadouts, { ...defaults, roles: { ...defaults.roles, owner: role } })).toBe(false);
+
+  const pluginUuid = '11111111-2222-4333-8444-555555555555';
+  expect(Value.Check(RoleLoadout, { skills: [], plugins: [pluginUuid], tools: [] })).toBe(true);
+  expect(Value.Check(RoleLoadout, { skills: [], plugins: [pluginUuid, pluginUuid], tools: [] })).toBe(false);
+  expect(Value.Check(RoleLoadout, { skills: [], plugins: skills(51), tools: [] })).toBe(false);
+
+  const previewBase = {
+    ready: false,
+    toolCount: 0,
+    warnings: [],
+    skills: [],
+    plugins: [{ pluginId: pluginUuid, name: 'acme-kit', version: 1, treeHash: 'a'.repeat(64), hiddenCharacters: 0 }],
+    tools: [],
+    secrets: [],
+    problems: [
+      { code: 'PLUGIN_ARCHIVED', subject: 'acme-kit' },
+      { code: 'PLUGIN_MISSING', subject: 'missing-kit' },
+      { code: 'LOCAL_MCP_UNSUPPORTED', subject: 'local-docs' },
+    ],
+  };
+  expect(Value.Check(RolePreview, previewBase)).toBe(true);
+  expect(Value.Check(RolePreview, { ...previewBase, plugins: undefined })).toBe(true);
+  expect(Value.Check(RolePreview, { ...previewBase, problems: [{ code: 'UNKNOWN_PROBLEM', subject: 'x' }] })).toBe(false);
 });
 
 it('validates agent schemas and refuses unknown phases or extra fields', () => {

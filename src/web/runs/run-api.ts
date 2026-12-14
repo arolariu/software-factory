@@ -40,7 +40,7 @@ const isWorkMode = (mode: string | undefined): mode is WorkMode =>
 export function defaultRunLaunch(options: ApiDto<'runOptions'>): RunLaunch | undefined {
   if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
   const defaults = options.defaults;
-  if (!isWorkMode(defaults.workMode) || !options.workModes[defaults.workMode].available) return undefined;
+  if (!isWorkMode(defaults.workMode) || !options.workModes[defaults.workMode]?.available) return undefined;
   return defaults.workMode === 'github_managed'
     ? {
       copilotAccountId: options.copilotAccountId, workMode: defaults.workMode, planner: { model: defaults.planner.model },
@@ -58,7 +58,7 @@ export function customRunLaunch(
   if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
   const defaults = options.defaults;
   const workMode = workModeOverride ?? defaults.workMode;
-  if (!isWorkMode(workMode) || !options.workModes[workMode].available) return undefined;
+  if (!isWorkMode(workMode) || !options.workModes[workMode]?.available) return undefined;
   const selected = options.models.items.find((model) => model.id === plannerModel && model.workModes.includes(workMode));
   if (!selected) return undefined;
   const instructions = customInstructions.trim();

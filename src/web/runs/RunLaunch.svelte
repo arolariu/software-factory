@@ -54,7 +54,7 @@
   const mergerModels = $derived(models.filter((model) => model.workModes.includes(workMode)));
   const merger = $derived(mergerModels.find((model) => model.id === mergerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
-  const configuredLaunch = $derived<Launch | undefined>(!account || !planner || !options?.workModes[workMode].available
+  const configuredLaunch = $derived<Launch | undefined>(!account || !planner || !options?.workModes[workMode]?.available
     ? undefined
     : workMode === 'github_managed'
       ? {

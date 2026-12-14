@@ -159,6 +159,18 @@ describe('RunnerSummaryDto and RunnersResponseDto', () => {
     expect(Value.Check(RunnerSummaryDto, validRunner)).toBe(true);
     expect(Value.Check(RunnerSummaryDto, {
       ...validRunner,
+      engineAvailable: true,
+    })).toBe(true);
+    expect(Value.Check(RunnerSummaryDto, {
+      ...validRunner,
+      engineAvailable: false,
+    })).toBe(true);
+    expect(Value.Check(RunnerSummaryDto, {
+      ...validRunner,
+      engineAvailable: 'yes',
+    })).toBe(false);
+    expect(Value.Check(RunnerSummaryDto, {
+      ...validRunner,
       state: 'needs_copilot',
       online: false,
       linkPath: null,

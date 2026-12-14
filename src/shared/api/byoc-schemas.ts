@@ -71,6 +71,7 @@ export const RunnerSummaryDto = Type.Object({
   capacity: nonNegativeInt,
   runningSessions: nonNegativeInt,
   parkedSessions: nonNegativeInt,
+  engineAvailable: Type.Optional(Type.Boolean()),
   copilotGrantState: Type.Union([RunnerCopilotGrantState, Type.Null()]),
   activeCopilotFlow: Type.Union([FlowStart, Type.Null()]),
   lastHeartbeatAt: Type.Union([nonNegativeInt, Type.Null()]),

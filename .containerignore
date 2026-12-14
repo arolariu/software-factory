@@ -109,6 +109,9 @@ src/server/persistence/**
 !src/server/persistence/20261213151500-management-local-concurrency.sql
 !src/server/persistence/20261213153000-capabilities-agents.sql
 !src/server/persistence/20261213180000-capabilities-plugins.sql
+!src/server/persistence/20261213190000-runs-byoc-work-mode.sql
+!src/server/persistence/20261213190100-capabilities-run-loadouts.sql
+!src/server/persistence/20261213190200-byoc-leases-questions-audit.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
