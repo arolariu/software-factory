@@ -238,7 +238,7 @@ function assertNotSymlinkFile(filePath, label, diagnostics) {
   return true;
 }
 
-function stageImage(stagingCanonical, source, role, diagnostics) {
+function planStagedImage(stagingCanonical, source, role, diagnostics) {
   const alreadyInStaging = normalizeForCompare(dirname(source.canonicalPath)) === normalizeForCompare(stagingCanonical);
   const destFileName = alreadyInStaging
     ? basename(source.canonicalPath)
@@ -259,19 +259,18 @@ function stageImage(stagingCanonical, source, role, diagnostics) {
     return null;
   }
 
+  const sourceKey = normalizeForCompare(source.canonicalPath);
+  let destKey = normalizeForCompare(destPath);
   let sameFile = false;
   try {
     const destCanonical = realpathSync(destPath);
-    sameFile = normalizeForCompare(destCanonical) === normalizeForCompare(source.canonicalPath);
+    destKey = normalizeForCompare(destCanonical);
+    sameFile = destKey === sourceKey;
   } catch {
     sameFile = false;
   }
 
-  if (!sameFile) {
-    copyFileSync(source.canonicalPath, destPath);
-  }
-
-  return destFileName;
+  return { destFileName, destPath, destKey, sourcePath: source.canonicalPath, sourceKey, sameFile };
 }
 
 function parseCli(argv) {
@@ -352,10 +351,33 @@ function main() {
     fail('Visual evidence staging directory resolved outside workspace root.', 1);
   }
 
-  const beforeStagedName = stageImage(stagingCanonical, beforeSource, 'before', diagnostics);
-  const afterStagedName = stageImage(stagingCanonical, afterSource, 'after', diagnostics);
-  if (diagnostics.length > 0 || !beforeStagedName || !afterStagedName) {
+  const beforePlan = planStagedImage(stagingCanonical, beforeSource, 'before', diagnostics);
+  const afterPlan = planStagedImage(stagingCanonical, afterSource, 'after', diagnostics);
+  if (diagnostics.length > 0 || !beforePlan || !afterPlan) {
     fail(diagnostics, 1);
+  }
+
+  if (beforePlan.sourceKey === afterPlan.sourceKey) {
+    diagnostics.push('Before and after screenshots must be distinct files.');
+  }
+  if (beforePlan.destKey === afterPlan.destKey) {
+    diagnostics.push(`Staged before and after destinations collide (${beforePlan.destFileName}).`);
+  }
+  if (!beforePlan.sameFile && beforePlan.destKey === afterPlan.sourceKey) {
+    diagnostics.push(`Staging before screenshot would overwrite the after source file (${beforePlan.destFileName}).`);
+  }
+  if (!afterPlan.sameFile && afterPlan.destKey === beforePlan.sourceKey) {
+    diagnostics.push(`Staging after screenshot would overwrite the before source file (${afterPlan.destFileName}).`);
+  }
+  if (diagnostics.length > 0) {
+    fail(diagnostics, 1);
+  }
+
+  if (!beforePlan.sameFile) {
+    copyFileSync(beforePlan.sourcePath, beforePlan.destPath);
+  }
+  if (!afterPlan.sameFile) {
+    copyFileSync(afterPlan.sourcePath, afterPlan.destPath);
   }
 
   const manifestFullPath = resolve(stagingCanonical, 'manifest.json');
@@ -364,8 +386,8 @@ function main() {
   }
 
   const manifest = {
-    before: { path: beforeStagedName, alt: beforeAlt },
-    after: { path: afterStagedName, alt: afterAlt },
+    before: { path: beforePlan.destFileName, alt: beforeAlt },
+    after: { path: afterPlan.destFileName, alt: afterAlt },
   };
   const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
   if (Buffer.byteLength(manifestText, 'utf8') > MAX_MANIFEST_BYTES) {

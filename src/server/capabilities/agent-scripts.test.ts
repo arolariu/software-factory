@@ -820,6 +820,45 @@ describe('stage-evidence.mjs', () => {
     expect(missingArgs.exitCode).toBe(2);
     expect(missingArgs.json).toMatchObject({ ok: false });
   });
+
+  it('rejects source and destination collisions before copying either screenshot', () => {
+    const dir = makeDir();
+    const stagingDir = join(dir, '.software-factory', 'visual-evidence');
+    const shotsDir = join(dir, 'shots');
+    mkdirSync(stagingDir, { recursive: true });
+    mkdirSync(shotsDir, { recursive: true });
+
+    const beforeBytes = makeMinimalPng();
+    const afterBytes = Buffer.concat([makeMinimalPng(), Buffer.from('after-marker')]);
+    const alreadyStaged = join(stagingDir, 'after-home.png');
+    const afterSrc = join(shotsDir, 'home.png');
+    writeFileSync(alreadyStaged, beforeBytes);
+    writeFileSync(afterSrc, afterBytes);
+
+    // Passing already-staged after-home.png as --before and shots/home.png as --after would collide on after-home.png.
+    const collision = runScript(STAGE_EVIDENCE, [
+      '--workspace', dir,
+      '--before', '.software-factory/visual-evidence/after-home.png',
+      '--before-alt', 'Before screenshot',
+      '--after', 'shots/home.png',
+      '--after-alt', 'After screenshot',
+    ]);
+    expect(collision.exitCode).toBe(1);
+    expect(collision.json).toMatchObject({ ok: false });
+    // Original before file must remain untouched.
+    expect(readFileSync(alreadyStaged)).toEqual(beforeBytes);
+
+    // Same source file passed for both --before and --after must also be rejected before copying.
+    const duplicateSource = runScript(STAGE_EVIDENCE, [
+      '--workspace', dir,
+      '--before', 'shots/home.png',
+      '--before-alt', 'Before screenshot',
+      '--after', 'shots/home.png',
+      '--after-alt', 'After screenshot',
+    ]);
+    expect(duplicateSource.exitCode).toBe(1);
+    expect(duplicateSource.json).toMatchObject({ ok: false });
+  });
 });
 
 describe('factory-implementer Open Plugin package', () => {
