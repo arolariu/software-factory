@@ -18,11 +18,18 @@ interface ScriptResult {
   json: Record<string, unknown> | null;
 }
 
-export function runScript(scriptRelPath: string, args: string[], cwd?: string): ScriptResult {
+export function runScript(
+  scriptRelPath: string,
+  args: string[],
+  cwd?: string,
+  extraEnv?: Record<string, string>,
+): ScriptResult {
   const absScript = resolve(repoRoot, scriptRelPath);
+  const env = extraEnv ? { ...process.env, ...extraEnv } : undefined;
   try {
     const stdout = execFileSync(process.execPath, [absScript, ...args], {
       cwd: cwd ?? repoRoot,
+      ...(env !== undefined ? { env } : {}),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -496,6 +503,12 @@ function git(cwd: string, args: string[]): string {
     ],
     {
       cwd,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH,
+      },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -765,7 +778,49 @@ describe('check-scope.mjs', () => {
     expect(filterMergeRes.exitCode).toBe(1);
     expect(filterMergeRes.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config'] });
     expect(existsSync(filterCanary)).toBe(false);
-  }, 20_000);
+
+    // Parent GIT_CONFIG_* env vars must be stripped so .gitattributes cannot trigger an inherited filter.
+    git(mainRepo, ['config', '--local', '--unset', 'filter.evil.clean']);
+    const envCanary = join(wtRoot, 'env-filter-ran.txt');
+    const envFilter = `"${nodeExe}" -e "require('fs').writeFileSync('${envCanary.replace(/\\/g, '/')}','pwned');process.stdin.pipe(process.stdout)"`;
+    const injectedGitEnv = {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'filter.evil.clean',
+      GIT_CONFIG_VALUE_0: envFilter,
+    };
+    const isolatedScope = runScript(CHECK_SCOPE, ['--workspace', wtDir, '--base', baseSha], undefined, injectedGitEnv);
+    expect(isolatedScope.exitCode).toBe(0);
+    expect(existsSync(envCanary)).toBe(false);
+    const isolatedMerge = runScript(CHECK_MERGE_STATE, ['--workspace', wtDir, '--mode', 'clean'], undefined, injectedGitEnv);
+    expect(isolatedMerge.exitCode).toBe(1); // dirty working tree in clean mode, NOT filter execution
+    expect(existsSync(envCanary)).toBe(false);
+
+    // Private config.worktree must be rejected even when extensions.worktreeConfig=true and --git-config-sha256 matches common config!
+    git(mainRepo, ['config', '--local', 'extensions.worktreeConfig', 'true']);
+    const commonConfigSha = createHash('sha256').update(readFileSync(join(mainRepo, '.git', 'config'))).digest('hex');
+    const wtGitDir = resolve(wtDir, git(wtDir, ['rev-parse', '--git-dir']));
+    const wtCanary = join(wtRoot, 'wt-config-ran.txt');
+    const wtFilter = `"${nodeExe}" -e "require('fs').writeFileSync('${wtCanary.replace(/\\/g, '/')}','pwned');process.stdin.pipe(process.stdout)"`;
+    writeFileSync(join(wtGitDir, 'config.worktree'), `[filter "evil"]\n\tclean = ${wtFilter}\n`, 'utf8');
+
+    const wtConfigScope = runScript(CHECK_SCOPE, [
+      '--workspace', wtDir,
+      '--base', baseSha,
+      '--git-config-sha256', commonConfigSha,
+    ]);
+    expect(wtConfigScope.exitCode).toBe(1);
+    expect(wtConfigScope.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config.worktree'] });
+    expect(existsSync(wtCanary)).toBe(false);
+
+    const wtConfigMerge = runScript(CHECK_MERGE_STATE, [
+      '--workspace', wtDir,
+      '--mode', 'clean',
+      '--git-config-sha256', commonConfigSha,
+    ]);
+    expect(wtConfigMerge.exitCode).toBe(1);
+    expect(wtConfigMerge.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config.worktree'] });
+    expect(existsSync(wtCanary)).toBe(false);
+  }, 30_000);
 
   it('rejects tracked/committed visual-evidence files as forbidden and catches dangling symlinks through escaping bridge symlinks', () => {
     const dir = makeDir();

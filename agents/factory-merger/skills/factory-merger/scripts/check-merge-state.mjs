@@ -12,6 +12,7 @@ const SHA_PATTERN = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const CONFIG_SHA256_PATTERN = /^[0-9a-fA-F]{64}$/;
 const CONFLICT_MARKER_RE = /^(?:<{7,}|\|{7,}|>{7,})(?:[ \t]|$)/;
 const CONFLICT_SEPARATOR_RE = /^={7,}$/;
+const ALLOWED_GIT_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'PATHEXT'];
 const DANGEROUS_LOCAL_CONFIG_KEYS = new Set([
   'core.fsmonitor',
   'core.sshcommand',
@@ -20,6 +21,7 @@ const DANGEROUS_LOCAL_CONFIG_KEYS = new Set([
   'core.askpass',
   'credential.helper',
   'diff.external',
+  'extensions.worktreeconfig',
   'http.extraheader',
   'include.path',
 ]);
@@ -95,9 +97,26 @@ const SAFE_GIT_FLAGS = [
   '-c', 'core.quotepath=false',
 ];
 
+function buildGitEnv() {
+  const env = {};
+  for (const key of ALLOWED_GIT_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = NULL_HOOKS_PATH;
+  return env;
+}
+
+const ISOLATED_GIT_ENV = buildGitEnv();
+
 function runGit(cwd, args) {
   return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
     cwd,
+    env: ISOLATED_GIT_ENV,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 32 * 1024 * 1024,
@@ -108,6 +127,7 @@ function runGitBufferOrNull(cwd, args) {
   try {
     return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
       cwd,
+      env: ISOLATED_GIT_ENV,
       encoding: null,
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 32 * 1024 * 1024,
@@ -383,9 +403,26 @@ function isSafeNullHooksPath(value) {
   return trimmed === '/dev/null';
 }
 
-function inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics) {
+function inspectProtectedGitMetadata(workspaceCanonical, gitDir, gitCommonDir, expectedConfigSha256, diagnostics) {
   const forbidden = new Set();
   let inspectionFailed = false;
+
+  // Reject any private worktree-specific config (which Git loads when extensions.worktreeConfig=true,
+  // bypassing a matching common config SHA-256 baseline).
+  const worktreeConfigCandidates = new Set([join(gitDir, 'config.worktree'), join(gitCommonDir, 'config.worktree')]);
+  for (const wtConfigPath of worktreeConfigCandidates) {
+    try {
+      lstatSync(wtConfigPath);
+      forbidden.add('.git/config.worktree');
+      diagnostics.push('Worktree-specific git configuration (.git/config.worktree) is forbidden.');
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') {
+        inspectionFailed = true;
+        forbidden.add('.git/config.worktree');
+        diagnostics.push('Could not inspect .git/config.worktree.');
+      }
+    }
+  }
 
   const configPath = join(gitCommonDir, 'config');
   let configBytes = null;
@@ -409,6 +446,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedC
       try {
         configList = execFileSync('git', ['config', '--file', configPath, '--list', '-z'], {
           cwd: workspaceCanonical,
+          env: ISOLATED_GIT_ENV,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
           maxBuffer: 4 * 1024 * 1024,
@@ -639,9 +677,15 @@ function main() {
   }
 
   let inspectionFailed = false;
-  // Inspect protected git metadata (from shared --git-common-dir) BEFORE git diff / git status / git hash-object
+  // Inspect protected git metadata (common config/hooks + private config.worktree) BEFORE git diff / status / hash-object
   // so tampered clean/process filters cannot execute.
-  const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics);
+  const gitMetaCheck = inspectProtectedGitMetadata(
+    workspaceCanonical,
+    gitDir,
+    gitCommonDir,
+    expectedConfigSha256,
+    diagnostics,
+  );
   if (gitMetaCheck.inspectionFailed || gitMetaCheck.forbidden.length > 0) {
     for (const forbidden of gitMetaCheck.forbidden) {
       diagnostics.push(`Forbidden path modified: ${forbidden}`);

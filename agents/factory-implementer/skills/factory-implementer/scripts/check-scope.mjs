@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const VISUAL_EVIDENCE_PREFIX = '.software-factory/visual-evidence';
 const CONFIG_SHA256_PATTERN = /^[0-9a-fA-F]{64}$/;
+const ALLOWED_GIT_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'PATHEXT'];
 const DANGEROUS_LOCAL_CONFIG_KEYS = new Set([
   'core.fsmonitor',
   'core.sshcommand',
@@ -17,6 +18,7 @@ const DANGEROUS_LOCAL_CONFIG_KEYS = new Set([
   'core.askpass',
   'credential.helper',
   'diff.external',
+  'extensions.worktreeconfig',
   'http.extraheader',
   'include.path',
 ]);
@@ -156,9 +158,26 @@ const SAFE_GIT_FLAGS = [
   '-c', 'core.quotepath=false',
 ];
 
+function buildGitEnv() {
+  const env = {};
+  for (const key of ALLOWED_GIT_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = NULL_HOOKS_PATH;
+  return env;
+}
+
+const ISOLATED_GIT_ENV = buildGitEnv();
+
 function runGit(cwd, args) {
   return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
     cwd,
+    env: ISOLATED_GIT_ENV,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 32 * 1024 * 1024,
@@ -289,9 +308,26 @@ function isSafeNullHooksPath(value) {
   return trimmed === '/dev/null';
 }
 
-function inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics) {
+function inspectProtectedGitMetadata(workspaceCanonical, gitDir, gitCommonDir, expectedConfigSha256, diagnostics) {
   const forbidden = new Set();
   let inspectionFailed = false;
+
+  // Reject any private worktree-specific config (which Git loads when extensions.worktreeConfig=true,
+  // bypassing a matching common config SHA-256 baseline).
+  const worktreeConfigCandidates = new Set([join(gitDir, 'config.worktree'), join(gitCommonDir, 'config.worktree')]);
+  for (const wtConfigPath of worktreeConfigCandidates) {
+    try {
+      lstatSync(wtConfigPath);
+      forbidden.add('.git/config.worktree');
+      diagnostics.push('Worktree-specific git configuration (.git/config.worktree) is forbidden.');
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') {
+        inspectionFailed = true;
+        forbidden.add('.git/config.worktree');
+        diagnostics.push('Could not inspect .git/config.worktree.');
+      }
+    }
+  }
 
   const configPath = join(gitCommonDir, 'config');
   let configBytes = null;
@@ -315,6 +351,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedC
       try {
         configList = execFileSync('git', ['config', '--file', configPath, '--list', '-z'], {
           cwd: workspaceCanonical,
+          env: ISOLATED_GIT_ENV,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
           maxBuffer: 4 * 1024 * 1024,
@@ -474,10 +511,12 @@ function main() {
     );
   }
 
+  let gitDir;
   let gitCommonDir;
   try {
-    const gitCommonDirRaw = runGit(workspaceCanonical, ['rev-parse', '--git-common-dir']).trim();
-    gitCommonDir = resolve(workspaceCanonical, gitCommonDirRaw);
+    const dirs = runGit(workspaceCanonical, ['rev-parse', '--git-dir', '--git-common-dir']).trim().split(/\r?\n/);
+    gitDir = resolve(workspaceCanonical, dirs[0]);
+    gitCommonDir = resolve(workspaceCanonical, dirs[1] ?? dirs[0]);
   } catch {
     emit(
       {
@@ -495,7 +534,13 @@ function main() {
   }
 
   // Inspect protected git metadata BEFORE running git status / git diff so tampered filters cannot execute.
-  const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics);
+  const gitMetaCheck = inspectProtectedGitMetadata(
+    workspaceCanonical,
+    gitDir,
+    gitCommonDir,
+    expectedConfigSha256,
+    diagnostics,
+  );
   if (gitMetaCheck.inspectionFailed || gitMetaCheck.forbidden.length > 0) {
     for (const forbidden of gitMetaCheck.forbidden) {
       diagnostics.push(`Forbidden path modified: ${forbidden}`);
