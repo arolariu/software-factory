@@ -1117,6 +1117,14 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
     { method: 'GET', url: '/api/tasks/t1/cloud-status', headers: { cookie } },
     { method: 'GET', url: '/api/runs', headers: { cookie } },
     { method: 'GET', url: '/api/runs/run%3A1/pull', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/activity', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/activity/stream', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/takeover-preview', headers: { cookie } },
+    { method: 'GET', url: '/api/connections/c/artifacts/branch/drift', headers: { cookie } },
+    { method: 'POST', url: '/api/connections/c/attachments', headers, payload: { requestId: 'req-1', batchId: 'b1', displayName: 'a.png', mimeType: 'image/png', contentBase64: 'aGVsbG8=' } },
+    { method: 'POST', url: '/api/connections/c/attachments/a1/recheck', headers },
+    { method: 'POST', url: '/api/connections/c/attachments/a1/cancel', headers },
+    { method: 'POST', url: '/api/connections/c/attachments/batches/b1/abandon', headers },
     { method: 'POST', url: '/api/tasks/t1/record-cloud-outcome', headers, payload: { expectedState: 'completed' } },
     { method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: 'Test' } },
     { method: 'POST', url: '/api/runs/run%3A1/refresh', headers },
@@ -1126,6 +1134,29 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
     expect(response.statusCode, request.url).toBe(409);
     expect(response.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
   }
+
+  // Artifact branch drift route forwards optional offset & limit query parameters
+  const getArtifactBranchDrift = vi.fn(async () => ({
+    baseSha: null,
+    headSha: null,
+    files: [],
+    valid: true,
+    totalFiles: 0,
+    offset: 0,
+    limit: 50,
+    hasMore: false,
+    truncated: false,
+    omittedCount: 0,
+  }));
+  const driftApp = await server({
+    ...f,
+    repositories: { ...f.repositories, getArtifactBranchDrift },
+  });
+  expect((await driftApp.inject({ url: '/api/connections/c/artifacts/branch/drift', headers: { cookie } })).statusCode).toBe(200);
+  expect(getArtifactBranchDrift).toHaveBeenLastCalledWith(requester, 'c');
+  expect((await driftApp.inject({ url: '/api/connections/c/artifacts/branch/drift?offset=2&limit=5', headers: { cookie } })).statusCode).toBe(200);
+  expect(getArtifactBranchDrift).toHaveBeenLastCalledWith(requester, 'c', { offset: 2, limit: 5 });
+  await driftApp.close();
 
   // Azure DevOps rejects reconnect_copilot and accepts connect (without hostId)
   expect((await appWithoutOptionals.inject({

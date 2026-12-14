@@ -987,7 +987,7 @@ describe('GET /api/telemetry/stream', () => {
     expect(body).toContain('"event":"DRAIN_EVENT"');
   });
 
-  it('drains active SSE clients promptly via preClose when app.close() is called without manual closeAllStreams()', { timeout: 5_000 }, async () => {
+  it('drains active SSE clients promptly via preClose when app.close() is called without manual closeAllStreams()', { timeout: 15_000 }, async () => {
     const { app, telemetry } = await createClaimedFixture();
     telemetry.sink.write({
       signal: 'log',

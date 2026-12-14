@@ -710,6 +710,30 @@ describe('session.activity_batch wire contract and ingest handler', () => {
       expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-1')).toHaveLength(3);
       expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-sw')).toHaveLength(3);
       expect(allRows.every((r) => (r.sourceVersion?.length ?? 0) <= 256)).toBe(true);
+
+      // Coalesced shell_output flushed by tool.execution_complete, fallback toolCallId/event.id, custom `now`, and LRU eviction (>64 sessions)
+      const timedHandler = createByocActivityIngestHandler(ingest, { now: () => 99_000 });
+      expect(timedHandler({
+        runId,
+        sessionRowId: 'byoc-coalesce',
+        pieceId: null,
+        events: [
+          { id: 'c1', type: 'tool.shell_output', data: { toolCallId: 'sh-c', stream: 'stdout', text: 'a\n' } },
+          { id: 'c2', type: 'tool.shell_output', data: { toolCallId: 'sh-c', stream: 'stdout', text: 'b\n' } },
+          { id: 'c3', type: 'tool.execution_complete', data: { toolCallId: 'sh-c', success: true } },
+          { type: 'tool.shell_output', data: { stream: '  ', text: 'fallback id' } },
+          { type: 'tool.execution_complete', data: {} },
+        ],
+      }).accepted).toBeGreaterThanOrEqual(3);
+
+      for (let i = 0; i < 70; i += 1) {
+        timedHandler({
+          runId,
+          sessionRowId: `evict-sess-${i}`,
+          pieceId: null,
+          events: [{ id: `ev-${i}`, type: 'session.info', data: { message: `s${i}` } }],
+        });
+      }
     } finally {
       db.close();
     }
