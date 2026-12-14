@@ -244,7 +244,9 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
     const found = await probe(requester, connection, account.id, mode === 'all' && probeGithubManaged);
     if (found.start !== null) return { accountId: account.id, reason: found.start };
-    const byocStatus = evaluateByoc(requester, deps.byocRunners, deps.previewLoadouts);
+    const byocStatus = mode === 'all'
+      ? evaluateByoc(requester, deps.byocRunners, deps.previewLoadouts)
+      : { reason: 'MODE_DISABLED', runners: [] };
     return {
       connection, accountId: account.id, githubManaged: found.githubManaged, factoryManaged: found.factoryManaged,
       byoc: byocStatus.reason, byocRunners: byocStatus.runners,
@@ -274,9 +276,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       ? (factoryManaged ?? (byoc as string))
       : (githubManaged ?? factoryManaged ?? (byoc as string));
     const start = anyAvailable ? available : unavailable(primaryReason);
+    const selectableByocRunners = byocRunners.filter(
+      (runner) => runner.state === 'paired' && runner.copilotGrantState === 'active',
+    );
     return {
       copilotAccountId: accountId, start, workModes: modes,
-      byocRunners: byocRunners.map(toRunnerOptionDto),
+      byocRunners: selectableByocRunners.map(toRunnerOptionDto),
       models: { availability: models ? available : unavailable('MODELS_UNAVAILABLE'), items },
       defaults: implementer === undefined ? null : {
         workMode, planner: { model: plannerFor(implementer, enabled, saved) }, implementer: { model: implementer },
@@ -384,7 +389,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     // enables it too. The engine holds a run that is no longer offered.
     offered(requester: Requester, connectionId: string, workMode?: WorkMode): boolean {
       const { mode } = deps.settings();
-      if (mode === 'off' || (workMode === 'github_managed' && mode !== 'all')) return false;
+      if (mode === 'off' || ((workMode === 'github_managed' || workMode === 'byoc') && mode !== 'all')) return false;
       const connection = deps.connection(requester, connectionId);
       return connection !== undefined && onGitHubCom(connection);
     },

@@ -906,6 +906,20 @@ it('validates BYOC work mode, runnerId, runOptions BYOC fields, runDetail questi
     observedAt: '2026-12-13T10:00:00Z',
   };
   expect(Value.Check(s.runDetail, byocDetail)).toBe(true);
+  expect(Value.Check(s.runDetail, {
+    ...byocDetail,
+    byocQuestions: [{
+      ...byocDetail.byocQuestions[0]!,
+      choices: Array.from({ length: 64 }, (_, i) => `choice-${i + 1}`),
+    }],
+  })).toBe(true);
+  expect(Value.Check(s.runDetail, {
+    ...byocDetail,
+    byocQuestions: [{
+      ...byocDetail.byocQuestions[0]!,
+      choices: Array.from({ length: 65 }, (_, i) => `choice-${i + 1}`),
+    }],
+  })).toBe(false);
   expect(Value.Check(s.runDetail, { ...byocDetail, runnerId: null })).toBe(true);
   expect(Value.Check(s.runDetail, { ...byocDetail, runnerId: 'not-a-uuid' })).toBe(false);
 

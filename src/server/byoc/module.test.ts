@@ -3788,4 +3788,206 @@ describe('createByocModule', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('enforces pinned manifest.builtinTools allowlist on built-in tool.call dispatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-allow-'));
+    const artifactDir = join(dir, 'artifacts');
+    mkdirSync(join(artifactDir, 'bin'), { recursive: true });
+    const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
+    writeFileSync(join(artifactDir, 'bin', binName), 'stub');
+    const db = openDatabase(join(dir, 'factory.sqlite'));
+    migrate(db);
+    db.exec(`
+      INSERT INTO users (id) VALUES ('u-owner');
+      INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
+      VALUES ('ident-owner', 'u-owner', 'github', 'github.com', '42', 'Owner');
+      INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+      VALUES (1, 'github', 'github.com', '42', 'reg-1');
+    `);
+    const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+    const setup = createSetupStore(db);
+    let child!: MockChild;
+    const progressCalls: string[] = [];
+    const findingCalls: unknown[] = [];
+    const mod = createByocModule({
+      db,
+      vault,
+      setup,
+      artifactDir,
+      githubClientId: 'Iv1.test',
+      registrationBinding: 'reg-1',
+      device: { start: vi.fn(), poll: vi.fn() },
+      verifyIdentity: vi.fn(),
+      resolveIdentityId: vi.fn(),
+      spawn: () => {
+        child = createMockChild();
+        return child;
+      },
+      runLoadouts: {
+        getManifest: (_runId, _role, digest) => ({
+          digest,
+          files: [],
+          mcpTools: [],
+          builtinTools: ['get_run_context'],
+        }),
+        readBlobChunk: () => null,
+      },
+      runPorts: {
+        isRunActive: () => true,
+        getRunContext: () => ({ summary: 'Pinned context' }),
+        recordProgress: (_runId, _sessionId, status) => { progressCalls.push(status); },
+        recordFinding: (_runId, _sessionId, finding) => { findingCalls.push(finding); },
+      },
+    });
+
+    try {
+      mod.start();
+      child.emitStdout({ type: 'ready', addr: { id: 'gw-allow', direct: ['127.0.0.1:41000'], relay: null }, boundPort: 41000 });
+      const pairing = mod.createPairing(owner);
+      const secret = JSON.parse(Buffer.from(pairing.ticket.slice('sf-pair-1.'.length), 'base64url').toString('utf8')).secret as string;
+      const runnerKey = 'a'.repeat(64);
+      child.emitStdout({ type: 'conn_opened', connId: 'p1', remoteKey: runnerKey, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'p1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'pair.claim',
+          params: { secret, runnerName: 'allow-box', platform: 'linux', arch: 'x64', version: '0.2.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId = mod.list(owner).runners[0]!.id;
+      db.prepare("UPDATE runners SET state = 'paired', engine_available = 1 WHERE id = ?").run(runnerId);
+      const grantRef = vault.put('allow-grant', { accessToken: 'ghu_allow', refreshToken: 'ghr_allow', expiresAt: Date.now() + 3_600_000 });
+      db.prepare(`
+        INSERT INTO runner_copilot_grants (id, runner_id, user_id, identity_id, host_id, registration_binding, credential_ref, state, created_at, updated_at)
+        VALUES ('g-allow', ?, 'u-owner', 'ident-owner', 'github.com', 'reg-1', ?, 'active', 1, 1)
+      `).run(runnerId, grantRef);
+      db.exec(`
+        INSERT INTO repositories (id, provider, canonical_host, provider_scope, provider_repo_id, canonical_url)
+        VALUES ('repo-allow', 'github', 'github.com', 'org/repo', '202', 'https://github.com/org/repo');
+        INSERT INTO repo_connections (id, repo_id, user_id, identity_id, connected_at)
+        VALUES ('conn-allow', 'repo-allow', 'u-owner', 'ident-owner', 1);
+      `);
+      db.prepare(`
+        INSERT INTO runs (
+          id, requester_id, connection_id, repo_id, identity_id, connection_generation,
+          copilot_account_id, repo_owner, repo_name, provider_repo_id, default_branch,
+          requester_login, requester_github_id, work_item_key, parent_issue_number, title,
+          issue_url, work_mode, planner_model, implementer_model, reviewer_model,
+          reviewer_same_family, state, next_poll_at, created_at, updated_at, runner_id
+        ) VALUES (
+          'run-allow', 'u-owner', 'conn-allow', 'repo-allow', 'ident-owner', 1,
+          'acc-1', 'org', 'repo', '202', 'main',
+          'owner', '42', '99', 99, 'Issue 99',
+          'https://github.com/org/repo/issues/99', 'byoc', 'm-p', 'm-i', 'm-r',
+          0, 'working', 1, 1, 1, ?
+        )
+      `).run(runnerId);
+      db.prepare(`
+        INSERT INTO run_pieces (run_id, piece_id, ordinal, title, scope, acceptance_checks, depends_on, state, updated_at)
+        VALUES ('run-allow', 'p1', 1, 'Piece 1', 'Scope', '[]', '[]', 'implementing', 1)
+      `).run();
+      db.prepare(`
+        INSERT INTO run_sessions (id, run_id, piece_id, role, work_mode, model, active, created_at, updated_at)
+        VALUES ('sess-allow', 'run-allow', 'p1', 'implementer', 'byoc', 'm-i', 1, 1, 1)
+      `).run();
+
+      child.emitStdout({ type: 'conn_opened', connId: 'c1', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'h1',
+          method: 'hello',
+          params: { runnerId, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2, engineAvailable: true },
+        }),
+      });
+
+      const lease = mod.enqueueLease({
+        runId: 'run-allow',
+        sessionRowId: 'sess-allow',
+        runnerId,
+        role: 'implementer',
+        passKind: 'implement_piece',
+        offer: {
+          repoUrl: 'https://github.com/org/repo.git',
+          defaultBranch: 'main',
+          branchName: 'factory/issue-99',
+          baseSha: 'a'.repeat(40),
+          expectedHeadSha: null,
+          headMustExist: false,
+          model: 'm-i',
+          reasoningEffort: 'medium',
+          instructions: 'Implement',
+          prompt: 'Go',
+          loadoutDigest: 'd'.repeat(64),
+          author: { name: 'Factory', email: 'factory@example.com' },
+          commitMessage: 'Work',
+          pushBranch: true,
+          timeoutSecs: 1800,
+        },
+      });
+      const offerMsg = sendCommandsFor(child, 'c1').find((m) => m['method'] === 'lease.offer')!;
+      child.emitStdout({ type: 'frame', connId: 'c1', line: JSON.stringify({ jsonrpc: '2.0', id: offerMsg['id'], result: { accepted: true } }) });
+
+      // Pinned built-in tool succeeds.
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'tc-ok',
+          method: 'tool.call',
+          params: { leaseId: lease.id, epoch: 1, sessionId: 'sess-allow', callId: 'c-ok', tool: 'get_run_context', arguments: {} },
+        }),
+      });
+      // Unpinned built-in tools are refused without invoking callbacks.
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'tc-prog',
+          method: 'tool.call',
+          params: { leaseId: lease.id, epoch: 1, sessionId: 'sess-allow', callId: 'c-prog', tool: 'report_progress', arguments: { status: 'hi' } },
+        }),
+      });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'tc-find',
+          method: 'tool.call',
+          params: {
+            leaseId: lease.id,
+            epoch: 1,
+            sessionId: 'sess-allow',
+            callId: 'c-find',
+            tool: 'report_finding',
+            arguments: { path: 'src/a.ts', summary: 'Issue', suggestion: 'Fix it' },
+          },
+        }),
+      });
+
+      const replies = sendCommandsFor(child, 'c1');
+      expect(replies.find((m) => m['id'] === 'tc-ok')).toMatchObject({ result: { callId: 'c-ok', outcome: 'ok' } });
+      expect(replies.find((m) => m['id'] === 'tc-prog')).toMatchObject({
+        result: { callId: 'c-prog', outcome: 'refused', code: 'TOOL_NOT_ALLOWED' },
+      });
+      expect(replies.find((m) => m['id'] === 'tc-find')).toMatchObject({
+        result: { callId: 'c-find', outcome: 'refused', code: 'TOOL_NOT_ALLOWED' },
+      });
+      expect(progressCalls).toEqual([]);
+      expect(findingCalls).toEqual([]);
+    } finally {
+      await mod.close();
+      vault.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

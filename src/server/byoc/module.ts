@@ -1183,6 +1183,22 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
                 }));
                 return;
               }
+              if (options.runLoadouts) {
+                const manifest = options.runLoadouts.getManifest(
+                  lease.runId,
+                  lease.role,
+                  lease.offer.loadoutDigest,
+                );
+                if (!manifest || !manifest.builtinTools.includes(parsed.params.tool)) {
+                  gateway.send(connId, jsonRpcResult(parsed.id, {
+                    callId: parsed.params.callId,
+                    outcome: 'refused',
+                    code: 'TOOL_NOT_ALLOWED',
+                    message: 'Built-in tool is not pinned in this session loadout.',
+                  }));
+                  return;
+                }
+              }
               const result = builtinTools.handleToolCall(lease, parsed.params);
               gateway.send(connId, jsonRpcResult(parsed.id, result));
               return;

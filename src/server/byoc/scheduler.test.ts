@@ -383,4 +383,25 @@ describe('ByocScheduler', () => {
     expect(sendOffer).not.toHaveBeenCalled();
     expect(h.leases.getLease(l2.id)?.state).toBe('queued');
   });
+
+  it('leaves lease queued on CAPACITY_FULL without immediate redispatch so handoff does not exhaust attempts', () => {
+    const l1 = h.seedLease('run-cap', 'sess-cap', 'runner-a');
+
+    h.scheduler.trigger();
+    expect(h.sentOffers).toHaveLength(1);
+    expect(h.sentOffers[0]).toMatchObject({ leaseId: l1.id, epoch: 1 });
+
+    // Runner declines with CAPACITY_FULL while finishing teardown of the prior session.
+    h.scheduler.handleOfferResponse(l1.id, 1, { accepted: false, reason: 'CAPACITY_FULL' });
+    expect(h.sentOffers).toHaveLength(1);
+    expect(h.leases.getLease(l1.id)).toMatchObject({
+      state: 'queued',
+      consecutiveDeclines: 1,
+    });
+
+    // A later scheduler pass (heartbeat / safety tick) dispatches attempt #2 cleanly.
+    h.scheduler.trigger();
+    expect(h.sentOffers).toHaveLength(2);
+    expect(h.sentOffers[1]).toMatchObject({ leaseId: l1.id, epoch: 2 });
+  });
 });

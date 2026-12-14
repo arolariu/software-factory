@@ -647,9 +647,10 @@ it('offers runs on any github.com connection while they are on', () => {
 it('offers a work mode only while the owner enables it', () => {
   const { state, capabilities } = world();
   expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(true);
+  expect(capabilities.offered(requester, 'conn', 'byoc')).toBe(true);
   state.settings = { mode: 'factory_managed' };
   expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(true);
-  expect(capabilities.offered(requester, 'conn', 'byoc')).toBe(true);
+  expect(capabilities.offered(requester, 'conn', 'byoc')).toBe(false);
   expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(false);
   state.settings = { mode: 'off' };
   expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(false);
@@ -798,4 +799,46 @@ it('reports exact BYOC precondition codes and admits workMode=byoc using portal 
   await expect(
     caps.admit(requester, 'conn', start({ workMode: 'byoc', runnerId: '33333333-3333-4333-8333-333333333333' })),
   ).rejects.toThrow('INVALID_REQUEST');
+
+  // 8. Excludes pairing/grant-ineligible runners from launch options even when another runner enables BYOC.
+  const runnerPending = '44444444-4444-4444-8444-444444444444';
+  const runnerReauth = '55555555-5555-4555-8555-555555555555';
+  runners = [
+    {
+      id: runnerPending, name: 'pending-default', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0,
+      engineAvailable: true, isDefault: true, state: 'needs_copilot', copilotGrantState: null,
+    },
+    {
+      id: runnerReauth, name: 'reauth-box', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0,
+      engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'needs_reauth',
+    },
+    {
+      id: runnerB, name: 'box-b', online: true, linkPath: 'relay', capacity: 4, runningSessions: 0,
+      engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'active',
+    },
+  ];
+  const filteredOpts = await caps.options(requester, 'conn', {});
+  expect(filteredOpts.workModes.byoc).toEqual({ available: true });
+  expect(filteredOpts.byocRunners?.map((r) => r.id)).toEqual([runnerB]);
+
+  // 9. Disables BYOC under Team runs mode = 'factory_managed' (sessions on this host only).
+  const hostOnlyCaps = createRunCapabilities({
+    settings: () => ({ mode: 'factory_managed' }),
+    connection: () => connection,
+    access: () => 'valid',
+    copilotAccounts: () => ({ items: [account], defaultAccountId: 'copilot' }),
+    models: async () => catalog,
+    portsFor: async () => ({ github: baseGithub } as unknown as RunPorts),
+    defaults: () => undefined,
+    activePieces: () => [],
+    probeGit: async () => ({ available: true, version: '2.45.0', reasonCode: null }),
+    byocRunners: () => runners,
+    previewLoadouts: () => preview,
+  });
+  const hostOnlyOpts = await hostOnlyCaps.options(requester, 'conn', {});
+  expect(hostOnlyOpts.workModes.byoc).toEqual({ available: false, reasonCode: 'MODE_DISABLED' });
+  expect(hostOnlyOpts.byocRunners).toEqual([]);
+  await expect(
+    hostOnlyCaps.admit(requester, 'conn', start({ workMode: 'byoc', runnerId: runnerB })),
+  ).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });

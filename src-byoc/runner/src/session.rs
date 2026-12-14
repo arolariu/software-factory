@@ -59,6 +59,10 @@ pub struct SessionSpec {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoadoutSpec {
     pub shim_tools: Vec<ShimToolSpec>,
+    /// Pinned built-in `software-factory` tools allowed for this session's role. When `None`,
+    /// every tool in [`tools_for`] for the role is registered; when `Some(allowed)`, only the
+    /// role's tools whose names appear in `allowed` are registered.
+    pub builtin_tools: Option<Vec<String>>,
     pub plugin_directories: Vec<String>,
     pub selected_agent: Option<String>,
 }
@@ -177,7 +181,16 @@ impl SessionPlan {
 /// `schema_hash` does not match [`tool_definition_hash`], whose schema is not a JSON object, or
 /// whose name collides with a built-in, factory, or earlier shim tool.
 pub fn plan_session(spec: &SessionSpec) -> Result<SessionPlan, SessionPlanError> {
-    let client_tools = tools_for(spec.role);
+    let client_tools: Vec<FactoryTool> = match spec.loadout.builtin_tools.as_deref() {
+        Some(allowed) => {
+            let allowset: BTreeSet<&str> = allowed.iter().map(String::as_str).collect();
+            tools_for(spec.role)
+                .into_iter()
+                .filter(|tool| allowset.contains(tool.name()))
+                .collect()
+        }
+        None => tools_for(spec.role),
+    };
     let builtins: Vec<String> = builtin_tools(spec.role)
         .into_iter()
         .map(str::to_owned)

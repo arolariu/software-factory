@@ -181,7 +181,7 @@ dial_pid=""
 
 listen_status=0
 if [[ -n "$listen_pid" ]]; then
-  if [[ "$restarted" -eq 0 ]]; then
+  if [[ "$restarted" -eq 0 || "$dial_status" -ne 0 ]]; then
     kill "$listen_pid" 2>/dev/null || true
   fi
   wait "$listen_pid" || listen_status=$?

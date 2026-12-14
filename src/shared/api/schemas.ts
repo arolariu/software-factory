@@ -129,7 +129,7 @@ const byocQuestion = object({
   leaseId: id,
   sessionRowId: id,
   question: nonempty,
-  choices: nullable(Type.Array(nonempty, { maxItems: 20 })),
+  choices: nullable(Type.Array(nonempty, { maxItems: 64 })),
   state: names('open', 'answered', 'expired', 'cancelled'),
   answer: nullable(text),
   createdAt: at,

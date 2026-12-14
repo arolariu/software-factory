@@ -1234,3 +1234,42 @@ async fn settled_tools_stops_immediately_on_changed_definition_or_closed_stream(
     assert_eq!(result, vec![missing("search")]);
     assert_eq!(observe_calls, 1);
 }
+
+#[test]
+fn structured_only_mcp_replies_ignore_empty_content_array() {
+    let structured = json!({"ticketId": "T-42", "status": "created"});
+
+    let ok_res = super::tool_call_result_to_sdk(ToolCallResult {
+        call_id: "c-struct-ok".to_owned(),
+        outcome: ToolCallOutcome::Ok,
+        code: None,
+        message: None,
+        content: Some(json!([])),
+        structured_content: Some(structured.clone()),
+        result_blob: None,
+    });
+    match ok_res {
+        ToolResult::Text(text) => assert_eq!(text, structured.to_string()),
+        other => panic!("expected Text with structured content, got {other:?}"),
+    }
+
+    let err_res = super::tool_call_result_to_sdk(ToolCallResult {
+        call_id: "c-struct-err".to_owned(),
+        outcome: ToolCallOutcome::ToolError,
+        code: None,
+        message: None,
+        content: Some(json!([])),
+        structured_content: Some(json!({"error": "rate_limited"})),
+        result_blob: None,
+    });
+    match err_res {
+        ToolResult::Expanded(expanded) => {
+            assert_eq!(expanded.text_result_for_llm, r#"{"error":"rate_limited"}"#);
+            assert_eq!(
+                expanded.error.as_deref(),
+                Some(r#"{"error":"rate_limited"}"#)
+            );
+        }
+        other => panic!("expected Expanded failure with structured error, got {other:?}"),
+    }
+}

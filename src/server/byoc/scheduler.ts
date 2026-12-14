@@ -190,7 +190,9 @@ export function createByocScheduler(deps: ByocSchedulerDeps): ByocScheduler {
       const outcome = leases.recordOfferDeclineOrTimeout(leaseId, epoch, result.reason);
       if (outcome) {
         onLeaseChanged?.(outcome.lease);
-        trigger();
+        if (result.reason !== 'CAPACITY_FULL') {
+          trigger();
+        }
       }
     },
   };

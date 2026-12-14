@@ -246,3 +246,22 @@ fn delivered_shim_canonical_hash_matches_factory_loadout_vector() {
         .expect("plan_session accepts factory delivered shim vector");
     assert_eq!(plan.shim_tools, vec![delivered]);
 }
+
+#[test]
+fn plan_filters_factory_tools_by_pinned_builtin_allowlist() {
+    let mut s = spec(Role::Implementer, vec![]);
+    s.loadout.builtin_tools = Some(vec![
+        "get_run_context".to_owned(),
+        "unknown_tool".to_owned(),
+    ]);
+    let plan = plan_session(&s).expect("valid filtered plan");
+
+    assert_eq!(
+        plan.client_tools,
+        vec![crate::factory_tools::FactoryTool::GetRunContext]
+    );
+    assert!(offers(&plan, "get_run_context"));
+    assert!(!offers(&plan, "report_progress"));
+    assert!(!offers(&plan, "report_finding"));
+    assert!(!offers(&plan, "ask_owner"));
+}

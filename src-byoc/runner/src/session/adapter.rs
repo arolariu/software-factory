@@ -622,7 +622,10 @@ fn is_mcp_content_blocks(value: &Value) -> bool {
 }
 
 fn format_value_content(content: Option<&Value>, structured_content: Option<&Value>) -> String {
-    match (content, structured_content) {
+    let effective_content = content.filter(|value| {
+        !matches!(value, Value::Array(items) if items.is_empty() && structured_content.is_some())
+    });
+    match (effective_content, structured_content) {
         (Some(Value::String(text)), _) => text.clone(),
         (Some(value), _) => value.to_string(),
         (None, Some(Value::String(text))) => text.clone(),

@@ -1700,7 +1700,7 @@ impl SessionManager {
         check_revoked()?;
 
         // 3. Fetch, verify, and materialize pinned loadout.
-        let shim_tools = self
+        let (shim_tools, builtin_tools) = self
             .fetch_and_materialize_loadout(offer, &paths.loadout, link)
             .await?;
 
@@ -1716,6 +1716,7 @@ impl SessionManager {
             instructions: offer.instructions.clone(),
             loadout: LoadoutSpec {
                 shim_tools,
+                builtin_tools: Some(builtin_tools),
                 ..LoadoutSpec::default()
             },
         })
@@ -2020,7 +2021,7 @@ impl SessionManager {
         offer: &LeaseOfferParams,
         loadout_root: &Path,
         link: &LinkHandle,
-    ) -> Result<Vec<ShimToolSpec>, LeaseFailure> {
+    ) -> Result<(Vec<ShimToolSpec>, Vec<String>), LeaseFailure> {
         let epoch = self.current_epoch(&offer.lease_id, offer.epoch).await;
         let loadout = link
             .call::<LoadoutGetParams, LoadoutGetResult>(
@@ -2090,7 +2091,7 @@ impl SessionManager {
                 .map_err(|msg| LeaseFailure::new("LOADOUT_INVALID", "validation", msg))?;
         }
 
-        Ok(shim_tools)
+        Ok((shim_tools, loadout.manifest.builtin_tools))
     }
 
     async fn fetch_verified_blob(
