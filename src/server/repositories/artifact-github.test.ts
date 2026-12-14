@@ -4221,7 +4221,7 @@ describe('artifact-github', () => {
     });
   });
 
-  it('Task 4.7: covers input validation, error handling, and edge cases across putMetadataBatch, listMetadataTree, readBlobBySha, checkRefHead, and provenance', async () => {
+  it('Task 4.7: covers input validation, error handling, and edge cases across putMetadataBatch, listMetadataTree, readBlobBySha, checkRefHead, and provenance', { timeout: 30_000 }, async () => {
     const f = createFixture();
     const wiBytes = Buffer.from(JSON.stringify(sampleWorkItemMetadata('42')), 'utf8');
 

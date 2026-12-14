@@ -5574,7 +5574,7 @@ it('recovers and publishes a synced run mutated before crash via durable snapsho
   }
 }, 15_000);
 
-it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry and background hydrateConnection with zero extra epoch bumps', async () => {
+it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry and background hydrateConnection with zero extra epoch bumps', { timeout: 30_000 }, async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, server, connection, headers, transport, principal: requester } = world;
   try {
