@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import Value from 'typebox/value';
 import {
   parseRunBranchSnapshot,
@@ -15,10 +14,9 @@ import type {
   RunStore,
 } from '../persistence/run-store.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
-import type { ActivityEventInput, ActivityIngestPort } from './activity/types.js';
+import type { ActivityIngestPort } from './activity/types.js';
 import { neutralizeGitHubText } from './instructions.js';
 import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal } from './states.js';
 import type {
   ActivityKind,
   AgentTaskState,
@@ -717,50 +715,6 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
   } catch (error) {
     if (isSqliteConstraintError(error)) return 'invalid';
     throw error;
-  }
-
-  if (outcome === 'inserted' || outcome === 'updated' || outcome === 'stepped_down') {
-    const projected: ActivityEventInput[] = bundle.activity.map((item) => {
-      const digest = createHash('sha256')
-        .update(`${item.occurredAt}\0${item.kind}\0${item.pieceId ?? ''}\0${item.label}`)
-        .digest('hex');
-      const sourceVersion = `mirror:${digest}`;
-      return {
-        runId: bundle.run.id,
-        pieceId: item.pieceId,
-        sessionRowId: null,
-        runtimeSource: 'engine',
-        eventId: sourceVersion,
-        sourceVersion,
-        parentEventId: null,
-        sdkType: `engine.${item.kind}`,
-        category: 'lifecycle',
-        level: 3,
-        status: 'info',
-        title: item.label,
-        payload: {
-          kind: item.kind,
-          label: item.label,
-          mirrored: true,
-          ...(item.pieceId !== null ? { pieceId: item.pieceId } : {}),
-        },
-        occurredAt: item.occurredAt,
-      };
-    });
-    if (input.activityIngest) {
-      input.activityIngest.recordMany(projected);
-    } else {
-      for (const event of projected) {
-        input.store.appendActivityEvent(event);
-      }
-    }
-    if (isTerminal(bundle.run.state)) {
-      if (input.activityIngest) {
-        input.activityIngest.finalize(bundle.run.id, bundle.run.state, bundle.run.updatedAt);
-      } else {
-        input.store.markActivityFinalized(bundle.run.id, bundle.run.updatedAt);
-      }
-    }
   }
 
   if (outcome === 'stepped_down') {

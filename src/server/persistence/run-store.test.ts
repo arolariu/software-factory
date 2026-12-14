@@ -2128,16 +2128,74 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
   // Cutoff 2_500 covers runId (updated_at=2_000), NOT otherRunId (updated_at=3_000) and NOT activeRunId (non-terminal)
   const pruned = store.pruneOldActivityEvents(2_500);
   expect(pruned).toBe(3); // ev6 (level 4) + ev7 (level 5) + 1 legacy run_local_session_events row
-  // level <= 3 rows on runId remain intact
-  expect(store.activityEvents(runId, {}).map((e) => e.seq)).toEqual([ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq]);
+  // level <= 3 rows on runId remain intact (including the atomic engine.state_changed row from transition to completed)
+  const kept = store.activityEvents(runId, {});
+  expect(kept.slice(0, 5).map((e) => e.seq)).toEqual([ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq]);
+  expect(kept.slice(5).map((e) => e.sdkType)).toEqual(['engine.state_changed']);
   expect(store.localSessionEvents(runId)).toEqual([]);
   // newer terminal run and active run keep their debug/trace events
-  expect(store.activityEvents(otherRunId, {})).toHaveLength(2);
+  expect(store.activityEvents(otherRunId, {}).filter((e) => e.sdkType !== 'engine.state_changed')).toHaveLength(2);
   expect(store.activityEvents(activeRunId, {})).toHaveLength(1);
 
   // Cascade delete on run removes remaining run_activity_events
   db.prepare('DELETE FROM runs WHERE id = ?').run(runId);
   expect(store.activityEvents(runId, {})).toEqual([]);
+});
+
+it('records every checks rerun transition and publishes atomic projections only after commit', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun(109));
+  const published: Array<{ seq: number; sdkType: string; title: string }> = [];
+  store.setActivityBus({
+    publish(event) {
+      published.push({ seq: event.seq, sdkType: event.sdkType, title: event.title });
+    },
+    notifyFinalized() {},
+  });
+
+  // Rolled-back atomic block neither persists nor publishes
+  expect(() => store.atomic(() => {
+    store.addActivity(runId, 'note', 'Will roll back');
+    throw new Error('forced rollback');
+  })).toThrow('forced rollback');
+  expect(store.activityEvents(runId, {})).toEqual([]);
+  expect(published).toEqual([]);
+
+  // Checks rerun on same headSha: passed -> pending -> failed -> pending -> passed
+  store.createPieces(runId, {
+    summary: 'Goal',
+    pieces: [{ id: 'p1', title: 'P1', scope: 'S', acceptanceChecks: [], dependsOn: [] }],
+  });
+  for (const [checks, passed, total] of [
+    ['passed', 2, 2],
+    ['pending', 0, 2],
+    ['failed', 1, 2],
+    ['pending', 0, 2],
+    ['passed', 2, 2],
+  ] as const) {
+    clock.now += 1_000;
+    store.updatePiece(runId, 'p1', {
+      prNumber: 43,
+      prUrl: 'https://github.com/org/repo/pull/43',
+      headSha: 'sha-same',
+      checks,
+      checksPassed: passed,
+      checksTotal: total,
+    });
+  }
+  // Identical repeat does not emit a 6th event
+  store.updatePiece(runId, 'p1', {
+    prNumber: 43,
+    prUrl: 'https://github.com/org/repo/pull/43',
+    headSha: 'sha-same',
+    checks: 'passed',
+    checksPassed: 2,
+    checksTotal: 2,
+  });
+
+  const checkEvents = store.activityEvents(runId, {}).filter((e) => e.sdkType === 'engine.checks_updated');
+  expect(checkEvents.map((e) => e.payload['checks'])).toEqual(['passed', 'pending', 'failed', 'pending', 'passed']);
+  expect(published.filter((e) => e.sdkType === 'engine.checks_updated')).toHaveLength(5);
 });
 
 it('throws on constraint violations in appendActivityEvent instead of returning null', () => {

@@ -52,6 +52,8 @@ export interface SdkEventNormalizerOptions {
 export interface SdkEventNormalizer {
   ingest(event: RawSdkEvent): ActivityEventInput[];
   flush(): ActivityEventInput[];
+  flushExpired(atMs?: number): ActivityEventInput[];
+  nextFlushDelayMs(atMs?: number): number | null;
 }
 
 // Complete classification of all 158 SessionEvent variants in @github/copilot-sdk@1.0.34
@@ -273,6 +275,7 @@ interface ShellOutputBuffer {
   stream?: string;
   text: string;
   chunkCount: number;
+  originIds: string[];
   firstAt: number;
   occurredAt: number;
   parentEventId: string | null;
@@ -501,8 +504,21 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     return null;
   }
 
+  function boundedVersionKey(raw: string): string {
+    if (raw.length <= MAX_EVENT_ID_CHARS) return raw;
+    const digest = createHash('sha256').update(raw).digest('hex').slice(0, 24);
+    return `${raw.slice(0, MAX_EVENT_ID_CHARS - 25)}:${digest}`;
+  }
+
+  function makeDeliverySourceVersion(sdkType: string, rawEventId: string | undefined): string | null {
+    const trimmedId = rawEventId?.trim();
+    if (!trimmedId) return null;
+    return boundedVersionKey(`sdk:${options.sessionRowId}:${sdkType}:${trimmedId}`);
+  }
+
   function buildEvent(params: {
     eventId: string;
+    sourceVersion?: string | null | undefined;
     parentEventId: string | null;
     sdkType: string;
     category: ActivityCategory;
@@ -526,6 +542,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       sessionRowId: options.sessionRowId,
       runtimeSource: options.runtimeSource,
       eventId: clampString(params.eventId, MAX_EVENT_ID_CHARS),
+      ...(params.sourceVersion !== undefined ? { sourceVersion: params.sourceVersion } : {}),
       parentEventId: params.parentEventId,
       sdkType: safeSdkType,
       category: params.category,
@@ -540,7 +557,8 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
   function emitShellBuffer(buf: ShellOutputBuffer): ActivityEventInput {
     shellBuffers.delete(buf.toolCallId);
     const prevCount = shellChunkCounts.get(buf.toolCallId) ?? 0;
-    shellChunkCounts.set(buf.toolCallId, prevCount + 1);
+    const chunkOrdinal = prevCount + 1;
+    shellChunkCounts.set(buf.toolCallId, chunkOrdinal);
 
     const secrets = getSecrets();
     const bounded = redactBounded(buf.text, SHELL_OUTPUT_FLUSH_CHARS, secrets);
@@ -555,8 +573,18 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       payload['originalChars'] = bounded.originalChars;
     }
 
+    const originMaterial =
+      buf.originIds.length > 0
+        ? buf.originIds.join('\0')
+        : `${buf.firstAt}\0${buf.occurredAt}\0${buf.chunkCount}\0${buf.text}`;
+    const originDigest = createHash('sha256').update(originMaterial).digest('hex').slice(0, 24);
+    const sourceVersion = boundedVersionKey(
+      `sdk:${options.sessionRowId}:shell:${buf.toolCallId}:${buf.sdkType}:${buf.stream ?? 'default'}:c${chunkOrdinal}:${originDigest}`,
+    );
+
     return buildEvent({
       eventId: `tool:${buf.toolCallId}`,
+      sourceVersion,
       parentEventId: buf.parentEventId,
       sdkType: buf.sdkType,
       category: 'tool',
@@ -586,15 +614,24 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       return [];
     }
 
+    const rawOriginId =
+      asString(event.id) ??
+      (typeof data['sequence'] === 'number' && Number.isFinite(data['sequence'])
+        ? `seq:${data['sequence']}`
+        : undefined);
     const stream = asString(data['stream']);
     const nowMs = now();
     const out: ActivityEventInput[] = [];
     const existing = shellBuffers.get(toolCallId);
     if (existing) {
       if (existing.sdkType === sdkType && existing.stream === stream) {
+        if (rawOriginId && existing.originIds.includes(rawOriginId)) {
+          return [];
+        }
         existing.text =
           sdkType === 'tool.execution_partial_result' ? rawText : existing.text + rawText;
         existing.chunkCount += 1;
+        if (rawOriginId) existing.originIds.push(rawOriginId);
         existing.occurredAt = occurredAt;
         if (
           nowMs - existing.firstAt >= SHELL_OUTPUT_FLUSH_MS ||
@@ -616,6 +653,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       sdkType,
       text: rawText,
       chunkCount: 1,
+      originIds: rawOriginId ? [rawOriginId] : [],
       firstAt: nowMs,
       occurredAt,
       parentEventId,
@@ -1142,6 +1180,8 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
           if (tcId) toolParentByCallId.set(tcId, parentEventId);
         }
 
+        const deliverySourceVersion = makeDeliverySourceVersion(sdkType, safeRawId);
+
         if (!rule) {
           const payload: Record<string, unknown> = {
             ...extractSafeScalars(data),
@@ -1151,6 +1191,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
           out.push(
             buildEvent({
               eventId,
+              sourceVersion: deliverySourceVersion,
               parentEventId,
               sdkType,
               category: 'other',
@@ -1169,6 +1210,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         out.push(
           buildEvent({
             eventId,
+            sourceVersion: deliverySourceVersion,
             parentEventId,
             sdkType,
             category: rule.category,
@@ -1196,6 +1238,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         return [
           buildEvent({
             eventId: fallbackId,
+            sourceVersion: makeDeliverySourceVersion(sdkType, fallbackRawId),
             parentEventId: null,
             sdkType,
             category: 'other',
@@ -1216,6 +1259,28 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         results.push(emitShellBuffer(buf));
       }
       return results;
+    },
+
+    flushExpired(atMs?: number): ActivityEventInput[] {
+      const refNow = atMs ?? now();
+      const results: ActivityEventInput[] = [];
+      for (const buf of [...shellBuffers.values()]) {
+        if (refNow - buf.firstAt >= SHELL_OUTPUT_FLUSH_MS) {
+          results.push(emitShellBuffer(buf));
+        }
+      }
+      return results;
+    },
+
+    nextFlushDelayMs(atMs?: number): number | null {
+      if (shellBuffers.size === 0) return null;
+      const refNow = atMs ?? now();
+      let minDelay = Number.POSITIVE_INFINITY;
+      for (const buf of shellBuffers.values()) {
+        const remaining = Math.max(0, SHELL_OUTPUT_FLUSH_MS - (refNow - buf.firstAt));
+        if (remaining < minDelay) minDelay = remaining;
+      }
+      return Number.isFinite(minDelay) ? minDelay : null;
     },
   };
 }

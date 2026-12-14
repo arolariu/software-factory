@@ -97,10 +97,12 @@
   let loadingEarlier = $state(false);
   let loadError = $state('');
   let earlierError = $state('');
+  let streamError = $state('');
   let hasEarlier = $state(false);
   let trimmedCount = $state(0);
   let browsingHistory = $state(false);
   let reloadNonce = $state(0);
+  const countedLiveSeqs = new Set<number>();
 
   let isLiveRun = $state(false);
   let finalized = $state(false);
@@ -168,10 +170,16 @@
     pieceFilter = value === '' ? null : value;
   }
 
+  function incrementLevelCount(seq: number, level: ActivityLevelName): void {
+    if (countedLiveSeqs.has(seq)) return;
+    countedLiveSeqs.add(seq);
+    levelCounts = { ...levelCounts, [level]: levelCounts[level] + 1 };
+  }
+
   function appendEvent(incoming: ActivityEvent): void {
+    incrementLevelCount(incoming.seq, incoming.level);
     if (browsingHistory) return;
     if (events.some((e) => e.seq === incoming.seq)) return;
-    levelCounts = { ...levelCounts, [incoming.level]: levelCounts[incoming.level] + 1 };
     const next = [...events, incoming];
     if (next.length > maxEvents) {
       const overflow = next.length - maxEvents;
@@ -241,7 +249,18 @@
         return raw;
       }
     }
-    return null;
+    const keys = Object.keys(payload);
+    if (keys.length === 0) return null;
+    const isTrivialLifecycleLabelOnly =
+      keys.every((k) => k === 'kind' || k === 'label' || k === 'pieceId' || k === 'mirrored') &&
+      typeof payload['label'] === 'string' &&
+      payload['label'].trim() === normalizedTitle;
+    if (isTrivialLifecycleLabelOnly) return null;
+    try {
+      return JSON.stringify(payload, null, 2);
+    } catch {
+      return null;
+    }
   }
 
   function isLargeDetail(text: string): boolean {
@@ -374,7 +393,10 @@
         }
 
         events = collected;
+        countedLiveSeqs.clear();
+        for (const ev of collected) countedLiveSeqs.add(ev.seq);
         levelCounts = { ...snapshot.levelCounts };
+        streamError = '';
         trimmedCount = omitted;
         hasEarlier = Boolean(snapshot.hasEarlier) || omitted > 0;
         isLiveRun = snapshot.live;
@@ -398,9 +420,19 @@
             afterSeq: snapshot.nextSeq ?? 0,
             pollIntervalMs: snapshot.mirrored ? 30_000 : undefined,
             onEvent: appendEvent,
+            onLevelCount: ({ seq, level }) => {
+              incrementLevelCount(seq, level);
+            },
+            onLevelCounts: (counts) => {
+              levelCounts = { ...counts };
+            },
             onDone: () => {
               finalized = true;
               isLiveRun = false;
+            },
+            onError: () => {
+              isLiveRun = false;
+              streamError = 'Live activity updates stopped because access expired or this run is no longer available.';
             },
             onStateChange: (next) => {
               streamState = next;
@@ -642,6 +674,13 @@
 
         {#if trimmedCount > 0}
           <p class="trimmed-note">{`Earlier events trimmed (${trimmedCount} omitted from view).`}</p>
+        {/if}
+
+        {#if streamError}
+          <div class="earlier-error" role="alert">
+            <span class="muted">{streamError}</span>
+            <button type="button" class="retry-btn" onclick={retryLoad}>Retry</button>
+          </div>
         {/if}
 
         {#if loading}

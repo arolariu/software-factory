@@ -1,10 +1,13 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { readPortal } from '../portal-read.js';
+import { PortalReadError, readPortal } from '../portal-read.js';
 
 export type ActivityConnectionState = 'connecting' | 'live' | 'reconnecting' | 'polling' | 'closed';
 
 export const DEFAULT_POLL_INTERVAL_MS = 3_000;
+export const DEFAULT_MAX_POLL_BACKOFF_MS = 30_000;
+export const DEFAULT_STABLE_CONNECTION_MS = 10_000;
 const MAX_CONSECUTIVE_SSE_ERRORS = 3;
+const NON_RETRYABLE_POLL_STATUSES = new Set([401, 403, 404]);
 
 export interface ReadRunActivityOptions {
   minLevel?: ApiDto<'runActivityLevel'> | undefined;
@@ -17,6 +20,11 @@ export interface ReadRunActivityOptions {
   limit?: number | undefined;
 }
 
+export interface ActivityLevelCountUpdate {
+  seq: number;
+  level: ApiDto<'runActivityLevel'>;
+}
+
 export interface OpenRunActivityStreamOptions {
   minLevel?: ApiDto<'runActivityLevel'> | undefined;
   categories?: readonly ApiDto<'runActivityCategory'>[] | undefined;
@@ -24,9 +32,21 @@ export interface OpenRunActivityStreamOptions {
   pieceId?: string | null | undefined;
   afterSeq?: number | undefined;
   pollIntervalMs?: number | undefined;
+  maxPollBackoffMs?: number | undefined;
+  stableConnectionMs?: number | undefined;
   onEvent: (event: ApiDto<'runActivityEvent'>) => void;
+  onLevelCount?: ((update: ActivityLevelCountUpdate) => void) | undefined;
+  onLevelCounts?: ((counts: ApiDto<'runActivity'>['levelCounts']) => void) | undefined;
   onDone?: ((state: string | null) => void) | undefined;
+  onError?: ((error: unknown) => void) | undefined;
   onStateChange?: ((state: ActivityConnectionState) => void) | undefined;
+}
+
+function isNonRetryablePollError(error: unknown): boolean {
+  if (error instanceof PortalReadError && NON_RETRYABLE_POLL_STATUSES.has(error.status)) {
+    return true;
+  }
+  return false;
 }
 
 function buildActivityQuery(options: ReadRunActivityOptions): string {
@@ -71,21 +91,42 @@ export function openRunActivityStream(
   });
   const url = `/api/runs/${encodeURIComponent(runId)}/activity/stream${query}`;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const maxPollBackoffMs = Math.max(
+    pollIntervalMs,
+    options.maxPollBackoffMs ?? DEFAULT_MAX_POLL_BACKOFF_MS,
+  );
+  const stableConnectionMs = options.stableConnectionMs ?? DEFAULT_STABLE_CONNECTION_MS;
 
   let closed = false;
   let polling = false;
   let consecutiveErrors = 0;
+  let consecutivePollErrors = 0;
   let lastSeq = options.afterSeq ?? 0;
+  let lastCountSeq = options.afterSeq ?? 0;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let stableOpenTimer: ReturnType<typeof setTimeout> | undefined;
   let pollController: AbortController | null = null;
 
   const setState = (state: ActivityConnectionState): void => {
     options.onStateChange?.(state);
   };
 
+  const clearStableOpenTimer = (): void => {
+    if (stableOpenTimer !== undefined) {
+      clearTimeout(stableOpenTimer);
+      stableOpenTimer = undefined;
+    }
+  };
+
+  const markConnectionHealthy = (): void => {
+    clearStableOpenTimer();
+    consecutiveErrors = 0;
+  };
+
   const emitEvent = (event: ApiDto<'runActivityEvent'>): void => {
     if (typeof event.seq !== 'number' || event.seq <= lastSeq) return;
     lastSeq = event.seq;
+    if (event.seq > lastCountSeq) lastCountSeq = event.seq;
     options.onEvent(event);
   };
 
@@ -95,6 +136,7 @@ export function openRunActivityStream(
   const close = (): void => {
     if (closed) return;
     closed = true;
+    clearStableOpenTimer();
     if (pollTimer !== undefined) {
       clearTimeout(pollTimer);
       pollTimer = undefined;
@@ -107,18 +149,19 @@ export function openRunActivityStream(
     setState('closed');
   };
 
-  const scheduleNextPoll = (): void => {
+  const scheduleNextPoll = (delayMs: number): void => {
     if (closed) return;
     pollTimer = setTimeout(() => {
       pollTimer = undefined;
       void pollOnce();
-    }, pollIntervalMs);
+    }, delayMs);
   };
 
   const pollOnce = async (): Promise<void> => {
     if (closed) return;
     const controller = new AbortController();
     pollController = controller;
+    let nextDelayMs = pollIntervalMs;
     try {
       const response = await readRunActivity(
         runId,
@@ -132,6 +175,8 @@ export function openRunActivityStream(
         controller.signal,
       );
       if (closed) return;
+      consecutivePollErrors = 0;
+      options.onLevelCounts?.(response.levelCounts);
       for (const event of response.events) {
         emitEvent(event);
       }
@@ -140,24 +185,38 @@ export function openRunActivityStream(
         close();
         return;
       }
-    } catch {
+    } catch (error) {
       if (closed) return;
+      if (isNonRetryablePollError(error)) {
+        close();
+        options.onError?.(error);
+        return;
+      }
+      consecutivePollErrors += 1;
+      nextDelayMs = Math.min(pollIntervalMs * 2 ** consecutivePollErrors, maxPollBackoffMs);
     } finally {
       if (pollController === controller) {
         pollController = null;
       }
     }
-    scheduleNextPoll();
+    scheduleNextPoll(nextDelayMs);
   };
 
   es.onopen = () => {
     if (closed || polling) return;
-    consecutiveErrors = 0;
     setState('live');
+    clearStableOpenTimer();
+    stableOpenTimer = setTimeout(() => {
+      stableOpenTimer = undefined;
+      if (!closed && !polling) {
+        consecutiveErrors = 0;
+      }
+    }, stableConnectionMs);
   };
 
   es.onerror = () => {
     if (closed || polling) return;
+    clearStableOpenTimer();
     consecutiveErrors += 1;
     const closedState =
       typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number'
@@ -177,7 +236,23 @@ export function openRunActivityStream(
     if (closed || polling) return;
     try {
       const parsed = JSON.parse(String(raw.data)) as ApiDto<'runActivityEvent'>;
+      if (typeof parsed.seq !== 'number') return;
+      markConnectionHealthy();
       emitEvent(parsed);
+    } catch {
+      // Ignore malformed SSE frames.
+    }
+  });
+
+  es.addEventListener('count', (raw: MessageEvent) => {
+    if (closed || polling) return;
+    try {
+      const parsed = JSON.parse(String(raw.data)) as Partial<ActivityLevelCountUpdate>;
+      if (typeof parsed.seq !== 'number' || typeof parsed.level !== 'string') return;
+      markConnectionHealthy();
+      if (parsed.seq <= lastCountSeq) return;
+      lastCountSeq = parsed.seq;
+      options.onLevelCount?.({ seq: parsed.seq, level: parsed.level as ApiDto<'runActivityLevel'> });
     } catch {
       // Ignore malformed SSE frames.
     }

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { hasCurrentSchema, migrate, schemaVersion } from './migrations.js';
+import { lifecycleActivitySourceVersion } from '../runs/activity/lifecycle.js';
 import { openDatabase } from './open.js';
 import { runStates, terminalRunStates } from '../runs/types.js';
 
@@ -1306,7 +1307,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
       INSERT INTO run_local_session_events (run_id,session_row_id,kind,payload_json,occurred_at)
       VALUES
         ('run-term','s-plan','status','{"status":"running","summary":"Session running"}',1100),
-        ('run-term','s-plan','prompt','{"summary":"Plan issue #7"}',1200),
+        ('run-term','s-plan','prompt','{"summary":"Plan issue #7 https://api.example.com/v1?access_token=legacy_tok_99&ok=1","detail":"GET https://api.example.com/v1?access_token=legacy_tok_99&ok=1"}',1200),
         ('run-term','s-impl','tool_start','{"toolName":"edit","toolCallId":"tc-1","summary":"Tool edit started"}',2100),
         ('run-term','s-impl','tool_result','{"toolName":"edit","toolCallId":"tc-1","success":true,"summary":"Tool edit succeeded"}',2200),
         ('run-term','s-impl','tool_result','{"toolName":"powershell","toolCallId":"tc-2","success":false,"summary":"Tool powershell failed"}',2300),
@@ -1319,6 +1320,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
         ('run-term','s-plan','usage','{"summary":"Recorded SDK usage metrics.","aiCredits":1.5}',3000);
       INSERT INTO run_activity (id,run_id,piece_id,kind,label,occurred_at)
       VALUES
+        (100,'run-term',NULL,'state','Planning',1500),
         (101,'run-term',NULL,'state','Completed',5000),
         (102,'run-active',NULL,'state','Working',2500);
     `);
@@ -1364,6 +1366,10 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
       ORDER BY seq ASC
     `).all('run-term');
 
+    const planningId = lifecycleActivitySourceVersion({ occurredAt: 1500, kind: 'state', pieceId: null, label: 'Planning' }, 0);
+    const completedId = lifecycleActivitySourceVersion({ occurredAt: 5000, kind: 'state', pieceId: null, label: 'Completed' }, 0);
+    const workingId = lifecycleActivitySourceVersion({ occurredAt: 2500, kind: 'state', pieceId: null, label: 'Working' }, 0);
+
     expect(termEvents).toEqual([
       {
         piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
@@ -1373,7 +1379,13 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
       {
         piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
         event_id: 'legacy-console:2', source_version: 'legacy-console:2',
-        sdk_type: 'user.message', category: 'message', level: 3, status: 'info', title: 'Plan issue #7',
+        sdk_type: 'user.message', category: 'message', level: 3, status: 'info',
+        title: 'Plan issue #7 https://api.example.com/v1?access_token=[REDACTED]&ok=1',
+      },
+      {
+        piece_id: null, session_row_id: null, runtime_source: 'engine',
+        event_id: planningId, source_version: planningId,
+        sdk_type: 'engine.state_changed', category: 'lifecycle', level: 3, status: 'info', title: 'Planning',
       },
       {
         piece_id: 'p1', session_row_id: 's-impl', runtime_source: 'factory_managed',
@@ -1427,10 +1439,17 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
       },
       {
         piece_id: null, session_row_id: null, runtime_source: 'engine',
-        event_id: 'legacy-activity:101', source_version: 'legacy-activity:101',
-        sdk_type: 'engine.state', category: 'lifecycle', level: 3, status: 'info', title: 'Completed',
+        event_id: completedId, source_version: completedId,
+        sdk_type: 'engine.state_changed', category: 'lifecycle', level: 3, status: 'info', title: 'Completed',
       },
     ]);
+
+    // Backfilled legacy console payload_json has URL query secrets redacted
+    const promptPayload = db.prepare<[], { payload_json: string }>(
+      "SELECT payload_json FROM run_activity_events WHERE source_version = 'legacy-console:2'",
+    ).get()!.payload_json;
+    expect(promptPayload).not.toContain('legacy_tok_99');
+    expect(promptPayload).toContain('access_token=[REDACTED]&ok=1');
 
     const activeEvents = db.prepare<[string], {
       runtime_source: string;
@@ -1450,9 +1469,9 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
     expect(activeEvents).toEqual([
       {
         runtime_source: 'engine',
-        event_id: 'legacy-activity:102',
-        source_version: 'legacy-activity:102',
-        sdk_type: 'engine.state',
+        event_id: workingId,
+        source_version: workingId,
+        sdk_type: 'engine.state_changed',
         category: 'lifecycle',
         level: 3,
         status: 'info',
@@ -1462,6 +1481,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 
     // Legacy run_activity rows remain untouched
     expect(db.prepare('SELECT id, run_id, kind, label FROM run_activity ORDER BY id').all()).toEqual([
+      { id: 100, run_id: 'run-term', kind: 'state', label: 'Planning' },
       { id: 101, run_id: 'run-term', kind: 'state', label: 'Completed' },
       { id: 102, run_id: 'run-active', kind: 'state', label: 'Working' },
     ]);

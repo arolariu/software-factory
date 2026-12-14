@@ -1160,7 +1160,34 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                 now,
               })
             : null;
+          let shellFlushTimer: ReturnType<typeof setTimeout> | undefined;
+          const clearShellFlushTimer = (): void => {
+            if (shellFlushTimer !== undefined) {
+              clearTimeout(shellFlushTimer);
+              shellFlushTimer = undefined;
+            }
+          };
+          const scheduleShellFlush = (): void => {
+            if (!normalizer) return;
+            const delay = normalizer.nextFlushDelayMs();
+            if (delay === null) {
+              clearShellFlushTimer();
+              return;
+            }
+            if (shellFlushTimer !== undefined) return;
+            shellFlushTimer = setTimeout(() => {
+              shellFlushTimer = undefined;
+              if (!normalizer) return;
+              try {
+                safeRecordActivityMany(normalizer.flushExpired());
+              } catch {
+                // Never let timed flush errors disrupt the session.
+              }
+              scheduleShellFlush();
+            }, delay);
+          };
           const flushNormalizer = (): void => {
+            clearShellFlushTimer();
             if (!normalizer) return;
             try {
               safeRecordActivityMany(normalizer.flush());
@@ -1171,6 +1198,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
 
           const teardownAttempt = async (confirmForRetry = false): Promise<boolean> => {
             let clientStopped = true;
+            clearShellFlushTimer();
             unsubscribe?.();
             unsubscribe = null;
             flushNormalizer();
@@ -1387,6 +1415,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                       ? { ...event, data: { ...data, guardRejected: true } }
                       : event;
                   safeRecordActivityMany(normalizer.ingest(eventForNormalizer));
+                  scheduleShellFlush();
                 }
 
                 if (isDeltaEvent(event.type)) return;

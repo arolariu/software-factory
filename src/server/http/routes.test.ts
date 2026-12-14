@@ -1657,6 +1657,8 @@ it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream
 
     expect(received.match(/^id: 1$/gm)?.length).toBe(1);
     expect(received).toContain('event: activity');
+    expect(received).toContain('event: count\ndata: {"seq":2,"level":"debug"}');
+    expect(received).toContain('event: count\ndata: {"seq":3,"level":"info"}');
     expect(received).not.toContain('Filtered debug');
     expect(received).not.toContain('Filtered category');
     expect(received).toContain('id: 4');

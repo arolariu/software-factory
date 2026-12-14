@@ -20,7 +20,8 @@ export const DEFAULT_ACTIVITY_TIER_CAPS: Readonly<Record<CappedActivityLevelName
 
 const DEFAULT_MAX_TRACKED_SESSIONS = 512;
 
-export type ActivityIngestStore = Pick<RunStore, 'appendActivityEvent' | 'markActivityFinalized'>;
+export type ActivityIngestStore = Pick<RunStore, 'appendActivityEvent' | 'markActivityFinalized'> &
+  Partial<Pick<RunStore, 'afterCommit' | 'setActivityBus'>>;
 
 export interface ActivityIngestDeps {
   store: ActivityIngestStore;
@@ -43,6 +44,14 @@ function isCappedLevel(level: ActivityLevel): level is CappedActivityLevel {
 export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPort {
   const { store, bus } = deps;
   const now = deps.now ?? Date.now;
+  const scheduleAfterCommit = (fn: () => void): void => {
+    if (store.afterCommit) {
+      store.afterCommit(fn);
+    } else {
+      fn();
+    }
+  };
+  store.setActivityBus?.(bus);
   const maxTrackedSessions = Math.max(1, deps.maxTrackedSessions ?? DEFAULT_MAX_TRACKED_SESSIONS);
   const numericCaps: Record<CappedActivityLevel, number> = {
     3: Math.max(0, deps.caps?.info ?? DEFAULT_ACTIVITY_TIER_CAPS.info),
@@ -108,7 +117,7 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
             occurredAt: at,
           });
           if (cappedRecord !== null) {
-            bus.publish(cappedRecord);
+            scheduleAfterCommit(() => bus.publish(cappedRecord));
           }
         }
         return null;
@@ -138,7 +147,7 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
       cappedTier.state.counts[cappedTier.level] += 1;
     }
 
-    bus.publish(saved);
+    scheduleAfterCommit(() => bus.publish(saved));
     return saved;
   }
 
@@ -154,12 +163,14 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
     },
     finalize(runId: string, state: string, at?: number): void {
       store.markActivityFinalized(runId, at ?? now());
-      for (const [sessionKey, entry] of sessionStates) {
-        if (entry.runId === runId) {
-          sessionStates.delete(sessionKey);
+      scheduleAfterCommit(() => {
+        for (const [sessionKey, entry] of sessionStates) {
+          if (entry.runId === runId) {
+            sessionStates.delete(sessionKey);
+          }
         }
-      }
-      bus.notifyFinalized(runId, state);
+        bus.notifyFinalized(runId, state);
+      });
     },
   };
 }

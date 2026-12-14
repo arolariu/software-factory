@@ -34,7 +34,7 @@ import {
 } from './types.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { captureCost, costObservationMarker } from './costs.js';
-import type { ActivityEventInput, ActivityIngestPort } from './activity/types.js';
+import type { ActivityIngestPort } from './activity/types.js';
 import { costTaskTakenUp, emitGithubTaskObservations, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
 
@@ -319,12 +319,7 @@ export function createRunEngine(deps: {
   let lastEventPurgeAt = -Infinity;
 
   interface EngineActivityCursor {
-    state: RunState;
     wasFinalized: boolean;
-    maxActivityId: number;
-    pullHeadSha: string | null;
-    pieceChecks: Map<string, string>;
-    roundVerdicts: Set<string>;
   }
 
   interface FinalizationRetryState {
@@ -340,153 +335,9 @@ export function createRunEngine(deps: {
   function captureEngineActivityCursor(runId: string): EngineActivityCursor | null {
     const run = store.run(runId);
     if (!run || run.syncMode === 'mirrored') return null;
-    const pieces = store.pieces(runId);
-    const pieceChecks = new Map<string, string>();
-    const roundVerdicts = new Set<string>();
-    for (const piece of pieces) {
-      pieceChecks.set(
-        piece.pieceId,
-        `${piece.checks ?? ''}:${piece.checksPassed ?? ''}:${piece.checksTotal ?? ''}:${piece.headSha ?? ''}`,
-      );
-      for (const round of store.rounds(runId, piece.pieceId)) {
-        if (round.verdict !== null) {
-          roundVerdicts.add(`${piece.pieceId}:${round.attempt}:${round.verdict.verdict}`);
-        }
-      }
-    }
     return {
-      state: run.state,
       wasFinalized: run.activityFinalizedAt !== null,
-      maxActivityId: store.activity(runId, 1)[0]?.id ?? 0,
-      pullHeadSha: run.pull?.headSha ?? null,
-      pieceChecks,
-      roundVerdicts,
     };
-  }
-
-  function mirrorEngineActivity(runId: string, cursor: EngineActivityCursor | null): void {
-    if (!activityIngest || !cursor) return;
-    const after = store.run(runId);
-    if (!after || after.syncMode === 'mirrored') return;
-    const emitted: ActivityEventInput[] = [];
-    const at = now();
-
-    const newRows = store.activity(runId, 100)
-      .filter((row) => row.id > cursor.maxActivityId && (row.kind === 'state' || row.kind === 'effect' || row.kind === 'note'))
-      .reverse();
-    for (const row of newRows) {
-      emitted.push({
-        runId,
-        pieceId: row.pieceId,
-        sessionRowId: null,
-        runtimeSource: 'engine',
-        eventId: `engine:activity:${row.id}`,
-        sourceVersion: `engine:activity:${row.id}`,
-        sdkType: row.kind === 'state' ? 'engine.state_changed' : `engine.${row.kind}`,
-        category: 'lifecycle',
-        level: 3,
-        status: 'info',
-        title: row.label,
-        payload: { kind: row.kind, label: row.label, ...(row.pieceId !== null ? { pieceId: row.pieceId } : {}) },
-        occurredAt: row.occurredAt,
-      });
-    }
-
-    if (after.pull !== null && after.pull.headSha !== cursor.pullHeadSha) {
-      const pullKey = `engine:pull:${after.pull.number}:${after.pull.headSha}`;
-      emitted.push({
-        runId,
-        pieceId: null,
-        sessionRowId: null,
-        runtimeSource: 'engine',
-        eventId: pullKey,
-        sourceVersion: pullKey,
-        sdkType: 'engine.pull_head_changed',
-        category: 'lifecycle',
-        level: 3,
-        status: 'info',
-        title: `Pull request #${after.pull.number} head updated`,
-        payload: {
-          pullNumber: after.pull.number,
-          headSha: after.pull.headSha,
-          pullUrl: after.pull.url,
-        },
-        occurredAt: at,
-      });
-    }
-
-    for (const piece of store.pieces(runId)) {
-      const checksKey = `${piece.checks ?? ''}:${piece.checksPassed ?? ''}:${piece.checksTotal ?? ''}:${piece.headSha ?? ''}`;
-      if (piece.checks !== null && cursor.pieceChecks.get(piece.pieceId) !== checksKey) {
-        const eventId = `engine:checks:${piece.pieceId}:${piece.headSha ?? 'none'}`;
-        const sourceVersion = `${eventId}:${piece.checks}:${piece.checksPassed ?? 'null'}:${piece.checksTotal ?? 'null'}`;
-        const summary = piece.checksTotal !== null
-          ? `Checks ${piece.checks} (${piece.checksPassed ?? 0}/${piece.checksTotal})`
-          : `Checks ${piece.checks}`;
-        emitted.push({
-          runId,
-          pieceId: piece.pieceId,
-          sessionRowId: null,
-          runtimeSource: 'engine',
-          eventId: eventId.slice(0, 256),
-          sourceVersion: sourceVersion.slice(0, 256),
-          sdkType: 'engine.checks_updated',
-          category: 'lifecycle',
-          level: piece.checks === 'failed' ? 2 : 3,
-          status:
-            piece.checks === 'passed'
-              ? 'succeeded'
-              : piece.checks === 'failed'
-                ? 'failed'
-                : piece.checks === 'pending' || piece.checks === 'awaiting_approval'
-                  ? 'running'
-                  : 'info',
-          title: summary,
-          payload: {
-            pieceId: piece.pieceId,
-            checks: piece.checks,
-            checksPassed: piece.checksPassed,
-            checksTotal: piece.checksTotal,
-            headSha: piece.headSha,
-          },
-          occurredAt: at,
-        });
-      }
-
-      for (const round of store.rounds(runId, piece.pieceId)) {
-        if (round.verdict === null) continue;
-        const verdictKey = `${piece.pieceId}:${round.attempt}:${round.verdict.verdict}`;
-        if (!cursor.roundVerdicts.has(verdictKey)) {
-          const eventId = `engine:review:${piece.pieceId}:${round.attempt}`;
-          const sourceVersion = `${eventId}:${round.verdict.verdict}`;
-          emitted.push({
-            runId,
-            pieceId: piece.pieceId,
-            sessionRowId: null,
-            runtimeSource: 'engine',
-            eventId: eventId.slice(0, 256),
-            sourceVersion: sourceVersion.slice(0, 256),
-            sdkType: 'engine.review_verdict',
-            category: 'lifecycle',
-            level: 3,
-            status: round.verdict.verdict === 'approve' ? 'succeeded' : 'info',
-            title: `Review round ${round.attempt}: ${round.verdict.verdict}`,
-            payload: {
-              pieceId: piece.pieceId,
-              attempt: round.attempt,
-              headSha: round.headSha,
-              verdict: round.verdict.verdict,
-              findingsCount: round.verdict.findings.length,
-            },
-            occurredAt: at,
-          });
-        }
-      }
-    }
-
-    if (emitted.length > 0) {
-      activityIngest.recordMany(emitted);
-    }
   }
 
   function finalizeRun(runId: string, state: RunState, at = now()): void {
@@ -574,21 +425,35 @@ export function createRunEngine(deps: {
             : row.role === 'resolver' ? 'auto' : run.reviewer.model;
       const providerPicked = (run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
       const resolvedModel = providerPicked && task.model ? task.model : undefined;
-      if (measured && costEligible) {
-        captureCost(store, row, measured.source, task.id, measured.usage, observationMarker);
-      }
-      if (activityIngest) {
-        emitGithubTaskObservations({
-          ingest: activityIngest,
-          row,
-          task,
+      store.atomic(() => {
+        const current = store.sessions(run.id).find((s) => s.id === row.id) ?? row;
+        store.updateSession(row.id, {
+          sessionId: task.id,
           sessionUrl,
-          resolvedModel,
-          measured,
-          costEligible,
-          occurredAt: at,
+          providerState: task.state,
+          observedAt: at,
+          ...(resolvedModel !== undefined && { model: resolvedModel }),
+          ...(providerPicked && resolvedModel !== undefined && { modelSource: 'provider' as const }),
         });
-      }
+        if (measured && costEligible) {
+          captureCost(store, row, measured.source, task.id, measured.usage, observationMarker);
+        }
+        if (activityIngest) {
+          emitGithubTaskObservations({
+            ingest: activityIngest,
+            row,
+            task,
+            sessionUrl,
+            resolvedModel,
+            measured,
+            costEligible,
+            occurredAt: at,
+            store,
+            previousSessionId: current.sessionId,
+            previousProviderState: current.providerState,
+          });
+        }
+      });
     }
   }
 
@@ -1362,7 +1227,6 @@ export function createRunEngine(deps: {
         await local.supervisor.abortForRun(due.id);
       }
       if (!steppedDown) {
-        mirrorEngineActivity(due.id, activityCursor);
         await finalizeAfterTerminalTick(due.id, activityCursor, openedPorts, shouldFinalizeImmediately);
         notifyIfChanged(due.id, before);
       }
@@ -1609,7 +1473,6 @@ export function createRunEngine(deps: {
       scope.dispose();
       const shouldFinalizeImmediately = pendingImmediateFinalize.delete(runId);
       if (!steppedDown) {
-        mirrorEngineActivity(runId, activityCursor);
         const afterMerge = store.run(runId);
         if (
           afterMerge

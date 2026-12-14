@@ -661,6 +661,22 @@ it('emits deduplicated github.* activity events on progressOf and inserts zero d
   expect(store.activityEvents(run.id, { minLevel: 'trace', limit: 100 })).toHaveLength(countAfterFirst);
   expect(published).toHaveLength(publishedAfterFirst);
 
+  // State round-trip in_progress -> waiting_for_user -> in_progress even with unchanged updatedAt (fallback to createdAt)
+  const fixedUpdatedAt = task(followUp).updatedAt;
+  task(followUp).state = 'waiting_for_user';
+  task(followUp).updatedAt = fixedUpdatedAt;
+  expect(await progressWithIngest(implementer.id)).toEqual({ kind: 'agent_waiting', url: expect.any(String) });
+
+  task(followUp).state = 'in_progress';
+  task(followUp).updatedAt = fixedUpdatedAt;
+  expect(await progressWithIngest(implementer.id)).toEqual({ kind: 'working' });
+
+  const stateSeq = store
+    .activityEvents(run.id, { minLevel: 'trace', limit: 100 })
+    .filter((e) => e.sdkType === 'github.task_state' && e.sessionRowId === implementer.id)
+    .map((e) => e.payload['state']);
+  expect(stateSeq).toEqual(['in_progress', 'waiting_for_user', 'in_progress']);
+
   // Poll 3: usage delta + waiting_for_user (warn)
   clock.now += 30_000;
   task(followUp).usage = { aiCredits: 4.0, premiumRequests: 2 };

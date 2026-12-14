@@ -914,3 +914,68 @@ it('renders object-shaped payload.error, string error, and inputSummary/reason f
   await expect.element(page.getByText('Blocked by workspace policy')).toBeVisible();
   await expect.element(page.getByText('Upstream connection reset')).toBeVisible();
 });
+
+it('updates live scoped levelCounts via SSE count events and renders structured-only payload JSON details', async () => {
+  const skillsEvent = makeEvent({
+    seq: 1,
+    eventId: 'sdk:skills-1',
+    sdkType: 'session.skills_loaded',
+    category: 'skill',
+    level: 'info',
+    status: 'info',
+    title: 'Skills loaded (2)',
+    payload: { skills: [{ name: 'tdd', source: 'repo' }, { name: 'review', source: 'plugin' }] },
+  });
+  const usageEvent = makeEvent({
+    seq: 2,
+    eventId: 'sdk:usage-1',
+    sdkType: 'assistant.usage',
+    category: 'usage',
+    level: 'info',
+    status: 'info',
+    title: 'Usage metrics',
+    payload: { inputTokens: 4200, outputTokens: 850, aiCredits: 0.75 },
+  });
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        makeActivityResponse({
+          events: [skillsEvent, usageEvent],
+          live: true,
+          finalized: false,
+          levelCounts: { error: 0, warn: 0, info: 2, debug: 0, trace: 0 },
+          nextSeq: 2,
+        }),
+      ),
+    ),
+  );
+
+  instance = mount(RunActivityTab, {
+    target,
+    props: {
+      runId: 'run-137',
+      runState: 'working',
+      workMode: 'factory_managed',
+      pieces,
+      sessions,
+    },
+  });
+
+  // Structured-only payloads render serialized JSON details in Timeline mode
+  await expect.element(page.getByText(/"name": "tdd"/)).toBeVisible();
+  await expect.element(page.getByText(/"inputTokens": 4200/)).toBeVisible();
+
+  // Filtered-out debug/trace events arrive as SSE `count` events and increment badges live
+  const es = FakeEventSource.instances.at(-1)!;
+  es.onopen?.();
+  es.emit('count', { seq: 3, level: 'debug' });
+  es.emit('count', { seq: 4, level: 'trace' });
+  await expect.element(page.getByRole('button', { name: /Debug\s+1/ })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: /Trace\s+1/ })).toBeVisible();
+
+  // Raw log mode also renders structured JSON details
+  await page.getByRole('button', { name: 'Raw log', exact: true }).click();
+  await expect.element(page.getByText(/"aiCredits": 0.75/)).toBeVisible();
+});

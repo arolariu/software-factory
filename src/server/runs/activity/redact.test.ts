@@ -349,4 +349,63 @@ describe('fitActivityPayload', () => {
       'key_[REDACTED]': 'map-secret-val',
     });
   });
+
+  it('redacts structured credential fields and JSON-encoded argument strings while preserving token metrics', () => {
+    const result = fitActivityPayload({
+      password: 'hunter2-password',
+      apiKey: 'ak_live_987654',
+      secret: 'top-secret-value',
+      dbPassword: 'pg-password-value',
+      signing_key: 'sign-key-value',
+      token: 'opaque-session-token',
+      inputTokens: 1200,
+      outputTokens: 350,
+      tokenLimit: 128000,
+      argumentsSummary: JSON.stringify({
+        path: 'src/index.ts',
+        password: 'json-str-password',
+        apiKey: 'json-str-apikey',
+        nested: { private_key: 'nested-priv-key', ok: true },
+        access_token: 'stripped-json-access-token',
+      }),
+      truncatedJson: '{"password":"trunc-pw-123","apiKey":"trunc-key-456","rest":',
+      credentialMap: new Map<string, unknown>([
+        ['password', 'map-pw'],
+        ['safe', 'keep'],
+      ]),
+    });
+
+    const serialized = JSON.stringify(result);
+    for (const secret of [
+      'hunter2-password',
+      'ak_live_987654',
+      'top-secret-value',
+      'pg-password-value',
+      'sign-key-value',
+      'opaque-session-token',
+      'json-str-password',
+      'json-str-apikey',
+      'nested-priv-key',
+      'stripped-json-access-token',
+      'trunc-pw-123',
+      'trunc-key-456',
+      'map-pw',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    expect(result['password']).toBe('[REDACTED]');
+    expect(result['apiKey']).toBe('[REDACTED]');
+    expect(result['dbPassword']).toBe('[REDACTED]');
+    expect(result['inputTokens']).toBe(1200);
+    expect(result['outputTokens']).toBe(350);
+    expect(result['tokenLimit']).toBe(128000);
+    expect(JSON.parse(result['argumentsSummary'] as string)).toEqual({
+      path: 'src/index.ts',
+      password: '[REDACTED]',
+      apiKey: '[REDACTED]',
+      nested: { private_key: '[REDACTED]', ok: true },
+    });
+    expect(result['credentialMap']).toEqual({ password: '[REDACTED]', safe: 'keep' });
+  });
 });

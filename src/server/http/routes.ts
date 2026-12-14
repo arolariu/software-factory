@@ -374,14 +374,23 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     });
     raw.flushHeaders();
 
+    let lastCountedSeq = lastSentSeq;
+
     const writeEvent = async (event: ApiDto<'runActivityEvent'>): Promise<boolean> => {
       if (closed || event.seq <= lastSentSeq) return !closed;
-      if (levelToNumber(event.level) > minLevelNum) return !closed;
-      if (categorySet !== null && !categorySet.has(event.category)) return !closed;
       if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return !closed;
       if (query.pieceId !== undefined && event.pieceId !== query.pieceId) return !closed;
+      if (levelToNumber(event.level) > minLevelNum) return !closed;
+      if (categorySet !== null && !categorySet.has(event.category)) return !closed;
       lastSentSeq = event.seq;
+      if (event.seq > lastCountedSeq) lastCountedSeq = event.seq;
       return await writeChunk(`id: ${event.seq}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+
+    const writeCountUpdate = async (seq: number, level: ApiDto<'runActivityLevel'>): Promise<boolean> => {
+      if (closed || seq <= lastCountedSeq) return !closed;
+      lastCountedSeq = seq;
+      return await writeChunk(`event: count\ndata: ${JSON.stringify({ seq, level })}\n\n`);
     };
 
     const writeDone = async (state: string): Promise<void> => {
@@ -446,20 +455,28 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
           }
           return;
         }
+        const ev = msg.event;
+        if (query.sessionId !== undefined && ev.sessionRowId !== query.sessionId) return;
+        if (query.pieceId !== undefined && ev.pieceId !== query.pieceId) return;
+        const levelName = numberToLevel(ev.level);
+        if (ev.level > minLevelNum || (categorySet !== null && !categorySet.has(ev.category))) {
+          await writeCountUpdate(ev.seq, levelName);
+          return;
+        }
         await writeEvent({
-          seq: msg.event.seq,
-          eventId: msg.event.eventId,
-          parentEventId: msg.event.parentEventId,
-          pieceId: msg.event.pieceId,
-          sessionRowId: msg.event.sessionRowId,
-          runtimeSource: msg.event.runtimeSource,
-          sdkType: msg.event.sdkType,
-          category: msg.event.category,
-          level: numberToLevel(msg.event.level),
-          status: msg.event.status,
-          title: msg.event.title,
-          occurredAt: new Date(msg.event.occurredAt).toISOString(),
-          payload: msg.event.payload,
+          seq: ev.seq,
+          eventId: ev.eventId,
+          parentEventId: ev.parentEventId,
+          pieceId: ev.pieceId,
+          sessionRowId: ev.sessionRowId,
+          runtimeSource: ev.runtimeSource,
+          sdkType: ev.sdkType,
+          category: ev.category,
+          level: levelName,
+          status: ev.status,
+          title: ev.title,
+          occurredAt: new Date(ev.occurredAt).toISOString(),
+          payload: ev.payload,
         });
       });
     });

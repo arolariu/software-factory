@@ -403,6 +403,7 @@ src/server/runs/activity/**
 !src/server/runs/activity/redact.ts
 !src/server/runs/activity/redact.test.ts
 !src/server/runs/activity/types.ts
+!src/server/runs/activity/lifecycle.ts
 !src/server/runs/factory-managed/
 src/server/runs/factory-managed/**
 !src/server/runs/factory-managed/conflicts.ts

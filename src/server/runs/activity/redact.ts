@@ -23,12 +23,55 @@ const DISALLOWED_PAYLOAD_KEYS = new Set([
   'oauth',
 ]);
 
+const CREDENTIAL_VALUE_KEYS = new Set([
+  'password',
+  'passwd',
+  'pwd',
+  'passphrase',
+  'secret',
+  'secretkey',
+  'apikey',
+  'xapikey',
+  'token',
+  'authtoken',
+  'bearertoken',
+  'idtoken',
+  'sessiontoken',
+  'privatekey',
+  'credential',
+  'credentials',
+  'cookie',
+  'setcookie',
+  'webhooksecret',
+  'signingkey',
+  'clientassertion',
+  'authheader',
+]);
+
+const INLINE_JSON_CREDENTIAL_PATTERN =
+  /((?:\\?")(?:password|passwd|pwd|passphrase|secret|secret[_-]?key|api[_-]?key|x[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|auth[_-]?token|bearer[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|private[_-]?key|webhook[_-]?secret|signing[_-]?key|client[_-]?assertion|credentials?|set[_-]?cookie|cookie|authorization)(?:\\?")\s*:\s*(?:\\?"))((?:\\.|[^"\\])*)((?:\\?"))/gi;
+
 const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/[_-]/g, '');
+}
 
 function isDisallowedPayloadKey(key: string): boolean {
   if (PROTOTYPE_POLLUTION_KEYS.has(key)) return true;
-  const normalized = key.toLowerCase().replace(/[_-]/g, '');
-  return DISALLOWED_PAYLOAD_KEYS.has(normalized);
+  return DISALLOWED_PAYLOAD_KEYS.has(normalizeKey(key));
+}
+
+function isCredentialValueKey(key: string): boolean {
+  const normalized = normalizeKey(key);
+  if (CREDENTIAL_VALUE_KEYS.has(normalized)) return true;
+  if (normalized.endsWith('password') || normalized.endsWith('passwd') || normalized.endsWith('passphrase')) {
+    return true;
+  }
+  if (normalized.endsWith('secret') || normalized.endsWith('secretkey') || normalized.endsWith('apikey') || normalized.endsWith('privatekey')) {
+    return true;
+  }
+  return false;
 }
 
 const REDACTED = '[REDACTED]';
@@ -37,6 +80,36 @@ const MAX_SANITIZE_DEPTH = 12;
 
 export function redactUrlQuerySecrets(text: string): string {
   return text.replace(URL_QUERY_SECRET_PATTERN, `$1${REDACTED}`);
+}
+
+function redactInlineJsonCredentials(text: string): string {
+  return text.replace(INLINE_JSON_CREDENTIAL_PATTERN, `$1${REDACTED}$3`);
+}
+
+function sanitizeJsonEncodedString(
+  text: string,
+  seen: Set<object>,
+  depth: number,
+  knownSecrets?: readonly string[],
+): string | null {
+  if (depth >= MAX_SANITIZE_DEPTH) return null;
+  const trimmed = text.trim();
+  if (
+    trimmed.length < 2 ||
+    !((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))
+  ) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === 'object') {
+      const sanitized = sanitizeValue(parsed, seen, depth + 1, knownSecrets);
+      return JSON.stringify(sanitized);
+    }
+  } catch {
+    // Not valid JSON; fall through to inline regex redaction.
+  }
+  return null;
 }
 
 export function redactSecrets(text: string, knownSecrets?: readonly string[]): string {
@@ -58,7 +131,7 @@ export function redactSecrets(text: string, knownSecrets?: readonly string[]): s
     .replace(SECRET_PATTERNS[1]!, REDACTED)
     .replace(SECRET_PATTERNS[2]!, REDACTED)
     .replace(SECRET_PATTERNS[3]!, `$1${REDACTED}`);
-  return redactUrlQuerySecrets(result);
+  return redactInlineJsonCredentials(redactUrlQuerySecrets(result));
 }
 
 export function truncateConsoleText(
@@ -96,7 +169,11 @@ function sanitizeValue(
   knownSecrets?: readonly string[],
 ): unknown {
   if (value === null || typeof value === 'boolean') return value;
-  if (typeof value === 'string') return redactSecrets(value, knownSecrets);
+  if (typeof value === 'string') {
+    const parsedJson = sanitizeJsonEncodedString(value, seen, depth, knownSecrets);
+    if (parsedJson !== null) return parsedJson;
+    return redactSecrets(value, knownSecrets);
+  }
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'bigint') return value.toString();
   if (typeof value !== 'object') return null;
@@ -142,7 +219,10 @@ function sanitizeValue(
         if (isDisallowedPayloadKey(key) || isSkippedPropertyValue(v)) continue;
         const safeKey = redactSecrets(key, knownSecrets);
         if (isDisallowedPayloadKey(safeKey)) continue;
-        out[safeKey] = sanitizeValue(v, seen, depth + 1, knownSecrets);
+        out[safeKey] =
+          isCredentialValueKey(key) || isCredentialValueKey(safeKey)
+            ? REDACTED
+            : sanitizeValue(v, seen, depth + 1, knownSecrets);
       }
       return out;
     }
@@ -151,7 +231,10 @@ function sanitizeValue(
       if (isDisallowedPayloadKey(key) || isSkippedPropertyValue(entry)) continue;
       const safeKey = redactSecrets(key, knownSecrets);
       if (isDisallowedPayloadKey(safeKey)) continue;
-      out[safeKey] = sanitizeValue(entry, seen, depth + 1, knownSecrets);
+      out[safeKey] =
+        isCredentialValueKey(key) || isCredentialValueKey(safeKey)
+          ? REDACTED
+          : sanitizeValue(entry, seen, depth + 1, knownSecrets);
     }
     return out;
   } finally {

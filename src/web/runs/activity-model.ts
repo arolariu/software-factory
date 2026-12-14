@@ -112,7 +112,39 @@ function computeDurationMs(
   return Math.max(0, endMs - startMs);
 }
 
-function foldEventGroup(rawEvents: ApiDto<'runActivityEvent'>[]): FoldedActivityNode {
+function scopedNodeKey(
+  runtimeSource: ApiDto<'runActivityEvent'>['runtimeSource'],
+  sessionRowId: string | null,
+  eventId: string,
+): string {
+  return `${runtimeSource}:${sessionRowId ?? 'run'}:${eventId}`;
+}
+
+function resolveScopedParent(
+  byScopedKey: ReadonlyMap<string, FoldedActivityNode>,
+  node: FoldedActivityNode,
+): FoldedActivityNode | undefined {
+  if (node.parentEventId === null) return undefined;
+  const exact = byScopedKey.get(
+    scopedNodeKey(node.runtimeSource, node.sessionRowId, node.parentEventId),
+  );
+  if (exact) return exact;
+
+  // Late subagent.started adoption: children normalized before the spawn point to `tool:<id>`
+  // while the spawn itself uses `subagent:<id>`.
+  if (node.parentEventId.startsWith('tool:')) {
+    const aliasId = `subagent:${node.parentEventId.slice('tool:'.length)}`;
+    const aliased = byScopedKey.get(scopedNodeKey(node.runtimeSource, node.sessionRowId, aliasId));
+    if (aliased) return aliased;
+  } else if (node.parentEventId.startsWith('subagent:')) {
+    const aliasId = `tool:${node.parentEventId.slice('subagent:'.length)}`;
+    const aliased = byScopedKey.get(scopedNodeKey(node.runtimeSource, node.sessionRowId, aliasId));
+    if (aliased) return aliased;
+  }
+  return undefined;
+}
+
+function foldEventGroup(rawEvents: ApiDto<'runActivityEvent'>[], key: string): FoldedActivityNode {
   const first = rawEvents[0]!;
   const last = rawEvents[rawEvents.length - 1]!;
   const terminal = findLastTerminal(rawEvents);
@@ -133,7 +165,7 @@ function foldEventGroup(rawEvents: ApiDto<'runActivityEvent'>[]): FoldedActivity
   }
 
   return {
-    key: first.eventId,
+    key,
     eventId: first.eventId,
     parentEventId,
     firstSeq: first.seq,
@@ -171,29 +203,30 @@ export function buildActivityTimeline(
 
   const grouped = new Map<string, ApiDto<'runActivityEvent'>[]>();
   for (const ev of sorted) {
-    let list = grouped.get(ev.eventId);
+    const groupKey = scopedNodeKey(ev.runtimeSource, ev.sessionRowId, ev.eventId);
+    let list = grouped.get(groupKey);
     if (!list) {
       list = [];
-      grouped.set(ev.eventId, list);
+      grouped.set(groupKey, list);
     }
     list.push(ev);
   }
 
   const nodes: FoldedActivityNode[] = [];
-  const byEventId = new Map<string, FoldedActivityNode>();
-  for (const rawEvents of grouped.values()) {
-    const node = foldEventGroup(rawEvents);
+  const byScopedKey = new Map<string, FoldedActivityNode>();
+  for (const [groupKey, rawEvents] of grouped.entries()) {
+    const node = foldEventGroup(rawEvents, groupKey);
     nodes.push(node);
-    byEventId.set(node.eventId, node);
+    byScopedKey.set(groupKey, node);
   }
 
   const roots: FoldedActivityNode[] = [];
   const linkedParent = new Map<string, string>();
 
-  const createsCycle = (childId: string, parentId: string): boolean => {
-    let cursor: string | undefined = parentId;
+  const createsCycle = (childKey: string, parentKey: string): boolean => {
+    let cursor: string | undefined = parentKey;
     while (cursor !== undefined) {
-      if (cursor === childId) return true;
+      if (cursor === childKey) return true;
       cursor = linkedParent.get(cursor);
     }
     return false;
@@ -204,19 +237,19 @@ export function buildActivityTimeline(
       roots.push(node);
       continue;
     }
-    const parent = byEventId.get(node.parentEventId);
+    const parent = resolveScopedParent(byScopedKey, node);
     if (!parent) {
       node.orphanParentId = node.parentEventId;
       roots.push(node);
       continue;
     }
-    if (createsCycle(node.eventId, parent.eventId)) {
+    if (createsCycle(node.key, parent.key)) {
       node.orphanParentId = null;
       roots.push(node);
       continue;
     }
     node.orphanParentId = null;
-    linkedParent.set(node.eventId, parent.eventId);
+    linkedParent.set(node.key, parent.key);
     parent.children.push(node);
   }
 

@@ -1,9 +1,70 @@
 import { readFileSync } from 'node:fs';
 import type SQLite from 'better-sqlite3';
+import { lifecycleActivitySourceVersion } from '../runs/activity/lifecycle.js';
+import { fitActivityPayload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS, redactSecrets } from '../runs/activity/redact.js';
 
 interface Migration {
   version: number;
   sql: string;
+  after?: (db: SQLite.Database) => void;
+}
+
+function sanitizeBackfilledActivityEvents(db: SQLite.Database): void {
+  const rows = db.prepare<
+    [],
+    {
+      seq: number;
+      run_id: string;
+      piece_id: string | null;
+      sdk_type: string;
+      source_version: string | null;
+      title: string;
+      payload_json: string;
+      occurred_at: number;
+    }
+  >(
+    'SELECT seq, run_id, piece_id, sdk_type, source_version, title, payload_json, occurred_at FROM run_activity_events ORDER BY seq ASC',
+  ).all();
+
+  if (rows.length === 0) return;
+
+  const updateRow = db.prepare(
+    'UPDATE run_activity_events SET event_id = ?, source_version = ?, title = ?, payload_json = ? WHERE seq = ?',
+  );
+  const updateSanitizedOnly = db.prepare(
+    'UPDATE run_activity_events SET title = ?, payload_json = ? WHERE seq = ?',
+  );
+  const occurrenceCounts = new Map<string, number>();
+
+  for (const row of rows) {
+    let parsed: Record<string, unknown> = {};
+    try {
+      const candidate: unknown = JSON.parse(row.payload_json);
+      if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsed = candidate as Record<string, unknown>;
+      }
+    } catch {
+      parsed = {};
+    }
+
+    const sanitizedPayload = fitActivityPayload(parsed, MAX_ACTIVITY_PAYLOAD_JSON_CHARS);
+    const sanitizedTitle = (redactSecrets(row.title).trim() || row.sdk_type || 'Activity event').slice(0, 300);
+
+    if (row.source_version?.startsWith('legacy-activity:')) {
+      const kind = typeof parsed['kind'] === 'string' ? parsed['kind'] : row.sdk_type.replace(/^engine\./, '');
+      const label = typeof parsed['label'] === 'string' ? parsed['label'] : row.title;
+      const baseKey = `${row.run_id}\0${row.occurred_at}\0${kind}\0${row.piece_id ?? ''}\0${label}`;
+      const occurrence = occurrenceCounts.get(baseKey) ?? 0;
+      occurrenceCounts.set(baseKey, occurrence + 1);
+      const canonical = lifecycleActivitySourceVersion(
+        { occurredAt: row.occurred_at, kind, pieceId: row.piece_id, label },
+        occurrence,
+      );
+      updateRow.run(canonical, canonical, sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
+    } else {
+      updateSanitizedOnly.run(sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
+    }
+  }
 }
 
 const readMigration = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -49,7 +110,11 @@ const migrations: readonly Migration[] = [
   { version: 38, sql: readMigration('./20261213151500-management-local-concurrency.sql') },
   { version: 39, sql: readMigration('./20261213153000-capabilities-agents.sql') },
   { version: 40, sql: readMigration('./20261213180000-capabilities-plugins.sql') },
-  { version: 41, sql: readMigration('./20261213220000-runs-unified-activity-events.sql') },
+  {
+    version: 41,
+    sql: readMigration('./20261213220000-runs-unified-activity-events.sql'),
+    after: sanitizeBackfilledActivityEvents,
+  },
 ];
 
 const requiredTables = [
@@ -109,9 +174,10 @@ export function migrate(db: SQLite.Database, steps = migrations): void {
   const version = () => db.pragma('user_version', { simple: true }) as number;
   if (version() > steps.length) throw new Error('The database requires a newer image.');
 
-  const apply = db.transaction(({ version: next, sql }: Migration) => {
+  const apply = db.transaction(({ version: next, sql, after }: Migration) => {
     if (version() >= next) return;
     db.exec(sql);
+    after?.(db);
     const fkErrors = db.pragma('foreign_key_check') as unknown[];
     if (fkErrors.length > 0) throw new Error('Migration violated foreign key constraints.');
     db.pragma(`user_version = ${next}`);

@@ -1409,4 +1409,76 @@ describe('unknown event and malformed payload safety', () => {
     expect(blankTitle!.title.length).toBeGreaterThan(0);
     expect(blankTitle!.title).toBe('assistant.intent');
   });
+
+  it('assigns distinct session-scoped delivery sourceVersions separate from shared eventId and flushes expired shell buffers after 500ms', () => {
+    let clock = 10_000;
+    const normalizer = createSdkEventNormalizer({
+      runId: 'run-ver',
+      sessionRowId: 'sess-ver',
+      pieceId: 'p1',
+      runtimeSource: 'factory_managed',
+      now: () => clock,
+    });
+
+    const [startEv] = normalizer.ingest({
+      id: 'raw-start-1',
+      type: 'tool.execution_start',
+      data: { toolCallId: 'tc-shared', toolName: 'edit' },
+    });
+    const [completeEv] = normalizer.ingest({
+      id: 'raw-complete-2',
+      type: 'tool.execution_complete',
+      data: { toolCallId: 'tc-shared', toolName: 'edit', success: true },
+    });
+    const [redeliveredStart] = normalizer.ingest({
+      id: 'raw-start-1',
+      type: 'tool.execution_start',
+      data: { toolCallId: 'tc-shared', toolName: 'edit' },
+    });
+
+    expect(startEv!.eventId).toBe('tool:tc-shared');
+    expect(completeEv!.eventId).toBe('tool:tc-shared');
+    expect(startEv!.sourceVersion).toBe('sdk:sess-ver:tool.execution_start:raw-start-1');
+    expect(completeEv!.sourceVersion).toBe('sdk:sess-ver:tool.execution_complete:raw-complete-2');
+    expect(redeliveredStart!.sourceVersion).toBe(startEv!.sourceVersion);
+
+    // Single short shell line triggers timed flush via nextFlushDelayMs / flushExpired without needing a second chunk
+    expect(normalizer.nextFlushDelayMs()).toBeNull();
+    expect(
+      normalizer.ingest({
+        id: 'sh-1',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'tc-sh', stream: 'stdout', text: 'starting build...\n' },
+      }),
+    ).toEqual([]);
+    // Redelivering same chunk ID before flush does not duplicate text
+    expect(
+      normalizer.ingest({
+        id: 'sh-1',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'tc-sh', stream: 'stdout', text: 'starting build...\n' },
+      }),
+    ).toEqual([]);
+    expect(normalizer.nextFlushDelayMs()).toBe(500);
+    clock += 200;
+    expect(normalizer.flushExpired()).toEqual([]);
+    expect(normalizer.nextFlushDelayMs()).toBe(300);
+    clock += 300;
+    const [flushed1] = normalizer.flushExpired();
+    expect(flushed1!.payload['detail']).toBe('starting build...\n');
+    expect(flushed1!.payload['chunkCount']).toBe(1);
+    expect(flushed1!.sourceVersion).toMatch(/^sdk:sess-ver:shell:tc-sh:/);
+    expect(normalizer.nextFlushDelayMs()).toBeNull();
+
+    // A second distinct chunk with identical text produces a distinct sourceVersion
+    clock += 100;
+    normalizer.ingest({
+      id: 'sh-2',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-sh', stream: 'stdout', text: 'starting build...\n' },
+    });
+    clock += 500;
+    const [flushed2] = normalizer.flushExpired();
+    expect(flushed2!.sourceVersion).not.toBe(flushed1!.sourceVersion);
+  });
 });

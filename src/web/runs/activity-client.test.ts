@@ -193,13 +193,15 @@ describe('openRunActivityStream', () => {
     es.emit('activity', 'not-valid-json');
     expect(events.map((e) => e.seq)).toEqual([6]);
 
-    // 2 errors followed by reopen reset consecutive error count (must not fall back to polling)
+    // 2 errors followed by open + valid event reset consecutive error count (must not fall back to polling)
     es.onerror?.();
     es.onerror?.();
     expect(es.closed).toBe(false);
     expect(states.at(-1)).toBe('reconnecting');
     es.onopen?.();
     expect(states.at(-1)).toBe('live');
+    es.emit('activity', makeEvent(7));
+    expect(events.map((e) => e.seq)).toEqual([6, 7]);
     es.onerror?.();
     es.onerror?.();
     expect(es.closed).toBe(false);
@@ -213,8 +215,8 @@ describe('openRunActivityStream', () => {
 
     // Idempotent close and ignored post-close frames
     handle.close();
-    es.emit('activity', makeEvent(7));
-    expect(events.map((e) => e.seq)).toEqual([6]);
+    es.emit('activity', makeEvent(8));
+    expect(events.map((e) => e.seq)).toEqual([6, 7]);
 
     // Malformed done payload delivers null
     const done2: (string | null)[] = [];
@@ -331,7 +333,9 @@ describe('openRunActivityStream', () => {
     expect(doneStates).toEqual([]);
     expect(states.at(-1)).toBe('polling');
 
-    // Advance 500ms -> poll 3 returns finalized=true
+    // Transient poll failure backs off to 2x pollIntervalMs (1000ms); 500ms is too early
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(500);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(events.map((e) => e.seq)).toEqual([10, 11, 12]);
@@ -341,6 +345,104 @@ describe('openRunActivityStream', () => {
     // Further timer advances must NOT trigger any more polls
     await vi.advanceTimersByTimeAsync(5_000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not reset error count on immediate open-then-close flaps, stops polling on 401/403/404, and caps transient poll backoff', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    const states: ActivityConnectionState[] = [];
+    const errors: unknown[] = [];
+    const countUpdates: Array<{ seq: number; level: string }> = [];
+    const fetchMock = vi
+      .fn()
+      // Transient 500 #1 -> backoff 400ms (200 * 2)
+      .mockRejectedValueOnce(new Error('network blip 1'))
+      // Transient 500 #2 -> backoff capped at 500ms (min(200 * 4, 500))
+      .mockRejectedValueOnce(new Error('network blip 2'))
+      // Success resets backoff back to 200ms
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          runId: 'run-flap',
+          workMode: 'factory_managed',
+          live: true,
+          finalized: false,
+          mirrored: false,
+          sessions: [],
+          levelCounts: { error: 0, warn: 0, info: 1, debug: 2, trace: 0 },
+          events: [],
+          firstSeq: null,
+          nextSeq: 1,
+          hasEarlier: false,
+          hasMore: false,
+        }),
+      )
+      // Non-retryable 401 stops polling and invokes onError
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ type: 'about:blank', title: 'Unauthorized', status: 401, code: 'AUTH_REQUIRED', requestId: 'r1' }),
+          { status: 401, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const latestCounts: Array<ApiDto<'runActivity'>['levelCounts']> = [];
+    const handle = openRunActivityStream('run-flap', {
+      pollIntervalMs: 200,
+      maxPollBackoffMs: 500,
+      stableConnectionMs: 1_000,
+      onEvent: () => {},
+      onLevelCount: (u) => countUpdates.push(u),
+      onLevelCounts: (c) => latestCounts.push(c),
+      onError: (err) => errors.push(err),
+      onStateChange: (s) => states.push(s),
+    });
+    const es = FakeEventSource.instances[0]!;
+
+    // Receiving a count event counts as healthy and resets error count
+    es.onopen?.();
+    es.onerror?.();
+    es.onopen?.();
+    es.emit('count', { seq: 1, level: 'debug' });
+    expect(countUpdates).toEqual([{ seq: 1, level: 'debug' }]);
+
+    // Repeated open -> immediate error flaps do NOT reset consecutiveErrors and fall back after 3
+    es.onopen?.();
+    es.onerror?.();
+    es.onopen?.();
+    es.onerror?.();
+    expect(es.closed).toBe(false);
+    es.onopen?.();
+    es.onerror?.();
+    expect(es.closed).toBe(true);
+    expect(states.at(-1)).toBe('polling');
+
+    // Poll 1 fails transiently -> schedules 400ms backoff
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(399);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Poll 2 fails transiently -> capped at 500ms backoff
+    await vi.advanceTimersByTimeAsync(499);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(latestCounts).toEqual([{ error: 0, warn: 0, info: 1, debug: 2, trace: 0 }]);
+
+    // Success resets backoff to 200ms -> Poll 4 hits 401 -> stops polling and surfaces error
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(errors).toHaveLength(1);
+    expect(states.at(-1)).toBe('closed');
+
+    // No further polling after 401
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    handle.close();
   });
 
   it('continues polling across multiple pages when finalized === true && hasMore === true, and terminates on final or empty finalized page', async () => {

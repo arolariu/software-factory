@@ -3639,8 +3639,9 @@ it('prunes debug and trace activity events after 30 days while retaining error, 
   engine.recoverInterrupted();
 
   const remaining = store.activityEvents(run.id, { minLevel: 'trace', limit: 50 });
-  expect(remaining.map((e) => e.level)).toEqual([1, 2, 3]);
-  expect(db.prepare('SELECT count(*) AS c FROM run_activity_events WHERE run_id = ?').get(run.id)).toEqual({ c: 3 });
+  expect(remaining.filter((e) => e.sdkType !== 'engine.state_changed').map((e) => e.level)).toEqual([1, 2, 3]);
+  expect(remaining.every((e) => e.level <= 3)).toBe(true);
+  expect(db.prepare('SELECT count(*) AS c FROM run_activity_events WHERE run_id = ? AND level >= 4').get(run.id)).toEqual({ c: 0 });
 });
 
 it('persists terminal engine.state_changed before setting activity_finalized_at or notifying done across async workspace cleanup', async () => {

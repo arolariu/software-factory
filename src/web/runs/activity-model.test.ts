@@ -94,7 +94,7 @@ describe('buildActivityTimeline', () => {
     expect(tree).toHaveLength(1);
     const node = tree[0]!;
     expect(node).toMatchObject({
-      key: 'tool:call-1',
+      key: 'factory_managed:sess-1:tool:call-1',
       eventId: 'tool:call-1',
       parentEventId: null,
       orphanParentId: null,
@@ -358,21 +358,24 @@ describe('buildActivityTimeline', () => {
     // Before parent arrives: child renders at root with orphanParentId set
     const orphanTree = buildActivityTimeline([child]);
     expect(orphanTree).toHaveLength(1);
-    expect(orphanTree[0]?.key).toBe('tool:child-1');
+    expect(orphanTree[0]?.key).toBe('factory_managed:sess-1:tool:child-1');
     expect(orphanTree[0]?.orphanParentId).toBe('subagent:sub-1');
     expect(orphanTree[0]?.children).toEqual([]);
 
     // Once parent arrives: child nests under parent.children with orphanParentId = null and zero duplicate keys
     const attachedTree = buildActivityTimeline([child, parent]);
     expect(attachedTree).toHaveLength(1);
-    expect(attachedTree[0]?.key).toBe('subagent:sub-1');
+    expect(attachedTree[0]?.key).toBe('factory_managed:sess-1:subagent:sub-1');
     expect(attachedTree[0]?.orphanParentId).toBeNull();
     expect(attachedTree[0]?.children).toHaveLength(1);
-    expect(attachedTree[0]?.children[0]?.key).toBe('tool:child-1');
+    expect(attachedTree[0]?.children[0]?.key).toBe('factory_managed:sess-1:tool:child-1');
     expect(attachedTree[0]?.children[0]?.orphanParentId).toBeNull();
 
     const keys = collectAllKeys(attachedTree);
-    expect(keys).toEqual(['subagent:sub-1', 'tool:child-1']);
+    expect(keys).toEqual([
+      'factory_managed:sess-1:subagent:sub-1',
+      'factory_managed:sess-1:tool:child-1',
+    ]);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
@@ -385,7 +388,7 @@ describe('buildActivityTimeline', () => {
     });
     const selfTree = buildActivityTimeline([selfNode]);
     expect(selfTree).toHaveLength(1);
-    expect(selfTree[0]?.key).toBe('tool:self');
+    expect(selfTree[0]?.key).toBe('factory_managed:sess-1:tool:self');
     expect(selfTree[0]?.orphanParentId).toBeNull();
     expect(selfTree[0]?.children).toEqual([]);
 
@@ -399,7 +402,15 @@ describe('buildActivityTimeline', () => {
     const cycleTree = buildActivityTimeline([a, b, x, y, z]);
     const keys = collectAllKeys(cycleTree);
     expect(keys).toHaveLength(5);
-    expect(new Set(keys)).toEqual(new Set(['tool:a', 'tool:b', 'subagent:x', 'subagent:y', 'subagent:z']));
+    expect(new Set(keys)).toEqual(
+      new Set([
+        'factory_managed:sess-1:tool:a',
+        'factory_managed:sess-1:tool:b',
+        'factory_managed:sess-1:subagent:x',
+        'factory_managed:sess-1:subagent:y',
+        'factory_managed:sess-1:subagent:z',
+      ]),
+    );
     // Every root in the broken cycle has orphanParentId === null
     for (const root of cycleTree) {
       expect(root.orphanParentId).toBeNull();
@@ -423,7 +434,7 @@ describe('buildActivityTimeline', () => {
       eventId: 'tool:late',
       parentEventId: 'subagent:missing',
       pieceId: 'piece-2',
-      sessionRowId: 'sess-2',
+      sessionRowId: null,
       sdkType: 'tool.execution_complete',
       status: 'succeeded',
       title: 'run succeeded',
@@ -432,6 +443,7 @@ describe('buildActivityTimeline', () => {
     });
     const lateChunk = makeEvent(3, {
       eventId: 'tool:late',
+      sessionRowId: null,
       sdkType: 'tool.shell_output',
       level: 'trace',
       status: 'running',
@@ -469,7 +481,7 @@ describe('buildActivityTimeline', () => {
       parentEventId: 'subagent:missing',
       orphanParentId: 'subagent:missing',
       pieceId: 'piece-2',
-      sessionRowId: 'sess-2',
+      sessionRowId: null,
       status: 'succeeded',
       sdkType: 'tool.execution_complete',
       endedAt: '2026-12-13T14:00:05.000Z',
@@ -488,5 +500,71 @@ describe('buildActivityTimeline', () => {
       endedAt: '2026-12-13T14:00:10.400Z',
       durationMs: 400,
     });
+  });
+
+  it('scopes grouping, keys, and parent links by runtimeSource and sessionRowId so reused GitHub tasks stay separate', () => {
+    const plannerDone = makeEvent(1, {
+      runtimeSource: 'github_managed',
+      sessionRowId: 'sess-planner',
+      pieceId: null,
+      eventId: 'github:task:task-reused',
+      sdkType: 'github.task_state',
+      category: 'lifecycle',
+      status: 'succeeded',
+      title: 'GitHub task completed',
+    });
+    const implRunning = makeEvent(2, {
+      runtimeSource: 'github_managed',
+      sessionRowId: 'sess-impl',
+      pieceId: 'piece-1',
+      eventId: 'github:task:task-reused',
+      sdkType: 'github.task_state',
+      category: 'lifecycle',
+      status: 'running',
+      title: 'GitHub task in progress',
+    });
+
+    const tree = buildActivityTimeline([plannerDone, implRunning]);
+    expect(tree).toHaveLength(2);
+    expect(tree[0]).toMatchObject({
+      key: 'github_managed:sess-planner:github:task:task-reused',
+      sessionRowId: 'sess-planner',
+      pieceId: null,
+      status: 'succeeded',
+    });
+    expect(tree[1]).toMatchObject({
+      key: 'github_managed:sess-impl:github:task:task-reused',
+      sessionRowId: 'sess-impl',
+      pieceId: 'piece-1',
+      status: 'running',
+    });
+  });
+
+  it('resolves tool:<id> -> subagent:<id> parent alias so late subagent.started adopts earlier children', () => {
+    const earlyChild = makeEvent(1, {
+      sessionRowId: 'sess-1',
+      eventId: 'tool:inner-1',
+      parentEventId: 'tool:sub-late',
+      sdkType: 'tool.execution_start',
+      category: 'tool',
+      status: 'running',
+      title: 'grep src/',
+    });
+    const lateSpawn = makeEvent(2, {
+      sessionRowId: 'sess-1',
+      eventId: 'subagent:sub-late',
+      parentEventId: null,
+      sdkType: 'subagent.started',
+      category: 'subagent',
+      status: 'running',
+      title: 'Explore repo',
+    });
+
+    const adopted = buildActivityTimeline([earlyChild, lateSpawn]);
+    expect(adopted).toHaveLength(1);
+    expect(adopted[0]?.eventId).toBe('subagent:sub-late');
+    expect(adopted[0]?.children).toHaveLength(1);
+    expect(adopted[0]?.children[0]?.eventId).toBe('tool:inner-1');
+    expect(adopted[0]?.children[0]?.orphanParentId).toBeNull();
   });
 });

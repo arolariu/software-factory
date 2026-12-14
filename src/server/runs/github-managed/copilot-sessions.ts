@@ -40,8 +40,24 @@ export function emitGithubTaskObservations(input: {
   costEligible: boolean;
   pull?: PullInfo | null;
   occurredAt: number;
+  store?: Pick<RunStore, 'countActivityEventsBySessionEvent'>;
+  previousSessionId?: string | null;
+  previousProviderState?: AgentTaskState | null;
 }): void {
-  const { ingest, row, task, sessionUrl, resolvedModel, measured, costEligible, pull, occurredAt } = input;
+  const {
+    ingest,
+    row,
+    task,
+    sessionUrl,
+    resolvedModel,
+    measured,
+    costEligible,
+    pull,
+    occurredAt,
+    store,
+    previousSessionId = row.sessionId,
+    previousProviderState = row.providerState,
+  } = input;
   const events: ActivityEventInput[] = [];
 
   const isFailed = failedStates.has(task.state);
@@ -59,26 +75,38 @@ export function emitGithubTaskObservations(input: {
             ? 'info'
             : 'succeeded';
 
-  events.push({
-    runId: row.runId,
-    pieceId: row.pieceId,
-    sessionRowId: row.id,
-    runtimeSource: 'github_managed',
-    eventId: boundedKey(`github:task:${task.id}`),
-    sourceVersion: boundedKey(`github:task_state:${row.id}:${task.id}:${task.state}`),
-    sdkType: 'github.task_state',
-    category: stateCategory,
-    level: stateLevel,
-    status: stateStatus,
-    title: `GitHub task ${task.state.replace(/_/g, ' ')}`,
-    payload: {
-      taskId: task.id,
-      state: task.state,
-      ...(sessionUrl !== null && { sessionUrl }),
-      updatedAt: task.updatedAt,
-    },
-    occurredAt,
-  });
+  const taskEventId = boundedKey(`github:task:${task.id}`);
+  const priorTransitions = store ? store.countActivityEventsBySessionEvent(row.runId, row.id, taskEventId) : 0;
+  const stateChanged =
+    priorTransitions === 0 ||
+    previousSessionId !== task.id ||
+    previousProviderState !== task.state;
+
+  if (stateChanged) {
+    const stateVersion = store
+      ? boundedKey(`github:task_state:${row.id}:${task.id}:t${priorTransitions + 1}:${task.state}`)
+      : boundedKey(`github:task_state:${row.id}:${task.id}:${task.state}`);
+    events.push({
+      runId: row.runId,
+      pieceId: row.pieceId,
+      sessionRowId: row.id,
+      runtimeSource: 'github_managed',
+      eventId: taskEventId,
+      sourceVersion: stateVersion,
+      sdkType: 'github.task_state',
+      category: stateCategory,
+      level: stateLevel,
+      status: stateStatus,
+      title: `GitHub task ${task.state.replace(/_/g, ' ')}`,
+      payload: {
+        taskId: task.id,
+        state: task.state,
+        ...(sessionUrl !== null && { sessionUrl }),
+        updatedAt: task.updatedAt,
+      },
+      occurredAt,
+    });
+  }
 
   if (resolvedModel !== undefined) {
     events.push({
@@ -255,32 +283,38 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
     ? { usageSource: measured.source, usage: measured.usage }
     : (switchedTask || !costEligible ? { usageSource: null, usage: null } : {});
   const record = (patch: SessionPatch) => {
-    ctx.store.updateSession(row.id, {
-      sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
-      ...(resolvedModel !== undefined && { model: resolvedModel }),
-      ...(providerPicked && resolvedModel !== undefined && { modelSource: 'provider' as const }),
-      ...(conflictResolver && switchedTask && resolvedModel === undefined &&
-        { model: ctx.run.merger.model, modelSource: 'configured' as const }),
-      ...(!conflictResolver && providerPicked && switchedTask && resolvedModel === undefined && row.modelSource === 'provider' &&
-        { modelSource: 'configured' as const }),
-      ...usagePatch, ...patch,
-    });
-    if (measured && costEligible) {
-      captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
-    }
-    if (ctx.activityIngest) {
-      emitGithubTaskObservations({
-        ingest: ctx.activityIngest,
-        row,
-        task,
-        sessionUrl,
-        resolvedModel,
-        measured,
-        costEligible,
-        pull,
-        occurredAt: ctx.now(),
+    ctx.store.atomic(() => {
+      const current = ctx.store.sessions(row.runId).find((s) => s.id === row.id) ?? row;
+      ctx.store.updateSession(row.id, {
+        sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
+        ...(resolvedModel !== undefined && { model: resolvedModel }),
+        ...(providerPicked && resolvedModel !== undefined && { modelSource: 'provider' as const }),
+        ...(conflictResolver && switchedTask && resolvedModel === undefined &&
+          { model: ctx.run.merger.model, modelSource: 'configured' as const }),
+        ...(!conflictResolver && providerPicked && switchedTask && resolvedModel === undefined && row.modelSource === 'provider' &&
+          { modelSource: 'configured' as const }),
+        ...usagePatch, ...patch,
       });
-    }
+      if (measured && costEligible) {
+        captureCost(ctx.store, row, measured.source, task.id, measured.usage, observationMarker);
+      }
+      if (ctx.activityIngest) {
+        emitGithubTaskObservations({
+          ingest: ctx.activityIngest,
+          row,
+          task,
+          sessionUrl,
+          resolvedModel,
+          measured,
+          costEligible,
+          pull,
+          occurredAt: ctx.now(),
+          store: ctx.store,
+          previousSessionId: current.sessionId,
+          previousProviderState: current.providerState,
+        });
+      }
+    });
   };
   if (busy.has(task.state)) {
     record({ readMarker: task.updatedAt });

@@ -1963,6 +1963,55 @@ describe('createLocalSessionSupervisor', () => {
     ).toBe(true);
   });
 
+  it('deduplicates repeated SDK callbacks by delivery sourceVersion and flushes a single short shell line after 500ms while still running', async () => {
+    const { store } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus });
+    const { factory, handles } = createFakeClientFactory();
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+    });
+
+    const turn = seedTurn(store, 992, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    supervisor.enqueue({ ...turn, promptSummary: 'Timed flush & dedup check' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    // Repeated delivery of the same raw SDK event id produces only one persisted row
+    const dupEvent = {
+      id: 'sdk-dup-1',
+      type: 'tool.execution_start',
+      data: { toolCallId: 'tc-dup', toolName: 'powershell' },
+    };
+    h.emit(dupEvent);
+    h.emit(dupEvent);
+
+    // Emit one short shell line and do NOT finish the command yet
+    h.emit({
+      id: 'sdk-sh-single',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-dup', stream: 'stdout', text: 'single-line-output\n' },
+    });
+
+    await waitFor(
+      () =>
+        store
+          .activityEvents(turn.runId, { minLevel: 'trace', limit: 100 })
+          .some((e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('single-line-output')),
+      2_000,
+    );
+
+    const midEvents = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+    expect(midEvents.filter((e) => e.sdkType === 'tool.execution_start' && e.eventId === 'tool:tc-dup')).toHaveLength(1);
+    expect(supervisor.isLive(turn.sessionRowId)).toBe(true);
+
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+  });
+
   it('records warn supervisor.retry and circuit-breaker error events through activityIngest while preserving retry and watchdog behavior', async () => {
     const { store, clock } = createTestStore();
     const bus = createActivityEventBus();

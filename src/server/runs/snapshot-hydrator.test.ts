@@ -1521,8 +1521,8 @@ it('projects mirrored activity into run_activity_events idempotently with mirror
     level: 3,
     title: 'Planning',
   });
-  expect(events1[0]!.sourceVersion).toMatch(/^mirror:[0-9a-f]{64}$/);
-  expect(events1[1]!.sourceVersion).toMatch(/^mirror:[0-9a-f]{64}$/);
+  expect(events1[0]!.sourceVersion).toMatch(/^lifecycle:[0-9a-f]{64}$/);
+  expect(events1[1]!.sourceVersion).toMatch(/^lifecycle:[0-9a-f]{64}$/);
   expect(store.run(runId)?.activityFinalizedAt).toBeNull();
   expect(received.filter((m) => m.type === 'event')).toHaveLength(2);
   expect(received.some((m) => m.type === 'done')).toBe(false);
@@ -1555,5 +1555,60 @@ it('projects mirrored activity into run_activity_events idempotently with mirror
   expect(store.run(runId)?.activityFinalizedAt).toBe(Date.parse('2026-12-10T10:10:00.000Z'));
   expect(received.filter((m) => m.type === 'event')).toHaveLength(3);
   expect(received.at(-1)).toEqual({ type: 'done', runId, state: 'completed', finalized: true });
+});
+
+it('does not duplicate lifecycle activity when a local owned run steps down to mirrored and hydrates its own history', () => {
+  const { store, clock } = fixture();
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+  clock.now = Date.parse('2026-12-10T10:00:00.000Z');
+  const localRunId = store.createRun({
+    requesterId: 'alice',
+    connectionId: 'conn-local',
+    repoId: 'repo-local',
+    identityId: 'identity-local',
+    connectionGeneration: 3,
+    copilotAccountId: 'cop-1',
+    repoOwner: 'org',
+    repoName: 'repo',
+    providerRepoId: '777',
+    defaultBranch: 'main',
+    requesterLogin: 'alice',
+    requesterGithubId: '14',
+    workItemKey: '42',
+    parentIssueNumber: 42,
+    title: 'Owned then stepped down',
+    issueUrl: 'https://github.com/org/repo/issues/42',
+    workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null },
+    implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'auto', reasoningEffort: null },
+    ownerDeviceId: 'device-local-a',
+    ownerDeviceName: 'Local A',
+  });
+  store.addActivity(localRunId, 'note', 'Shared note');
+  const beforeStepDown = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
+  expect(beforeStepDown).toHaveLength(1);
+
+  const remoteSnap = makeSnapshot({
+    runId: localRunId,
+    snapshotVersion: 3,
+    activity: [
+      { pieceId: null, kind: 'note', label: 'Shared note', occurredAt: '2026-12-10T10:00:00.000Z' },
+    ],
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: remoteSnap,
+    blobSha: shaOf('step-down'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    activityIngest,
+  })).toBe('stepped_down');
+
+  const afterStepDown = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
+  expect(afterStepDown.filter((e) => e.title === 'Shared note')).toHaveLength(1);
 });
 

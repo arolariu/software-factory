@@ -21,7 +21,6 @@ import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
 import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
-import { levelToNumber } from './activity/types.js';
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
 import { createRunEngine } from './engine.js';
@@ -530,19 +529,15 @@ export function createRuns(deps: {
     activityStream(requester, runId, query) {
       visibleRun(requester, runId);
       const minLevel = parseActivityMinLevel(query.minLevel);
-      const minLevelNum = levelToNumber(minLevel);
       const categories = parseActivityCategories(query.categories);
-      const categorySet = categories !== undefined ? new Set(categories) : null;
       let cursor = Number(query.afterSeq ?? 0);
       const buffered: ActivityStreamMessage[] = [];
       let liveListener: ((msg: ActivityStreamMessage) => void) | null = null;
       let busUnsubscribed = false;
 
-      const matchesLiveMessage = (msg: ActivityStreamMessage): boolean => {
+      const matchesLiveScope = (msg: ActivityStreamMessage): boolean => {
         if (msg.type === 'done') return true;
         const { event } = msg;
-        if (event.level > minLevelNum) return false;
-        if (categorySet !== null && !categorySet.has(event.category)) return false;
         if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return false;
         if (query.pieceId !== undefined && event.pieceId !== query.pieceId) return false;
         return true;
@@ -551,7 +546,7 @@ export function createRuns(deps: {
       // Subscribe BEFORE querying SQLite so zero live events or `done` signals can slip past the replay boundary.
       const unsubBus = activityBus.subscribe(runId, (msg) => {
         if (busUnsubscribed) return;
-        if (!matchesLiveMessage(msg)) return;
+        if (!matchesLiveScope(msg)) return;
         if (liveListener) {
           liveListener(msg);
         } else {
