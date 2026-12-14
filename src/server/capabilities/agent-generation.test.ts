@@ -152,5 +152,50 @@ describe('agent-generation', () => {
       create: fakeClient(() => []),
     });
     await expect(genericErrGen({ id: 'u1' }, 'test')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    // Exercise onPermissionRequest denial, non-root/foreign event filtering, early events before send() resolves, and live abort during wait
+    let permResult: unknown;
+    const earlyGen = createAgentGenerator({
+      token: async () => 'tok',
+      create: async () => ({
+        start: async () => {},
+        forceStop: async () => {},
+        getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token', login: 'owner' }),
+        listModels: async () => [],
+        createSession: async (cfg: { onPermissionRequest?: () => unknown }) => {
+          permResult = cfg.onPermissionRequest?.();
+          let listener: ((e: unknown) => void) | undefined;
+          return {
+            on: (fn: (e: unknown) => void) => {
+              listener = fn;
+              // Emit an early event before messageId is assigned
+              fn({ type: 'assistant.message', data: { originatingMessageId: 'msg-early', content: validAgent } });
+              return () => {};
+            },
+            send: async () => {
+              queueMicrotask(() => {
+                // Non-root event (agentId set) and foreign session.error originatingMessageId are ignored
+                listener?.({ type: 'assistant.message', agentId: 'sub-1', data: { originatingMessageId: 'msg-early', content: 'ignored' } });
+                listener?.({ type: 'session.error', data: { originatingMessageId: 'other-msg', errorType: 'other' } });
+                listener?.({ type: 'session.idle', data: {} });
+              });
+              return 'msg-early';
+            },
+            disconnect: async () => {},
+          };
+        },
+      }) as never,
+    });
+    await expect(earlyGen({ id: 'u1' }, 'test')).resolves.toContain('name: a11y-reviewer');
+    expect(permResult).toEqual({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' });
+
+    const liveAbort = new AbortController();
+    const waitAbortGen = createAgentGenerator({
+      token: async () => 'tok',
+      create: fakeClient(() => []),
+    });
+    const pendingAbort = waitAbortGen({ id: 'u1' }, 'test', liveAbort.signal);
+    setTimeout(() => liveAbort.abort(new Error('live-cancel')), 10);
+    await expect(pendingAbort).rejects.toThrow('live-cancel');
   });
 });

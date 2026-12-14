@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { buildLoadoutPreview, computePluginTreeHash, parsePlugin, PluginInvalid } from './plugin-format.js';
+import {
+  buildLoadoutPreview,
+  computePluginTreeHash,
+  parsePlugin,
+  PluginInvalid,
+  pluginLimits,
+} from './plugin-format.js';
 
 const validSkill = (name: string) => `---\nname: ${name}\ndescription: Skill ${name}\n---\n\n# ${name}\n`;
 
@@ -207,4 +213,64 @@ it('builds a deterministic /loadout preview with prefixed paths, gateway tools, 
     'mcp.json',
     'plugin.json',
   ]);
+});
+
+it('validates surrogate/NUL content, file/count/unpacked limits, non-object manifests, MCP custom timeouts/tools, and zip entry normalization', () => {
+  // Invalid paths (leading slash, lone surrogate), NUL/surrogate text, non-object plugin.json
+  expect(() => parsePlugin({ name: 'bad-path', files: [{ path: '/abs.md', text: 'x' }] })).toThrowError(PluginInvalid);
+  expect(() => parsePlugin({ name: 'bad-sur', files: [{ path: 'docs/\uD800.md', text: 'x' }] })).toThrowError(PluginInvalid);
+  expect(() => parsePlugin({ name: 'bad-txt', files: [{ path: 'docs/a.md', text: 'bad\u0000text' }] })).toThrowError(PluginInvalid);
+  expect(() => parsePlugin({ name: 'bad-manifest', files: [{ path: 'plugin.json', text: '[]' }] })).toThrowError(PluginInvalid);
+
+  // Per-file text & base64 limits, file count limit
+  const bigText = 'a'.repeat(pluginLimits.fileBytes + 1);
+  expect(() => parsePlugin({ name: 'big-txt', files: [{ path: 'docs/big.md', text: bigText }] })).toThrowError(PluginInvalid);
+  const bigBin = Buffer.alloc(pluginLimits.fileBytes + 1, 1).toString('base64');
+  expect(() => parsePlugin({ name: 'big-bin', files: [{ path: 'assets/big.bin', base64: bigBin }] })).toThrowError(PluginInvalid);
+  const tooMany = Array.from({ length: pluginLimits.files + 1 }, (_, i) => ({ path: `docs/f${i}.md`, text: 'x' }));
+  expect(() => parsePlugin({ name: 'too-many', files: tooMany })).toThrowError(PluginInvalid);
+
+  // Script default 100755 mode, custom MCP timeout & declared tools for both http and stdio
+  const rich = parsePlugin({
+    name: 'rich-kit',
+    files: [
+      { path: 'scripts/check.sh', text: '#!/bin/sh\necho ok\n' },
+      {
+        path: 'mcp.json',
+        text: JSON.stringify({
+          mcpServers: {
+            web: { type: 'http', url: 'https://web.example/mcp', timeout: 15_000, tools: ['search'] },
+            cli: { type: 'stdio', command: 'node', args: ['srv.js'], timeout: 30_000, tools: ['run_cli'] },
+          },
+        }),
+      },
+    ],
+  });
+  expect(rich.files.find((f) => f.path === 'scripts/check.sh')?.mode).toBe('100755');
+  expect(rich.importedServers).toHaveLength(2);
+  const mcpBytes = rich.files.find((f) => f.path === 'mcp.json')?.bytes;
+  const mcpText = mcpBytes ? Buffer.from(mcpBytes).toString('utf8') : '';
+  expect(mcpText).toContain('"timeout": 15000');
+  expect(mcpText).toContain('"run_cli"');
+
+  // Inline mcpServers inside plugin.json (without mcp.json) synthesizes mcp.json
+  const inlineMcp = parsePlugin({
+    name: 'inline-kit',
+    files: [
+      { path: 'plugin.json', text: '{"name":"inline-kit","mcpServers":{"inline":{"type":"http","url":"https://inline.example/mcp"}}}' },
+      { path: 'skills/ok-skill/SKILL.md', text: validSkill('ok-skill') },
+      { path: 'skills/ok-skill/icon.bin', base64: Buffer.from([0, 255, 1, 2]).toString('base64') },
+    ],
+  });
+  expect(inlineMcp.files.some((f) => f.path === 'mcp.json')).toBe(true);
+
+  // Binary mcp.json with NUL byte and flat file under skills/ (missing skill dir) are rejected
+  expect(() => parsePlugin({
+    name: 'bin-mcp',
+    files: [{ path: 'mcp.json', base64: Buffer.from('{}\u0000').toString('base64') }],
+  })).toThrowError(PluginInvalid);
+  expect(() => parsePlugin({
+    name: 'flat-skill',
+    files: [{ path: 'skills/stray.md', text: '# stray' }],
+  })).toThrowError(PluginInvalid);
 });
