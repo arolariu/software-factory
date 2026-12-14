@@ -2,7 +2,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RepositoryAccess } from './provider.js';
-import { domainOperation } from '../telemetry/domain.js';
+import { domainOperation, markActiveDomainFailure } from '../telemetry/domain.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 
 type Connection = ApiDto<'connections'>['items'][number];
@@ -51,6 +51,7 @@ export function createAccessChecks(ports: AccessCheckPorts):
         if (!connection) return;
         await ports.verify(connection, requester);
       } catch (error) {
+        markActiveDomainFailure();
         if (error instanceof ApiFailure) {
           if (connection && error.code === 'ACCESS_DENIED') ports.deny(id, requester, connection.generation);
           return;

@@ -9,6 +9,7 @@ import {
   recordProviderRateLimit,
   sanitizeProviderOperation,
 } from '../provider-http.js';
+import { recordSafeFailure } from './errors.js';
 import {
   domainOperation,
   domainOperations,
@@ -372,7 +373,7 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
     recordPermissionDecision('shell', 'reject');
     recordLocalRetry('stalled');
     recordCircuitBreak('tool_error', 'LOCAL_TOOL_ERROR_LOOP');
-    recordByocGatewayRestart('GATEWAY_EXITED', 2);
+    recordByocGatewayRestart('GATEWAY_EXITED');
     recordByocArtifactPublished('success');
     recordCapabilityOperation('agent', 'create', 'success');
     recordNetworkGuardBlock('PRIVATE_ADDRESS');
@@ -549,6 +550,87 @@ it('records domainSyncOperation spans, metrics, and logFailure=false error handl
     expect(payload).toContain('factory.run.rejected');
     expect(payload).toContain('factory.repo.sync.duration');
     expect(payload).toContain('factory.draft.duration');
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('keeps byoc.restart_attempt on spans while stripping it from domain and restart metrics', async () => {
+  const spans = new InMemorySpanExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  try {
+    domainSyncOperation('byoc.gateway.spawn', {
+      'byoc.event': 'spawn',
+      'byoc.restart_attempt': 17,
+    }, () => undefined);
+    domainSyncOperation('byoc.gateway.spawn', {
+      'byoc.event': 'spawn',
+      'byoc.restart_attempt': 18,
+    }, () => undefined);
+    recordByocGatewayRestart('GATEWAY_EXITED');
+    recordByocGatewayRestart('GATEWAY_EXITED');
+
+    const finished = spans.getFinishedSpans();
+    expect(finished.map((s) => s.attributes['byoc.restart_attempt'])).toEqual([17, 18]);
+
+    const collected = await reader.collect();
+    const allMetrics = collected.resourceMetrics.scopeMetrics.flatMap((sm) => sm.metrics);
+    const domainOps = allMetrics.find((m) => m.descriptor.name === 'factory.domain.operations');
+    const domainDur = allMetrics.find((m) => m.descriptor.name === 'factory.domain.duration');
+    const restarts = allMetrics.find((m) => m.descriptor.name === 'factory.byoc.gateway.restarts');
+
+    expect(domainOps?.dataPoints).toHaveLength(1);
+    expect(domainOps?.dataPoints[0]?.attributes).not.toHaveProperty('byoc.restart_attempt');
+    expect(domainOps?.dataPoints[0]?.value).toBe(2);
+    expect(domainDur?.dataPoints).toHaveLength(1);
+    expect(domainDur?.dataPoints[0]?.attributes).not.toHaveProperty('byoc.restart_attempt');
+    expect(restarts?.dataPoints).toHaveLength(1);
+    expect(restarts?.dataPoints[0]?.attributes).toEqual({ 'reason.code': 'GATEWAY_EXITED' });
+    expect(restarts?.dataPoints[0]?.value).toBe(2);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('marks domain operations as failed when recordSafeFailure is called on the active span without rethrowing', async () => {
+  const spans = new InMemorySpanExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  try {
+    await domainOperation('repo.access_check', { 'connection.id': 'conn-1' }, async () => {
+      recordSafeFailure('REPOSITORY_ACCESS_CHECK_FAILED');
+      markActiveDomainFailure();
+    });
+    domainSyncOperation('byoc.gateway.spawn', { 'byoc.event': 'spawn' }, () => {
+      recordSafeFailure('GATEWAY_SPAWN_ERROR');
+    });
+
+    const [asyncSpan, syncSpan] = spans.getFinishedSpans();
+    expect(asyncSpan?.status).toMatchObject({ code: 2, message: 'REPOSITORY_ACCESS_CHECK_FAILED' });
+    expect(asyncSpan?.attributes['operation.outcome']).toBe('failure');
+    expect(syncSpan?.status).toMatchObject({ code: 2, message: 'GATEWAY_SPAWN_ERROR' });
+    expect(syncSpan?.attributes['operation.outcome']).toBe('failure');
+
+    const collected = await reader.collect();
+    const ops = collected.resourceMetrics.scopeMetrics
+      .flatMap((sm) => sm.metrics)
+      .find((m) => m.descriptor.name === 'factory.domain.operations');
+    expect(ops?.dataPoints.every((dp) => dp.attributes['operation.outcome'] === 'failure')).toBe(true);
   } finally {
     await telemetry.shutdown();
   }

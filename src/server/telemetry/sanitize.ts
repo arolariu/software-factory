@@ -70,6 +70,11 @@ const CORRELATION_ID_KEYS = new Set([
   'request.id',
 ]);
 
+// High/unbounded-cardinality keys allowed on spans and logs but never emitted as metric labels.
+const NON_METRIC_KEYS = new Set([
+  'byoc.restart_attempt',
+]);
+
 const ALLOWED_ATTRIBUTE_KEYS = new Set([
   // Correlation IDs (traces & logs only)
   ...CORRELATION_ID_KEYS,
@@ -244,7 +249,7 @@ export function sanitizeAttributes(
   for (const key of Object.keys(attrs)) {
     if (isHardBlockedKey(key)) continue;
     if (!ALLOWED_ATTRIBUTE_KEYS.has(key)) continue;
-    if (forMetric && isCorrelationIdKey(key)) continue;
+    if (forMetric && (isCorrelationIdKey(key) || NON_METRIC_KEYS.has(key))) continue;
 
     const descriptor = Object.getOwnPropertyDescriptor(attrs, key);
     if (!descriptor || !('value' in descriptor)) continue;

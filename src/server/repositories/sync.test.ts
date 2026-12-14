@@ -1,12 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { logs } from '@opentelemetry/api';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, parseRepositoryAutoSyncPolicy,
   type RepositoryAutoSyncPolicy,
@@ -948,4 +951,56 @@ it('annotates synced issues with createdInFactory from work_item_metadata', asyn
   const list = api.issues(requester, 'conn', { state: 'open' });
   expect(list.items?.[0]?.createdInFactory).toBe(true);
   expect(list.items?.[1]?.createdInFactory).toBeUndefined();
+});
+
+it('records failure outcome on repo.sync spans and metrics for both caught errors and all-sources-failed results', async () => {
+  const spans = new InMemorySpanExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  try {
+    const api = service();
+
+    // 1. Caught error path via failJob(...)
+    verify.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    api.sync(requester, 'conn');
+    expect(await api.runNextOperation()).toBe(true);
+
+    // 2. storeResults returning outcome.state === 'failed' (all sources rejected)
+    issues.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    pullRequests.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    api.sync(requester, 'conn');
+    expect(await api.runNextOperation()).toBe(true);
+
+    const syncSpans = spans.getFinishedSpans().filter((s) => s.name === 'repo.sync');
+    expect(syncSpans).toHaveLength(2);
+    for (const span of syncSpans) {
+      expect(span.status.code).toBe(2);
+      expect(span.attributes['operation.outcome']).toBe('failure');
+    }
+
+    const collected = await reader.collect();
+    const allMetrics = collected.resourceMetrics.scopeMetrics.flatMap((sm) => sm.metrics);
+    const syncDuration = allMetrics.find((m) => m.descriptor.name === 'factory.repo.sync.duration');
+    const domainOps = allMetrics.find((m) => m.descriptor.name === 'factory.domain.operations');
+    expect(syncDuration?.dataPoints).toHaveLength(1);
+    expect(syncDuration?.dataPoints[0]?.attributes['operation.outcome']).toBe('failure');
+    const syncOpPoints = domainOps?.dataPoints.filter((dp) => dp.attributes['operation.name'] === 'repo.sync') ?? [];
+    expect(syncOpPoints).toHaveLength(1);
+    expect(syncOpPoints[0]?.attributes['operation.outcome']).toBe('failure');
+    expect(syncOpPoints[0]?.value).toBe(2);
+  } finally {
+    await telemetry.shutdown();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
 });

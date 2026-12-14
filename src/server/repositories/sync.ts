@@ -9,7 +9,7 @@ import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
 import type { MetadataStore } from './metadata-store.js';
 import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
-import { domainOperation } from '../telemetry/domain.js';
+import { domainOperation, markActiveDomainFailure } from '../telemetry/domain.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 
@@ -504,6 +504,9 @@ export function createRepositoryService({
             }
             if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
             const outcome = storeResults(job, original, requester, results);
+            if (outcome.state === 'failed') {
+              markActiveDomainFailure();
+            }
             if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
               const hasRow = hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
               try {
@@ -521,6 +524,7 @@ export function createRepositoryService({
             if (signal?.aborted) return true;
             const code = errorCode(error);
             const outcome = failJob(job, requester, original, code);
+            markActiveDomainFailure();
             reportAutomaticOutcome(job, outcome.state, outcome.terminal);
           }
           return true;

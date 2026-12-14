@@ -1,5 +1,5 @@
 import { metrics, SpanStatusCode, trace, type Attributes } from '@opentelemetry/api';
-import { recordSafeFailure, recordSafeSpanException } from './errors.js';
+import { getRecordedErrorInfo, recordSafeFailure, recordSafeSpanException } from './errors.js';
 import { sanitizeAttributes } from './sanitize.js';
 
 export const domainScope = 'software-factory.domain';
@@ -128,10 +128,9 @@ export function recordCircuitBreak(category: string, code: string): void {
   });
 }
 
-export function recordByocGatewayRestart(reasonCode: string, attempt?: number): void {
+export function recordByocGatewayRestart(reasonCode: string): void {
   addCount('factory.byoc.gateway.restarts', {
     'reason.code': reasonCode,
-    ...(attempt !== undefined ? { 'byoc.restart_attempt': attempt } : {}),
   });
 }
 
@@ -179,7 +178,9 @@ export function markActiveDomainFailure(): void {
   if (!span) return;
   failedSpans.add(span);
   span.setAttribute('operation.outcome', 'failure');
-  span.setStatus({ code: SpanStatusCode.ERROR });
+  if (!getRecordedErrorInfo(span)) {
+    span.setStatus({ code: SpanStatusCode.ERROR });
+  }
 }
 
 const specializedDurationHistogram: Partial<Record<DomainOperation, string>> = {
@@ -214,7 +215,7 @@ export function domainSyncOperation<T>(
       }
       throw error;
     } finally {
-      if (failedSpans.has(span)) outcome = 'failure';
+      if (failedSpans.has(span) || getRecordedErrorInfo(span) !== undefined) outcome = 'failure';
       span.setAttribute('operation.outcome', outcome);
       const labels = domainAttributes(
         { ...safe, 'operation.name': operation, 'operation.outcome': outcome },
@@ -262,7 +263,7 @@ export async function domainOperation<T>(
       markFailure(error);
       throw error;
     } finally {
-      if (failedSpans.has(span)) outcome = 'failure';
+      if (failedSpans.has(span) || getRecordedErrorInfo(span) !== undefined) outcome = 'failure';
       span.setAttribute('operation.outcome', outcome);
       const labels = domainAttributes(
         { ...safe, 'operation.name': operation, 'operation.outcome': outcome },

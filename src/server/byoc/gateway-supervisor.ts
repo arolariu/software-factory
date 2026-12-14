@@ -456,7 +456,7 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     const delayMs = Math.min(MAX_BACKOFF_MS, backoffBaseMs * 2 ** backoffAttempt);
     backoffAttempt += 1;
     const restartReason = reason ?? 'GATEWAY_EXITED';
-    recordByocGatewayRestart(restartReason, backoffAttempt);
+    recordByocGatewayRestart(restartReason);
     logEvent('warn', 'BYOC_GATEWAY_BACKOFF', {
       'byoc.event': 'backoff_scheduled',
       'byoc.state': state,
@@ -735,6 +735,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     if (proc.stdout) {
       proc.stdout.on('error', (err) => {
         if (activeSession === session && !session.stopping) {
+          logEvent('warn', 'BYOC_GATEWAY_STDOUT_ERROR', {
+            'byoc.event': 'stdout_error',
+            'error.code': 'GATEWAY_STDOUT_ERROR',
+          }, err);
           log('warn', `Gateway stdout error: ${redactSecret(err.message, session.secretHex)}`);
         }
       });
@@ -744,6 +748,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         (line) => handleStdoutLine(session, line),
         () => {
           if (activeSession === session && !session.stopping) {
+            logEvent('warn', 'BYOC_GATEWAY_STDOUT_OVERSIZED', {
+              'byoc.event': 'stdout_oversized',
+              'reason.code': 'STDOUT_LINE_LIMIT_EXCEEDED',
+            });
             log('warn', 'Gateway stdout line exceeded maximum event size limit; discarding line');
           }
         },
@@ -753,6 +761,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     if (proc.stderr) {
       proc.stderr.on('error', (err) => {
         if (activeSession === session && !session.stopping) {
+          logEvent('warn', 'BYOC_GATEWAY_STDERR_ERROR', {
+            'byoc.event': 'stderr_error',
+            'error.code': 'GATEWAY_STDERR_ERROR',
+          }, err);
           log('warn', `Gateway stderr error: ${redactSecret(err.message, session.secretHex)}`);
         }
       });
@@ -772,6 +784,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         },
         () => {
           if (activeSession === session && !session.stopping) {
+            logEvent('warn', 'BYOC_GATEWAY_STDERR_OVERSIZED', {
+              'byoc.event': 'stderr_oversized',
+              'reason.code': 'STDERR_LINE_LIMIT_EXCEEDED',
+            });
             log('warn', 'Gateway stderr line exceeded 1 MiB limit; discarding line');
           }
         },

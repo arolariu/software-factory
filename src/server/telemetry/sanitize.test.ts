@@ -149,6 +149,7 @@ describe('sanitizeAttributes', () => {
       'server.address': 'api.github.com',
       'session.tool_name': 'edit_file',
       'session.tool_success': true,
+      'byoc.restart_attempt': 14,
       'count': 5,
       // Non-allowed / non-primitive values should be dropped
       unknown_key: 'should-drop',
@@ -185,6 +186,7 @@ describe('sanitizeAttributes', () => {
       'server.address': 'api.github.com',
       'session.tool_name': 'edit_file',
       'session.tool_success': true,
+      'byoc.restart_attempt': 14,
       'count': 5,
     });
 
@@ -199,6 +201,7 @@ describe('sanitizeAttributes', () => {
     expect(metricAttrs).not.toHaveProperty('connection.id');
     expect(metricAttrs).not.toHaveProperty('attachment.key');
     expect(metricAttrs).not.toHaveProperty('request.id');
+    expect(metricAttrs).not.toHaveProperty('byoc.restart_attempt');
     expect(metricAttrs).toMatchObject({
       'db.table': 'runs',
       'git.subcommand': 'fetch',
