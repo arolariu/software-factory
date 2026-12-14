@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
@@ -466,17 +467,26 @@ it('leaves a run needing auth when its generation cannot be read', async () => {
 });
 
 it('logs an unexpected phase error without details and retries later', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  const failing = vi.fn<Phase>(async () => { throw new Error('Plan text and ghu_secret'); });
-  const { engine, store, clock, run } = fixture({ githubPlanning: failing });
-  await engine.runNext();
-  expect(log).toHaveBeenCalledExactlyOnceWith('[ERROR] OPERATION_FAILED {"reasonCode":"TEAM_RUN_WORKER_FAILED"}');
-  expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    const failing = vi.fn<Phase>(async () => { throw new Error('Plan text and ghu_secret'); });
+    const { engine, store, clock, run } = fixture({ githubPlanning: failing });
+    await engine.runNext();
+    const workerErrors = () => exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'TEAM_RUN_WORKER_FAILED',
+    );
+    expect(workerErrors()).toHaveLength(1);
+    expect(JSON.stringify(exporter.getFinishedLogRecords())).not.toMatch(/Plan text|ghu_secret/);
+    expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
 
-  const { engine: other, open } = fixture();
-  open.mockRejectedValueOnce(new ApiFailure('TEMPORARILY_UNAVAILABLE'));
-  await other.runNext();
-  expect(log).toHaveBeenCalledTimes(2);
+    const { engine: other, open } = fixture();
+    open.mockRejectedValueOnce(new ApiFailure('TEMPORARILY_UNAVAILABLE'));
+    await other.runNext();
+    expect(workerErrors()).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('treats a rejected grant or a rate limit during a phase as the provider asks', async () => {
@@ -1084,24 +1094,32 @@ it('advances the generation past an unknown piece effect, blocking only that pie
 });
 
 it('deduplicates safe worker failure notes and supports immediate refreshRun', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  let failCount = 2;
-  const planningPhase = vi.fn<Phase>(async () => {
-    if (failCount-- > 0) throw new ApiFailure('PROVIDER_ERROR');
-  });
-  const { engine, store, clock, run } = fixture({ githubPlanning: planningPhase });
-  await engine.runNext();
-  clock.now += pollMs.waiting;
-  await engine.runNext();
-  // Two identical failures produce one deduplicated activity note.
-  const notes = store.activity(run.id, 10).filter(({ kind }) => kind === 'note');
-  expect(notes.map(({ label }) => label)).toEqual(['GitHub status check failed (PROVIDER_ERROR); retrying automatically']);
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    let failCount = 2;
+    const planningPhase = vi.fn<Phase>(async () => {
+      if (failCount-- > 0) throw new ApiFailure('PROVIDER_ERROR');
+    });
+    const { engine, store, clock, run } = fixture({ githubPlanning: planningPhase });
+    await engine.runNext();
+    clock.now += pollMs.waiting;
+    await engine.runNext();
+    // Two identical failures produce one deduplicated activity note.
+    const notes = store.activity(run.id, 10).filter(({ kind }) => kind === 'note');
+    expect(notes.map(({ label }) => label)).toEqual(['GitHub status check failed (PROVIDER_ERROR); retrying automatically']);
 
-  // refreshRun advances immediately even before nextPollAt arrives.
-  store.schedule(run.id, clock.now + 60_000);
-  await engine.refreshRun(run.id);
-  expect(planningPhase).toHaveBeenCalledTimes(3);
-  expect(log).toHaveBeenCalledTimes(2);
+    // refreshRun advances immediately even before nextPollAt arrives.
+    store.schedule(run.id, clock.now + 60_000);
+    await engine.refreshRun(run.id);
+    expect(planningPhase).toHaveBeenCalledTimes(3);
+    const workerErrors = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'TEAM_RUN_WORKER_FAILED',
+    );
+    expect(workerErrors).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('ends an evidence-held run if the parent issue is deleted', async () => {

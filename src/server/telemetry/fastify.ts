@@ -1,5 +1,11 @@
-import { metrics, type Attributes } from '@opentelemetry/api';
+import { context, createContextKey, metrics, type Attributes } from '@opentelemetry/api';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+
+const telemetrySuppressedKey = createContextKey('software-factory.telemetry.suppressed');
+
+export function isTelemetrySuppressed(): boolean {
+  return context.active().getValue(telemetrySuppressedKey) === true;
+}
 
 const requestState = Symbol('telemetry.request.state');
 interface RequestTelemetryState {
@@ -70,6 +76,14 @@ export function registerFastifyTelemetry(app: FastifyInstance): void {
     state.rawReply.off('close', state.onClose);
     active.add(-1, state.activeAttrs);
   }
+
+  app.addHook('onRequest', (request, _reply, done) => {
+    if (isTelemetryExcludedPath(request.url)) {
+      context.with(context.active().setValue(telemetrySuppressedKey, true), () => done());
+      return;
+    }
+    done();
+  });
 
   app.addHook('onRequest', async (request, reply) => {
     if (isTelemetryExcludedPath(request.url)) return;

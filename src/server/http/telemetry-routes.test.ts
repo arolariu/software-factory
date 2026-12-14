@@ -1055,6 +1055,11 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
 
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    // Discard SQLite/setup spans and slow-query logs recorded while initializing the fixture before HTTP requests begin.
+    spanExporter.reset();
+    await metricReader.forceFlush();
+    metricExporter.reset();
+    const beforeSeq = telemetry.sink.lastSeq();
 
     // Call every excluded endpoint over real HTTP
     expect((await fetch(`${address}/healthz`)).status).toBe(200);
@@ -1089,7 +1094,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
 
     // ZERO server spans, ZERO server logs, ZERO HTTP metrics for excluded paths
     expect(spanExporter.getFinishedSpans()).toHaveLength(0);
-    expect(telemetry.sink.query({ source: 'server' })).toHaveLength(0);
+    expect(telemetry.sink.query({ source: 'server', afterSeq: beforeSeq })).toHaveLength(0);
     const collectedMetrics = metricExporter.getMetrics().flatMap((rm) =>
       rm.scopeMetrics.flatMap((sm) => sm.metrics));
     const httpMetrics = collectedMetrics.filter((m) => m.descriptor.name.startsWith('http.'));

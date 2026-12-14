@@ -1,3 +1,5 @@
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
@@ -101,7 +103,8 @@ it('checks connections concurrently', async () => {
 
 it("keeps checking the others when a connection can't be resolved", async () => {
   const { ports, verified, checkAccess } = world([listed('d', 'unchecked')]);
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     const resolve = ports.resolve.getMockImplementation()!;
     ports.resolve.mockImplementation((id) => {
@@ -112,25 +115,32 @@ it("keeps checking the others when a connection can't be resolved", async () => 
     expect(verified()).toEqual(['d']);
     expect(ports.recordVerification).toHaveBeenCalledExactlyOnceWith('d', requester, 1);
     expect(ports.deny).not.toHaveBeenCalled();
-    expect(logged).toHaveBeenCalledExactlyOnceWith('[ERROR] OPERATION_FAILED {"reasonCode":"REPOSITORY_ACCESS_CHECK_FAILED"}');
+    const errorLogs = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'REPOSITORY_ACCESS_CHECK_FAILED',
+    );
+    expect(errorLogs).toHaveLength(1);
     expect(answer.items.map(({ access }) => access)).toEqual(['checked', 'unchecked', 'unchecked', 'checked']);
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 
 it('logs unexpected verification failures and skips logging ApiFailure errors', async () => {
   const { ports, checkAccess } = world();
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     ports.verify.mockImplementation(async ({ id }) => {
       if (id === 'b') throw 'string failure';
       throw new ApiFailure('PROVIDER_ERROR');
     });
     await checkAccess(requester, null);
-    expect(logged).toHaveBeenCalledExactlyOnceWith('[ERROR] OPERATION_FAILED {"reasonCode":"REPOSITORY_ACCESS_CHECK_FAILED"}');
+    const errorLogs = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'REPOSITORY_ACCESS_CHECK_FAILED',
+    );
+    expect(errorLogs).toHaveLength(1);
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 

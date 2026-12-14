@@ -405,7 +405,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           syncErrorCode: null,
         });
         if (current.outcome === 'running' && nextDoc.outcome !== 'running' && current.runtime !== 'byoc') {
-          recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec);
+          recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec, {
+            'job.id': jobId,
+            'execution.id': runKey,
+            'connection.id': connectionId,
+          });
         }
         return store.getJobRun(connectionId, jobId, runKey)!;
       } catch (error) {
@@ -646,7 +650,12 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
         }).catch(ignoreError);
       } else {
-        recordSafeFailure('GITHUB_JOB_LAUNCH_UNCERTAIN', 'warn');
+        recordSafeFailure('GITHUB_JOB_LAUNCH_UNCERTAIN', 'warn', {
+          'connection.id': connectionId,
+          'job.id': job.jobId,
+          'execution.id': run.runKey,
+          reasonCode: 'GITHUB_JOB_LAUNCH_UNCERTAIN',
+        });
       }
       return;
     }
@@ -661,7 +670,12 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         `Record GitHub issue #${launched.issueNumber} for job ${job.jobId} run ${run.runKey}`,
       );
     } catch {
-      recordSafeFailure('GITHUB_JOB_TRACKING_FAILED', 'warn');
+      recordSafeFailure('GITHUB_JOB_TRACKING_FAILED', 'warn', {
+        'connection.id': connectionId,
+        'job.id': job.jobId,
+        'execution.id': run.runKey,
+        reasonCode: 'GITHUB_JOB_TRACKING_FAILED',
+      });
     }
   }
 
@@ -683,7 +697,14 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         try {
           await acquireLocalSlot(controller.signal);
           acquired = true;
-          result = await domainOperation('job.execute', {}, () => factoryManaged.execute(
+          result = await domainOperation('job.execute', {
+            'connection.id': connectionId,
+            'job.id': job.jobId,
+            'execution.id': run.runKey,
+            'job.runtime': 'factory_managed',
+            'job.trigger': run.trigger,
+            'session.model': job.contract.model,
+          }, () => factoryManaged.execute(
             {
               requester,
               connectionId,
@@ -1061,7 +1082,13 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       try {
         await checkJobRuntimeAvailability(requester, job.connectionId, job);
 
-        const claimed = await domainOperation('job.schedule', {}, () => commitSlotClaim({
+        const claimed = await domainOperation('job.schedule', {
+          'connection.id': job.connectionId,
+          'job.id': job.jobId,
+          'execution.id': runKey,
+          'job.runtime': job.contract.runtime,
+          'job.trigger': 'schedule',
+        }, () => commitSlotClaim({
           requester,
           connectionId: job.connectionId,
           jobId: job.jobId,
@@ -1078,7 +1105,12 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       } catch (error) {
         const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
         if (code !== 'JOB_RUN_ALREADY_ACTIVE') {
-          logEvent('warn', 'SCHEDULED_JOB_SLOT_SKIPPED', { reasonCode: code });
+          logEvent('warn', 'SCHEDULED_JOB_SLOT_SKIPPED', {
+            reasonCode: code,
+            'connection.id': job.connectionId,
+            'job.id': job.jobId,
+            'execution.id': runKey,
+          });
           store.recordScheduleProblem(job.connectionId, job.jobId, code, new Date(now()).toISOString());
         }
       }
@@ -1126,12 +1158,14 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   }
 
   async function runTick(requester: Requester): Promise<void> {
-    await syncConnectionsForTick(requester);
-    await flushPendingCompletions(requester);
-    await pollOrExpireRunningRuns(requester);
-    if (!closed) {
-      await claimAndDispatchDueJobs(requester);
-    }
+    await domainOperation('job.tick', {}, async () => {
+      await syncConnectionsForTick(requester);
+      await flushPendingCompletions(requester);
+      await pollOrExpireRunningRuns(requester);
+      if (!closed) {
+        await claimAndDispatchDueJobs(requester);
+      }
+    });
   }
 
   return {
@@ -1187,7 +1221,13 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           runKey: `manual-${formatUtcSec(currentMs)}-${randomHex(3)}`,
         };
         const pinnedClaim = entry.pinnedClaim;
-        const claimed = (await domainOperation('job.schedule', {}, () => commitSlotClaim({
+        const claimed = (await domainOperation('job.schedule', {
+          'connection.id': connectionId,
+          'job.id': jobId,
+          'execution.id': pinnedClaim.runKey,
+          'job.runtime': job.contract.runtime,
+          'job.trigger': 'manual',
+        }, () => commitSlotClaim({
           requester,
           connectionId,
           jobId,

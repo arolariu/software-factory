@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_MANIFEST_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
 import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITEM_METADATA_MAX_BYTES, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
@@ -1217,9 +1219,15 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
   });
 
   // 2. Hydrating oversized, unreadable, invalid JSON, and hydrator-rejected blobs skips all cleanly.
-  const hydrated = await syncNoSerializer.hydrateConnection(requester, 'conn-1', sha('a'));
-  expect(hydrated).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 4 });
-  expect(warnSpy).toHaveBeenCalled();
+  const warnExporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: warnExporter })] }));
+  try {
+    const hydrated = await syncNoSerializer.hydrateConnection(requester, 'conn-1', sha('a'));
+    expect(hydrated).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 4 });
+    expect(warnExporter.getFinishedLogRecords().some((r) => r.severityText === 'WARN')).toBe(true);
+  } finally {
+    logs.disable();
+  }
 
   // 3. Aborted signal short-circuits flushDueOutbox & pollBranches; pollBranches swallows per-connection errors.
   const aborted = new AbortController();
@@ -1367,18 +1375,27 @@ it('rejects untrusted ownership changes from runHydrator: marks branch drifted, 
     now: () => clock,
   });
 
-  const result = await sync.hydrateConnection(requester, 'conn-1', head2);
-  expect(result).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
-  expect(receivedHeadShas).toEqual([head2]);
-  expect(metadata.listSyncedBlobs('conn-1').has('runs/run-owned-1.json')).toBe(false);
-  expect(branches.get('conn-1')).toMatchObject({
-    state: 'drifted',
-    reasonCode: 'EXTERNAL_COMMITS_DETECTED',
-    observedHeadSha: head2,
-    lastHydratedCommitSha: null,
-  });
-  expect(warnSpy).toHaveBeenCalledWith('[WARN] UNTRUSTED_RUN_OWNERSHIP_CHANGE_REJECTED');
-  warnSpy.mockRestore();
+  const warnExporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: warnExporter })] }));
+  try {
+    const result = await sync.hydrateConnection(requester, 'conn-1', head2);
+    expect(result).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
+    expect(receivedHeadShas).toEqual([head2]);
+    expect(metadata.listSyncedBlobs('conn-1').has('runs/run-owned-1.json')).toBe(false);
+    expect(branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: head2,
+      lastHydratedCommitSha: null,
+    });
+    expect(warnExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'UNTRUSTED_RUN_OWNERSHIP_CHANGE_REJECTED',
+    }));
+  } finally {
+    logs.disable();
+    warnSpy.mockRestore();
+  }
 });
 
 it('persists lastHydratedCommitSha only after full hydration, retries on subsequent 304 polls after transient failure, and advances watermark on self-commits', async () => {
@@ -1552,6 +1569,8 @@ it('catches serialization failures per item in flushDueOutbox, deferring only th
     target: { host: 'github.com', scope: 'octo', project: null, name: 'other' },
   };
 
+  const serLogExporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: serLogExporter })] }));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, {
     defaultHostname: () => 'Desktop',
@@ -1633,7 +1652,12 @@ it('catches serialization failures per item in flushDueOutbox, deferring only th
     attempts: 1,
     next_attempt_at: clock + 5_000,
   });
-  expect(warnSpy).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"ARTIFACT_METADATA_SERIALIZATION_FAILED"}');
+  expect(serLogExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+    severityText: 'WARN',
+    body: 'OPERATION_FAILED',
+    attributes: expect.objectContaining({ 'error.code': 'ARTIFACT_METADATA_SERIALIZATION_FAILED' }),
+  }));
+  logs.disable();
   warnSpy.mockRestore();
 });
 

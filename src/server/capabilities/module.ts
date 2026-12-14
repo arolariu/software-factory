@@ -63,7 +63,7 @@ export function createCapabilityStores(options: {
       const endpoint = servers.listingEndpoint(requester, serverId);
       // Only a listing failure is the server's or the network's doing. Any other error is a fault in the factory: it propagates
       // unchanged and reports as an internal error.
-      const tools = await listRemoteTools(endpoint, transport).catch((error: unknown) => {
+      const tools = await listRemoteTools(endpoint, transport, { serverId }).catch((error: unknown) => {
         throw error instanceof ListingFailure ? listingProblem(error.reason) : error;
       });
       return servers.recordListing(requester, serverId, tools, 'listed', endpoint.version);

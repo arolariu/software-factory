@@ -19,6 +19,12 @@ function recordException(span: Span, info: SafeErrorInfo): void {
   span.setStatus({ code: SpanStatusCode.ERROR, message: info.code });
 }
 
+export function recordSafeSpanException(span: Span, errorOrCode: unknown, fallbackCode = 'INTERNAL_ERROR'): SafeErrorInfo {
+  const info = normalizeError(errorOrCode, fallbackCode);
+  recordException(span, info);
+  return info;
+}
+
 export function recordSafeFailure(
   errorOrCode: unknown,
   level: LogLevel = 'error',

@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { openCredentialVault } from '../identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
@@ -17,6 +18,11 @@ import { startBackendTelemetry } from '../telemetry/sdk.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
@@ -138,11 +144,11 @@ it('records a redacted authorization polling failure in logs and spans', async (
     f.db.prepare('UPDATE management_flows SET next_poll=0 WHERE id=?').run(flow.flowId);
     await f.service.pollNext();
     expect(f.service.status('s1', flow.flowId)).toEqual({ state: 'failed' });
-    const span = spans.getFinishedSpans().at(-1);
-    const log = logs.getFinishedLogRecords().at(-1);
+    const span = spans.getFinishedSpans().find((s) => s.status.code === 2);
+    const log = logs.getFinishedLogRecords().find((r) => r.attributes['error.code'] === 'AUTHORIZATION_POLL_FAILED');
     expect(span?.status.code).toBe(2);
     expect(span?.events[0]?.attributes?.['exception.message']).toBe('AUTHORIZATION_POLL_FAILED');
-    expect(log?.attributes['reasonCode']).toBe('AUTHORIZATION_POLL_FAILED');
+    expect(log?.attributes['error.code']).toBe('AUTHORIZATION_POLL_FAILED');
     expect(log?.attributes['code']).toBe('UNEXPECTED');
     expect(log?.attributes['trace_id']).toBe(span?.spanContext().traceId);
     expect(log?.attributes['span_id']).toBe(span?.spanContext().spanId);
@@ -326,16 +332,22 @@ it('handles pollNext edge cases: disabled repository, missing vault secret, chec
   expect(f.service.status('s1', flow3.flowId)).toEqual({ state: 'cancelled' });
 
   // 4. Unexpected non-ApiFailure error during poll -> logs UNEXPECTED and fails flow
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const warnExporter = new InMemoryLogRecordExporter();
+  logs.disable();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: warnExporter })] }));
   try {
     const flow4 = await f.service.start('s1', { intent: 'sign_in', hostId: 'github.com' });
     f.device.poll = vi.fn(async () => { throw new Error('network reset'); });
     f.db.prepare('UPDATE management_flows SET next_poll=0 WHERE id=?').run(flow4.flowId);
     await f.service.pollNext();
     expect(f.service.status('s1', flow4.flowId)).toEqual({ state: 'failed' });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"reasonCode":"AUTHORIZATION_POLL_FAILED"'));
+    expect(warnExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'AUTHORIZATION_POLL_FAILED' }),
+    }));
   } finally {
-    warn.mockRestore();
+    logs.disable();
   }
 
   // 5. RepositoryAuthorizationDenied records denial when session still matches

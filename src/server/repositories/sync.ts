@@ -9,6 +9,7 @@ import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
 import type { MetadataStore } from './metadata-store.js';
 import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
+import { domainOperation } from '../telemetry/domain.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 
@@ -488,37 +489,43 @@ export function createRepositoryService({
       const job = claimJob();
       if (!job) return false;
       const requester = { id: job.user_id };
-      let original: RepositoryAccess | undefined;
-      try {
-        original = access.resolve(job.connection_id, requester);
-        assertRunnable(original, job, requester);
-        const results = await fetchSources(original, requester);
-        if (signal?.aborted) return true;
-        if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
-          throw new ApiFailure('ACCESS_DENIED');
-        }
-        if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
-        const outcome = storeResults(job, original, requester, results);
-        if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
-          const hasRow = hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
+      return domainOperation(
+        'repo.sync',
+        { 'connection.id': job.connection_id, 'operation.id': job.id },
+        async () => {
+          let original: RepositoryAccess | undefined;
           try {
-            if (hasRow) {
-              await artifactBranchHooks.inspect(requester, job.connection_id);
-            } else if (job.provision_artifact_branch === 1) {
-              await artifactBranchHooks.ensure(requester, job.connection_id);
+            original = access.resolve(job.connection_id, requester);
+            assertRunnable(original, job, requester);
+            const results = await fetchSources(original, requester);
+            if (signal?.aborted) return true;
+            if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
+              throw new ApiFailure('ACCESS_DENIED');
             }
-          } catch {
-            // Artifact branch checks are non-fatal to issue/PR sync snapshots.
+            if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+            const outcome = storeResults(job, original, requester, results);
+            if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
+              const hasRow = hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
+              try {
+                if (hasRow) {
+                  await artifactBranchHooks.inspect(requester, job.connection_id);
+                } else if (job.provision_artifact_branch === 1) {
+                  await artifactBranchHooks.ensure(requester, job.connection_id);
+                }
+              } catch {
+                // Artifact branch checks are non-fatal to issue/PR sync snapshots.
+              }
+            }
+            reportAutomaticOutcome(job, outcome.state, outcome.terminal);
+          } catch (error) {
+            if (signal?.aborted) return true;
+            const code = errorCode(error);
+            const outcome = failJob(job, requester, original, code);
+            reportAutomaticOutcome(job, outcome.state, outcome.terminal);
           }
-        }
-        reportAutomaticOutcome(job, outcome.state, outcome.terminal);
-      } catch (error) {
-        if (signal?.aborted) return true;
-        const code = errorCode(error);
-        const outcome = failJob(job, requester, original, code);
-        reportAutomaticOutcome(job, outcome.state, outcome.terminal);
-      }
-      return true;
+          return true;
+        },
+      );
     },
   };
 }

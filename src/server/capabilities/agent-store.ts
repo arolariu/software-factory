@@ -22,8 +22,9 @@ import type {
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { assertInstanceOwner } from '../management/owner.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { AgentGitMirror } from './agent-git.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, runCapabilityOp } from './audit.js';
 import { builtInAgents, type BuiltInAgent } from './builtins.js';
 
 type Origin = 'builtin' | 'owner';
@@ -277,16 +278,16 @@ export function createAgentStore(
     },
 
     create(requester: Requester, input: CreateAgent): AgentSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('agent', 'create', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const parsed = parse(input.agentMd);
         assertNameFree(parsed.name);
         return createOwned(requester, parsed, input.agentMd, input.note ?? null, null, 'AGENT_CREATED');
-      }).immediate();
+      }).immediate());
     },
 
     addVersion(requester: Requester, id: string, input: AddAgentVersion): AgentSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('agent', 'add_version', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const agent = editable(id);
         if (input.baseVersion !== agent.version) throw new ApiFailure('AGENT_CHANGED');
@@ -311,11 +312,11 @@ export function createAgentStore(
         });
         recordAudit(db, { actor: requester.id, action: 'AGENT_VERSION_ADDED', objectType: 'agent', objectId: id, version: nextVersion }, at);
         return { detail: detailOf(find(id)), version: nextVersion, created: true };
-      }).immediate();
+      }).immediate(), id);
     },
 
     duplicate(requester: Requester, id: string, name: string): AgentSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('agent', 'duplicate', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const source = find(id);
         if (name.length > 64 || !agentNameRegex.test(name)) {
@@ -327,17 +328,19 @@ export function createAgentStore(
         const nextAgentMd = renameAgentMd(sourceVersion.agent_md, name);
         const note = `Duplicated from ${source.name} v${source.version}`;
         return createOwned(requester, parse(nextAgentMd), nextAgentMd, note, source.name, 'AGENT_DUPLICATED');
-      }).immediate();
+      }).immediate(), id);
     },
 
     remove(requester: Requester, id: string): void {
-      db.transaction(() => {
-        assertInstanceOwner(db, requester);
-        const agent = editable(id);
-        git?.deleteFile(agent.git_path, `Delete agent ${agent.name}`);
-        deleteAgent.run(id);
-        recordAudit(db, { actor: requester.id, action: 'AGENT_DELETED', objectType: 'agent', objectId: id }, clock());
-      }).immediate();
+      runCapabilityOp('agent', 'remove', () => {
+        db.transaction(() => {
+          assertInstanceOwner(db, requester);
+          const agent = editable(id);
+          git?.deleteFile(agent.git_path, `Delete agent ${agent.name}`);
+          deleteAgent.run(id);
+          recordAudit(db, { actor: requester.id, action: 'AGENT_DELETED', objectType: 'agent', objectId: id }, clock());
+        }).immediate();
+      }, id);
     },
 
     seedBuiltIns(agents: readonly BuiltInAgent[], release: string): void {
@@ -355,7 +358,7 @@ export function createAgentStore(
           const parsed = parseAgentMd(entry.agentMd);
           const existing = byName.get(parsed.name);
           if (existing?.origin === 'owner') {
-            console.warn(`Built-in agent ${parsed.name} was not installed: the name is in use.`);
+            logEvent('warn', 'BUILT_IN_AGENT_NAME_IN_USE', { 'capability.kind': 'agent', 'capability.action': 'seed' });
             continue;
           }
           const hash = contentHash(entry.agentMd);

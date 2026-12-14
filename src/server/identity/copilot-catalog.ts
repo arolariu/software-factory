@@ -4,6 +4,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { sha256Hex } from '../digest.js';
+import { domainOperation } from '../telemetry/domain.js';
 import { createSdk, withCopilotRuntime } from './copilot-runtime.js';
 
 export interface CatalogReader {
@@ -196,17 +197,24 @@ export function createCopilotCatalog(
   tokenForAccount: (id: string, requester: Requester) => Promise<string>, inspect: CatalogInspection,
 ) {
   const active = new Map<string, ReturnType<CatalogInspection>>();
-  return async (requester: Requester, accountId: string) => {
-    const token = await tokenForAccount(accountId, requester);
-    const key = sha256Hex(JSON.stringify([requester.id, accountId, token]));
-    let task = active.get(key);
-    if (!task) {
-      if (active.size >= 4) throw new ApiFailure('RATE_LIMITED', 5);
-      task = inspect(token).finally(() => active.delete(key));
-      active.set(key, task);
-    }
-    const result = await task;
-    if (await tokenForAccount(accountId, requester) !== token) throw new ApiFailure('ACCESS_UNVERIFIED');
-    return result;
-  };
+  return async (requester: Requester, accountId: string) =>
+    domainOperation(
+      'copilot.catalog',
+      {},
+      async () => {
+        const token = await tokenForAccount(accountId, requester);
+        const key = sha256Hex(JSON.stringify([requester.id, accountId, token]));
+        let task = active.get(key);
+        if (!task) {
+          if (active.size >= 4) throw new ApiFailure('RATE_LIMITED', 5);
+          task = inspect(token).finally(() => active.delete(key));
+          active.set(key, task);
+        }
+        const result = await task;
+        if (await tokenForAccount(accountId, requester) !== token) throw new ApiFailure('ACCESS_UNVERIFIED');
+        return result;
+      },
+      () => false,
+      false,
+    );
 }

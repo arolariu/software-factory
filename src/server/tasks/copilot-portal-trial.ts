@@ -84,10 +84,10 @@ if (import.meta.main) {
       repositoryId: process.argv.length === 4 ? repositoryId : undefined, userId,
       env: process.env,
     }, {
-      report: console.error,
+      report: (message) => { process.stderr.write(`${message}\n`); },
       show({ backend, origin, pairingCode }) {
-        console.log(`Proxy ${origin} to ${backend} without changing the Host header.`);
-        console.log(`Then visit ${origin}/setup. Pairing code: ${pairingCode}`);
+        process.stdout.write(`Proxy ${origin} to ${backend} without changing the Host header.\n`);
+        process.stdout.write(`Then visit ${origin}/setup. Pairing code: ${pairingCode}\n`);
       },
       async confirm(label) {
         const shell = createInterface({ input: process.stdin, output: process.stdout });

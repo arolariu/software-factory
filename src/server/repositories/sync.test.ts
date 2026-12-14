@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
@@ -285,7 +287,8 @@ it('returns an unavailable snapshot before the automatically queued Sync finishe
 it('deduplicates automatic recovery while queued or running and honors the cooldown after failure', async () => {
   markUnavailable();
   const api = service();
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     issues.mockRejectedValue(new ApiFailure('PROVIDER_ERROR'));
     pullRequests.mockRejectedValue(new ApiFailure('PROVIDER_ERROR'));
@@ -298,7 +301,11 @@ it('deduplicates automatic recovery while queued or running and honors the coold
     await Promise.resolve();
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
     await api.runNextOperation();
-    expect(logged).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"AUTOMATIC_REPOSITORY_SYNC_FAILED"}');
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'AUTOMATIC_REPOSITORY_SYNC_FAILED' }),
+    }));
     api.issues(requester, 'conn', { state: 'open' });
     await Promise.resolve();
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
@@ -307,7 +314,7 @@ it('deduplicates automatic recovery while queued or running and honors the coold
     await Promise.resolve();
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 2 });
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 
@@ -336,15 +343,20 @@ it('can disable automatic recovery without disabling manual Sync', async () => {
 it('catches an automatic queue failure without changing the unavailable report', async () => {
   markUnavailable();
   const api = service();
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
     current = { ...current, id: 'changed' };
     await Promise.resolve();
-    expect(logged).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED"}');
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED' }),
+    }));
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 

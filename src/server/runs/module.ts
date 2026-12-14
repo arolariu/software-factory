@@ -104,7 +104,6 @@ export function createRuns(deps: {
         store,
         consoleBus,
         maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? defaultMaxConcurrentLocalSessions,
-        log: (entry) => { console.info('Local Copilot session lifecycle.', entry); },
         now,
         ...deps.localSessionOptions,
       })

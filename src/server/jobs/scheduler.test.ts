@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import SQLite from 'better-sqlite3';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import Value from 'typebox/value';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1286,6 +1287,8 @@ describe('createJobScheduler', () => {
         githubManaged,
       });
 
+      const logExporter = new InMemoryLogRecordExporter();
+      logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: logExporter })] }));
       const origCommit = artifacts.commitArtifacts;
       let failedLaunchCommitOnce = false;
       vi.spyOn(artifacts, 'commitArtifacts').mockImplementation(async (req, connId, input) => {
@@ -1299,9 +1302,11 @@ describe('createJobScheduler', () => {
       // Tick 1: claims run, launches tracking issue #201, then fails transiently when committing externalRef.
       await scheduler.tick(requester);
       await vi.waitFor(() => {
-        expect(warnSpy).toHaveBeenCalledWith(
-          '[WARN] OPERATION_FAILED {"reasonCode":"GITHUB_JOB_TRACKING_FAILED"}',
-        );
+        expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+          severityText: 'WARN',
+          body: 'OPERATION_FAILED',
+          attributes: expect.objectContaining({ 'error.code': 'GITHUB_JOB_TRACKING_FAILED' }),
+        }));
       });
 
       const afterFirstTick = branch.readRun('gh-record-retry', 'sched-20261210T0730Z');
@@ -1324,6 +1329,7 @@ describe('createJobScheduler', () => {
         pullUrl: null,
       });
       expect(createdIssueCount).toBe(1);
+      logs.disable();
       warnSpy.mockRestore();
       await scheduler.close();
     });
@@ -1331,6 +1337,8 @@ describe('createJobScheduler', () => {
     it('keeps github_managed run running on uncertain launch error and reconciles on next tick instead of failing immediately', async () => {
       let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const logExporter = new InMemoryLogRecordExporter();
+      logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: logExporter })] }));
       const branch = new InMemoryArtifactBranch();
       const job = makeJobDoc('gh-uncertain-launch', { contract: githubContract });
       branch.seedJob(job, makeVersionDoc(job));
@@ -1358,10 +1366,13 @@ describe('createJobScheduler', () => {
       // Tick 1: launch throws transient PROVIDER_ERROR -> must stay running (not failed).
       await scheduler.tick(requester);
       await vi.waitFor(() => {
-        expect(warnSpy).toHaveBeenCalledWith(
-          '[WARN] OPERATION_FAILED {"reasonCode":"GITHUB_JOB_LAUNCH_UNCERTAIN"}',
-        );
+        expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+          severityText: 'WARN',
+          body: 'OPERATION_FAILED',
+          attributes: expect.objectContaining({ 'error.code': 'GITHUB_JOB_LAUNCH_UNCERTAIN' }),
+        }));
       });
+      logs.disable();
       expect(branch.readRun('gh-uncertain-launch', 'sched-20261210T0730Z')).toMatchObject({
         outcome: 'running',
         externalRef: null,
@@ -2847,8 +2858,14 @@ describe('createJobScheduler', () => {
       });
 
       // Tick 1: availability fails -> sanitized warning + lastScheduleProblem persisted in SQLite!
+      const logExporter = new InMemoryLogRecordExporter();
+      logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: logExporter })] }));
       await scheduler.tick(requester);
-      expect(warnSpy).toHaveBeenCalledWith('[WARN] SCHEDULED_JOB_SLOT_SKIPPED {"reasonCode":"COPILOT_REAUTH_REQUIRED"}');
+      expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'WARN',
+        body: 'SCHEDULED_JOB_SLOT_SKIPPED',
+        attributes: expect.objectContaining({ reasonCode: 'COPILOT_REAUTH_REQUIRED' }),
+      }));
       expect(store.getJob(requester.id, 'c1', 'diag-job')?.lastScheduleProblem).toEqual({
         code: 'COPILOT_REAUTH_REQUIRED',
         at: '2026-12-10T07:31:00.000Z',
@@ -2863,6 +2880,7 @@ describe('createJobScheduler', () => {
       });
       expect(store.getJob(requester.id, 'c1', 'diag-job')?.lastScheduleProblem).toBeNull();
 
+      logs.disable();
       warnSpy.mockRestore();
       await scheduler.close();
     });

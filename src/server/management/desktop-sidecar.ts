@@ -5,6 +5,7 @@ import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
+import { domainOperation } from '../telemetry/domain.js';
 import type { BackendTelemetry } from '../telemetry/sdk.js';
 import { ManagementVaultError, OwnerAppError } from './runtime.js';
 
@@ -43,12 +44,14 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
   let onAbort: (() => void) | undefined;
   try {
-    let offset = 0;
-    while (offset < frame.length) {
-      const { value, done } = await reader.next();
-      if (done || !Buffer.isBuffer(value) || offset + value.length > frame.length) throw new Error(invalidFrame);
-      offset += value.copy(frame, offset);
-    }
+    await domainOperation('desktop.sidecar.ipc', {}, async () => {
+      let offset = 0;
+      while (offset < frame.length) {
+        const { value, done } = await reader.next();
+        if (done || !Buffer.isBuffer(value) || offset + value.length > frame.length) throw new Error(invalidFrame);
+        offset += value.copy(frame, offset);
+      }
+    }, () => false, false);
     clearTimeout(timeout);
     let parentClosed = false;
     const shutdown = Promise.withResolvers<boolean>();

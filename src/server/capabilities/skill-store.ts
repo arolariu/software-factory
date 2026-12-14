@@ -6,7 +6,7 @@ import type {
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { assertInstanceOwner } from '../management/owner.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, runCapabilityOp } from './audit.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
 import { parseSkill, renameSkill, SkillInvalid, skillNamePattern, type ParsedSkill, type SkillFileInput } from './skill-format.js';
 import { logEvent } from '../telemetry/logger.js';
@@ -143,7 +143,7 @@ export function createSkillStore(db: SQLite.Database, deps: { clock?: () => numb
   }
 
   function setArchived(requester: Requester, id: string, action: 'SKILL_ARCHIVED' | 'SKILL_RESTORED'): SkillDetail {
-    return db.transaction(() => {
+    return runCapabilityOp('skill', action === 'SKILL_ARCHIVED' ? 'archive' : 'restore', () => db.transaction(() => {
       assertInstanceOwner(db, requester);
       const skill = editable(id);
       const archive = action === 'SKILL_ARCHIVED';
@@ -153,7 +153,7 @@ export function createSkillStore(db: SQLite.Database, deps: { clock?: () => numb
         recordAudit(db, { actor: requester.id, action, objectType: 'skill', objectId: id }, at);
       }
       return detailOf(find(id));
-    }).immediate();
+    }).immediate(), id);
   }
 
   return {
@@ -182,16 +182,16 @@ export function createSkillStore(db: SQLite.Database, deps: { clock?: () => numb
     },
 
     create(requester: Requester, input: CreateSkill): SkillSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('skill', 'create', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const parsed = parse(input.files);
         assertNameFree(parsed.name);
         return createOwned(requester, parsed, input.note ?? null, 'SKILL_CREATED');
-      }).immediate();
+      }).immediate());
     },
 
     addVersion(requester: Requester, id: string, input: AddSkillVersion): SkillSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('skill', 'add_version', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const skill = editable(id);
         if (input.baseVersion !== skill.version) throw new ApiFailure('SKILL_CHANGED');
@@ -203,11 +203,11 @@ export function createSkillStore(db: SQLite.Database, deps: { clock?: () => numb
         appendVersion(id, version, parsed, { author: 'owner', sourceRelease: null, note: input.note ?? null, at });
         recordAudit(db, { actor: requester.id, action: 'SKILL_VERSION_ADDED', objectType: 'skill', objectId: id, version }, at);
         return { detail: detailOf(find(id)), version, created: true };
-      }).immediate();
+      }).immediate(), id);
     },
 
     duplicate(requester: Requester, id: string, name: string): SkillSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('skill', 'duplicate', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const source = find(id);
         // renameSkill writes the name as given, so it must be valid first: a line break would inject a key.
@@ -220,20 +220,22 @@ export function createSkillStore(db: SQLite.Database, deps: { clock?: () => numb
           : toFile(file));
         const note = `Duplicated from ${source.name} v${source.version}`;
         return createOwned(requester, parse(files), note, 'SKILL_DUPLICATED');
-      }).immediate();
+      }).immediate(), id);
     },
 
     archive: (requester: Requester, id: string) => setArchived(requester, id, 'SKILL_ARCHIVED'),
     restore: (requester: Requester, id: string) => setArchived(requester, id, 'SKILL_RESTORED'),
 
     remove(requester: Requester, id: string): void {
-      db.transaction(() => {
-        assertInstanceOwner(db, requester);
-        const skill = editable(id);
-        if (skill.loadouts > 0) throw new ApiFailure('SKILL_IN_USE');
-        deleteSkill.run(id);
-        recordAudit(db, { actor: requester.id, action: 'SKILL_DELETED', objectType: 'skill', objectId: id }, clock());
-      }).immediate();
+      runCapabilityOp('skill', 'remove', () => {
+        db.transaction(() => {
+          assertInstanceOwner(db, requester);
+          const skill = editable(id);
+          if (skill.loadouts > 0) throw new ApiFailure('SKILL_IN_USE');
+          deleteSkill.run(id);
+          recordAudit(db, { actor: requester.id, action: 'SKILL_DELETED', objectType: 'skill', objectId: id }, clock());
+        }).immediate();
+      }, id);
     },
 
     seedBuiltIns(skills: readonly BuiltInSkill[], release: string): void {

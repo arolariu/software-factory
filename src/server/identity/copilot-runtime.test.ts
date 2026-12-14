@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
 
@@ -142,12 +144,21 @@ it('warns without failing when forceStop or temp directory removal throws', asyn
   });
   const client = runtime();
   vi.mocked(client.forceStop).mockRejectedValueOnce(new Error('stop failed'));
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     await expect(withCopilotRuntime('fixture', async () => client, async () => 'done')).resolves.toBe('done');
-    expect(warn).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"COPILOT_RUNTIME_CLEANUP_UNCONFIRMED"}');
-    expect(warn).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED"}');
-  } finally { warn.mockRestore(); }
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'COPILOT_RUNTIME_CLEANUP_UNCONFIRMED' }),
+    }));
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED' }),
+    }));
+  } finally { logs.disable(); }
 });
 
 it('swallows a late rejection when aborted synchronously before deadline attaches', async () => {

@@ -37,6 +37,7 @@ import type {
   WorkItemMetadataRecord,
 } from './metadata-store.js';
 import type { RepositoryAccess } from './provider.js';
+import { domainOperation, observeMetadataOutbox } from '../telemetry/domain.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 
@@ -254,7 +255,12 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     LIMIT 1
   `);
 
+  const outboxDepthStmt = db.prepare<[], { count: number }>(
+    'SELECT COUNT(*) AS count FROM artifact_metadata_outbox',
+  );
+
   let started = false;
+  let stopObservingOutbox: (() => void) | null = null;
   let controller: AbortController | null = null;
   let outboxTimer: ReturnType<typeof setInterval> | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -330,6 +336,15 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     connectionId: string,
     headSha: string,
   ): Promise<HydrateConnectionResult> {
+    return domainOperation('metadata.sync', { 'connection.id': connectionId }, () =>
+      hydrateConnectionInner(requester, connectionId, headSha));
+  }
+
+  async function hydrateConnectionInner(
+    requester: Requester,
+    connectionId: string,
+    headSha: string,
+  ): Promise<HydrateConnectionResult> {
     const connection = resolveConnection(connectionId, requester);
     if (!connection || connection.provider !== 'github') {
       return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0 };
@@ -350,7 +365,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         if (!bytes) throw new TypeError('Unreadable metadata schema.');
         schemaValidators.set(schemaPath, compileBranchMetadataSchemaArtifact(schemaPath, bytes));
       } catch {
-        console.warn('Skipped invalid artifact metadata schema.', { connectionId, repositoryPath: schemaPath });
+        logEvent('warn', 'ARTIFACT_METADATA_SCHEMA_INVALID', { 'connection.id': connectionId });
         return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true };
       }
     }
@@ -975,6 +990,13 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     start() {
       if (started) return;
       started = true;
+      stopObservingOutbox = observeMetadataOutbox(() => {
+        try {
+          return db.open ? (outboxDepthStmt.get()?.count ?? 0) : 0;
+        } catch {
+          return 0;
+        }
+      });
       controller = new AbortController();
       const activeSignal = controller.signal;
       outboxTimer = setInterval(() => {
@@ -992,6 +1014,8 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
 
     async stop() {
       started = false;
+      stopObservingOutbox?.();
+      stopObservingOutbox = null;
       if (outboxTimer) {
         clearInterval(outboxTimer);
         outboxTimer = undefined;

@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { authorizeCopilotCheck, inspectCopilotAccess, inspectWithSdk, runCopilotAccessCheck } from './copilot-access.js';
 import { createSdk, withCopilotRuntime } from './copilot-runtime.js';
@@ -267,11 +269,16 @@ it('warns without failing when temporary directory removal throws', async () => 
       [Symbol.dispose]() { real.remove(); },
     };
   });
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     await expect(withCopilotRuntime('ghu_fixture', create, async () => 'done')).resolves.toBe('done');
-    expect(warn).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED"}');
-  } finally { warn.mockRestore(); }
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED' }),
+    }));
+  } finally { logs.disable(); }
 });
 
 it('creates a Copilot SDK client with isolated empty-mode options', async () => {

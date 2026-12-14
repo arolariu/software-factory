@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import SQLite from 'better-sqlite3';
 import { expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
@@ -72,7 +74,8 @@ it('cancels pending startup hydration on immediate stop and logs safe errors whe
     hostname: 'github.com', label: 'GitHub', deviceClientId: 'test-app', copilotEnabled: true,
   }]);
   const vault: CredentialVault = { get: () => null, put: () => 'unused', delete: () => {}, close: () => {} };
-  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   const cancelled = createConfiguredPortal(db, { origin: 'https://factory.example', registry },
     vault, randomBytes(32), fetch, undefined, undefined, { settings: () => ({ mode: 'all' }) });
   const failing = createConfiguredPortal(db, { origin: 'https://factory.example', registry },
@@ -85,9 +88,13 @@ it('cancels pending startup hydration on immediate stop and logs safe errors whe
 
     fake.hydrate.mockRejectedValueOnce(new Error('private upstream token'));
     failing.start();
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"HYDRATION_FAILED"}'));
+    await vi.waitFor(() => expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'HYDRATION_FAILED' }),
+    })));
   } finally {
-    errors.mockRestore();
+    logs.disable();
     await cancelled.close();
     await failing.close();
     db.close();

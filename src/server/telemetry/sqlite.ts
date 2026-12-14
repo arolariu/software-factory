@@ -1,6 +1,7 @@
 import { context, metrics, SpanKind, trace, type Attributes, type Span } from '@opentelemetry/api';
 import type SQLite from 'better-sqlite3';
 import { recordSafeFailure } from './errors.js';
+import { isTelemetrySuppressed } from './fastify.js';
 import { logEvent } from './logger.js';
 import { matchesSecretPattern } from './sanitize.js';
 
@@ -344,6 +345,7 @@ export function instrumentDatabase(
     work: () => T,
     onSuccess?: (span: Span, result: T) => void,
   ): T {
+    if (isTelemetrySuppressed()) return work();
     const attrs = buildAttrs(operation, table);
     return trace.getTracer(SQLITE_SCOPE).startActiveSpan(spanName, { kind: SpanKind.CLIENT, attributes: attrs }, (span) => {
       const start = performance.now();
@@ -388,6 +390,10 @@ export function instrumentDatabase(
         }
         if (prop === 'iterate') {
           return function* (...params: unknown[]) {
+            if (isTelemetrySuppressed()) {
+              yield* target.iterate(...params);
+              return;
+            }
             const attrs = buildAttrs(summary.operation, summary.table);
             const span = trace.getTracer(SQLITE_SCOPE).startSpan(spanName, { kind: SpanKind.CLIENT, attributes: attrs });
             const spanCtx = trace.setSpan(context.active(), span);
@@ -474,6 +480,7 @@ export function instrumentDatabase(
 
       if (prop === 'backup') {
         return (destinationFile: string, backupOptions?: SQLite.BackupOptions) => {
+          if (isTelemetrySuppressed()) return target.backup(destinationFile, backupOptions);
           const attrs = buildAttrs('backup', undefined);
           return trace.getTracer(SQLITE_SCOPE).startActiveSpan(
             'sqlite.backup',

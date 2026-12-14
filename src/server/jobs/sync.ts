@@ -15,6 +15,7 @@ import {
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
+import { domainOperation } from '../telemetry/domain.js';
 import type { JobStore } from './store.js';
 
 export interface JobConnectionInfo {
@@ -264,7 +265,8 @@ export function createJobSyncService(deps: JobSyncDependencies): JobSyncService 
     connectionId: string,
     options?: { force?: boolean },
   ): Promise<JobSyncConnectionResult> {
-    return withConnectionLock(connectionId, () => syncConnectionLocked(requester, connectionId, options));
+    return domainOperation('job.sync', { 'connection.id': connectionId }, () =>
+      withConnectionLock(connectionId, () => syncConnectionLocked(requester, connectionId, options)));
   }
 
   async function syncAll(

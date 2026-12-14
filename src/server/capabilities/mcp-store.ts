@@ -8,7 +8,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../identity/credentials.js';
 import { assertInstanceOwner } from '../management/owner.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, runCapabilityOp } from './audit.js';
 import { builtInServer } from './builtins.js';
 import {
   headerValuePattern, isStorableText, parseImport, secretReferences, ServerInvalid, serverTarget, timeoutBounds,
@@ -352,7 +352,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
   });
 
   function setArchived(requester: Requester, id: string, action: 'SERVER_ARCHIVED' | 'SERVER_RESTORED'): McpServerDetail {
-    return db.transaction(() => {
+    return runCapabilityOp('mcp', action === 'SERVER_ARCHIVED' ? 'archive' : 'restore', () => db.transaction(() => {
       assertInstanceOwner(db, requester);
       const server = directlyEditable(id);
       const archive = action === 'SERVER_ARCHIVED';
@@ -362,7 +362,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         recordAudit(db, { actor: requester.id, action, objectType: 'mcp_server', objectId: id }, at);
       }
       return detailOf(find(id));
-    }).immediate();
+    }).immediate(), id);
   }
 
   return {
@@ -382,7 +382,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
     },
 
     create(requester: Requester, input: CreateServer): McpServerSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('mcp', 'create', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const definition = validated(() => validateServerDefinition(input));
         assertNameFree(definition.name);
@@ -392,11 +392,11 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         appendVersion(id, 1, contentOf(definition), { author: 'owner', sourceRelease: null, note: input.note ?? null, at });
         recordAudit(db, { actor: requester.id, action: 'SERVER_CREATED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
         return { detail: detailOf(find(id)), version: 1, created: true };
-      }).immediate();
+      }).immediate());
     },
 
     addVersion(requester: Requester, id: string, input: AddServerVersion): McpServerSaved {
-      return db.transaction(() => {
+      return runCapabilityOp('mcp', 'add_version', () => db.transaction(() => {
         assertInstanceOwner(db, requester);
         const server = directlyEditable(id);
         if (input.baseVersion !== server.version) throw new ApiFailure('SERVER_CHANGED');
@@ -407,23 +407,25 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         appendVersion(id, version, content, { author: 'owner', sourceRelease: null, note: input.note ?? null, at });
         recordAudit(db, { actor: requester.id, action: 'SERVER_VERSION_ADDED', objectType: 'mcp_server', objectId: id, version }, at);
         return { detail: detailOf(find(id)), version, created: true };
-      }).immediate();
+      }).immediate(), id);
     },
 
     archive: (requester: Requester, id: string) => setArchived(requester, id, 'SERVER_ARCHIVED'),
     restore: (requester: Requester, id: string) => setArchived(requester, id, 'SERVER_RESTORED'),
 
     remove(requester: Requester, id: string): void {
-      const refs = db.transaction(() => {
-        assertInstanceOwner(db, requester);
-        const server = directlyEditable(id);
-        if (server.loadouts > 0) throw new ApiFailure('SERVER_IN_USE');
-        const stored = secretsOfServer.all(id).map((secret) => secret.vault_ref);
-        deleteServer.run(id);
-        recordAudit(db, { actor: requester.id, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: id }, clock());
-        return stored;
-      }).immediate();
-      for (const ref of refs) vault.delete(ref);
+      runCapabilityOp('mcp', 'remove', () => {
+        const refs = db.transaction(() => {
+          assertInstanceOwner(db, requester);
+          const server = directlyEditable(id);
+          if (server.loadouts > 0) throw new ApiFailure('SERVER_IN_USE');
+          const stored = secretsOfServer.all(id).map((secret) => secret.vault_ref);
+          deleteServer.run(id);
+          recordAudit(db, { actor: requester.id, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: id }, clock());
+          return stored;
+        }).immediate();
+        for (const ref of refs) vault.delete(ref);
+      }, id);
     },
 
     // A dry run only previews. A real import creates every server or none, and gives no server a secret it didn't hold.

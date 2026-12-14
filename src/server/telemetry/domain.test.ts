@@ -11,11 +11,27 @@ import {
 } from '../provider-http.js';
 import {
   domainOperation,
+  domainOperations,
+  domainSyncOperation,
   markActiveDomainFailure,
+  observeByocRunners,
+  observeLocalSessions,
+  observeMetadataOutbox,
   observeScheduler,
+  recordAuthFlow,
+  recordByocArtifactPublished,
+  recordByocGatewayRestart,
+  recordCapabilityOperation,
+  recordCircuitBreak,
   recordConflictAttempt,
+  recordDraftOutcome,
+  recordEffectOutcome,
   recordJobFinished,
   recordJobStarted,
+  recordLocalRetry,
+  recordLocalToolCall,
+  recordNetworkGuardBlock,
+  recordPermissionDecision,
   recordRunStarted,
   recordRunTerminal,
   recordSessionFinished,
@@ -244,6 +260,295 @@ it('classifies provider operations safely and records rate-limit telemetry', asy
       'provider.rate_limited': true,
       'provider.retry_after_s': 30,
     });
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('preserves opaque correlation IDs on domain spans while stripping them from metrics', async () => {
+  const spans = new InMemorySpanExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  const ids = {
+    'run.id': 'run-opaque-001',
+    'session.id': 'sess-opaque-002',
+    'job.id': 'job-opaque-003',
+    'execution.id': 'exec-opaque-004',
+    'runner.id': 'runner-opaque-005',
+    'pairing.id': 'pair-opaque-006',
+    'connection.id': 'conn-opaque-007',
+  } as const;
+  try {
+    await domainOperation('job.execute', {
+      ...ids,
+      'job.runtime': 'factory_managed',
+      prompt: 'secret-prompt-canary',
+      token: 'ghp_secretcanary1234567890',
+    }, async () => 'ok');
+
+    const [span] = spans.getFinishedSpans();
+    expect(span?.name).toBe('job.execute');
+    expect(span?.attributes).toMatchObject({
+      ...ids,
+      'job.runtime': 'factory_managed',
+      'operation.outcome': 'success',
+    });
+    expect(span?.attributes['prompt']).toBeUndefined();
+    expect(span?.attributes['token']).toBeUndefined();
+
+    const collected = await reader.collect();
+    const metricPayload = JSON.stringify(collected);
+    expect(metricPayload).toContain('factory.domain.duration');
+    expect(metricPayload).toContain('factory.domain.operations');
+    expect(metricPayload).toContain('factory_managed');
+    for (const idValue of Object.values(ids)) {
+      expect(metricPayload).not.toContain(idValue);
+    }
+    expect(metricPayload).not.toContain('secret-prompt-canary');
+    expect(metricPayload).not.toContain('ghp_secretcanary1234567890');
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('emits domain counters, histograms, and gauges across all backend domains with clean unsubscription', async () => {
+  const spans = new InMemorySpanExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  const stopLocal = observeLocalSessions(() => ({ queued: 1, active: 2 }));
+  const stopLocal2 = observeLocalSessions(() => ({ queued: 0, active: 1 }));
+  const stopByoc = observeByocRunners(() => 3);
+  const stopByoc2 = observeByocRunners(() => 1);
+  const stopOutbox = observeMetadataOutbox(() => 4);
+  const stopOutbox2 = observeMetadataOutbox(() => 2);
+  const stopSched = observeScheduler(() => ({ queued: 1, inFlight: 1 }));
+  const stopSched2 = observeScheduler(() => ({ queued: 2, inFlight: 0 }));
+  try {
+    expect(domainOperations).toContain('artifact_branch.cas');
+    expect(domainOperations).toContain('effect.reserve');
+    expect(domainOperations).toContain('effect.perform');
+    expect(domainOperations).toContain('effect.confirm');
+    expect(domainOperations).toContain('job.tick');
+    expect(domainOperations).toContain('job.draft_publish');
+    expect(domainOperations).toContain('job.sync');
+    expect(domainOperations).toContain('byoc.pairing');
+    expect(domainOperations).toContain('byoc.copilot_grant');
+    expect(domainOperations).toContain('byoc.gateway.spawn');
+    expect(domainOperations).toContain('byoc.gateway.restart');
+    expect(domainOperations).toContain('byoc.artifact.publish');
+    expect(domainOperations).toContain('capability.operation');
+    expect(domainOperations).toContain('mcp.list_tools');
+    expect(domainOperations).toContain('capability.ai_generate');
+    expect(domainOperations).toContain('auth.oauth');
+    expect(domainOperations).toContain('auth.device_flow');
+    expect(domainOperations).toContain('copilot.catalog');
+    expect(domainOperations).toContain('work_item.draft');
+    expect(domainOperations).toContain('work_item.draft_field');
+    expect(domainOperations).toContain('repo.sync');
+    expect(domainOperations).toContain('repo.access_check');
+    expect(domainOperations).toContain('metadata.sync');
+    expect(domainOperations).toContain('attachment.upload');
+    expect(domainOperations).toContain('attachment.recheck');
+    expect(domainOperations).toContain('desktop.sidecar.ipc');
+
+    recordEffectOutcome('create_issue', 'needs_recovery');
+    recordEffectOutcome('merge_pull', 'abandoned');
+    recordLocalToolCall('powershell', true);
+    recordLocalToolCall('edit', false);
+    recordPermissionDecision('shell', 'reject');
+    recordLocalRetry('stalled');
+    recordCircuitBreak('tool_error', 'LOCAL_TOOL_ERROR_LOOP');
+    recordByocGatewayRestart('GATEWAY_EXITED', 2);
+    recordByocArtifactPublished('success');
+    recordCapabilityOperation('agent', 'create', 'success');
+    recordNetworkGuardBlock('PRIVATE_ADDRESS');
+    recordDraftOutcome('work_item', 'success');
+    recordDraftOutcome('field', 'failure', 'timeout');
+    recordAuthFlow('github', 'authorized');
+
+    await domainOperation('mcp.list_tools', { 'mcp.id': 'mcp-1' }, async () => []);
+    await domainOperation('work_item.draft', { 'connection.id': 'conn-1' }, async () => ({}));
+    await domainOperation('copilot.catalog', {}, async () => ({}));
+    await domainOperation('repo.sync', { 'connection.id': 'conn-1' }, async () => ({}));
+
+    const collected = await reader.collect();
+    const payload = JSON.stringify(collected);
+    for (const metricName of [
+      'factory.effect.outcomes',
+      'factory.local.tool.calls',
+      'factory.local.permission.decisions',
+      'factory.local.retries',
+      'factory.local.circuit_breaks',
+      'factory.local.sessions.queued',
+      'factory.local.sessions.active',
+      'factory.byoc.runners.connected',
+      'factory.byoc.gateway.restarts',
+      'factory.byoc.artifacts.published',
+      'factory.capability.operations',
+      'factory.capability.network_blocked',
+      'factory.draft.outcomes',
+      'factory.draft.duration',
+      'factory.auth.flows',
+      'factory.mcp.probe.duration',
+      'factory.copilot.catalog.duration',
+      'factory.repo.sync.duration',
+      'factory.metadata.outbox.depth',
+    ]) {
+      expect(payload).toContain(metricName);
+    }
+    expect(payload).toContain('needs_recovery');
+    expect(payload).toContain('abandoned');
+    expect(payload).not.toContain('mcp-1');
+    expect(payload).not.toContain('conn-1');
+
+    // Unsubscribing zeroes out observed gauges so test runs never leak callbacks.
+    stopLocal();
+    stopLocal2();
+    stopByoc();
+    stopByoc2();
+    stopOutbox();
+    stopOutbox2();
+    stopSched();
+    stopSched2();
+    const afterStop = await reader.collect();
+    const gaugePoints = afterStop.resourceMetrics.scopeMetrics
+      .flatMap((sm) => sm.metrics)
+      .filter((m) => m.descriptor.name === 'factory.byoc.runners.connected'
+        || m.descriptor.name === 'factory.local.sessions.active'
+        || m.descriptor.name === 'factory.metadata.outbox.depth');
+    for (const metric of gaugePoints) {
+      expect(metric.dataPoints.every((dp) => dp.value === 0)).toBe(true);
+    }
+  } finally {
+    stopLocal();
+    stopLocal2();
+    stopByoc();
+    stopByoc2();
+    stopOutbox();
+    stopOutbox2();
+    stopSched();
+    stopSched2();
+    await telemetry.shutdown();
+  }
+});
+
+it('records normalized SafeErrorInfo from thrown errors instead of opaque DOMAIN_OPERATION_FAILED', async () => {
+  const spans = new InMemorySpanExporter();
+  const logExporter = new InMemoryLogRecordExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+    instrumentations: [],
+  });
+  class CustomDomainError extends Error {
+    readonly code = 'CUSTOM_RETRYABLE_CODE';
+    constructor() {
+      super('sensitive-error-message-ghp_secret1234567890');
+      this.name = 'CustomDomainError';
+    }
+  }
+  try {
+    await expect(
+      domainOperation('effect.perform', { 'run.id': 'run-err-1', 'effect.kind': 'create_issue' }, async () => {
+        throw new CustomDomainError();
+      }),
+    ).rejects.toThrow(CustomDomainError);
+
+    const [span] = spans.getFinishedSpans();
+    expect(span?.name).toBe('effect.perform');
+    expect(span?.status).toMatchObject({ code: 2, message: 'CUSTOM_RETRYABLE_CODE' });
+    const excEvent = span?.events.find((e) => e.name === 'exception');
+    expect(excEvent?.attributes?.['exception.type']).toBe('CustomDomainError');
+    expect(excEvent?.attributes?.['exception.message']).toBe('CUSTOM_RETRYABLE_CODE');
+    expect(typeof excEvent?.attributes?.['exception.stacktrace']).toBe('string');
+
+    const log = logExporter.getFinishedLogRecords().find((r) => r.body === 'OPERATION_FAILED');
+    expect(log?.attributes).toMatchObject({
+      'operation.name': 'effect.perform',
+      'error.type': 'CustomDomainError',
+      'error.code': 'CUSTOM_RETRYABLE_CODE',
+      'run.id': 'run-err-1',
+    });
+    expect(Array.isArray(log?.attributes['error.frames'])).toBe(true);
+    expect((log?.attributes['error.frames'] as string[]).length).toBeGreaterThan(0);
+    expect(JSON.stringify([span, log])).not.toContain('sensitive-error-message');
+    expect(JSON.stringify([span, log])).not.toContain('ghp_secret1234567890');
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('records domainSyncOperation spans, metrics, and logFailure=false error handling cleanly', async () => {
+  const spans = new InMemorySpanExporter();
+  const logExporter = new InMemoryLogRecordExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  try {
+    expect(domainSyncOperation('effect.reserve', { 'run.id': 'run-sync-1', 'effect.kind': 'create_issue' }, () => 42)).toBe(42);
+    expect(() => domainSyncOperation('capability.operation', { 'agent.id': 'agent-1' }, () => {
+      throw Object.assign(new Error('secret'), { code: 'INVALID_AGENT' });
+    }, false)).toThrow();
+    expect(() => domainSyncOperation('byoc.pairing', { 'pairing.id': 'pair-1' }, () => {
+      throw Object.assign(new Error('secret'), { code: 'PAIRING_FAILED' });
+    }, true)).toThrow();
+    domainSyncOperation('repo.sync', {}, () => {
+      markActiveDomainFailure();
+    });
+    await expect(domainOperation('work_item.draft_field', {}, async () => {
+      throw Object.assign(new Error('secret'), { code: 'INVALID_REQUEST' });
+    }, () => false, false)).rejects.toThrow();
+
+    recordRunTerminal('failed', 'factory_managed');
+    recordRunTerminal('stopped', 'factory_managed');
+    recordRunTerminal('rejected', 'factory_managed');
+    recordRunTerminal('planning', 'factory_managed');
+    recordByocGatewayRestart('SETTINGS_RESTART');
+    recordCapabilityOperation('skill', 'create');
+    recordJobFinished('succeeded', 'github_managed', 4);
+    markActiveDomainFailure();
+
+    const finished = spans.getFinishedSpans();
+    expect(finished.map((s) => s.name)).toEqual([
+      'effect.reserve', 'capability.operation', 'byoc.pairing', 'repo.sync', 'work_item.draft_field', 'job.execute',
+    ]);
+    expect(finished[1]?.status).toMatchObject({ code: 2, message: 'INVALID_AGENT' });
+    expect(finished[2]?.status).toMatchObject({ code: 2, message: 'PAIRING_FAILED' });
+    expect(finished[3]?.attributes['operation.outcome']).toBe('failure');
+    expect(finished[4]?.status).toMatchObject({ code: 2, message: 'INVALID_REQUEST' });
+    const loggedCodes = logExporter.getFinishedLogRecords().map((r) => r.attributes['error.code']);
+    expect(loggedCodes).toContain('PAIRING_FAILED');
+    expect(loggedCodes).not.toContain('INVALID_AGENT');
+    expect(loggedCodes).not.toContain('INVALID_REQUEST');
+
+    const collected = await reader.collect();
+    const payload = JSON.stringify(collected);
+    expect(payload).toContain('factory.run.failed');
+    expect(payload).toContain('factory.run.stopped');
+    expect(payload).toContain('factory.run.rejected');
+    expect(payload).toContain('factory.repo.sync.duration');
+    expect(payload).toContain('factory.draft.duration');
   } finally {
     await telemetry.shutdown();
   }

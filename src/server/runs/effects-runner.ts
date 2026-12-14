@@ -1,6 +1,7 @@
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RunStore } from '../persistence/run-store.js';
+import { domainOperation, domainSyncOperation, recordEffectOutcome } from '../telemetry/domain.js';
 import { isHeldRun } from './checks.js';
 import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions.js';
@@ -217,8 +218,20 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
 
   function confirmed(ctx: PhaseContext, effect: EffectRecord, ref: string) {
     if (isSteppedDown(ctx)) return;
-    effects.confirm(effect.id, ref);
-    store.addActivity(ctx.run.id, 'effect', doneLabels[effect.kind], pieceOf(effect));
+    domainSyncOperation(
+      'effect.confirm',
+      {
+        'run.id': ctx.run.id,
+        'effect.kind': effect.kind,
+        'effect.state': 'confirmed',
+        ...(effect.pieceId !== null ? { 'piece.id': effect.pieceId } : {}),
+      },
+      () => {
+        effects.confirm(effect.id, ref);
+        store.addActivity(ctx.run.id, 'effect', doneLabels[effect.kind], pieceOf(effect));
+      },
+    );
+    recordEffectOutcome(effect.kind, 'confirmed');
   }
 
   // A piece blocked only on uncertain effects is free again once none of its effects is left unresolved.
@@ -233,23 +246,28 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     const failure = error instanceof ApiFailure ? error : new ApiFailure('PROVIDER_ERROR');
     if (refusals.has(failure.code)) {
       effects.fail(effect.id, failure.code);
+      recordEffectOutcome(effect.kind, 'failed');
       return { status: 'failed', code: failure.code };
     }
     if (failure.code === 'RATE_LIMITED') {
       effects.defer(effect.id);
+      recordEffectOutcome(effect.kind, 'deferred');
       return { status: 'deferred', retryAfter: retryAfterSeconds(failure) };
     }
     if (rejectedGrants.has(failure.code)) {
       effects.defer(effect.id);
+      recordEffectOutcome(effect.kind, 'deferred');
       throw new RunAccessLost('REAUTH_REQUIRED');
     }
     // A resume checks the Copilot login before it sends anything; a start may also refuse after creating its session.
     if (failure.code === 'ACCESS_UNVERIFIED' && effect.kind === 'resume_session') {
       effects.defer(effect.id);
+      recordEffectOutcome(effect.kind, 'deferred');
       throw new RunAccessLost('ACCOUNT_CHANGED');
     }
     // Aborts, timeouts and lost responses leave the outcome unknown.
     effects.uncertain(effect.id, failure.code);
+    recordEffectOutcome(effect.kind, 'uncertain');
     return { status: 'uncertain', effect: effects.find(effect.runId, effect.kind, effect.subject) as EffectRecord };
   }
 
@@ -263,6 +281,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
         effects.abandon(effect.id, 'PROVIDER_ERROR');
         if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
       });
+      recordEffectOutcome(effect.kind, 'abandoned');
       return 'absent';
     }
     let ref: string | null;
@@ -283,20 +302,33 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       }
       return 'unknown';
     }
+    let abandoned = false;
     store.atomic(() => {
       if (isSteppedDown(ctx)) throw new RunStopping();
       if (ref !== null) confirmed(ctx, effect, ref);
-      else if (effect.attempts >= maxUncertainAttempts) effects.abandon(effect.id, 'PROVIDER_ERROR');
-      else effects.release(effect.id);
+      else if (effect.attempts >= maxUncertainAttempts) {
+        effects.abandon(effect.id, 'PROVIDER_ERROR');
+        abandoned = true;
+      } else effects.release(effect.id);
       if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
     });
+    if (abandoned) recordEffectOutcome(effect.kind, 'abandoned');
     return ref === null ? 'absent' : 'confirmed';
   }
 
   return {
     async perform(ctx, input, act) {
       if (isSteppedDown(ctx) || ctx.signal?.aborted) throw new RunStopping();
-      const effect = effects.reserve({ ...input, runId: ctx.run.id, generation: ctx.run.connectionGeneration });
+      const baseAttrs = {
+        'run.id': ctx.run.id,
+        'effect.kind': input.kind,
+        ...(input.pieceId !== null ? { 'piece.id': input.pieceId } : {}),
+      };
+      const effect = domainSyncOperation(
+        'effect.reserve',
+        baseAttrs,
+        () => effects.reserve({ ...input, runId: ctx.run.id, generation: ctx.run.connectionGeneration }),
+      );
       if (effect.state === 'confirmed') return { status: 'confirmed', ref: effect.providerRef as string };
       if (effect.state === 'failed') return { status: 'failed', code: effect.problemCode as string };
       if (effect.state === 'reserved' && (halted(ctx.run.id) || isSteppedDown(ctx) || ctx.signal?.aborted)) {
@@ -308,15 +340,23 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
         effects.defer(begun.id);
         throw new RunStopping();
       }
-      let ref: string;
-      try {
-        ref = await act();
-      } catch (error) {
-        if (isSteppedDown(ctx)) throw new RunStopping();
-        return outcome(begun, error);
-      }
-      confirmed(ctx, begun, ref);
-      return { status: 'confirmed', ref };
+      return domainOperation(
+        'effect.perform',
+        baseAttrs,
+        async () => {
+          let ref: string;
+          try {
+            ref = await act();
+          } catch (error) {
+            if (isSteppedDown(ctx)) throw new RunStopping();
+            return outcome(begun, error);
+          }
+          confirmed(ctx, begun, ref);
+          return { status: 'confirmed' as const, ref };
+        },
+        (result) => (result.status === 'uncertain' ? 'uncertain' : result.status === 'failed'),
+        false,
+      );
     },
     reconcile,
     async settle(ctx) {
@@ -324,12 +364,16 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       for (const effect of effects.unsettled(ctx.run.id)) {
         if (isSteppedDown(ctx)) throw new RunStopping();
         if (effect.state === 'failed' || now() - effect.updatedAt < reconcileDelayMs) continue;
-        if (await reconcile(ctx, effect) === 'unknown') unknown.push(effect);
+        if (await reconcile(ctx, effect) === 'unknown') {
+          recordEffectOutcome(effect.kind, 'needs_recovery');
+          unknown.push(effect);
+        }
       }
       return unknown;
     },
     abandon(effect) {
       effects.abandon(effect.id, 'PROVIDER_ERROR');
+      recordEffectOutcome(effect.kind, 'abandoned');
     },
     confirmedAt(ctx, kind, subject) {
       const effect = effects.find(ctx.run.id, kind, subject);
