@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T22:05:38.157Z"
+    "lastHeartbeatAt": "2026-12-14T22:15:53.392Z"
   },
-  "snapshotVersion": 494,
-  "updatedAt": "2026-12-14T22:05:25.054Z",
+  "snapshotVersion": 522,
+  "updatedAt": "2026-12-14T22:15:52.939Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -55,10 +55,10 @@
     }
   },
   "status": {
-    "state": "resolving_conflicts",
-    "resumeState": null,
-    "attentionCode": null,
-    "attentionNote": null,
+    "state": "needs_attention",
+    "resumeState": "resolving_conflicts",
+    "attentionCode": "CONFLICT_RESOLUTION_FAILED",
+    "attentionNote": "Dependency restoration failed because the configured registry has no `import-in-the-middle@3.7.2`, so the full test/build verification cannot complete in this workspace. The merge conflicts are resolved and staged, and `npm run check` passed; should I leave the resolved active merge in place and report this validation blocker, or is there an approved registry/cache I should use?\nChoices:\n1. Leave resolved merge and report blocker\n2. Use an approved registry/cache (provide details)",
     "pendingFeedback": null,
     "planCorrectionUsed": false,
     "pull": {
@@ -533,16 +533,19 @@
       "sessionId": "ea352deb-1d9e-4b3e-9012-5d31e22d491c",
       "sessionUrl": null,
       "headSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
-      "pendingTurnId": "resolve_conflicts",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-14T22:05:37.771Z",
+      "pendingTurnId": null,
+      "providerState": "failed",
+      "observedAt": "2026-12-14T22:15:48.819Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-14T22:15:48.819Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 4.20065,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-14T22:05:36.667Z",
-      "updatedAt": "2026-12-14T22:05:37.772Z"
+      "updatedAt": "2026-12-14T22:15:52.936Z"
     }
   ],
   "reviewRounds": [
@@ -920,10 +923,27 @@
       "observationMarker": 1797278782437,
       "createdAt": "2026-12-14T20:06:22.439Z",
       "updatedAt": "2026-12-14T20:06:22.439Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "45896304-4064-435e-aba4-398aa4552420",
+      "source": "sdk",
+      "sourceId": "ea352deb-1d9e-4b3e-9012-5d31e22d491c",
+      "usage": {
+        "aiCredits": 4.20065,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 4.20065,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797286548819,
+      "createdAt": "2026-12-14T22:15:48.821Z",
+      "updatedAt": "2026-12-14T22:15:48.821Z"
     }
   ],
   "conflictStage": {
-    "outcome": "running",
+    "outcome": "failed",
     "attempts": 1,
     "maxAttempts": 3,
     "expectedBaseSha": "636c39b21f31fabf607d36c17e8235161fe9c522",
@@ -932,9 +952,9 @@
     "testMergeSha": null,
     "startedAt": "2026-12-14T22:05:25.054Z",
     "deadlineAt": "2026-12-14T22:35:25.054Z",
-    "problemCode": null,
+    "problemCode": "CONFLICT_RESOLUTION_FAILED",
     "manualRecheck": false,
-    "updatedAt": "2026-12-14T22:05:36.666Z"
+    "updatedAt": "2026-12-14T22:15:52.939Z"
   },
   "conflictAttempts": [
     {
@@ -975,12 +995,12 @@
       "observedModel": null,
       "expectedBaseSha": "636c39b21f31fabf607d36c17e8235161fe9c522",
       "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
-      "state": "running",
-      "outcome": null,
-      "problemCode": null,
-      "problemNote": null,
+      "state": "completed",
+      "outcome": "failed",
+      "problemCode": "CONFLICT_RESOLUTION_FAILED",
+      "problemNote": "Dependency restoration failed because the configured registry has no `import-in-the-middle@3.7.2`, so the full test/build verification cannot complete in this workspace. The merge conflicts are resolved and staged, and `npm run check` passed; should I leave the resolved active merge in place and report this validation blocker, or is there an approved registry/cache I should use?\nChoices:\n1. Leave resolved merge and report blocker\n2. Use an approved registry/cache (provide details)",
       "createdAt": "2026-12-14T22:05:25.053Z",
-      "updatedAt": "2026-12-14T22:05:36.665Z"
+      "updatedAt": "2026-12-14T22:15:52.938Z"
     }
   ],
   "effects": [
@@ -1082,144 +1102,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:07:13.943Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:07:13.944Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:07:34.436Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:07:39.776Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T13:08:02.899Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T13:08:38.672Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T13:08:56.468Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "note",
-      "label": "Local Copilot session failed unexpectedly.",
-      "occurredAt": "2026-12-13T13:20:11.001Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "state",
-      "label": "Needs attention",
-      "occurredAt": "2026-12-13T13:20:11.001Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "note",
-      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
-      "occurredAt": "2026-12-14T14:20:10.965Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "note",
-      "label": "Retry requested with additional context",
-      "occurredAt": "2026-12-14T14:37:16.589Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "state",
-      "label": "Working",
-      "occurredAt": "2026-12-14T14:37:16.592Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "note",
-      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
-      "occurredAt": "2026-12-14T14:37:23.991Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "turn_started",
-      "label": "Turn started",
-      "occurredAt": "2026-12-14T19:09:44.290Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-14T19:09:50.455Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "note",
-      "label": "Inspecting the approved piece and current runs UI before implementation.",
-      "occurredAt": "2026-12-14T19:10:01.771Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-14T19:10:18.085Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-14T19:10:42.370Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-14T19:10:42.381Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-14T19:11:00.196Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-14T19:11:00.200Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-14T19:11:00.202Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-14T19:11:25.099Z"
-    },
     {
       "pieceId": "add-runtime-controls",
       "kind": "tool",
@@ -1681,6 +1563,144 @@
       "kind": "state",
       "label": "Conflict resolution running",
       "occurredAt": "2026-12-14T22:05:36.666Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-14T22:05:39.646Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T22:05:43.713Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T22:05:54.159Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-14T22:05:54.161Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T22:05:54.163Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T22:06:02.764Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-14T22:06:14.602Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-14T22:06:26.125Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T22:06:26.126Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T22:06:26.128Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Combined both conflict sides; staging the two resolved files for merge-state validation.",
+      "occurredAt": "2026-12-14T22:06:26.129Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T22:11:09.198Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T22:11:09.201Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-14T22:14:35.825Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T22:14:35.826Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T22:14:54.796Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Restoring workspace dependencies to eliminate missing-module test failures before rerunning verification.",
+      "occurredAt": "2026-12-14T22:14:54.797Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T22:14:56.882Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T22:15:48.809Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Waiting for requester input",
+      "occurredAt": "2026-12-14T22:15:48.810Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolver session failed",
+      "occurredAt": "2026-12-14T22:15:52.936Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-14T22:15:52.940Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Dependency restoration failed because the configured registry has no `import-in-the-middle@3.7.2`, so the full test/build verification cannot complete in this workspace. The merge conflicts are resolv",
+      "occurredAt": "2026-12-14T22:15:52.942Z"
     }
   ]
 }
