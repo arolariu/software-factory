@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T19:45:30.821Z"
+    "lastHeartbeatAt": "2026-12-14T19:45:59.401Z"
   },
-  "snapshotVersion": 418,
+  "snapshotVersion": 420,
   "updatedAt": "2026-12-14T19:45:29.934Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -227,7 +227,7 @@
       "dependsOn": [
         "expose-run-runtime"
       ],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -237,7 +237,7 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 1,
-      "openFindings": null,
+      "openFindings": 0,
       "checks": "passed",
       "checksPassed": 1,
       "checksTotal": 1,
@@ -246,7 +246,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-14T19:35:07.399Z"
+      "updatedAt": "2026-12-14T19:45:56.534Z"
     }
   ],
   "sessions": [
@@ -552,7 +552,7 @@
       "attempt": 2,
       "headSha": "47bcb923d761814bb675b429f57547da2d1c9994",
       "reviewerSession": "c73fc4a0-0215-4062-9e1f-7cac004f21b0",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -609,7 +609,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-14T19:35:07.398Z",
-      "updatedAt": "2026-12-14T19:45:29.936Z"
+      "updatedAt": "2026-12-14T19:45:56.534Z"
     },
     {
       "pieceId": "expose-run-runtime",
