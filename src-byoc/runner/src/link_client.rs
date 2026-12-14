@@ -15,7 +15,7 @@ use std::{
 
 use factory_link::{
     LinkAddr, LinkConnection, LinkEndpoint, LinkError, PathKind, RecvStream, RelayChoice, backoff,
-    generate_secret,
+    generate_secret, validate_relay_url,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -32,11 +32,13 @@ use crate::{
     keystore::{KeyStore, KeyStoreError, RunnerSecretKey},
     pairing::{PAIRING_VERSION, PairingError, PairingRecord, PairingState},
     protocol::{
-        ERR_METHOD_NOT_FOUND, HeartbeatParams, HeartbeatResult, HelloParams, JsonRpcErrorObject,
-        JsonRpcId, JsonRpcMessage, METHOD_HEARTBEAT, METHOD_HELLO, METHOD_PAIR_CLAIM,
-        METHOD_PAIRING_UPDATED, METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, PROTOCOL_VERSION,
-        PairClaimParams, PairClaimResult, PairingUpdatedParams, ProtocolError, UnpairParams,
-        WelcomeResult, host_arch, host_platform, read_frame, write_frame,
+        CAPABILITY_MCP_SHIM_V1, CAPABILITY_SESSIONS_V1, ERR_METHOD_NOT_FOUND,
+        GatewayRelayUpdatedParams, HeartbeatParams, HeartbeatResult, HelloParams,
+        JsonRpcErrorObject, JsonRpcId, JsonRpcMessage, METHOD_GATEWAY_RELAY_UPDATED,
+        METHOD_HEARTBEAT, METHOD_HELLO, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED,
+        METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, PROTOCOL_VERSION, PairClaimParams,
+        PairClaimResult, PairingUpdatedParams, ProtocolError, UnpairParams, WelcomeResult,
+        host_arch, host_platform, read_frame, write_frame,
     },
     settings::Settings,
     ticket::{PairingTicket, TicketError},
@@ -813,6 +815,12 @@ async fn run_stream_protocol(
         arch: host_arch().to_owned(),
         protocol_versions: vec![PROTOCOL_VERSION],
         capacity: initial_capacity,
+        capabilities: Some(vec![
+            CAPABILITY_SESSIONS_V1.to_owned(),
+            CAPABILITY_MCP_SHIM_V1.to_owned(),
+        ]),
+        engine_available: None,
+        held_sessions: None,
     };
     let hello_msg = match JsonRpcMessage::request(1u64, METHOD_HELLO, &hello) {
         Ok(msg) => msg,
@@ -888,6 +896,16 @@ async fn run_stream_protocol(
                     }
                     if method == METHOD_PAIRING_UPDATED {
                         apply_pairing_updated(
+                            data_dir,
+                            key_store,
+                            active_secret,
+                            pairing,
+                            status,
+                            params,
+                        )
+                        .await;
+                    } else if method == METHOD_GATEWAY_RELAY_UPDATED {
+                        apply_gateway_relay_updated(
                             data_dir,
                             key_store,
                             active_secret,
@@ -979,6 +997,18 @@ async fn run_stream_protocol(
         }
     } else if welcome.pairing_state != pairing.state {
         pairing.state = welcome.pairing_state;
+        changed = true;
+    }
+    if let Some(next_addr) = welcome.gateway_addr
+        && next_addr.id == pairing.gateway.id
+        && (!next_addr.direct.is_empty() || next_addr.relay.is_some())
+        && next_addr
+            .relay
+            .as_deref()
+            .is_none_or(|url| validate_relay_url(url).is_ok())
+        && next_addr != pairing.gateway
+    {
+        pairing.gateway = next_addr;
         changed = true;
     }
     if changed {
@@ -1169,6 +1199,16 @@ async fn run_stream_protocol(
                                 params,
                             )
                             .await;
+                        } else if method == METHOD_GATEWAY_RELAY_UPDATED {
+                            apply_gateway_relay_updated(
+                                data_dir,
+                                key_store,
+                                active_secret,
+                                pairing,
+                                status,
+                                params,
+                            )
+                            .await;
                         }
                     }
                     JsonRpcMessage::Request { id, method, .. } => {
@@ -1251,8 +1291,17 @@ async fn send_heartbeat(
     capacity: u32,
     path: Option<String>,
 ) -> Result<(), ProtocolError> {
-    let request =
-        JsonRpcMessage::request(id, METHOD_HEARTBEAT, &HeartbeatParams { capacity, path })?;
+    let request = JsonRpcMessage::request(
+        id,
+        METHOD_HEARTBEAT,
+        &HeartbeatParams {
+            capacity,
+            running_sessions: None,
+            parked_sessions: None,
+            path,
+            engine_available: None,
+        },
+    )?;
     write_frame(send, &request).await
 }
 
@@ -1313,6 +1362,34 @@ async fn apply_pairing_updated(
     }
     let mut guard = status.write().await;
     guard.pairing_state = Some(pairing.state);
+}
+
+async fn apply_gateway_relay_updated(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    active_secret: &RunnerSecretKey,
+    pairing: &mut PairingRecord,
+    status: &Arc<RwLock<LinkSnapshot>>,
+    params: serde_json::Value,
+) {
+    let Ok(updated) = serde_json::from_value::<GatewayRelayUpdatedParams>(params) else {
+        return;
+    };
+    if let Some(ref relay) = updated.relay
+        && validate_relay_url(relay).is_err()
+    {
+        return;
+    }
+    if updated.relay.is_none() && pairing.gateway.direct.is_empty() {
+        return;
+    }
+    if updated.relay != pairing.gateway.relay {
+        pairing.gateway.relay = updated.relay;
+        if let Err(err) = save_pairing_locked(data_dir, key_store, active_secret, pairing).await {
+            let mut guard = status.write().await;
+            guard.last_error = Some(err);
+        }
+    }
 }
 
 fn spawn_frame_reader(recv: RecvStream) -> (mpsc::Receiver<FrameEvent>, JoinHandle<()>) {

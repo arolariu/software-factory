@@ -2,6 +2,7 @@
 
 use std::{fmt, io};
 
+use factory_link::LinkAddr;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, Error as _},
@@ -23,8 +24,15 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// Maximum newline-delimited JSON-RPC frame size in bytes (1 MiB, per threat-model B7.5).
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
+/// Maximum `blob.get` chunk size in bytes (256 KiB).
+pub const MAX_BLOB_CHUNK_BYTES: usize = 256 * 1024;
+
 /// Default heartbeat interval in seconds when the gateway omits `heartbeatIntervalSecs`.
 pub const DEFAULT_HEARTBEAT_INTERVAL_SECS: u64 = 30;
+
+/// Runner capability labels advertised in `hello` and `welcome`.
+pub const CAPABILITY_SESSIONS_V1: &str = "sessions.v1";
+pub const CAPABILITY_MCP_SHIM_V1: &str = "mcp.shim.v1";
 
 /// JSON-RPC method names exchanged on the runner link.
 pub const METHOD_PAIR_CLAIM: &str = "pair.claim";
@@ -34,10 +42,29 @@ pub const METHOD_RUNNER_UNPAIR: &str = "runner.unpair";
 pub const METHOD_PAIRING_UPDATED: &str = "pairing.updated";
 pub const METHOD_RUNNER_UNPAIRED: &str = "runner.unpaired";
 
-/// Standard JSON-RPC 2.0 error codes.
+/// Factory -> Runner session & relay RPC method names.
+pub const METHOD_LEASE_OFFER: &str = "lease.offer";
+pub const METHOD_LEASE_REVOKE: &str = "lease.revoke";
+pub const METHOD_QUESTION_ANSWER: &str = "question.answer";
+pub const METHOD_TOKEN_ROTATED: &str = "token.rotated";
+pub const METHOD_GATEWAY_RELAY_UPDATED: &str = "gateway.relay_updated";
+
+/// Runner -> Factory session RPC method names.
+pub const METHOD_LOADOUT_GET: &str = "loadout.get";
+pub const METHOD_BLOB_GET: &str = "blob.get";
+pub const METHOD_TOKEN_GET: &str = "token.get";
+pub const METHOD_SESSION_STATE: &str = "session.state";
+pub const METHOD_SESSION_EVENTS: &str = "session.events";
+pub const METHOD_USAGE_REPORT: &str = "usage.report";
+pub const METHOD_TOOL_CALL: &str = "tool.call";
+pub const METHOD_QUESTION_ASK: &str = "question.ask";
+pub const METHOD_GIT_PUSHED: &str = "git.pushed";
+
+/// Standard & BYOC JSON-RPC 2.0 error codes.
 pub const ERR_METHOD_NOT_FOUND: i64 = -32601;
 pub const ERR_INVALID_PARAMS: i64 = -32602;
 pub const ERR_INTERNAL_ERROR: i64 = -32603;
+pub const ERR_LEASE_NOT_CURRENT: i64 = -32010;
 
 /// Canonical host platform label (`"windows"`, `"macos"`, or `"linux"`).
 pub fn host_platform() -> &'static str {
@@ -107,10 +134,39 @@ pub struct JsonRpcErrorObject {
     pub data: Option<Value>,
 }
 
+/// Detail codes carried in `-32010 LEASE_NOT_CURRENT` error `data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LeaseNotCurrentDetail {
+    Lapsed,
+    Revoked,
+    Moved,
+    EpochStale,
+}
+
+/// Structured `data` payload for `-32010 LEASE_NOT_CURRENT` JSON-RPC errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseNotCurrentErrorData {
+    pub code: String,
+    pub detail: LeaseNotCurrentDetail,
+}
+
+fn value_contains_secret_key(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| k == "token" || k == "secret" || value_contains_secret_key(v)),
+        Value::Array(items) => items.iter().any(value_contains_secret_key),
+        _ => false,
+    }
+}
+
 /// A JSON-RPC 2.0 message multiplexed on the bidirectional runner-link stream.
 ///
-/// [`fmt::Debug`] redacts `params` when `method == METHOD_PAIR_CLAIM` so pairing ticket secrets
-/// never appear in logs or panic/error traces.
+/// [`fmt::Debug`] redacts `params` when `method == METHOD_PAIR_CLAIM` (or when a payload contains
+/// `"token"`/`"secret"` keys) and redacts `result` when it looks like a token payload so pairing
+/// secrets and minted session tokens never appear in logs or panic/error traces.
 #[derive(Clone, PartialEq)]
 pub enum JsonRpcMessage {
     Request {
@@ -138,7 +194,7 @@ impl fmt::Debug for JsonRpcMessage {
             Self::Request { id, method, params } => {
                 let mut s = f.debug_struct("Request");
                 s.field("id", id).field("method", method);
-                if method == METHOD_PAIR_CLAIM {
+                if method == METHOD_PAIR_CLAIM || value_contains_secret_key(params) {
                     s.field("params", &"<redacted>");
                 } else {
                     s.field("params", params);
@@ -148,18 +204,23 @@ impl fmt::Debug for JsonRpcMessage {
             Self::Notification { method, params } => {
                 let mut s = f.debug_struct("Notification");
                 s.field("method", method);
-                if method == METHOD_PAIR_CLAIM {
+                if method == METHOD_PAIR_CLAIM || value_contains_secret_key(params) {
                     s.field("params", &"<redacted>");
                 } else {
                     s.field("params", params);
                 }
                 s.finish()
             }
-            Self::Response { id, result } => f
-                .debug_struct("Response")
-                .field("id", id)
-                .field("result", result)
-                .finish(),
+            Self::Response { id, result } => {
+                let mut s = f.debug_struct("Response");
+                s.field("id", id);
+                if value_contains_secret_key(result) {
+                    s.field("result", &"<redacted>");
+                } else {
+                    s.field("result", result);
+                }
+                s.finish()
+            }
             Self::Error { id, error } => f
                 .debug_struct("Error")
                 .field("id", id)
@@ -226,6 +287,20 @@ impl JsonRpcMessage {
                 data,
             },
         }
+    }
+
+    /// Builds a `-32010 LEASE_NOT_CURRENT` JSON-RPC error response envelope.
+    pub fn lease_not_current_error(
+        id: Option<JsonRpcId>,
+        detail: LeaseNotCurrentDetail,
+        message: impl Into<String>,
+    ) -> Self {
+        let data = serde_json::to_value(LeaseNotCurrentErrorData {
+            code: "LEASE_NOT_CURRENT".to_owned(),
+            detail,
+        })
+        .ok();
+        Self::error(id, ERR_LEASE_NOT_CURRENT, message, data)
     }
 }
 
@@ -407,9 +482,20 @@ pub struct PairClaimResult {
     pub state: PairingState,
 }
 
+/// Summary of a lease currently held by the runner on reconnect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeldSessionSummary {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub state: String,
+    pub last_acked_seq: u64,
+}
+
 /// Parameters for the `hello` JSON-RPC request sent after connecting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HelloParams {
     pub runner_id: String,
     pub runner_name: String,
@@ -418,11 +504,17 @@ pub struct HelloParams {
     pub arch: String,
     pub protocol_versions: Vec<u32>,
     pub capacity: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_sessions: Option<Vec<HeldSessionSummary>>,
 }
 
 /// Result returned by the gateway in response to `hello`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WelcomeResult {
     pub protocol_version: u32,
     pub pairing_state: PairingState,
@@ -432,37 +524,439 @@ pub struct WelcomeResult {
     /// `PendingClaim` identity after an uncertain `pair.claim` outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_addr: Option<LinkAddr>,
 }
 
 /// Parameters for periodic `heartbeat` JSON-RPC requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeartbeatParams {
     pub capacity: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_sessions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_sessions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_available: Option<bool>,
 }
 
 /// Result returned by the gateway in response to `heartbeat`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeartbeatResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pairing_state: Option<PairingState>,
 }
 
 /// Parameters for the runner-initiated `runner.unpair` JSON-RPC request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UnpairParams {
     pub runner_id: String,
 }
 
 /// Parameters for the factory-pushed `pairing.updated` JSON-RPC notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PairingUpdatedParams {
     pub state: PairingState,
+}
+
+/// Simple `{ "ok": true }` result envelope shared across acknowledgement RPCs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OkResult {
+    pub ok: bool,
+}
+
+/// Git commit author identity carried in `lease.offer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommitAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+/// Parameters for the factory-initiated `lease.offer` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseOfferParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub run_id: String,
+    pub session_id: String,
+    pub role: String,
+    pub pass_kind: String,
+    pub repo_url: String,
+    pub default_branch: String,
+    pub branch_name: String,
+    pub base_sha: String,
+    #[serde(default)]
+    pub expected_head_sha: Option<String>,
+    pub head_must_exist: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_write_prefixes: Option<Vec<String>>,
+    pub model: String,
+    pub reasoning_effort: String,
+    pub instructions: String,
+    pub prompt: String,
+    pub loadout_digest: String,
+    pub author: CommitAuthor,
+    pub commit_message: String,
+    pub push_branch: bool,
+    pub timeout_secs: u64,
+}
+
+/// Result returned by the runner in response to `lease.offer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseOfferResult {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl LeaseOfferResult {
+    pub fn accept() -> Self {
+        Self {
+            accepted: true,
+            reason: None,
+        }
+    }
+
+    pub fn decline(reason: impl Into<String>) -> Self {
+        Self {
+            accepted: false,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// Parameters for the factory-initiated `lease.revoke` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseRevokeParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub reason: String,
+}
+
+/// Parameters for the factory-initiated `question.answer` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuestionAnswerParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub question_id: String,
+    pub answer: String,
+}
+
+/// Kind of token rotated in `token.rotated`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenRotatedKind {
+    Copilot,
+}
+
+/// Parameters for the factory-pushed `token.rotated` JSON-RPC notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenRotatedParams {
+    pub kind: TokenRotatedKind,
+}
+
+/// Parameters for the factory-pushed `gateway.relay_updated` JSON-RPC notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayRelayUpdatedParams {
+    pub relay: Option<String>,
+}
+
+/// Parameters for the runner-initiated `loadout.get` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoadoutGetParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub loadout_digest: String,
+}
+
+/// Pinned skill/plugin file entry inside [`LoadoutManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoadoutFileEntry {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+    pub mode: String,
+}
+
+/// Pinned MCP tool definition inside [`LoadoutManifest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoadoutMcpToolEntry {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub schema_hash: String,
+}
+
+/// Pinned loadout manifest returned by `loadout.get` (never carries secrets).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoadoutManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    pub files: Vec<LoadoutFileEntry>,
+    pub mcp_tools: Vec<LoadoutMcpToolEntry>,
+    pub builtin_tools: Vec<String>,
+}
+
+/// Result returned by the factory in response to `loadout.get`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoadoutGetResult {
+    pub digest: String,
+    pub manifest: LoadoutManifest,
+}
+
+/// Parameters for the runner-initiated `blob.get` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BlobGetParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub sha256: String,
+    pub offset: u64,
+    pub length: u32,
+}
+
+/// Result returned by the factory in response to `blob.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BlobGetResult {
+    pub data_base64: String,
+    pub total_size: u64,
+    pub eof: bool,
+}
+
+/// Kind of token requested via `token.get`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenKind {
+    Copilot,
+    Repository,
+}
+
+/// Optional purpose qualifier for `token.get`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenPurpose {
+    Initial,
+    Refresh,
+    Clone,
+    Push,
+}
+
+/// Parameters for the runner-initiated `token.get` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenGetParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub kind: TokenKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<TokenPurpose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+}
+
+/// Result returned by the factory in response to `token.get`.
+///
+/// Holds the minted token inside [`Zeroizing`] and redacts it in [`fmt::Debug`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenGetResult {
+    #[serde(
+        serialize_with = "serialize_zeroizing_string",
+        deserialize_with = "deserialize_zeroizing_string"
+    )]
+    pub token: Zeroizing<String>,
+    pub expires_in_secs: u64,
+}
+
+impl fmt::Debug for TokenGetResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenGetResult")
+            .field("token", &"<redacted>")
+            .field("expires_in_secs", &self.expires_in_secs)
+            .finish()
+    }
+}
+
+/// Parameters for the runner-initiated `session.state` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionStateParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
+/// Single ordered event entry inside [`SessionEventsParams`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionEventItem {
+    pub seq: u64,
+    pub kind: String,
+    pub payload: Value,
+    pub occurred_at: String,
+}
+
+/// Parameters for the runner-initiated `session.events` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionEventsParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub events: Vec<SessionEventItem>,
+}
+
+/// Result returned by the factory in response to `session.events`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionEventsResult {
+    pub acked_seq: u64,
+}
+
+/// Origin of usage metrics reported via `usage.report`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSource {
+    Sdk,
+}
+
+/// Parameters for the runner-initiated `usage.report` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageReportParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_credits: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premium_requests: Option<u64>,
+    pub source: UsageSource,
+}
+
+/// Parameters for the runner-initiated `tool.call` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolCallParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub call_id: String,
+    pub tool: String,
+    pub arguments: Value,
+}
+
+/// Outcome classification returned by the factory MCP gateway for `tool.call`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallOutcome {
+    Ok,
+    ToolError,
+    Refused,
+    Failed,
+}
+
+/// Reference to an oversized tool result held in factory memory for `blob.get` retrieval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolCallResultBlob {
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Result returned by the factory in response to `tool.call`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolCallResult {
+    pub call_id: String,
+    pub outcome: ToolCallOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_blob: Option<ToolCallResultBlob>,
+}
+
+/// Parameters for the runner-initiated `question.ask` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuestionAskParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub question_id: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<String>>,
+}
+
+/// File entry reported by `git.pushed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitChangedFile {
+    pub path: String,
+    pub status: String,
+}
+
+/// Parameters for the runner-initiated `git.pushed` JSON-RPC request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitPushedParams {
+    pub lease_id: String,
+    pub epoch: u64,
+    pub session_id: String,
+    pub branch: String,
+    pub base_sha: String,
+    pub head_sha: String,
+    pub changed_files: Vec<GitChangedFile>,
 }
 
 /// Writes one newline-delimited JSON-RPC frame, enforcing [`MAX_FRAME_BYTES`].

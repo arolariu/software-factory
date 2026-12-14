@@ -361,6 +361,8 @@ async fn worker_connects_exchanges_hello_welcome_updates_state_and_heartbeats() 
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 1,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
             },
         )
         .unwrap();
@@ -508,6 +510,8 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
                     pairing_state: PairingState::Paired,
                     heartbeat_interval_secs: 30,
                     runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
                 },
             )
             .unwrap();
@@ -704,6 +708,8 @@ async fn worker_reconnects_after_gateway_drop() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 30,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
             },
         )
         .unwrap();
@@ -733,6 +739,8 @@ async fn worker_reconnects_after_gateway_drop() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 30,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
             },
         )
         .unwrap();
@@ -925,6 +933,8 @@ async fn worker_handles_reload_from_unpaired_to_paired_and_settings_update() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 60,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
             },
         )
         .unwrap();
@@ -1058,6 +1068,8 @@ async fn worker_unpaired_preserves_cleanup_error_and_stops_reconnecting() {
                         pairing_state: PairingState::Paired,
                         heartbeat_interval_secs: 30,
                         runner_id: None,
+                        capabilities: None,
+                        gateway_addr: None,
                     },
                 )
                 .unwrap();
@@ -1172,6 +1184,8 @@ async fn worker_welcome_preserves_pairing_save_error() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 30,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
             },
         )
         .unwrap();
@@ -1324,6 +1338,8 @@ async fn worker_keeps_pending_claim_when_welcome_omits_runner_id() {
                     pairing_state: PairingState::Paired,
                     heartbeat_interval_secs: 30,
                     runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
                 },
             )
             .unwrap();
@@ -1516,6 +1532,8 @@ async fn worker_reconnects_when_gateway_stops_acknowledging_heartbeats() {
                     pairing_state: PairingState::Paired,
                     heartbeat_interval_secs: 1,
                     runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
                 },
             )
             .unwrap();
@@ -1778,4 +1796,148 @@ async fn unpair_cleans_up_corrupt_pairing_and_runner_key_files() {
         .expect_err("locked OS keyring must error on delete");
     assert!(matches!(err, LinkClientError::KeyStore(_)));
     assert!(!pairing_path.exists());
+}
+
+#[tokio::test]
+async fn worker_updates_pairing_on_welcome_gateway_addr_and_relay_updated_notification() {
+    use crate::protocol::{
+        CAPABILITY_MCP_SHIM_V1, CAPABILITY_SESSIONS_V1, GatewayRelayUpdatedParams,
+        METHOD_GATEWAY_RELAY_UPDATED,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_record, _, runner_public_id) = seed_pairing(
+        dir.path(),
+        &key_store,
+        gateway_addr.clone(),
+        PairingState::Paired,
+    );
+
+    let refreshed_addr = LinkAddr {
+        id: gateway_addr.id.clone(),
+        direct: gateway_addr.direct.clone(),
+        relay: Some("https://welcome-relay.example.com".to_owned()),
+    };
+    let refreshed_for_gw = refreshed_addr.clone();
+    let expected_public_id = runner_public_id.clone();
+
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway
+            .accept(&|id| id == expected_public_id)
+            .await
+            .unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+
+        let hello_frame = read_frame(&mut reader).await.unwrap().expect("hello frame");
+        let (hello_id, hello_params) = match hello_frame {
+            JsonRpcMessage::Request { id, method, params } => {
+                assert_eq!(method, METHOD_HELLO);
+                (id, serde_json::from_value::<HelloParams>(params).unwrap())
+            }
+            other => panic!("expected hello request, got {other:?}"),
+        };
+        assert_eq!(
+            hello_params.capabilities.as_deref(),
+            Some(
+                &[
+                    CAPABILITY_SESSIONS_V1.to_owned(),
+                    CAPABILITY_MCP_SHIM_V1.to_owned()
+                ][..]
+            )
+        );
+
+        let welcome = JsonRpcMessage::response(
+            hello_id,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 30,
+                runner_id: None,
+                capabilities: Some(vec![
+                    CAPABILITY_SESSIONS_V1.to_owned(),
+                    CAPABILITY_MCP_SHIM_V1.to_owned(),
+                ]),
+                gateway_addr: Some(refreshed_for_gw),
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &welcome).await.unwrap();
+
+        // Wait briefly so the runner persists welcome.gatewayAddr, then push gateway.relay_updated.
+        sleep(Duration::from_millis(200)).await;
+        let relay_notif = JsonRpcMessage::notification(
+            METHOD_GATEWAY_RELAY_UPDATED,
+            &GatewayRelayUpdatedParams {
+                relay: Some("https://migrated-relay.example.com".to_owned()),
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &relay_notif).await.unwrap();
+
+        // Invalid relay URL notification must be ignored without clobbering pairing.json.
+        let invalid_notif = JsonRpcMessage::notification(
+            METHOD_GATEWAY_RELAY_UPDATED,
+            &GatewayRelayUpdatedParams {
+                relay: Some("not a valid url".to_owned()),
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &invalid_notif).await.unwrap();
+
+        sleep(Duration::from_millis(300)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        test_key_store_clone_from(&key_store, dir.path()),
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    // First verify welcome.gatewayAddr persisted the welcome relay URL.
+    wait_until(Duration::from_secs(10), || {
+        let dir_path = dir.path().to_path_buf();
+        async move {
+            PairingRecord::load(&dir_path)
+                .ok()
+                .flatten()
+                .and_then(|r| r.gateway.relay)
+                .is_some_and(|relay| {
+                    relay == "https://welcome-relay.example.com"
+                        || relay == "https://migrated-relay.example.com"
+                })
+        }
+    })
+    .await;
+
+    // Then verify gateway.relay_updated persisted the migrated relay URL before reconnect.
+    wait_until(Duration::from_secs(10), || {
+        let dir_path = dir.path().to_path_buf();
+        async move {
+            PairingRecord::load(&dir_path)
+                .ok()
+                .flatten()
+                .and_then(|r| r.gateway.relay)
+                .as_deref()
+                == Some("https://migrated-relay.example.com")
+        }
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly on shutdown")
+        .unwrap();
+    gw_task.await.unwrap();
 }

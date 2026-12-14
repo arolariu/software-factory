@@ -248,6 +248,8 @@ async fn daemon_control_unpair_disconnects_worker_and_transitions_to_unpaired() 
                         pairing_state: PairingState::Paired,
                         heartbeat_interval_secs: 30,
                         runner_id: None,
+                        capabilities: None,
+                        gateway_addr: None,
                     };
                     let reply = JsonRpcMessage::response(id, &welcome).unwrap();
                     let _ = write_frame(&mut send, &reply).await;

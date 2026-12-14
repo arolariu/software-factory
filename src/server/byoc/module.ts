@@ -34,8 +34,10 @@ import {
   PROTOCOL_VERSION,
   RPC_INVALID_PAIRING,
   RPC_INVALID_REQUEST,
+  RPC_METHOD_NOT_FOUND,
   RPC_RUNNER_MISMATCH,
   RPC_UNSUPPORTED_PROTOCOL,
+  RUNNER_CAPABILITIES,
   sanitizeRunnerName,
   sanitizeVersion,
 } from './protocol.js';
@@ -367,6 +369,10 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       return;
     }
 
+    if (parsed.kind === 'response' || parsed.kind === 'error_response') {
+      return;
+    }
+
     switch (parsed.method) {
       case 'pair.claim': {
         if (!parsed.params.protocolVersions.includes(PROTOCOL_VERSION)) {
@@ -479,6 +485,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
           gateway.closeConnection(previousConnId, false);
         }
 
+        const gatewayAddr = gateway.ticketAddresses();
         gateway.send(
           connId,
           jsonRpcResult(parsed.id, {
@@ -486,6 +493,8 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
             runnerId: updated.id,
             pairingState: updated.state,
             heartbeatIntervalSecs: HEARTBEAT_INTERVAL_SECS,
+            capabilities: [...RUNNER_CAPABILITIES],
+            ...(gatewayAddr !== null ? { gatewayAddr } : {}),
           }),
         );
         return;
@@ -560,6 +569,22 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         scheduleClose(connId, false);
         rotateUnpairedTokens(unpaired.priorTokens, unpaired.canceledFlowTokens);
         publishRunnerAsync({ id: unpaired.runner.userId }, unpaired.runner);
+        return;
+      }
+
+      case 'loadout.get':
+      case 'blob.get':
+      case 'token.get':
+      case 'session.state':
+      case 'session.events':
+      case 'usage.report':
+      case 'tool.call':
+      case 'question.ask':
+      case 'git.pushed': {
+        gateway.send(connId, jsonRpcError(parsed.id, RPC_METHOD_NOT_FOUND, 'Method not found'));
+        if (!conn.authenticated) {
+          scheduleClose(connId, false);
+        }
         return;
       }
     }
@@ -833,6 +858,14 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         ...omitUndefined({ accountSessionLimit: input.accountSessionLimit }),
       });
       if (updated.relayMode !== before.relayMode || updated.relayUrl !== before.relayUrl) {
+        if (updated.relayMode === 'url' || updated.relayMode === 'none') {
+          const notification = jsonRpcNotification('gateway.relay_updated', {
+            relay: updated.relayMode === 'url' ? updated.relayUrl : null,
+          });
+          for (const connId of runnerConnections.values()) {
+            gateway.send(connId, notification);
+          }
+        }
         resetConnections();
         await gateway.restart();
       }

@@ -20,7 +20,7 @@ import { createSetupStore, type SetupStore } from '../management/setup.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import type { ChildProcessLike, GatewaySpawnFn } from './gateway-supervisor.js';
-import { decodePairingTicket, RPC_INVALID_PAIRING, RPC_INVALID_REQUEST, RPC_RUNNER_MISMATCH, RPC_UNSUPPORTED_PROTOCOL } from './protocol.js';
+import { decodePairingTicket, RPC_INVALID_PAIRING, RPC_INVALID_REQUEST, RPC_METHOD_NOT_FOUND, RPC_RUNNER_MISMATCH, RPC_UNSUPPORTED_PROTOCOL, RUNNER_CAPABILITIES } from './protocol.js';
 import { createByocModule, type ByocModule } from './module.js';
 import type { WorkerArtifactPublisher } from './worker-artifacts.js';
 
@@ -342,7 +342,14 @@ describe('createByocModule', () => {
     expect(sendCommandsFor(child, 'c-auth-1')[0]).toEqual({
       jsonrpc: '2.0',
       id: 'h1',
-      result: { protocolVersion: 1, runnerId, pairingState: 'needs_copilot', heartbeatIntervalSecs: 30 },
+      result: {
+        protocolVersion: 1,
+        runnerId,
+        pairingState: 'needs_copilot',
+        heartbeatIntervalSecs: 30,
+        capabilities: [...RUNNER_CAPABILITIES],
+        gatewayAddr: { id: 'gw-id-1', direct: ['127.0.0.1:41234'], relay: null },
+      },
     });
 
     child.emitStdout({
@@ -1452,7 +1459,14 @@ describe('createByocModule', () => {
       expect(sendCommandsFor(child, 'c-empty-id')[0]).toEqual({
         jsonrpc: '2.0',
         id: 'h-empty',
-        result: { protocolVersion: 1, runnerId, pairingState: 'needs_copilot', heartbeatIntervalSecs: 30 },
+        result: {
+          protocolVersion: 1,
+          runnerId,
+          pairingState: 'needs_copilot',
+          heartbeatIntervalSecs: 30,
+          capabilities: [...RUNNER_CAPABILITIES],
+          gatewayAddr: { id: 'gw-fix', direct: ['127.0.0.1:49500'], relay: null },
+        },
       });
       expect(customHarness.module.list(owner).runners[0]!.online).toBe(true);
 
@@ -1863,5 +1877,191 @@ describe('createByocModule', () => {
       'ghr_b_ready_flow',
       'ghr_c_ready_flow',
     ]);
+  });
+
+  it('includes capabilities and gatewayAddr in welcome, pushes gateway.relay_updated on url/none relay switch, and returns -32601 for unimplemented session RPCs', async () => {
+    const relayHarness = createHarness({ advertiseDirectAddresses: ['198.51.100.10:49800'] });
+    try {
+      relayHarness.module.start();
+      const child1 = relayHarness.latestChild();
+      child1.emitStdout({
+        type: 'ready',
+        boundPort: 49800,
+        addr: { id: 'gw-relay-1', direct: ['127.0.0.1:49800'], relay: 'https://initial.relay.example' },
+      });
+
+      // Pair a runner and authenticate via hello
+      const pairing = relayHarness.module.createPairing(owner);
+      const secret = decodePairingTicket(pairing.ticket).secret;
+      const runnerKey = 'e'.repeat(64);
+      child1.emitStdout({ type: 'conn_opened', connId: 'c-pair', remoteKey: runnerKey, path: 'direct', authenticated: false });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-pair',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'pair.claim',
+          params: { secret, runnerName: 'Relay Box', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId = (sendCommandsFor(child1, 'c-pair')[0]!['result'] as { runnerId: string }).runnerId;
+      child1.emitStdout({ type: 'conn_closed', connId: 'c-pair', reason: 'peer_closed' });
+
+      child1.emitStdout({ type: 'conn_opened', connId: 'c-auth', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-auth',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'h-relay',
+          method: 'hello',
+          params: {
+            runnerId,
+            version: '0.2.0',
+            platform: 'linux',
+            arch: 'x64',
+            protocolVersions: [1],
+            capacity: 2,
+            capabilities: [...RUNNER_CAPABILITIES],
+            engineAvailable: true,
+          },
+        }),
+      });
+
+      expect(sendCommandsFor(child1, 'c-auth')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 'h-relay',
+        result: {
+          protocolVersion: 1,
+          runnerId,
+          pairingState: 'needs_copilot',
+          heartbeatIntervalSecs: 30,
+          capabilities: [...RUNNER_CAPABILITIES],
+          gatewayAddr: {
+            id: 'gw-relay-1',
+            direct: ['198.51.100.10:49800'],
+            relay: 'https://initial.relay.example',
+          },
+        },
+      });
+
+      // Runner session RPC returns RPC_METHOD_NOT_FOUND cleanly without closing authenticated connection
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-auth',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'rpc-loadout',
+          method: 'loadout.get',
+          params: { leaseId: 'lease-1', epoch: 1, loadoutDigest: 'a'.repeat(64) },
+        }),
+      });
+      expect(sendCommandsFor(child1, 'c-auth')[1]).toEqual({
+        jsonrpc: '2.0',
+        id: 'rpc-loadout',
+        error: { code: RPC_METHOD_NOT_FOUND, message: 'Method not found' },
+      });
+      expect(closeCommandsFor(child1, 'c-auth')).toEqual([]);
+
+      // Runner reply (response/error_response) to factory->runner request is accepted without echoing an error
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-auth',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 77, result: { accepted: true } }),
+      });
+      expect(sendCommandsFor(child1, 'c-auth')).toHaveLength(2);
+
+      // Unauthenticated session RPC returns RPC_METHOD_NOT_FOUND and schedules graceful close
+      child1.emitStdout({ type: 'conn_opened', connId: 'c-unauth-rpc', remoteKey: 'f'.repeat(64), path: 'direct', authenticated: false });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-unauth-rpc',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'rpc-unauth',
+          method: 'loadout.get',
+          params: { leaseId: 'lease-1', epoch: 1, loadoutDigest: 'a'.repeat(64) },
+        }),
+      });
+      expect(sendCommandsFor(child1, 'c-unauth-rpc')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 'rpc-unauth',
+        error: { code: RPC_METHOD_NOT_FOUND, message: 'Method not found' },
+      });
+      await wait(30);
+      expect(closeCommandsFor(child1, 'c-unauth-rpc')).toEqual([{ type: 'close', connId: 'c-unauth-rpc', refused: false }]);
+
+      // Switching relayMode to explicit 'url' pushes gateway.relay_updated BEFORE gateway restart/shutdown
+      await relayHarness.module.updateSettings(owner, {
+        version: 0,
+        relayMode: 'url',
+        relayUrl: 'https://custom.relay.example',
+      });
+      const sendIdx = child1.commands.findIndex(
+        (c) => c['type'] === 'send' && c['connId'] === 'c-auth' && String(c['line']).includes('gateway.relay_updated'),
+      );
+      const shutdownIdx = child1.commands.findIndex((c) => c['type'] === 'shutdown');
+      expect(sendIdx).toBeGreaterThan(-1);
+      expect(shutdownIdx).toBeGreaterThan(sendIdx);
+      expect(JSON.parse(String(child1.commands[sendIdx]!['line']))).toEqual({
+        jsonrpc: '2.0',
+        method: 'gateway.relay_updated',
+        params: { relay: 'https://custom.relay.example' },
+      });
+
+      // Reconnect on child2 and switch to 'none' -> pushes gateway.relay_updated { relay: null }
+      const child2 = relayHarness.latestChild();
+      child2.emitStdout({
+        type: 'ready',
+        boundPort: 49801,
+        addr: { id: 'gw-relay-1', direct: ['127.0.0.1:49801'], relay: 'https://custom.relay.example' },
+      });
+      child2.emitStdout({ type: 'conn_opened', connId: 'c-auth-2', remoteKey: runnerKey, path: 'relay', authenticated: true });
+      child2.emitStdout({
+        type: 'frame',
+        connId: 'c-auth-2',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'h-2',
+          method: 'hello',
+          params: { runnerId, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2 },
+        }),
+      });
+      await relayHarness.module.updateSettings(owner, { version: 1, relayMode: 'none' });
+      expect(sendCommandsFor(child2, 'c-auth-2').at(-1)).toEqual({
+        jsonrpc: '2.0',
+        method: 'gateway.relay_updated',
+        params: { relay: null },
+      });
+
+      // Reconnect on child3 and switch to 'n0' -> does NOT push gateway.relay_updated (resolved on next welcome)
+      const child3 = relayHarness.latestChild();
+      child3.emitStdout({
+        type: 'ready',
+        boundPort: 49802,
+        addr: { id: 'gw-relay-1', direct: ['127.0.0.1:49802'], relay: null },
+      });
+      child3.emitStdout({ type: 'conn_opened', connId: 'c-auth-3', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child3.emitStdout({
+        type: 'frame',
+        connId: 'c-auth-3',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'h-3',
+          method: 'hello',
+          params: { runnerId, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2 },
+        }),
+      });
+      await relayHarness.module.updateSettings(owner, { version: 2, relayMode: 'n0' });
+      expect(
+        sendCommandsFor(child3, 'c-auth-3').some((m) => m['method'] === 'gateway.relay_updated'),
+      ).toBe(false);
+    } finally {
+      await relayHarness.module.close();
+      relayHarness.vault.close();
+      relayHarness.db.close();
+      rmSync(relayHarness.dir, { recursive: true, force: true });
+    }
   });
 });
