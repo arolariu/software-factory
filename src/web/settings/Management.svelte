@@ -5,6 +5,7 @@
   import type { ApiDto, ArtifactBranchStatus, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../shared/artifacts.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
+  import { toolWarningThreshold } from '../../shared/loadout-limits.js';
   import When from '../format/When.svelte';
   import { readCopilotCatalog, requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
@@ -659,8 +660,8 @@
       <button type="button" class="station-pick" aria-pressed={activeCrewRole === role}
         onclick={() => { activeCrewRole = role; }}>{stepTitle}</button>
       {#if summary}
-        <span class="status" data-family={summary.ready ? 'ready' : 'action'} data-numeric>
-          {summary.tools}/25
+        <span class="status" data-family={summary.ready ? 'ready' : 'action'} data-numeric title={`Warn above ${toolWarningThreshold} tools`}>
+          {summary.tools}/{toolWarningThreshold}
         </span>
       {/if}
     </div>
@@ -1045,7 +1046,7 @@
             <div class="band-head">
               <div>
                 <h2>Agent capabilities</h2>
-                <p class="muted desc">Manage the skills and MCP servers agents can use. Every save keeps a version, and built-ins stay read-only.</p>
+                <p class="muted desc">Save and preview skills and MCP tools for each role. Current issue runs do not use these loadouts.</p>
               </div>
               <div class="controls">
                 <a class="control-link" href="/settings/skills">Skills{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.skillCount}</span>{/if}</a>
@@ -1068,7 +1069,7 @@
               <div class="band-head">
                 <div>
                   <h2>Team runs</h2>
-                  <p class="muted desc">Choose whether teams of Copilot cloud agents can work on issues in the connected GitHub repositories.</p>
+                  <p class="muted desc">Choose which run modes to allow for issues in connected GitHub repositories.</p>
                 </div>
                 <button class="primary" type="submit" disabled={busy}>Save team runs</button>
               </div>
@@ -1127,7 +1128,7 @@
                     <span>Require before/after visual evidence for frontend runs</span>
                   </label>
                   <p class="hint" id="visual-evidence-hint">
-                    When off, Factory skips before/after screenshot checks, automated screenshot requests, and work-item draft prompts.
+                    When off, the factory skips screenshot checks and requests, including screenshot prompts in issue drafts.
                   </p>
                 </div>
                 <div class="filmstrip" aria-hidden="true">
@@ -1146,7 +1147,7 @@
             <div class="band-head">
               <div>
                 <h2>BYOC runners</h2>
-                <p class="muted desc">Pair compute you control over iroh QUIC to run sessions with your skills and MCP servers.</p>
+                <p class="muted desc">Pair a runner and check its connection. Pairing does not enable BYOC execution.</p>
               </div>
               <a class="control-link" href="/settings/runners">Manage runners</a>
             </div>
@@ -1162,7 +1163,7 @@
                       {`${plural(runnersData.runners.length, 'runner')} paired · session limit ${runnersData.settings.accountSessionLimit}`}
                     </span>
                   {:else}
-                    <span class="muted">BYOC only receives skills and MCP tools</span>
+                    <span class="muted">Runner status unavailable</span>
                   {/if}
                 </div>
               </div>
@@ -1186,7 +1187,7 @@
                 </ul>
               {:else}
                 <div class="runner-empty">
-                  <span class="muted">No runners paired yet. Pair a Rust runner on your machine or VM from the Runners page to enable BYOC sessions.</span>
+                  <span class="muted">Open Runners to check the gateway or pair a Rust runner on a machine you control.</span>
                 </div>
               {/if}
             </div>

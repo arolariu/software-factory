@@ -342,6 +342,7 @@ it('links the owner to the skill and MCP server stores', async () => {
   await openTab('Compute & Runs');
   const runnersSection = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'BYOC runners')?.closest('.band');
   expect(runnersSection?.querySelector('a[href="/settings/runners"]')?.textContent).toBe('Manage runners');
+  expect(runnersSection?.textContent).toContain('Pairing does not enable BYOC execution.');
 });
 
 it('makes an unavailable setup visible without exposing the response body', async () => {

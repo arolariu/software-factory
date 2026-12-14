@@ -116,9 +116,11 @@ See [artifact data and recovery](data-model.md#artifact-branch).
 [Jobs](../../src/server/jobs/) are recurring or manual Copilot work, not issue runs.
 The scheduler checks the job's runtime and output policy, then claims scheduled slots
 on the artifact branch so multiple installations do not all run the same occurrence.
-Factory-managed jobs produce reports or issue drafts; GitHub-managed jobs target a
-draft PR. Publishing a staged issue is a separate owner action. BYOC is a valid
-contract value, not an available executor.
+Factory-managed jobs save reports or issue drafts on that branch. Publishing a
+staged issue is a separate owner action. A [GitHub-managed job](../../src/server/jobs/github-managed.ts)
+instead opens a tracking issue with the job instructions and assigns it to Copilot
+to request a draft PR. It does not wait for a separate **Publish** action.
+BYOC is a valid contract value, not an available executor.
 
 ## Building blocks
 

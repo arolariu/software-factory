@@ -28,7 +28,9 @@ sequenceDiagram
   end
 ```
 
-This example uses a factory-managed job with `draft_issues` output. Reports and
-GitHub-managed draft PRs have different outputs. The [scheduler](../../../src/server/jobs/scheduler.ts)
+This example uses a factory-managed job with `draft_issues` output. A `report_only`
+job saves a report instead. A GitHub-managed `draft_pr` job [opens a tracking issue
+and assigns Copilot](../../../src/server/jobs/github-managed.ts) without a separate
+publication step. The [scheduler](../../../src/server/jobs/scheduler.ts)
 does not fall back from an unavailable runtime. See [ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md)
 and the [jobs design](../../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md).

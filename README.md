@@ -30,8 +30,10 @@ stay together in the repository.
 You can [pair a BYOC runner](docs/operations.md#pair-a-runner), but pairing does
 not add a third issue-run mode.
 
-For recurring work, **Jobs** can produce reports, stage issue drafts for publication
-or request a draft pull request. Keep the factory running even when the browser is closed.
+For recurring work, [Jobs](docs/architecture/README.md#schedule-a-job) can produce
+reports, stage issues for you to publish or request a draft PR. The draft PR option
+opens a GitHub tracking issue automatically. Keep the factory running even when the
+browser is closed.
 
 ## Quick start
 

@@ -45,6 +45,7 @@ src/shared/api/**
 !src/shared/jobs-schema.test.ts
 !src/shared/line-diff.ts
 !src/shared/line-diff.test.ts
+!src/shared/loadout-limits.ts
 !src/server/
 src/server/**
 !src/server/bootstrap.ts

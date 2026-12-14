@@ -68,6 +68,18 @@ GitHub policy, entitlement and branch protection still apply.
 | [Scheduled jobs](../../src/server/jobs/scheduler.ts) | `factory_managed` for `report_only` or `draft_issues`; `github_managed` for `draft_pr`. `byoc` is not dispatched. |
 | [BYOC](../../src/server/byoc/module.ts) | Runner pairing, status, Copilot authorization and worker metadata. The [Rust workspace](../../src-byoc/) also contains session components and proofs. |
 
+## What a loadout preview means
+
+**Settings** resolves [saved role defaults](../../src/server/capabilities/loadouts.ts)
+to skill versions, tool definitions and secret status. It warns above
+[25 tools per role](../../src/shared/loadout-limits.ts), including required tools.
+This is advice, not the [200-entry API limit](../../src/shared/api/capability-schemas.ts).
+Listing tools contacts the configured HTTPS server; saving a local command does not run it.
+
+The [plugin preview](../../src/server/capabilities/plugin-format.ts) lists paths,
+excluded files and tool names for the latest saved version. `byoc` and `factory-managed`
+are manifest targets, not evidence that either runtime loads the plugin.
+
 The proposed [BYOC dispatch](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md),
 [loadout delivery](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md)
 and [MCP gateway](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)

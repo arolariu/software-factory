@@ -226,7 +226,7 @@ const choice = (role: string, name: string) => roleGroup(role).getByRole('checkb
 const toolChoice = (role: string, server: string, name: string) =>
   serverGroup(role, server).getByRole('checkbox', { name: pattern(name) });
 const save = () => page.getByRole('button', { name: 'Save default loadouts' }).click();
-const warning = 'Agents choose worse among many tools. Keep each role under 25.';
+const warning = 'Consider reducing this role to 25 tools or fewer, including required tools.';
 const refused = 'The default loadouts weren\'t saved. Fix these problems, then try again.';
 const fallback = 'That action could not be completed. Check your session or try again.';
 

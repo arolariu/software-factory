@@ -1,15 +1,16 @@
 import {
   informationRecords,
   informationSections,
+  type InformationRecord,
   type InformationRecordId,
   type InformationSectionId,
 } from './information-content.js';
-import type { InformationRuntimeId } from './runtime-information.js';
+import { runtimeIds, type InformationRuntimeId } from './runtime-information.js';
 
 export type { InformationRecordId, InformationSectionId } from './information-content.js';
 export type { InformationRuntimeId } from './runtime-information.js';
 
-export type InformationStageId = 'scope' | 'plan' | 'implement' | 'review' | 'deliver';
+export type InformationStageId = NonNullable<InformationRecord['stage']>;
 export type EvidenceChainStepId = 'intent' | 'route' | 'work' | 'review' | 'proof';
 export type SwitchyardDirection = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown';
 
@@ -30,11 +31,10 @@ const runtimeStageRecords: Readonly<Record<InformationRuntimeId, Readonly<Record
   byoc: { plan: 'byoc-plan', implement: 'byoc-implement', review: 'byoc-review' },
 };
 
-const switchyardLanes: readonly (readonly InformationRecordId[])[] = [
-  ['scope', 'runtime-contract', 'github-managed', 'github-plan', 'github-implement', 'github-review', 'destination'],
-  ['scope', 'runtime-contract', 'factory-managed', 'factory-direct', 'factory-implement', 'factory-review', 'destination'],
-  ['scope', 'runtime-contract', 'byoc', 'byoc-plan', 'byoc-implement', 'byoc-review', 'destination'],
-];
+const switchyardLanes = runtimeIds.map((id): readonly InformationRecordId[] => {
+  const { plan, implement, review } = runtimeStageRecords[id];
+  return ['scope', 'runtime-contract', runtimeRecords[id], plan, implement, review, 'destination'];
+});
 
 export function selectionForRecord(record: InformationRecordId): InformationSelection {
   return { section: informationRecords[record].section, record };

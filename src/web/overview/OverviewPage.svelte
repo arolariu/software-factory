@@ -148,7 +148,7 @@
             <span class="step-mark" aria-hidden="true">{reposReady ? '✓' : '1'}</span>
             <div>
               <strong>Connect a repository</strong>
-              <p class="muted">Link a GitHub or Azure DevOps repository in Settings › Repository.</p>
+              <p class="muted">Link a GitHub.com repository in Settings › Connections.</p>
             </div>
             <a class="control-link" href="/settings/repository">{reposReady ? 'Connected' : 'Connect'}</a>
           </li>

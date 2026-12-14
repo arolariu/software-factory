@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import type { DefaultLoadouts, LoadoutPreview, RoleLoadout, RolePreview } from '../../shared/api/capability-schemas.js';
+import { toolWarningThreshold } from '../../shared/loadout-limits.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { recordAudit } from './audit.js';
@@ -15,9 +16,6 @@ type ResolvedTool = RolePreview['tools'][number];
 type Problem = RolePreview['problems'][number];
 type Report = (code: Problem['code'], subject: string) => void;
 interface FieldError { field: string; code: string }
-
-// Agents choose worse among many tools, so a role with more than this many, the required ones included, gets a warning.
-export const toolWarningThreshold = 25;
 
 const roles: readonly Role[] = ['planner', 'implementer', 'reviewer'];
 const perRole = <T>(make: (role: Role) => T): Record<Role, T> =>

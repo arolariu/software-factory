@@ -32,7 +32,7 @@ it('renders all switchyard records as native read-only map buttons', async () =>
   expect(page.getByRole('button', { name: 'Open the runtime contract' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open GitHub-managed runtime information' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open Factory-managed runtime information' })).toBeVisible();
-  expect(page.getByRole('button', { name: 'Open BYOC runtime information' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Open BYOC runtime information (execution planned)' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open the pull-request destination record' })).toBeVisible();
 });
 
@@ -47,7 +47,7 @@ it('reports the selected runtime and every route-specific stage without navigati
   const selections: readonly [string, InformationRecordId][] = [
     ['Open GitHub-managed runtime information', 'github-managed'],
     ['Open Factory-managed runtime information', 'factory-managed'],
-    ['Open BYOC runtime information', 'byoc'],
+    ['Open BYOC runtime information (execution planned)', 'byoc'],
     ['Open the GitHub-managed plan stage', 'github-plan'],
     ['Open the GitHub-managed implementation stage', 'github-implement'],
     ['Open the GitHub-managed review stage', 'github-review'],

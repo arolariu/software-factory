@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { McpServerRow } from '../../shared/api/capability-schemas.js';
-  import { gatewayCircuitState, ROLE_TOOL_CAP, summarizeMcpFleet } from './mcp-infographic.js';
+  import { toolWarningThreshold } from '../../shared/loadout-limits.js';
+  import { gatewayCircuitState, summarizeMcpFleet } from './mcp-infographic.js';
 
   const {
     servers,
@@ -16,7 +17,7 @@
   const circuit = $derived(gatewayCircuitState(activeServer));
 </script>
 
-<section class="sheet telemetry-ribbon" aria-label="MCP gateway telemetry">
+<section class="sheet telemetry-ribbon" aria-label="MCP configuration and proposed gateway">
   <div class="ribbon-zone vault-zone">
     <div class="zone-head">
       <span class="zone-title">
@@ -24,15 +25,15 @@
           <rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
           <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
         </svg>
-        Vault seal
+        Vault
       </span>
-      <span class="pill pill-ready">Zero-leak</span>
+      <span class="pill pill-ready">Write-only</span>
     </div>
 
     <div class="vault-figure" data-numeric>
       {#if summary.totalSecrets > 0}
         <strong class="metric-value">{summary.readySecrets} / {summary.totalSecrets}</strong>
-        <span class="metric-unit">secrets locked</span>
+        <span class="metric-unit">secrets set</span>
       {:else}
         <strong class="metric-value">0</strong>
         <span class="metric-unit">secrets referenced</span>
@@ -55,7 +56,7 @@
   <div class="ribbon-zone circuit-zone" data-mode={circuit.mode}>
     <div class="zone-head">
       <span class="zone-title">{circuit.headline}</span>
-      <span class="pill pill-info">BYOC · iroh link</span>
+      <span class="pill pill-info">Proposed BYOC flow</span>
     </div>
 
     <div class="circuit-desktop">
@@ -107,7 +108,7 @@
 
         <!-- Red Dashed Vault Wall -->
         <line x1="330" y1="3" x2="330" y2="75" stroke="#bc2634" stroke-width="1.6" stroke-dasharray="3 3" />
-        <text x="336" y="74" font-size="8.5" font-weight="700" fill="#bc2634">SECRETS STOP HERE</text>
+        <text x="336" y="74" font-size="8.5" font-weight="700" fill="#bc2634">NO MCP SECRETS TO RUNNER</text>
 
         <!-- Station 3: Factory Gateway -->
         <rect
@@ -128,7 +129,7 @@
           font-weight="700"
           fill={circuit.gatewayTitle}
         >
-          Factory Gateway
+          Factory MCP gateway
         </text>
         <text
           x="429"
@@ -156,10 +157,10 @@
         <div class="m-node m-session"><strong>BYOC Session</strong><code>{circuit.callSample}</code></div>
         <div class="m-node m-shim"><strong>Runner Shim</strong><span>{circuit.shimNote}</span></div>
       </div>
-      <div class="m-wall"><span>Secrets stop at the Factory wall</span></div>
+      <div class="m-wall"><span>No MCP secrets sent to the runner</span></div>
       <div class="m-pair">
         <div class="m-node m-gw" class:m-gw-decision={circuit.needsDecision} class:m-gw-danger={circuit.secretBlocked}>
-          <strong>Factory Gateway</strong>
+          <strong>Factory MCP gateway</strong>
           <span>{circuit.gatewayBadge}</span>
         </div>
         <div class="m-node m-srv"><strong>{circuit.serverTitle}</strong><span>{circuit.serverNote}</span></div>
@@ -169,8 +170,8 @@
 
   <div class="ribbon-zone gauge-zone">
     <div class="zone-head">
-      <span class="zone-title">Tool capacity &amp; mix</span>
-      <span class="pill" data-numeric>{summary.totalTools} {summary.totalTools === 1 ? 'tool' : 'tools'} · {ROLE_TOOL_CAP}/role cap</span>
+      <span class="zone-title">Tool mix</span>
+      <span class="pill" data-numeric>{summary.totalTools} {summary.totalTools === 1 ? 'tool' : 'tools'} · Warn above {toolWarningThreshold}/role</span>
     </div>
 
     <div class="segment-bar" role="img" aria-label={`${summary.totalTools} tools across ${summary.totalServers} servers: ${summary.builtInTools} built-in, ${summary.listedTools} listed, ${summary.declaredTools} declared.`}>
@@ -335,7 +336,8 @@
   }
   .segment-bar {
     display: grid;
-    grid-template-columns: repeat(25, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 2px;
     block-size: 14px;
   }

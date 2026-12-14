@@ -73,6 +73,9 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await page.getByRole('button', { name: '✨ New work item' }).click();
+  for (const control of [page.getByLabelText('Description (Markdown)'), page.getByRole('button', { name: 'Attach screenshot' })]) {
+    await expect.element(control).toHaveAccessibleDescription(expect.stringContaining('Repository readers can see it before you publish'));
+  }
   await page.getByLabelText('Title').fill('Screenshot');
   await page.getByLabelText('Description (Markdown)').fill('before after');
   const textarea = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;

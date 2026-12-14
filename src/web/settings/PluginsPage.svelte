@@ -6,6 +6,7 @@
   } from '../../shared/api/plugin-schemas.js';
   import { skillNamePattern } from '../../shared/api/skill-name.js';
   import { problemCode, problemFields } from '../portal-read.js';
+  import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
@@ -21,6 +22,7 @@
   type IntakeMode = 'upload' | 'new' | null;
 
   const validName = new RegExp(skillNamePattern);
+  const previewTargetLabels = { byoc: 'BYOC', 'factory-managed': workModeLabel.factory_managed };
   const lifetime = new AbortController();
   const uid = $props.id();
 
@@ -327,7 +329,7 @@
   }
 </script>
 
-<PageHeader title={pageTitles.plugins} context="Package agents, skills, MCP servers, docs, and scripts into immutable SHA-256 versions for BYOC and factory-managed sessions.">
+<PageHeader title={pageTitles.plugins} context="Version agents, skills, MCP definitions, docs and scripts together. Inspect the loadout preview without installing it in a run.">
   {#snippet actions()}
     {#if intakeMode === null}
       <button type="button" onclick={() => (registerCollapsed = !registerCollapsed)}>
@@ -568,11 +570,11 @@
         <div class="blueprint-strip" role="region" aria-label="Package blueprint anatomy">
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'agent'} onclick={() => toggleBlueprint('agent')}>
             <span class="bp-label">Agents</span>
-            <span class="bp-count" data-numeric>{plugin.parts.agents} <span class="chip blue-chip">Delivered</span></span>
+            <span class="bp-count" data-numeric>{plugin.parts.agents} <span class="chip blue-chip">Included</span></span>
           </button>
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'skill'} onclick={() => toggleBlueprint('skill')}>
             <span class="bp-label">Skills</span>
-            <span class="bp-count" data-numeric>{plugin.parts.skills} <span class="chip blue-chip">Delivered</span></span>
+            <span class="bp-count" data-numeric>{plugin.parts.skills} <span class="chip blue-chip">Included</span></span>
           </button>
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'mcp'} onclick={() => toggleBlueprint('mcp')}>
             <span class="bp-label">MCP Servers</span>
@@ -581,7 +583,7 @@
               {#if plugin.needsSecret}
                 <span class="chip amber-chip">! Secret</span>
               {:else if plugin.parts.mcpServers > 0}
-                <span class="chip green-chip">Gateway</span>
+                <span class="chip green-chip">Configured</span>
               {:else}
                 <span class="chip">None</span>
               {/if}
@@ -593,12 +595,13 @@
           </button>
           <div class="bp-runtime">
             <div class="bp-runtime-head">
-              <span class="bp-label">Runtime Injection</span>
+              <span class="bp-label">Preview targets</span>
               <button type="button" class="quiet-action inspect-btn" onclick={() => (activeTab = 'loadout')}>Inspect →</button>
             </div>
             <div class="bp-targets">
-              <span class="chip blue-chip">BYOC</span>
-              <span class="chip blue-chip">Factory-managed</span>
+              {#each detail.loadoutPreview.targets as target}
+                <span class="chip blue-chip">{previewTargetLabels[target]}</span>
+              {/each}
             </div>
           </div>
         </div>

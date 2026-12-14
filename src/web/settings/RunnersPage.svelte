@@ -471,7 +471,7 @@
   });
 </script>
 
-<PageHeader title={pageTitles.runners} context="Pair your own compute over iroh QUIC to run sessions with skills and MCP servers.">
+<PageHeader title={pageTitles.runners} context="Pair a runner over iroh, authorize Copilot and monitor connectivity. Runners cannot execute issue runs or jobs yet.">
   {#snippet actions()}
     <button
       class="primary"
@@ -516,7 +516,7 @@
       {#if gateway.state === 'unavailable'}
         <p class="precondition" role="status">
           Gateway unavailable — {gateway.reason ?? 'factory-gateway is not running on this host.'}
-          Pairing and BYOC runs stay disabled until the gateway is ready.
+          Pairing requires a ready gateway.
         </p>
       {/if}
 

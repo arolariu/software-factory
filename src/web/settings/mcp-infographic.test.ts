@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { McpServerRow } from '../../shared/api/capability-schemas.js';
-import { activeLifecycleStep, gatewayCircuitState, ROLE_TOOL_CAP, rolePips, summarizeMcpFleet } from './mcp-infographic.js';
+import { toolWarningThreshold } from '../../shared/loadout-limits.js';
+import { activeLifecycleStep, gatewayCircuitState, rolePips, summarizeMcpFleet } from './mcp-infographic.js';
 
 const at = '2026-12-13T12:00:00.000Z';
 const makeRow = (name: string, extra: Partial<McpServerRow> = {}): McpServerRow => ({
@@ -25,11 +26,11 @@ describe('mcp-infographic', () => {
     const summary = summarizeMcpFleet([]);
     expect(summary.totalServers).toBe(0);
     expect(summary.totalTools).toBe(0);
-    expect(summary.segments).toHaveLength(ROLE_TOOL_CAP);
+    expect(summary.segments).toHaveLength(toolWarningThreshold);
     expect(summary.segments.every((slot) => slot === 'empty')).toBe(true);
   });
 
-  it('summarizes mixed transports, secrets, review flags, and exact gauge segments under the cap', () => {
+  it('summarizes mixed transports, secrets, review flags, and exact gauge segments below the warning threshold', () => {
     const summary = summarizeMcpFleet([
       makeRow('software-factory', { origin: 'builtin', transport: 'builtin', tools: { count: 6, source: 'declared' } }),
       makeRow('sentry', {
@@ -62,14 +63,14 @@ describe('mcp-infographic', () => {
     expect(summary.segments.filter((slot) => slot === 'empty')).toHaveLength(6);
   });
 
-  it('scales gauge segments proportionally when total tools exceed the 25-tool role cap', () => {
+  it('scales gauge segments proportionally above the role warning threshold', () => {
     const summary = summarizeMcpFleet([
       makeRow('software-factory', { origin: 'builtin', transport: 'builtin', tools: { count: 20, source: 'declared' } }),
       makeRow('sentry', { transport: 'http', tools: { count: 20, source: 'listed' } }),
       makeRow('docs', { transport: 'local', tools: { count: 10, source: 'declared' } }),
     ]);
 
-    expect(summary.segments).toHaveLength(ROLE_TOOL_CAP);
+    expect(summary.segments).toHaveLength(toolWarningThreshold);
     expect(summary.segments.includes('empty')).toBe(false);
     expect(summary.segments.includes('builtin')).toBe(true);
     expect(summary.segments.includes('listed')).toBe(true);
@@ -81,7 +82,7 @@ describe('mcp-infographic', () => {
       makeRow('software-factory', { origin: 'builtin', transport: 'builtin', tools: { count: 24, source: 'declared' } }),
       makeRow('sentry', { transport: 'http', tools: { count: 2, source: 'listed' } }),
     ]);
-    expect(summary.segments).toHaveLength(ROLE_TOOL_CAP);
+    expect(summary.segments).toHaveLength(toolWarningThreshold);
 
     const declaredOnly = summarizeMcpFleet([
       makeRow('docs', { transport: 'local', tools: { count: 30, source: 'declared' } }),
@@ -98,7 +99,7 @@ describe('mcp-infographic', () => {
     });
 
     const localReady = makeRow('docs', { transport: 'local' });
-    expect(gatewayCircuitState(localReady)).toMatchObject({ mode: 'local', gatewayBadge: 'Isolated env · Vault key', secretBlocked: false });
+    expect(gatewayCircuitState(localReady)).toMatchObject({ mode: 'local', gatewayBadge: 'Per-server environment', secretBlocked: false });
 
     const localBlocked = makeRow('docs', { transport: 'local', incomplete: true });
     expect(gatewayCircuitState(localBlocked)).toMatchObject({ mode: 'local', gatewayBadge: 'Secret missing in Vault', secretBlocked: true });
