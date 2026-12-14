@@ -167,14 +167,21 @@ it('records a Fastify failure with correlated, redacted exported telemetry', asy
   const db = openDatabase(join(directory, 'db.sqlite'));
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const app = await buildApp({
-    db, staticRoot: directory, build: { revision: null, builtAt: null, runUrl: null },
-    isDraining: () => { throw Object.assign(new Error('prompt-canary token-canary'), {
-      cookie: 'cookie-canary', authorization: 'authorization-canary',
-    }); },
+    db,
+    staticRoot: directory,
+    build: {
+      get revision(): string | null {
+        throw Object.assign(new Error('prompt-canary token-canary'), {
+          cookie: 'cookie-canary', authorization: 'authorization-canary',
+        });
+      },
+      builtAt: null,
+      runUrl: null,
+    },
   });
   try {
     const span = trace.getTracer('test').startSpan('request');
-    const response = await context.with(trace.setSpan(context.active(), span), () => app.inject('/healthz'));
+    const response = await context.with(trace.setSpan(context.active(), span), () => app.inject('/api/build'));
     span.end();
     expect(response.statusCode).toBe(500);
     expect(consoleError).not.toHaveBeenCalled();
