@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "151",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/151",
+  "title": "Show item count badges on Jobs, Plugins, Skills, MCP Servers and Runners nav items",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-14T22:07:35.000Z",
+  "updatedAt": "2026-12-14T22:07:35.975Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [
+    {
+      "repositoryPath": "attachments/da61ad0d-7990-5658-96da-1e1226326e76.png",
+      "commitSha": "7c81e8608011a710cd201c8008ff997cc05d30b1",
+      "mimeType": "image/png",
+      "displayName": "image.png"
+    }
+  ],
+  "runs": []
+}
