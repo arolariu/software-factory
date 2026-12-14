@@ -96,6 +96,7 @@
   let loading = $state(false);
   let loadingEarlier = $state(false);
   let loadError = $state('');
+  let earlierError = $state('');
   let hasEarlier = $state(false);
   let trimmedCount = $state(0);
   let browsingHistory = $state(false);
@@ -282,6 +283,7 @@
     const ac = new AbortController();
     earlierController = ac;
     loadingEarlier = true;
+    earlierError = '';
     try {
       const page = await readRunActivity(
         runId,
@@ -313,7 +315,7 @@
       }
     } catch {
       if (gen !== loadGeneration || ac.signal.aborted) return;
-      loadError = 'Could not load earlier activity.';
+      earlierError = 'Could not load earlier activity.';
     } finally {
       if (earlierController === ac) {
         earlierController = null;
@@ -341,6 +343,7 @@
     let streamHandle: { close(): void } | null = null;
     loading = true;
     loadError = '';
+    earlierError = '';
     events = [];
     trimmedCount = 0;
     hasEarlier = false;
@@ -612,14 +615,29 @@
         onscroll={handleScroll}
       >
         {#if hasEarlier && !loading && events.length > 0}
-          <button
-            type="button"
-            class="detail-toggle load-earlier"
-            disabled={loadingEarlier}
-            onclick={() => { void loadEarlier(); }}
-          >
-            {loadingEarlier ? 'Loading earlier…' : 'Load earlier'}
-          </button>
+          <div class="load-earlier-bar">
+            <button
+              type="button"
+              class="detail-toggle load-earlier"
+              disabled={loadingEarlier}
+              onclick={() => { void loadEarlier(); }}
+            >
+              {loadingEarlier ? 'Loading earlier…' : 'Load earlier'}
+            </button>
+            {#if earlierError}
+              <div class="earlier-error" role="alert">
+                <span class="muted">{earlierError}</span>
+                <button
+                  type="button"
+                  class="retry-btn"
+                  disabled={loadingEarlier}
+                  onclick={() => { void loadEarlier(); }}
+                >
+                  Retry
+                </button>
+              </div>
+            {/if}
+          </div>
         {/if}
 
         {#if trimmedCount > 0}
@@ -825,6 +843,19 @@
     justify-content: space-between;
     gap: var(--space-3);
     padding: var(--space-4);
+  }
+  .load-earlier-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .earlier-error {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-label);
   }
   .activity-body-wrap {
     position: relative;

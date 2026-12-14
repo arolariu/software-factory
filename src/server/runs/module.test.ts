@@ -2437,5 +2437,73 @@ it('releases activityBus subscription and clears buffered events when an activit
   expect(lateListener2).not.toHaveBeenCalled();
 });
 
+it('streams live hydrated snapshot updates and done on activityStream for non-terminal mirrored runs while keeping REST activity.live false', async () => {
+  const { createActivityEventBus } = await import('./activity/bus.js');
+  const activityBus = createActivityEventBus();
+  const { runs, store } = syncFixture({ activityBus });
+  const mirroredId = 'mirrored-sse-run';
+  store.hydrateMirroredRun({
+    run: {
+      id: mirroredId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '92',
+      parentIssueNumber: 92, title: 'Mirrored run 92', issueUrl: 'https://github.com/org/repo/issues/92',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: 10_000, createdAt: 10_000, updatedAt: 10_000,
+      ownerDeviceId: 'device-remote', ownerDeviceName: 'Remote-Mac', ownershipEpoch: 1,
+      snapshotVersion: 2, remoteBlobSha: 'a'.repeat(40),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  store.appendActivityEvent({
+    runId: mirroredId, pieceId: null, sessionRowId: null, runtimeSource: 'engine',
+    eventId: 'mirror:init', sdkType: 'engine.snapshot_hydrated', category: 'lifecycle',
+    level: 3, status: 'info', title: 'Initial mirrored snapshot', payload: {},
+  });
+
+  // REST read still reports mirrored: true, live: false per Spec §6.5
+  const snap = await runs.port.activity!(alice, mirroredId, {});
+  expect(snap.mirrored).toBe(true);
+  expect(snap.live).toBe(false);
+  expect(snap.finalized).toBe(false);
+
+  // SSE stream stays open (live: true) and delivers live hydrated updates + done
+  const stream = await runs.port.activityStream!(alice, mirroredId, {});
+  expect(stream.live).toBe(true);
+  expect(stream.finalized).toBe(false);
+  expect(stream.initial).toHaveLength(1);
+
+  const received: import('./activity/bus.js').ActivityStreamMessage[] = [];
+  const unsub = stream.subscribe((msg) => received.push(msg));
+
+  const hydrated = store.appendActivityEvent({
+    runId: mirroredId, pieceId: null, sessionRowId: null, runtimeSource: 'engine',
+    eventId: 'mirror:update', sdkType: 'engine.snapshot_hydrated', category: 'lifecycle',
+    level: 3, status: 'info', title: 'Hydrated snapshot update', payload: {},
+  })!;
+  activityBus.publish(hydrated);
+  store.transition(mirroredId, ['working'], 'completed', {});
+  store.markActivityFinalized(mirroredId, 20_000);
+  activityBus.notifyFinalized(mirroredId, 'completed');
+  unsub();
+
+  expect(received).toEqual([
+    { type: 'event', event: hydrated },
+    { type: 'done', runId: mirroredId, state: 'completed', finalized: true },
+  ]);
+
+  // Once terminal + finalized, subsequent activityStream closes immediately with terminalState
+  const postStream = await runs.port.activityStream!(alice, mirroredId, {});
+  expect(postStream.live).toBe(false);
+  expect(postStream.finalized).toBe(true);
+  expect(postStream.terminalState).toBe('completed');
+});
+
 
 

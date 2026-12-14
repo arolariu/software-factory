@@ -603,8 +603,7 @@ export function createRuns(deps: {
       const latestRun = store.run(runId);
       const finalized = latestRun !== undefined && latestRun.activityFinalizedAt !== null;
       const terminalAndFinalized = latestRun !== undefined && isTerminal(latestRun.state) && finalized;
-      const canStream =
-        latestRun !== undefined && latestRun.syncMode === 'owned' && !terminalAndFinalized;
+      const canStream = latestRun !== undefined && !terminalAndFinalized;
       const terminalState = terminalAndFinalized ? latestRun.state : null;
       if (!canStream) {
         releaseBus();

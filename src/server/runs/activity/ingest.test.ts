@@ -405,4 +405,31 @@ describe('createActivityIngest', () => {
       .filter((ev) => ev.sdkType === 'supervisor.events_capped');
     expect(sessACapped).toHaveLength(1);
   });
+
+  it('falls back to sdkType or "Activity event" when title is empty or whitespace-only so SQLite CHECK constraint never fails', () => {
+    const { store, bus, runId } = createFixture();
+    const ingest = createActivityIngest({ store, bus });
+
+    const withSdkType = ingest.record(
+      makeEventInput(runId, {
+        eventId: 'sdk:blank-title-1',
+        sdkType: '  tool.execution_start  ',
+        title: '   \t\n  ',
+      }),
+    );
+    expect(withSdkType).not.toBeNull();
+    expect(withSdkType!.sdkType).toBe('tool.execution_start');
+    expect(withSdkType!.title).toBe('tool.execution_start');
+
+    const withBlankSdkType = ingest.record(
+      makeEventInput(runId, {
+        eventId: 'sdk:blank-title-2',
+        sdkType: '   ',
+        title: '',
+      }),
+    );
+    expect(withBlankSdkType).not.toBeNull();
+    expect(withBlankSdkType!.sdkType).toBe('unknown');
+    expect(withBlankSdkType!.title).toBe('Activity event');
+  });
 });

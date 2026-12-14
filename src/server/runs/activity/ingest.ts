@@ -116,13 +116,19 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
       cappedTier = { state, level: input.level };
     }
 
+    const trimmedSdkType = input.sdkType.trim();
+    const redactedTitle = redactSecrets(input.title).trim();
+    const safeTitle = (redactedTitle || trimmedSdkType || 'Activity event').slice(0, 300);
+    const safeSdkType = (trimmedSdkType || 'unknown').slice(0, 128);
+
     const saved = store.appendActivityEvent({
       ...input,
       pieceId: input.pieceId ?? null,
       sessionRowId,
       sourceVersion: input.sourceVersion ?? null,
       parentEventId: input.parentEventId ?? null,
-      title: redactSecrets(input.title),
+      sdkType: safeSdkType,
+      title: safeTitle,
       payload: fitActivityPayload(input.payload),
       occurredAt: at,
     });

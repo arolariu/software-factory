@@ -12,11 +12,15 @@ afterEach(() => {
 });
 
 class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
   static instances: FakeEventSource[] = [];
   readonly url: string;
   readonly listeners = new Map<string, Set<(event: MessageEvent) => void>>();
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
+  readyState = FakeEventSource.CONNECTING;
   closed = false;
 
   constructor(url: string) {
@@ -42,6 +46,7 @@ class FakeEventSource {
 
   close(): void {
     this.closed = true;
+    this.readyState = FakeEventSource.CLOSED;
   }
 }
 
@@ -542,5 +547,47 @@ describe('openRunActivityStream', () => {
     handleC.close();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(fetchMockC).toHaveBeenCalledTimes(1);
+  });
+
+  it('immediately falls back to REST polling on a single onerror when EventSource.readyState is CLOSED (2)', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    const fetchMock = vi.fn(async () =>
+      mockJsonResponse(
+        makeActivityResponse({
+          live: false,
+          finalized: true,
+          events: [makeEvent(31)],
+          firstSeq: 31,
+          nextSeq: 31,
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const events: ApiDto<'runActivityEvent'>[] = [];
+    const states: ActivityConnectionState[] = [];
+    const doneStates: (string | null)[] = [];
+
+    openRunActivityStream('run-closed', {
+      onEvent: (ev) => events.push(ev),
+      onDone: (s) => doneStates.push(s),
+      onStateChange: (s) => states.push(s),
+    });
+
+    const es = FakeEventSource.instances[0]!;
+    es.readyState = FakeEventSource.CLOSED;
+    es.onerror?.();
+
+    expect(es.closed).toBe(true);
+    expect(states).toEqual(['connecting', 'polling']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.map((e) => e.seq)).toEqual([31]);
+    expect(doneStates).toEqual([null]);
+    expect(states.at(-1)).toBe('closed');
   });
 });

@@ -159,7 +159,11 @@ export function openRunActivityStream(
   es.onerror = () => {
     if (closed || polling) return;
     consecutiveErrors += 1;
-    if (consecutiveErrors >= MAX_CONSECUTIVE_SSE_ERRORS) {
+    const closedState =
+      typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number'
+        ? EventSource.CLOSED
+        : 2;
+    if (es.readyState === closedState || consecutiveErrors >= MAX_CONSECUTIVE_SSE_ERRORS) {
       polling = true;
       es.close();
       setState('polling');

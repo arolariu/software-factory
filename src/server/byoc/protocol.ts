@@ -393,6 +393,20 @@ function boundedSourceVersion(raw: string): string {
   return `${raw.slice(0, 231)}:${hash}`;
 }
 
+function coalescedBufferKey(rawEvent: SessionActivityBatchParams['events'][number]): string | null {
+  const rawType = typeof rawEvent.type === 'string' ? rawEvent.type.trim() : '';
+  if (rawType !== 'tool.shell_output' && rawType !== 'tool.execution_partial_result') return null;
+  const rawData = rawEvent.data;
+  const data =
+    rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData)
+      ? (rawData as Record<string, unknown>)
+      : null;
+  const rawToolCallId = data && typeof data['toolCallId'] === 'string' ? data['toolCallId'].trim() : '';
+  const rawEventId = typeof rawEvent.id === 'string' ? rawEvent.id.trim() : '';
+  const toolCallId = rawToolCallId || rawEventId || 'unknown';
+  return `tool:${toolCallId}`.slice(0, 256);
+}
+
 export function createByocActivityIngestHandler(
   ingest: ActivityIngestPort,
   options?: { now?: () => number },
@@ -426,6 +440,7 @@ export function createByocActivityIngestHandler(
     const normalizer = getNormalizer(params);
     let accepted = 0;
     let deduped = 0;
+    const bufferedOrigins = new Map<string, string[]>();
 
     for (let idx = 0; idx < params.events.length; idx += 1) {
       const rawEvent = params.events[idx]!;
@@ -437,7 +452,39 @@ export function createByocActivityIngestHandler(
               .digest('hex')
               .slice(0, 24)}`;
 
+      const bufferKey = coalescedBufferKey(rawEvent);
       const normalized = normalizer.ingest(rawEvent);
+      if (bufferKey !== null) {
+        if (normalized.length === 0) {
+          const origins = bufferedOrigins.get(bufferKey);
+          if (origins) origins.push(baseVersion);
+          else bufferedOrigins.set(bufferKey, [baseVersion]);
+        } else {
+          const last = normalized[normalized.length - 1]!;
+          const rawType = rawEvent.type.trim();
+          const rawData = rawEvent.data;
+          const rawStream =
+            rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData) &&
+            typeof (rawData as Record<string, unknown>)['stream'] === 'string'
+              ? ((rawData as Record<string, unknown>)['stream'] as string).trim() || undefined
+              : undefined;
+          if (last.sdkType === rawType && last.payload['stream'] === rawStream) {
+            bufferedOrigins.delete(bufferKey);
+          } else {
+            bufferedOrigins.set(bufferKey, [baseVersion]);
+          }
+        }
+      } else if (typeof rawEvent.type === 'string' && rawEvent.type.trim() === 'tool.execution_complete') {
+        const rawData = rawEvent.data;
+        if (
+          rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData) &&
+          typeof (rawData as Record<string, unknown>)['toolCallId'] === 'string'
+        ) {
+          const tcId = ((rawData as Record<string, unknown>)['toolCallId'] as string).trim();
+          if (tcId) bufferedOrigins.delete(`tool:${tcId}`.slice(0, 256));
+        }
+      }
+
       for (let subIdx = 0; subIdx < normalized.length; subIdx += 1) {
         const item = normalized[subIdx]!;
         const isPrimary = subIdx === normalized.length - 1;
@@ -453,8 +500,9 @@ export function createByocActivityIngestHandler(
     const flushed = normalizer.flush();
     for (let flushIdx = 0; flushIdx < flushed.length; flushIdx += 1) {
       const item = flushed[flushIdx]!;
+      const origins = bufferedOrigins.get(item.eventId) ?? [];
       const digest = createHash('sha256')
-        .update(JSON.stringify([item.eventId, item.sdkType, item.payload]))
+        .update(JSON.stringify([item.eventId, item.sdkType, origins, item.payload]))
         .digest('hex')
         .slice(0, 24);
       const sourceVersion = boundedSourceVersion(

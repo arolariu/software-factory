@@ -657,8 +657,44 @@ describe('session.activity_batch wire contract and ingest handler', () => {
       };
       expect(handleBatch(shellBatch)).toEqual({ accepted: 2, deduped: 0 });
       expect(handleBatch(shellBatch)).toEqual({ accepted: 0, deduped: 2 });
+
+      // Repeated identical shell output in a separate batch (different event id) is preserved, while exact redelivery still deduplicates
+      const repeatedShellBatch = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sh-2', type: 'tool.shell_output', data: { toolCallId: 'sh-1', stream: 'stdout', text: 'line 1' } },
+        ],
+      };
+      expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 1, deduped: 0 });
+      expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 0, deduped: 1 });
+
+      // Stream switch inside a batch keeps the trailing buffered chunk's origin distinct across batches
+      const switchBatch1 = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sw-1a', type: 'tool.shell_output', data: { toolCallId: 'sh-sw', stream: 'stdout', text: 'ok\n' } },
+          { id: 'ev-sw-1b', type: 'tool.shell_output', data: { toolCallId: 'sh-sw', stream: 'stderr', text: 'warn\n' } },
+        ],
+      };
+      const switchBatch2 = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sw-2a', type: 'tool.shell_output', data: { toolCallId: 'sh-sw', stream: 'stderr', text: 'warn\n' } },
+        ],
+      };
+      expect(handleBatch(switchBatch1)).toEqual({ accepted: 2, deduped: 0 });
+      expect(handleBatch(switchBatch1)).toEqual({ accepted: 0, deduped: 2 });
+      expect(handleBatch(switchBatch2)).toEqual({ accepted: 1, deduped: 0 });
+
       const allRows = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
-      expect(allRows.some((r) => r.sdkType === 'tool.shell_output')).toBe(true);
+      expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-1')).toHaveLength(2);
+      expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-sw')).toHaveLength(3);
       expect(allRows.every((r) => (r.sourceVersion?.length ?? 0) <= 256)).toBe(true);
     } finally {
       db.close();

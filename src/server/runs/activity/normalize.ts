@@ -388,7 +388,8 @@ function extractErrorMessage(value: unknown): string | undefined {
 }
 
 function formatDefaultTitle(sdkType: string, suffix?: string): string {
-  return suffix ? `${sdkType} · ${suffix}` : sdkType;
+  const cleanSuffix = suffix?.trim();
+  return cleanSuffix ? `${sdkType} · ${cleanSuffix}` : sdkType;
 }
 
 export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): SdkEventNormalizer {
@@ -415,8 +416,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     return `sdk:${digest}`;
   }
 
-  function deriveEventId(event: RawSdkEvent, data: Record<string, unknown>): string {
-    const type = event.type;
+  function deriveEventId(type: string, event: RawSdkEvent, data: Record<string, unknown>): string {
     const toolCallId = asString(data['toolCallId']);
     if (
       toolCallId &&
@@ -513,8 +513,11 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     occurredAt: number;
     secrets: readonly string[] | undefined;
   }): ActivityEventInput {
+    const trimmedSdkType = params.sdkType.trim();
+    const safeSdkType = clampString(trimmedSdkType || 'unknown', MAX_SDK_TYPE_CHARS);
+    const redactedTitle = redactSecrets(params.title, params.secrets).trim();
     const safeTitle = clampString(
-      redactSecrets(params.title, params.secrets).trim(),
+      redactedTitle || trimmedSdkType || 'Activity event',
       MAX_TITLE_CHARS,
     );
     return {
@@ -524,7 +527,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
       runtimeSource: options.runtimeSource,
       eventId: clampString(params.eventId, MAX_EVENT_ID_CHARS),
       parentEventId: params.parentEventId,
-      sdkType: clampString(params.sdkType, MAX_SDK_TYPE_CHARS),
+      sdkType: safeSdkType,
       category: params.category,
       level: params.level,
       status: params.status,
@@ -567,12 +570,13 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
   }
 
   function ingestCoalescedChunk(
+    sdkType: string,
     event: RawSdkEvent,
     data: Record<string, unknown>,
     occurredAt: number,
   ): ActivityEventInput[] {
     const rawText =
-      event.type === 'tool.shell_output'
+      sdkType === 'tool.shell_output'
         ? asString(data['text'])
         : asString(data['partialOutput']);
     if (!rawText) return [];
@@ -587,9 +591,9 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     const out: ActivityEventInput[] = [];
     const existing = shellBuffers.get(toolCallId);
     if (existing) {
-      if (existing.sdkType === event.type && existing.stream === stream) {
+      if (existing.sdkType === sdkType && existing.stream === stream) {
         existing.text =
-          event.type === 'tool.execution_partial_result' ? rawText : existing.text + rawText;
+          sdkType === 'tool.execution_partial_result' ? rawText : existing.text + rawText;
         existing.chunkCount += 1;
         existing.occurredAt = occurredAt;
         if (
@@ -609,7 +613,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
     const parentEventId = resolveParentEventId(event, data, `tool:${toolCallId}`);
     const entry: ShellOutputBuffer = {
       toolCallId,
-      sdkType: event.type,
+      sdkType,
       text: rawText,
       chunkCount: 1,
       firstAt: nowMs,
@@ -1080,20 +1084,34 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
   return {
     ingest(event: RawSdkEvent): ActivityEventInput[] {
       const secrets = getSecrets();
-      const sdkType = typeof event.type === 'string' && event.type.trim().length > 0
-        ? event.type.trim()
-        : 'unknown';
-      const rule = SDK_EVENT_CLASSIFICATIONS[sdkType];
-      if (rule?.drop) return [];
-
-      const occurredAt = parseTimestamp(event.timestamp, now());
+      let sdkType = 'unknown';
+      let occurredAt = now();
+      let safeRawId: string | undefined;
+      let safeRawTimestamp: string | undefined;
 
       try {
+        if (event === null || typeof event !== 'object') {
+          throw new TypeError('Invalid SDK event');
+        }
+        const rawType = event.type;
+        sdkType = typeof rawType === 'string' && rawType.trim().length > 0
+          ? rawType.trim()
+          : 'unknown';
+        const rule = SDK_EVENT_CLASSIFICATIONS[sdkType];
+        if (rule?.drop) return [];
+
+        const rawTs = event.timestamp;
+        if (typeof rawTs === 'string') safeRawTimestamp = rawTs;
+        occurredAt = parseTimestamp(rawTs, occurredAt);
+
+        const rawId = asString(event.id);
+        if (rawId) safeRawId = rawId;
+
         const rawData = event.data;
         const data: Record<string, unknown> = isPlainRecord(rawData) ? rawData : {};
 
         if (rule?.coalesce) {
-          return ingestCoalescedChunk(event, data, occurredAt);
+          return ingestCoalescedChunk(sdkType, event, data, occurredAt);
         }
 
         const out: ActivityEventInput[] = [];
@@ -1103,7 +1121,7 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
           if (pending) out.push(emitShellBuffer(pending));
         }
 
-        const eventId = deriveEventId(event, data);
+        const eventId = deriveEventId(sdkType, event, data);
         const parentEventId = resolveParentEventId(event, data, eventId);
 
         if (sdkType === 'subagent.started') {
@@ -1126,9 +1144,9 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
 
         if (!rule) {
           const payload: Record<string, unknown> = {
+            ...extractSafeScalars(data),
             rawType: sdkType,
             topLevelKeys: Object.keys(data).slice(0, 32),
-            ...extractSafeScalars(data),
           };
           out.push(
             buildEvent({
@@ -1164,9 +1182,17 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         );
         return out;
       } catch {
-        const fallbackId = asString(event.id)
-          ? clampString(`sdk:${event.id}`, MAX_EVENT_ID_CHARS)
-          : makeFallbackEventId(sdkType, event.timestamp);
+        let fallbackRawId = safeRawId;
+        if (fallbackRawId === undefined && event !== null && typeof event === 'object') {
+          try {
+            fallbackRawId = asString(event.id);
+          } catch {
+            fallbackRawId = undefined;
+          }
+        }
+        const fallbackId = fallbackRawId
+          ? clampString(`sdk:${fallbackRawId}`, MAX_EVENT_ID_CHARS)
+          : makeFallbackEventId(sdkType, safeRawTimestamp);
         return [
           buildEvent({
             eventId: fallbackId,

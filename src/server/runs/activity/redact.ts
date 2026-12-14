@@ -23,6 +23,14 @@ const DISALLOWED_PAYLOAD_KEYS = new Set([
   'oauth',
 ]);
 
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isDisallowedPayloadKey(key: string): boolean {
+  if (PROTOTYPE_POLLUTION_KEYS.has(key)) return true;
+  const normalized = key.toLowerCase().replace(/[_-]/g, '');
+  return DISALLOWED_PAYLOAD_KEYS.has(normalized);
+}
+
 const REDACTED = '[REDACTED]';
 const TRUNCATION_SUFFIX = '\n… [truncated]';
 const MAX_SANITIZE_DEPTH = 12;
@@ -131,15 +139,19 @@ function sanitizeValue(
       const out: Record<string, unknown> = {};
       for (const [k, v] of value.entries()) {
         const key = String(k);
-        if (DISALLOWED_PAYLOAD_KEYS.has(key.toLowerCase()) || isSkippedPropertyValue(v)) continue;
-        out[key] = sanitizeValue(v, seen, depth + 1, knownSecrets);
+        if (isDisallowedPayloadKey(key) || isSkippedPropertyValue(v)) continue;
+        const safeKey = redactSecrets(key, knownSecrets);
+        if (isDisallowedPayloadKey(safeKey)) continue;
+        out[safeKey] = sanitizeValue(v, seen, depth + 1, knownSecrets);
       }
       return out;
     }
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (DISALLOWED_PAYLOAD_KEYS.has(key.toLowerCase()) || isSkippedPropertyValue(entry)) continue;
-      out[key] = sanitizeValue(entry, seen, depth + 1, knownSecrets);
+      if (isDisallowedPayloadKey(key) || isSkippedPropertyValue(entry)) continue;
+      const safeKey = redactSecrets(key, knownSecrets);
+      if (isDisallowedPayloadKey(safeKey)) continue;
+      out[safeKey] = sanitizeValue(entry, seen, depth + 1, knownSecrets);
     }
     return out;
   } finally {

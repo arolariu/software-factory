@@ -299,4 +299,54 @@ describe('fitActivityPayload', () => {
     expect(JSON.stringify(tiny).length).toBeLessThanOrEqual(64);
     expect(tiny).toEqual({ truncated: true });
   });
+
+  it('strips snake_case and kebab-case disallowed keys, blocks prototype pollution keys, and redacts secret-bearing object and Map keys', () => {
+    const knownSecret = 'ephemeral-key-secret-987654';
+    const rawWithProto = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":"bad","prototype":"bad","safe":"ok","access_token":"tok1","refresh_token":"tok2","client_secret":"tok3","oauth_token":"tok4","encrypted_content":"enc1","reasoning_opaque":"opq1","access-token":"tok5","client-secret":"tok6","proto":"keep-legit-proto"}',
+    ) as Record<string, unknown>;
+    rawWithProto[`https://api.example.com?api_key=key_leak_123&ok=1`] = 'url-key-val';
+    rawWithProto[`hdr_${knownSecret}`] = 'known-secret-key-val';
+    rawWithProto['ghp_1234567890abcdefghijklmnop'] = 'ghp-key-val';
+    rawWithProto['mapVal'] = new Map<unknown, unknown>([
+      ['access_token', 'map-tok1'],
+      ['encrypted_content', 'map-enc1'],
+      ['__proto__', { polluted: true }],
+      ['constructor', 'bad'],
+      ['prototype', 'bad'],
+      [`https://api.example.com?token=map_key_tok&ok=1`, 'map-url-val'],
+      [`key_${knownSecret}`, 'map-secret-val'],
+    ]);
+
+    const result = fitActivityPayload(rawWithProto, MAX_ACTIVITY_PAYLOAD_JSON_CHARS, [knownSecret]);
+    const serialized = JSON.stringify(result);
+
+    // Disallowed snake_case and kebab-case keys stripped
+    for (const forbidden of ['tok1', 'tok2', 'tok3', 'tok4', 'enc1', 'opq1', 'tok5', 'tok6', 'map-tok1', 'map-enc1']) {
+      expect(serialized).not.toContain(forbidden);
+    }
+
+    // Prototype pollution keys skipped and prototype never mutated
+    expect(Object.prototype.hasOwnProperty.call(result, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(result, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(result, 'prototype')).toBe(false);
+    expect((result as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    // Legitimate 'proto' field is preserved
+    expect(result['proto']).toBe('keep-legit-proto');
+    expect(result['safe']).toBe('ok');
+
+    // Secret-bearing object and Map keys redacted
+    expect(serialized).not.toContain('key_leak_123');
+    expect(serialized).not.toContain(knownSecret);
+    expect(serialized).not.toContain('ghp_1234567890');
+    expect(serialized).not.toContain('map_key_tok');
+    expect(result['https://api.example.com?api_key=[REDACTED]&ok=1']).toBe('url-key-val');
+    expect(result['hdr_[REDACTED]']).toBe('known-secret-key-val');
+    expect(result['[REDACTED]']).toBe('ghp-key-val');
+    expect(result['mapVal']).toEqual({
+      'https://api.example.com?token=[REDACTED]&ok=1': 'map-url-val',
+      'key_[REDACTED]': 'map-secret-val',
+    });
+  });
 });

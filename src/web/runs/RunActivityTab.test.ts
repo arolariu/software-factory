@@ -739,9 +739,19 @@ it('handles scroll-up Jump to latest, non-overflowing/empty/failing Load earlier
   await unmount(instance);
   instance = undefined;
 
-  // Test initial overflow (5 events with maxEvents=3) and failing Load earlier
+  // Test initial overflow (5 events with maxEvents=3) and failing Load earlier preserves loaded events + inline Retry
+  let earlierFailAttempts = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.includes('beforeSeq=')) return new Response(null, { status: 500 });
+    if (url.includes('beforeSeq=')) {
+      earlierFailAttempts += 1;
+      if (earlierFailAttempts === 1) return new Response(null, { status: 500 });
+      return Response.json(makeActivityResponse({
+        hasEarlier: false,
+        live: false,
+        finalized: true,
+        events: [makeEvent({ seq: 2, eventId: 'o:2', title: 'Recovered earlier 2' })],
+      }));
+    }
     return Response.json(makeActivityResponse({
       hasEarlier: true,
       live: false,
@@ -773,6 +783,14 @@ it('handles scroll-up Jump to latest, non-overflowing/empty/failing Load earlier
   await page.getByRole('button', { name: 'Load earlier' }).click();
   await expect.element(page.getByRole('alert')).toBeVisible();
   await expect.element(page.getByText('Could not load earlier activity.')).toBeVisible();
+  // Loaded activity events MUST stay mounted and visible alongside the inline alert
+  await expect.element(page.getByText('Kept 3')).toBeVisible();
+  await expect.element(page.getByText('Kept 5')).toBeVisible();
+
+  // Inline Retry recovers and clears the alert without unmounting the log
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect.element(page.getByText('Recovered earlier 2')).toBeVisible();
+  await expect.element(page.getByText('Could not load earlier activity.')).not.toBeInTheDocument();
 });
 
 it('renders object-shaped payload.error, string error, and inputSummary/reason fallbacks in Timeline and Raw log modes', async () => {

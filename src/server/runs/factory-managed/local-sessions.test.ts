@@ -1888,6 +1888,81 @@ describe('createLocalSessionSupervisor', () => {
     expect(published.filter((m) => m.type === 'event').length).toBe(events.length);
   });
 
+  it('flushes buffered shell output before marking turn completed and flushes late SDK events emitted during teardown unsubscribe', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+
+    let shellPresentWhenTurnCompleted = false;
+    const origUpdateLocalTurn = store.updateLocalTurn.bind(store);
+    const wrappedStore: RunStore = {
+      ...store,
+      updateLocalTurn(sessionRowId, patch) {
+        if (patch.status === 'completed') {
+          const rows = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+          shellPresentWhenTurnCompleted = rows.some(
+            (e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('before-complete'),
+          );
+        }
+        return origUpdateLocalTurn(sessionRowId, patch);
+      },
+    };
+
+    const lateClientFactory: LocalClientFactory = async (opts) => {
+      const client = await factory(opts);
+      return {
+        ...client,
+        async createSession(cfg) {
+          const session = await client.createSession(cfg);
+          return {
+            ...session,
+            on(listener) {
+              const realUnsub = session.on(listener);
+              return () => {
+                // Simulate a late buffered SDK chunk arriving right as unsubscribe runs inside teardownAttempt().
+                listener({
+                  type: 'tool.shell_output',
+                  id: 'ev-late-unsub',
+                  data: { toolCallId: 'sh-late', stream: 'stdout', text: 'late-during-teardown' },
+                });
+                realUnsub();
+              };
+            },
+          };
+        },
+      };
+    };
+
+    const supervisor = createLocalSessionSupervisor({
+      store: wrappedStore,
+      createClient: lateClientFactory,
+      activityIngest,
+      now: () => (clock.now += 10),
+    });
+
+    const turn = seedTurn(store, 991, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    supervisor.enqueue({ ...turn, promptSummary: 'Flush ordering check' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    h.emit({
+      type: 'tool.shell_output',
+      id: 'ev-before-complete',
+      data: { toolCallId: 'sh-order', stream: 'stdout', text: 'before-complete' },
+    });
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+
+    expect(shellPresentWhenTurnCompleted).toBe(true);
+    const finalEvents = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+    expect(
+      finalEvents.some(
+        (e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('late-during-teardown'),
+      ),
+    ).toBe(true);
+  });
+
   it('records warn supervisor.retry and circuit-breaker error events through activityIngest while preserving retry and watchdog behavior', async () => {
     const { store, clock } = createTestStore();
     const bus = createActivityEventBus();

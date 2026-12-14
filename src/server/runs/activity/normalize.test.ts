@@ -1337,5 +1337,76 @@ describe('unknown event and malformed payload safety', () => {
     });
     expect(clamped!.eventId.length).toBeLessThanOrEqual(256);
     expect(clamped!.title.length).toBeLessThanOrEqual(300);
+
+    // Null/undefined events and throwing top-level getters (type, timestamp, id) never escape ingest()
+    const [fromNull] = normalizer.ingest(null as unknown as RawSdkEvent);
+    expect(fromNull!.sdkType).toBe('unknown');
+    expect(fromNull!.title).toBe('unknown');
+    expect(fromNull!.payload['normalizationError']).toBe(true);
+
+    const throwingTopLevel = {} as RawSdkEvent;
+    Object.defineProperty(throwingTopLevel, 'type', {
+      get() {
+        throw new Error('bad type getter');
+      },
+    });
+    Object.defineProperty(throwingTopLevel, 'timestamp', {
+      get() {
+        throw new Error('bad timestamp getter');
+      },
+    });
+    Object.defineProperty(throwingTopLevel, 'id', {
+      get() {
+        throw new Error('bad id getter');
+      },
+    });
+    const [fromThrowingTop] = normalizer.ingest(throwingTopLevel);
+    expect(fromThrowingTop!.sdkType).toBe('unknown');
+    expect(fromThrowingTop!.eventId).toMatch(/^sdk:[0-9a-f]{24}$/);
+    expect(fromThrowingTop!.payload['normalizationError']).toBe(true);
+
+    // Whitespace-padded sdkType is passed trimmed into deriveEventId and ingestCoalescedChunk
+    const [paddedTool] = normalizer.ingest({
+      id: 'pad-1',
+      type: '  tool.execution_start  ',
+      data: { toolCallId: 'tc-pad', toolName: 'view' },
+    });
+    expect(paddedTool!.sdkType).toBe('tool.execution_start');
+    expect(paddedTool!.eventId).toBe('tool:tc-pad');
+
+    expect(
+      normalizer.ingest({
+        id: 'pad-sh-1',
+        type: '  tool.shell_output  ',
+        data: { toolCallId: 'sh-pad', stream: 'stdout', text: 'trimmed shell\n' },
+      }),
+    ).toEqual([]);
+    const [paddedShell] = normalizer.flush();
+    expect(paddedShell!.sdkType).toBe('tool.shell_output');
+    expect(paddedShell!.eventId).toBe('tool:sh-pad');
+    expect(paddedShell!.payload['detail']).toBe('trimmed shell\n');
+
+    // Untrusted unknown-event payload cannot overwrite rawType or topLevelKeys
+    const [untrustedUnknown] = normalizer.ingest({
+      id: 'spoof-1',
+      type: 'future.untrusted',
+      data: {
+        rawType: 'spoofed.type',
+        topLevelKeys: 'spoofed-keys',
+        safeNum: 7,
+      },
+    });
+    expect(untrustedUnknown!.payload['rawType']).toBe('future.untrusted');
+    expect(untrustedUnknown!.payload['topLevelKeys']).toEqual(['rawType', 'topLevelKeys', 'safeNum']);
+    expect(untrustedUnknown!.payload['safeNum']).toBe(7);
+
+    // Whitespace-only or empty-after-redaction title falls back to non-empty sdkType
+    const [blankTitle] = normalizer.ingest({
+      id: 'blank-1',
+      type: 'assistant.intent',
+      data: { intent: '   ' },
+    });
+    expect(blankTitle!.title.length).toBeGreaterThan(0);
+    expect(blankTitle!.title).toBe('assistant.intent');
   });
 });

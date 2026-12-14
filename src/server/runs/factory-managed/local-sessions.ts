@@ -1173,6 +1173,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             let clientStopped = true;
             unsubscribe?.();
             unsubscribe = null;
+            flushNormalizer();
             if (entry.session) {
               await boundedIgnore(() => entry.session!.disconnect(), CLEANUP_TIMEOUT_MS);
               entry.session = null;
@@ -1544,6 +1545,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             attemptController.signal.throwIfAborted();
 
             const completedAt = now();
+            flushNormalizer();
             store.atomic(() => {
               if (!turnEndedRecorded) {
                 turnEndedRecorded = true;
@@ -1580,7 +1582,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                 statusHistory: history,
               });
             });
-            flushNormalizer();
             if (capturedUsage !== null) {
               recordConsoleEvent('usage', 'Recorded SDK usage metrics.', {
                 extra: {

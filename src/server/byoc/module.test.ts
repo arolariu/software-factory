@@ -20,7 +20,14 @@ import { createSetupStore, type SetupStore } from '../management/setup.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import type { ChildProcessLike, GatewaySpawnFn } from './gateway-supervisor.js';
-import { decodePairingTicket, RPC_INVALID_PAIRING, RPC_INVALID_REQUEST, RPC_RUNNER_MISMATCH, RPC_UNSUPPORTED_PROTOCOL } from './protocol.js';
+import {
+  decodePairingTicket,
+  RPC_INVALID_PAIRING,
+  RPC_INVALID_REQUEST,
+  RPC_METHOD_NOT_FOUND,
+  RPC_RUNNER_MISMATCH,
+  RPC_UNSUPPORTED_PROTOCOL,
+} from './protocol.js';
 import { createByocModule, type ByocModule } from './module.js';
 import type { WorkerArtifactPublisher } from './worker-artifacts.js';
 
@@ -984,6 +991,43 @@ describe('createByocModule', () => {
       });
       expect(sendCommandsFor(child, 'u-unpair')[0]).toMatchObject({ error: { code: RPC_INVALID_REQUEST } });
       expect(closeCommandsFor(child, 'u-unpair')).toEqual([{ type: 'close', connId: 'u-unpair', refused: false }]);
+
+      // session.activity_batch: unauthenticated gets RPC_INVALID_REQUEST + graceful close; authenticated gets RPC_METHOD_NOT_FOUND without closing
+      child.emitStdout({ type: 'conn_opened', connId: 'u-act', remoteKey: '2'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'u-act',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'act-unauth',
+          method: 'session.activity_batch',
+          params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: [] },
+        }),
+      });
+      expect(sendCommandsFor(child, 'u-act')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 'act-unauth',
+        error: { code: RPC_INVALID_REQUEST, message: 'Authentication required' },
+      });
+      expect(closeCommandsFor(child, 'u-act')).toEqual([{ type: 'close', connId: 'u-act', refused: false }]);
+
+      child.emitStdout({ type: 'conn_opened', connId: 'a-act', remoteKey: '3'.repeat(64), path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'a-act',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'act-auth',
+          method: 'session.activity_batch',
+          params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: [] },
+        }),
+      });
+      expect(sendCommandsFor(child, 'a-act')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 'act-auth',
+        error: { code: RPC_METHOD_NOT_FOUND, message: 'Method not found' },
+      });
+      expect(closeCommandsFor(child, 'a-act')).toEqual([]);
 
       // Authenticated unknown key on hello & runner.unpair -> RPC_RUNNER_MISMATCH + refused: false
       child.emitStdout({ type: 'conn_opened', connId: 'unk-h', remoteKey: '3'.repeat(64), path: 'direct', authenticated: true });

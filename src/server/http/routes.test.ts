@@ -11,6 +11,7 @@ import { DraftExecutionError, DraftResponseError } from '../identity/work-item-d
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunStore } from '../persistence/run-store.js';
+import type { ActivityStreamMessage } from '../runs/activity/bus.js';
 import { seedRun } from '../runs/fake-ports.js';
 import { createRuns } from '../runs/module.js';
 import { ApiFailure } from './problems.js';
@@ -1703,7 +1704,7 @@ it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream
     expect(text3).toContain('id: 1');
     expect(text3).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
 
-    // Non-live but unfinalized (e.g., mirrored active) run replays events and closes WITHOUT emitting event: done
+    // Non-live, unfinalized stream replays events and closes WITHOUT emitting event: done
     activityStream.mockReturnValueOnce({
       initial: activityPayload.events,
       live: false,
@@ -1712,11 +1713,44 @@ it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream
       subscribe: () => () => {},
       trackStream: () => () => {},
     });
-    const resMirrored = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
-    expect(resMirrored.status).toBe(200);
-    const textMirrored = await resMirrored.text();
-    expect(textMirrored).toContain('id: 1');
-    expect(textMirrored).not.toContain('event: done');
+    const resNonLive = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
+    expect(resNonLive.status).toBe(200);
+    const textNonLive = await resNonLive.text();
+    expect(textNonLive).toContain('id: 1');
+    expect(textNonLive).not.toContain('event: done');
+
+    // Mirrored non-terminal run stays open as a live stream, pushes hydrated snapshot updates, and ends on done
+    let mirroredListener: ((msg: ActivityStreamMessage) => void) | null = null;
+    activityStream.mockReturnValueOnce({
+      initial: activityPayload.events,
+      live: true,
+      finalized: false,
+      terminalState: null,
+      subscribe: (listener) => {
+        mirroredListener = listener;
+        return () => { mirroredListener = null; };
+      },
+      trackStream: () => () => {},
+    });
+    const mirroredPromise = fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
+    await vi.waitFor(() => expect(mirroredListener).not.toBeNull());
+    mirroredListener!({
+      type: 'event',
+      event: {
+        seq: 2, runId: 'run-1', pieceId: null, sessionRowId: null, runtimeSource: 'engine',
+        eventId: 'mirror:hydrated-2', sourceVersion: null, parentEventId: null,
+        sdkType: 'engine.snapshot_hydrated', category: 'lifecycle', level: 3, status: 'info',
+        title: 'Mirrored snapshot updated', payload: {}, occurredAt: 1_700_000_002_000,
+      },
+    });
+    mirroredListener!({ type: 'done', runId: 'run-1', state: 'completed', finalized: true });
+    const resMirroredLive = await mirroredPromise;
+    expect(resMirroredLive.status).toBe(200);
+    const textMirroredLive = await resMirroredLive.text();
+    expect(textMirroredLive).toContain('id: 1');
+    expect(textMirroredLive).toContain('id: 2');
+    expect(textMirroredLive).toContain('Mirrored snapshot updated');
+    expect(textMirroredLive).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
 
     // app.close() resolves promptly while an SSE client is actively connected
     const openStreamRes = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
