@@ -109,6 +109,32 @@ it('does not fail on malformed encoded resource attributes', () => {
   }).deploymentEnvironment).toBe('%E0%A4%A');
 });
 
+it('handles edge cases in disable flag, resource attributes, NODE_ENV fallback, and invalid sampler args', () => {
+  expect(parseBackendTelemetryConfig({
+    OTEL_SDK_DISABLED: '1',
+    OTEL_RESOURCE_ATTRIBUTES: 'no-equals,=empty-key,empty-val=,deployment.environment.name=canary',
+    OTEL_TRACES_SAMPLER: 'traceidratio',
+    OTEL_TRACES_SAMPLER_ARG: '1.5',
+  })).toMatchObject({
+    disabled: true,
+    deploymentEnvironment: 'canary',
+    samplerArgument: null,
+  });
+
+  expect(parseBackendTelemetryConfig({
+    NODE_ENV: 'staging',
+    OTEL_TRACES_SAMPLER_ARG: '-0.2',
+  }, '2.0.0')).toMatchObject({
+    serviceVersion: '2.0.0',
+    deploymentEnvironment: 'staging',
+    samplerArgument: null,
+  });
+
+  expect(parseBackendTelemetryConfig({
+    OTEL_TRACES_SAMPLER_ARG: 'not-a-number',
+  }).samplerArgument).toBeNull();
+});
+
 it('defaults to parentbased_always_on and honors standard samplers', () => {
   const sampled = (env: NodeJS.ProcessEnv) => backendSampler(parseBackendTelemetryConfig(env))
     .shouldSample(traceContext, traceId, 'test', 1, {}, []).decision;

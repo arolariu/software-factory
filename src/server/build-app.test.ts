@@ -95,6 +95,38 @@ describe('Fastify foundation', () => {
     }
   });
 
+  it('preserves 4xx and explicit 5xx status codes in the error handler and handles non-object throws', async () => {
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+    let thrown: unknown = Object.assign(new Error('bad input'), { statusCode: 422 });
+    try {
+      app = await buildApp({
+        db,
+        staticRoot: directory,
+        build,
+        telemetry,
+        isDraining: () => { throw thrown; },
+      });
+
+      const res422 = await app.inject('/healthz');
+      expect(res422.statusCode).toBe(422);
+
+      thrown = Object.assign(new Error('upstream down'), { statusCode: 502 });
+      const res502 = await app.inject('/healthz');
+      expect(res502.statusCode).toBe(502);
+
+      thrown = 'raw-non-object-error';
+      const res500 = await app.inject('/healthz');
+      expect(res500.statusCode).toBe(500);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
   it('registers telemetry routes with disabled fallback when telemetry is omitted and closes tracked streams on app close', async () => {
     const server = await makeApp();
     const configRes = await server.inject('/api/telemetry/config');

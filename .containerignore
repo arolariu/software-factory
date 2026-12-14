@@ -650,6 +650,7 @@ src/web/telemetry/**
 !src/web/telemetry/actions.ts
 !src/web/telemetry/logger.ts
 !src/web/telemetry/telemetry.test.ts
+!src/web/telemetry/telemetry.e2e.test.ts
 !src-byoc/
 src-byoc/**
 !src-byoc/Cargo.toml

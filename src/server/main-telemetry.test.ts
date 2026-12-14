@@ -194,9 +194,47 @@ it('exposes deferred attach helpers from bootstrap.ts without eagerly attaching 
   const bootstrap = await import('./bootstrap.js');
   const stdoutSpy = vi.spyOn(bootstrap.backendTelemetry, 'attachStdout').mockImplementation(() => undefined);
   const fileSpy = vi.spyOn(bootstrap.backendTelemetry, 'attachFileSink').mockImplementation(() => undefined);
+  const shutdownSpy = vi.spyOn(bootstrap.backendTelemetry, 'shutdown').mockResolvedValue(undefined);
   const stream = { write: () => true };
   bootstrap.attachTelemetryStdout(stream);
   bootstrap.attachTelemetryFileSink(dataDir);
+  await bootstrap.shutdownBackendTelemetry();
   expect(stdoutSpy).toHaveBeenCalledExactlyOnceWith(stream);
   expect(fileSpy).toHaveBeenCalledExactlyOnceWith(dataDir);
+  expect(shutdownSpy).toHaveBeenCalledOnce();
+
+  // Verify the process-level error callbacks wired by bootstrap.ts escalate and terminate cleanly
+  const scheduled: Array<() => void> = [];
+  const immediateSpy = vi.spyOn(globalThis, 'setImmediate').mockImplementation(((fn: () => void) => {
+    scheduled.push(fn);
+    return {} as NodeJS.Immediate;
+  }) as typeof setImmediate);
+  const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+  try {
+    const rejListener = process.listeners('unhandledRejection').at(-1) as ((reason: unknown) => void) | undefined;
+    expect(rejListener).toBeDefined();
+    rejListener?.(new Error('rejection-canary'));
+    expect(scheduled).toHaveLength(1);
+    expect(() => scheduled[0]!()).toThrow('UNHANDLED_REJECTION');
+
+    const timeoutCallbacks: Array<() => void> = [];
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      timeoutCallbacks.push(fn);
+      return 0 as unknown as NodeJS.Timeout;
+    }) as typeof setTimeout);
+    try {
+      const excListener = process.listeners('uncaughtException').at(-1) as ((err: Error) => void) | undefined;
+      expect(excListener).toBeDefined();
+      excListener?.(new Error('exception-canary'));
+      timeoutCallbacks.forEach((cb) => cb());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  } finally {
+    immediateSpy.mockRestore();
+    exitSpy.mockRestore();
+  }
 });

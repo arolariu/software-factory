@@ -76,6 +76,10 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
     return { ok: true };
   });
   app.get('/unavailable', async (_request, reply) => reply.code(503).send({ ok: false }));
+  app.get('/bad-request', async (_request, reply) => reply.code(400).send({ ok: false }));
+  app.get('/informational', async (_request, reply) => {
+    reply.code(199).send();
+  });
   app.get('/redirect', async (_request, reply) => reply.code(302).header('location', '/probe/1').send());
   app.get('/slow-abort', (request, reply) => new Promise((resolve) => {
     const done = () => resolve({ aborted: true });
@@ -110,6 +114,10 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
       `00-${traceId}-${parentId}-01`,
     )).toBe(200);
     expect((await fetch(`${app.listeningOrigin}/unavailable`)).status).toBe(503);
+    expect((await fetch(`${app.listeningOrigin}/bad-request`)).status).toBe(400);
+    expect((await app.inject({ method: 'GET', url: '/informational' })).statusCode).toBe(199);
+    expect((await app.inject({ method: 'TRACE' as never, url: '/bad-request' })).statusCode).toBe(404);
+    expect((await fetch(`${app.listeningOrigin}/does-not-exist`)).status).toBe(404);
     expect(await rawRequest(app.listeningOrigin, '/failure?secret=query-canary', `00-${traceId}-${parentId}-01`)).toBe(500);
     const unsafe = trace.getTracer('test').startSpan('name-canary');
     unsafe.setAttribute('private', 'attribute-canary');

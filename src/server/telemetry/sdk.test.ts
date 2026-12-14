@@ -486,6 +486,7 @@ it('ignores /healthz and /api/telemetry/* across HTTP, Undici, and Fastify instr
     expect(telemetry.sink.query({ signal: 'trace' })).toHaveLength(0);
 
     await fetch(`${app.listeningOrigin}/api/runs`);
+    await fetch(`${app.listeningOrigin}/api/does-not-exist`);
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     const spans = telemetry.sink.query({ signal: 'trace' });
@@ -579,4 +580,101 @@ it('drops out-of-range HTTP status codes and caps span events at 64 in privacyPr
   } finally {
     await telemetry.shutdown();
   }
+});
+
+it('builds OTLP exporters for grpc, http/json, http/protobuf and logs invalid endpoints safely', async () => {
+  const emitted: Array<{ body?: unknown }> = [];
+  const getLogger = vi.spyOn(logs, 'getLogger').mockReturnValue({
+    emit: (record: { body?: unknown }) => { emitted.push(record); },
+  } as ReturnType<typeof logs.getLogger>);
+  const invalidTelemetry = startBackendTelemetry({
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'ftp://collector.invalid:4318',
+  }, { instrumentations: [] });
+  try {
+    expect(emitted.some((entry) => entry.body === 'TELEMETRY_ENDPOINT_INVALID')).toBe(true);
+  } finally {
+    getLogger.mockRestore();
+    await invalidTelemetry.shutdown();
+  }
+
+  for (const [protocol, endpoint] of [
+    ['grpc', 'collector.invalid:4317'],
+    ['grpc', 'http://collector.invalid:4317'],
+    ['http/json', 'http://collector.invalid:4318'],
+    ['http/protobuf', 'https://collector.invalid:4318/otlp'],
+  ] as const) {
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+    const telemetry = startBackendTelemetry({
+      OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
+      OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
+      OTEL_METRIC_EXPORT_INTERVAL: '60000',
+    }, { instrumentations: [] });
+    await telemetry.shutdown();
+  }
+
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  const selectAggregationTemporality = vi.fn(() => AggregationTemporality.CUMULATIVE);
+  const selectAggregation = vi.fn(() => ({ type: 0 }));
+  const customMetricExporter = {
+    export: (_metrics: unknown, cb: (r: { code: number }) => void) => cb({ code: 0 }),
+    forceFlush: async () => undefined,
+    shutdown: async () => undefined,
+    selectAggregationTemporality,
+    selectAggregation,
+  };
+  const customTelemetry = startBackendTelemetry({
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+    OTEL_METRIC_EXPORT_INTERVAL: '60000',
+  }, {
+    instrumentations: [],
+    otlpTraceExporter: new InMemorySpanExporter(),
+    otlpMetricExporter: customMetricExporter as never,
+    otlpLogExporter: new InMemoryLogRecordExporter(),
+  });
+  try {
+    trace.getTracer('test').startActiveSpan('server.plain_error', (span) => {
+      recordSafeFailure('PLAIN_CODE');
+      span.end();
+    });
+    metrics.getMeter('test').createCounter('factory.no_desc.count').add(1, { 'operation.outcome': 'ok' });
+    logs.getLogger('test').emit({
+      eventName: 'ONLY_EVENT_NAME',
+      attributes: {
+        'error.type': 'Error',
+        'error.code': 'NO_FRAMES_CODE',
+      },
+    });
+    customTelemetry.forwardBrowserRecords([{
+      signal: 'metric',
+      ts: '2026-12-13T12:00:00.000Z',
+      name: 'ui.ping',
+      kind: 'counter',
+      value: 1,
+      attrs: {},
+    }]);
+    await customTelemetry.shutdown();
+    expect(selectAggregationTemporality).toHaveBeenCalled();
+  } finally {
+    await customTelemetry.shutdown();
+  }
+
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  const consoleModeTelemetry = startBackendTelemetry({
+    OTEL_TRACES_EXPORTER: 'console',
+    OTEL_METRICS_EXPORTER: 'console',
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+  }, { instrumentations: [] });
+  await consoleModeTelemetry.shutdown();
 });

@@ -1491,4 +1491,62 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     const actionMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
     expect(actionMetrics).toHaveLength(1);
   });
+
+  it('covers deferred load event, domComplete fallback, explicit log trace ids, and visible visibilitychange', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-edge' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const readyDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'readyState');
+    const visDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+    Object.defineProperty(document, 'readyState', { configurable: true, get: () => 'interactive' });
+    const navSpy = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{
+      startTime: 0,
+      domainLookupStart: 1,
+      domainLookupEnd: 2,
+      connectStart: 2,
+      connectEnd: 4,
+      requestStart: 4,
+      responseStart: 10,
+      domInteractive: 20,
+      domComplete: 45,
+      loadEventEnd: 0,
+    } as unknown as PerformanceEntry]);
+    try {
+      activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+      await activeHandle.ready;
+
+      window.dispatchEvent(new Event('load'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      activeHandle.recordLog({
+        level: 'info',
+        event: 'EXPLICIT_TRACE_LOG',
+        traceId: '1'.repeat(32),
+        spanId: '2'.repeat(16),
+      });
+
+      await activeHandle.flush();
+      const records = allIngestedRecords(fetchMock.mock.calls);
+      const docSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.document.load');
+      expect(docSpan).toBeDefined();
+      if (docSpan?.signal === 'trace') {
+        expect(docSpan.attrs['ui.load.total_ms']).toBe(45);
+      }
+      const explicitLog = records.find((r) => r.signal === 'log' && r.event === 'EXPLICIT_TRACE_LOG');
+      expect(explicitLog).toMatchObject({ traceId: '1'.repeat(32), spanId: '2'.repeat(16) });
+    } finally {
+      navSpy.mockRestore();
+      if (readyDescriptor) Object.defineProperty(document, 'readyState', readyDescriptor);
+      else delete (document as unknown as Record<string, unknown>)['readyState'];
+      if (visDescriptor) Object.defineProperty(document, 'visibilityState', visDescriptor);
+      else delete (document as unknown as Record<string, unknown>)['visibilityState'];
+    }
+  });
 });
