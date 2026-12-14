@@ -494,8 +494,26 @@ function main() {
     );
   }
 
-  // Inspect protected git metadata BEFORE running git status / git diff.
+  // Inspect protected git metadata BEFORE running git status / git diff so tampered filters cannot execute.
   const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics);
+  if (gitMetaCheck.inspectionFailed || gitMetaCheck.forbidden.length > 0) {
+    for (const forbidden of gitMetaCheck.forbidden) {
+      diagnostics.push(`Forbidden path modified: ${forbidden}`);
+    }
+    emit(
+      {
+        ok: false,
+        changedFiles: [],
+        untrackedFiles: [],
+        forbiddenPaths: gitMetaCheck.forbidden,
+        outsideTargetPaths: [],
+        escapingSymlinks: [],
+        emptyDiff: true,
+        diagnostics,
+      },
+      1,
+    );
+  }
 
   let statusOutput;
   try {

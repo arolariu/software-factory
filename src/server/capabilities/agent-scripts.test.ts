@@ -738,6 +738,24 @@ describe('check-scope.mjs', () => {
     expect(mergeRes.exitCode).toBe(1);
     expect(mergeRes.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config'] });
     expect(existsSync(canaryPath)).toBe(false);
+
+    // Tampered filter.*.clean must also NOT execute before check-scope or check-merge-state exits!
+    git(mainRepo, ['config', '--local', '--unset', 'core.fsmonitor']);
+    const filterCanary = join(wtRoot, 'filter-ran.txt');
+    const escapedFilterCanary = filterCanary.replace(/\\/g, '/');
+    const evilFilter = `"${nodeExe}" -e "require('fs').writeFileSync('${escapedFilterCanary}','pwned');process.stdin.pipe(process.stdout)"`;
+    writeFileSync(join(wtDir, '.gitattributes'), '*.ts filter=evil\n', 'utf8');
+    git(mainRepo, ['config', '--local', 'filter.evil.clean', evilFilter]);
+
+    const filterScopeRes = runScript(CHECK_SCOPE, ['--workspace', wtDir, '--base', baseSha]);
+    expect(filterScopeRes.exitCode).toBe(1);
+    expect(filterScopeRes.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config'] });
+    expect(existsSync(filterCanary)).toBe(false);
+
+    const filterMergeRes = runScript(CHECK_MERGE_STATE, ['--workspace', wtDir, '--mode', 'clean']);
+    expect(filterMergeRes.exitCode).toBe(1);
+    expect(filterMergeRes.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config'] });
+    expect(existsSync(filterCanary)).toBe(false);
   }, 20_000);
 
   it('rejects tracked/committed visual-evidence files as forbidden and catches dangling symlinks through escaping bridge symlinks', () => {

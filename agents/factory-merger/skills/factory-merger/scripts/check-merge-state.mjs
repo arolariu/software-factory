@@ -639,10 +639,22 @@ function main() {
   }
 
   let inspectionFailed = false;
-  // Inspect protected git metadata (from shared --git-common-dir) BEFORE git diff / git status.
+  // Inspect protected git metadata (from shared --git-common-dir) BEFORE git diff / git status / git hash-object
+  // so tampered clean/process filters cannot execute.
   const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics);
-  if (gitMetaCheck.inspectionFailed) {
-    inspectionFailed = true;
+  if (gitMetaCheck.inspectionFailed || gitMetaCheck.forbidden.length > 0) {
+    for (const forbidden of gitMetaCheck.forbidden) {
+      diagnostics.push(`Forbidden path modified: ${forbidden}`);
+    }
+    emit(
+      {
+        ...emptyPayload(mode, diagnostics),
+        headSha,
+        baseSha,
+        forbiddenPaths: gitMetaCheck.forbidden,
+      },
+      1,
+    );
   }
 
   const hasMergeHead = existsSync(join(gitDir, 'MERGE_HEAD'));
