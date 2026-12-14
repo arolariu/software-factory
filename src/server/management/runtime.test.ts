@@ -198,6 +198,8 @@ it('wires production onLog callback into BYOC module', async () => {
     runtime.start();
     stdout.write('{malformed-json\n');
     expect(warnLog).toHaveBeenCalledWith('[byoc] Gateway emitted malformed JSON on stdout');
+    expect(runtime.portal?.modules.runs?.answerQuestion).toBeDefined();
+    expect(runtime.stores?.runLoadouts).toBeDefined();
   } finally {
     warnLog.mockRestore();
     await runtime.close();

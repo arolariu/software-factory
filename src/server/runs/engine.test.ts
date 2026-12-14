@@ -3317,3 +3317,83 @@ it('cancels in-flight executeMerge on step-down while github.pull() is awaiting 
   expect(effects.all(run.id)).toEqual([]);
   expect(onRunChanged).not.toHaveBeenCalled();
 });
+
+it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualEvidenceEnabled=false, and preserves active BYOC turns across recoverInterrupted', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+
+  const runnerId = '11111111-1111-4111-8111-111111111111';
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerId}','alice','dev-box','pk-1','linux','x64','1.0.0',1,'paired',1,2,1,1);
+  `);
+
+  const run = seedRun(db, store, { workMode: 'byoc', runnerId });
+  const seenVisual: boolean[] = [];
+  const byocPlanningSpy = vi.fn(async (ctx) => {
+    seenVisual.push(ctx.phaseCtx.visualEvidenceEnabled === true);
+    const sess = store.addSession({
+      runId: run.id, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, headSha: fakeBaseMainSha, pendingTurnId: 'planner_initial',
+    });
+    store.addLocalTurn({ sessionRowId: sess.id, runId: run.id, passKind: 'planner_initial', baseSha: fakeBaseMainSha });
+  });
+  const revokeRunLeases = vi.fn(async () => {});
+  const onTerminal = vi.fn();
+
+  const engine = createRunEngine({
+    store,
+    effects,
+    access: {
+      open: async () => { throw new Error('BYOC must use openRepository, never portal Copilot open'); },
+      openRepository: async () => ports.github,
+    },
+    visualEvidenceEnabled: () => true,
+    byoc: {
+      byoc: {
+        enqueueLease: vi.fn(() => { throw new Error('unused'); }),
+        getActiveLeaseForSession: vi.fn(() => null),
+        revokeRunLeases,
+        listOpenQuestions: vi.fn(() => []),
+      },
+      loadoutDigest: () => 'digest-1',
+      onTerminal,
+    },
+    byocPhases: { byocPlanning: byocPlanningSpy },
+    now: () => clock.now,
+  });
+
+  await engine.runNext();
+  expect(byocPlanningSpy).toHaveBeenCalledTimes(1);
+  expect(seenVisual).toEqual([false]);
+
+  // recoverInterrupted must NOT kill active BYOC turns.
+  engine.recoverInterrupted();
+  const plannerSess = store.activeSession(run.id, 'planner', null)!;
+  expect(store.localTurn(plannerSess.id)!.status).toBe('queued');
+
+  // RUNNER_LOST in needs_recovery must NOT auto-resume on poll.
+  store.transition(run.id, ['planning'], 'needs_recovery', { attentionCode: 'RUNNER_LOST', attentionNote: 'Offline' });
+  store.schedule(run.id, clock.now);
+  expect(store.nextDue(clock.now)).toBeUndefined();
+
+  // Stopping revokes leases, transitions to stopped, and notifies onTerminal.
+  store.transition(run.id, ['needs_recovery'], 'stopping');
+  store.schedule(run.id, clock.now);
+  await engine.runNext();
+  expect(revokeRunLeases).toHaveBeenCalledWith(run.id, 'RUN_STOPPED');
+  expect(onTerminal).toHaveBeenCalledWith(run.id);
+  expect(store.run(run.id)!.state).toBe('stopped');
+});

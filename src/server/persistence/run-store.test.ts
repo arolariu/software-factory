@@ -277,7 +277,7 @@ it('creates a run and replays its receipt', () => {
   const receipt = store.atomic(() => store.recordRequest('alice', 'start-1', 'start', 'fingerprint', store.createRun(newRun())));
   expect(receipt.operationId).toMatch(uuid);
   expect(store.run(receipt.runId)).toEqual({
-    ...newRun(), customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
+    ...newRun(), runnerId: null, customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
     conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
     syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1,

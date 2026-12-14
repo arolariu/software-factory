@@ -52,8 +52,8 @@ export async function hydrateCosts(deps: {
   const candidates = store.costHydrationCandidates(maxCandidates, random);
   for (const row of candidates) {
     if (signal.aborted) break;
-    // Local factory-managed turns record durable SDK cost checkpoints directly on completion.
-    if (row.workMode === 'factory_managed') continue;
+    // Local factory-managed and BYOC turns record durable SDK cost checkpoints directly on completion.
+      if (row.workMode === 'factory_managed' || row.workMode === 'byoc') continue;
     const sourceId = row.sessionId;
     const run = store.run(row.runId);
     if (!run || run.syncMode === 'mirrored' || !sourceId || sourceId.length > 200) { unavailable++; continue; }

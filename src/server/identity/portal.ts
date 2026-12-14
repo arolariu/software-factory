@@ -1122,6 +1122,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   return {
     portal, identity, transport, initializeArtifactBranch, metadataSync,
     artifactBranches, artifactGitHub,
+    byocBridge: teamRuns?.byocBridge,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
       const result = repositories.sync(requester, connectionId, { provisionArtifactBranch: false });
       documentation.invalidate(connectionId);

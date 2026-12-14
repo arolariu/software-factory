@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import SQLite from 'better-sqlite3';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
@@ -2262,4 +2262,63 @@ it('covers takeover intent reconciliation variants, commitSnapshot error cleanup
   db.prepare('UPDATE runs SET resume_state = NULL WHERE id = ?').run(fmNoPiecesRun);
   commands.act(alice, fmNoPiecesRun, { requestId: 'recheck-null-no-pieces', action: 'recheck' });
   expect(store.run(fmNoPiecesRun)).toMatchObject({ state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED' });
+});
+
+it('pins loadouts on BYOC start, revokes leases on BYOC stop, and rebinds runner on RUNNER_LOST recheck', async () => {
+  const { db, store, effects } = fixture();
+  const runnerA = '11111111-1111-4111-8111-111111111111';
+  const runnerB = '22222222-2222-4222-8222-222222222222';
+  db.exec(`
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerA}','alice','box-a','pk-a','linux','x64','1.0.0',1,'paired',1,2,1,1),
+             ('${runnerB}','alice','box-b','pk-b','linux','x64','1.0.0',1,'paired',0,2,1,1);
+  `);
+  const pinLoadout = vi.fn();
+  const onStopByoc = vi.fn();
+  let nextOnlineRunner: string | null = runnerB;
+  const selectOnlineRunner = vi.fn(() => nextOnlineRunner);
+
+  const byocCommands = createRunCommands({
+    store,
+    effects,
+    capabilities: {
+      admit: async () => newRun(77, { workMode: 'byoc', runnerId: runnerA }),
+    } as unknown as RunCapabilities,
+    access: () => 'valid',
+    requestKey: new Uint8Array(32).fill(1),
+    pinLoadout,
+    onStopByoc,
+    selectOnlineRunner,
+  });
+
+  const started = await byocCommands.start(alice, 'conn', {
+    startRequestId: 'start-byoc-1',
+    workItemKey: '77',
+    copilotAccountId: 'copilot',
+    workMode: 'byoc',
+    runnerId: runnerA,
+  });
+  expect(pinLoadout).toHaveBeenCalledWith(alice, started.runId);
+  expect(store.run(started.runId)!.runnerId).toBe(runnerA);
+
+  const planner = store.addSession({
+    runId: started.runId, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: null, pendingTurnId: 'planner_initial',
+  });
+  store.transition(started.runId, ['planning'], 'needs_recovery', { attentionCode: 'RUNNER_LOST', attentionNote: 'Lost' });
+
+  // No online runner -> CAPABILITY_UNAVAILABLE
+  nextOnlineRunner = null;
+  expect(() => byocCommands.act(alice, started.runId, { requestId: 'recheck-none', action: 'recheck' }))
+    .toThrow('CAPABILITY_UNAVAILABLE');
+
+  // Rebind to runnerB -> updates runnerId, retires stale session, resumes to planning
+  nextOnlineRunner = runnerB;
+  byocCommands.act(alice, started.runId, { requestId: 'recheck-rebind', action: 'recheck' });
+  expect(store.run(started.runId)).toMatchObject({ state: 'planning', runnerId: runnerB, attentionCode: null });
+  expect(store.sessions(started.runId).find((s) => s.id === planner.id)!.active).toBe(false);
+
+  // Stop triggers onStopByoc
+  byocCommands.stop(alice, started.runId);
+  expect(onStopByoc).toHaveBeenCalledWith(started.runId);
 });

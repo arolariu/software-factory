@@ -1271,3 +1271,62 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
 
   expect(() => reads.console({ id: 'bob' }, localRunId, {})).toThrowError();
 });
+
+it('exposes runnerId, byocQuestions, and live console events for workMode=byoc runs', () => {
+  const { db, clock, store } = fixture();
+  const effects = createRunEffects(db, () => clock.now);
+  const runnerId = '11111111-1111-4111-8111-111111111111';
+  db.exec(`
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerId}','alice','dev-box','pk-1','linux','x64','1.0.0',1,'paired',1,2,1,1);
+  `);
+  const runId = store.createRun(newRun(99, { workMode: 'byoc', runnerId }));
+  const sess = store.addSession({
+    runId, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: null, pendingTurnId: 'planner_initial',
+  });
+  store.addLocalTurn({ sessionRowId: sess.id, runId, passKind: 'planner_initial', baseSha: 'a'.repeat(40) });
+  store.appendLocalSessionEvent({
+    runId, sessionRowId: sess.id, kind: 'status', payload: { summary: 'BYOC planning started' },
+  });
+
+  const byocReads = createRunReads({
+    store,
+    effects,
+    access: () => 'valid',
+    cursorKey: new Uint8Array(32).fill(5),
+    listByocQuestions: (id) => id === runId ? [{
+      id: 'q-1',
+      runId,
+      leaseId: 'lease-1',
+      sessionRowId: sess.id,
+      question: 'Use Redis or SQLite?',
+      choices: ['Redis', 'SQLite'],
+      state: 'open',
+      answer: null,
+      delivered: false,
+      createdAt: 10_000,
+      answeredAt: null,
+    }] : [],
+  });
+
+  const detail = byocReads.detail(alice, runId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.runnerId).toBe(runnerId);
+  expect(detail.byocQuestions).toEqual([{
+    id: 'q-1',
+    leaseId: 'lease-1',
+    sessionRowId: sess.id,
+    question: 'Use Redis or SQLite?',
+    choices: ['Redis', 'SQLite'],
+    state: 'open',
+    answer: null,
+    createdAt: new Date(10_000).toISOString(),
+    answeredAt: null,
+  }]);
+
+  const consoleSnap = byocReads.console(alice, runId, {});
+  expect(consoleSnap.live).toBe(true);
+  expect(consoleSnap.events).toHaveLength(1);
+  expect(consoleSnap.events[0]!.payload).toEqual({ summary: 'BYOC planning started' });
+});

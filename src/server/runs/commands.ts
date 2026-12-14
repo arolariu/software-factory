@@ -112,6 +112,9 @@ export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
   onRejected?: (runId: string) => void;
+  pinLoadout?: (requester: Requester, runId: string) => void;
+  onStopByoc?: (runId: string) => void;
+  selectOnlineRunner?: (requester: Requester, preferredRunnerId: string | null) => string | null;
   instance?: { get(): FactoryInstanceIdentity };
   takeover?: RunTakeoverPort;
   onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean }) => void;
@@ -161,9 +164,24 @@ export function createRunCommands(deps: {
     if (planner) store.updateSession(planner.id, { active: false });
   }
 
-  function recheck(run: RunRecord, pieces: readonly PieceRecord[]): void {
+  function recheck(requester: Requester, run: RunRecord, pieces: readonly PieceRecord[]): void {
     for (const effect of effects.unsettled(run.id)) if (effect.state === 'failed') effects.release(effect.id);
     for (const piece of pieces) if (piece.blocker === 'effect_uncertain') store.updatePiece(run.id, piece.pieceId, { blocker: null });
+    if (run.workMode === 'byoc' && run.state === 'needs_recovery' && run.attentionCode === 'RUNNER_LOST') {
+      if (deps.selectOnlineRunner) {
+        const chosenRunner = deps.selectOnlineRunner(requester, run.runnerId ?? null);
+        if (!chosenRunner) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        if (chosenRunner !== run.runnerId) {
+          store.updateRunnerId(run.id, chosenRunner);
+          store.addActivity(run.id, 'note', 'Rebound run to an available runner');
+        }
+      }
+      for (const session of store.sessions(run.id).filter(({ active }) => active)) {
+        store.updateSession(session.id, { active: false, pendingTurnId: null });
+      }
+      store.resume(run.id);
+      return;
+    }
     if (run.state === 'needs_attention' &&
       (run.attentionCode?.startsWith('CONFLICT_') === true || (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null))) {
       const stageHead = store.conflictStage(run.id)?.expectedHeadSha;
@@ -244,7 +262,7 @@ export function createRunCommands(deps: {
       }
     }
     const trimmed = guidance?.trim() || null;
-    const mergerModel = run.workMode === 'factory_managed' && run.merger.model === 'auto'
+    const mergerModel = (run.workMode === 'factory_managed' || run.workMode === 'byoc') && run.merger.model === 'auto'
       ? run.implementer.model
       : run.merger.model;
     const attempt = store.addConflictAttempt({
@@ -391,6 +409,7 @@ export function createRunCommands(deps: {
             ownerDeviceName: localInstance.deviceLabel,
           }),
         });
+        if (run.workMode === 'byoc') deps.pinLoadout?.(requester, runId);
         createdRunId = runId;
         return store.recordRequest(requester.id, input.startRequestId, 'start', signed, runId);
       });
@@ -450,7 +469,7 @@ export function createRunCommands(deps: {
           }
           if (input.action === 'recheck') {
             ensure(actions.recheck);
-            recheck(run, pieces);
+            recheck(requester, run, pieces);
             return;
           }
           ensure(actions.retryPlanning);
@@ -485,14 +504,17 @@ export function createRunCommands(deps: {
     },
     // A stop carries no request ID, so each one is a new request with its own operation.
     stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {
+      let stoppedByoc = false;
       const outcome = store.atomic(() => {
         const run = owned(requester, runId);
         if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
+        stoppedByoc = run.workMode === 'byoc';
         store.schedule(runId, now());
         const { operationId } = store.recordRequest(requester.id, `stop:${newId()}`, 'stop', fingerprint('stop', runId, {}), runId);
         return { operationId };
       });
+      if (stoppedByoc) deps.onStopByoc?.(runId);
       deps.onRunChanged?.(runId, { urgent: true, stateChanged: true, versionBumped: true });
       return outcome;
     },

@@ -1701,3 +1701,73 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     await app.close();
   }
 });
+
+it('serves POST /api/runs/:id/questions/:questionId/answer with owner auth, Origin, CSRF, and validation', async () => {
+  const f = fixtures();
+  const baseRuns = runFixtures();
+  const answered = {
+    id: 'q-1',
+    leaseId: 'lease-1',
+    sessionRowId: 'sess-1',
+    question: 'Which approach?',
+    choices: ['A', 'B'],
+    state: 'answered' as const,
+    answer: 'Option A',
+    createdAt: '2026-12-14T10:00:00.000Z',
+    answeredAt: '2026-12-14T10:05:00.000Z',
+  };
+  const answerQuestion = vi.fn(() => answered);
+  const app = await server({ ...f, runs: { ...baseRuns, answerQuestion } });
+  const bare = await server({ ...f, runs: baseRuns });
+  try {
+    // Missing auth -> 401
+    const unauth = await app.inject({
+      method: 'POST',
+      url: '/api/runs/run-1/questions/q-1/answer',
+      payload: { answer: 'Option A' },
+    });
+    expect(unauth.statusCode).toBe(401);
+
+    // Missing Origin/CSRF -> 403
+    const noCsrf = await app.inject({
+      method: 'POST',
+      url: '/api/runs/run-1/questions/q-1/answer',
+      headers: { cookie },
+      payload: { answer: 'Option A' },
+    });
+    expect(noCsrf.statusCode).toBe(403);
+
+    // Blank answer -> 400
+    const badBody = await app.inject({
+      method: 'POST',
+      url: '/api/runs/run-1/questions/q-1/answer',
+      headers,
+      payload: { answer: '   ' },
+    });
+    expect(badBody.statusCode).toBe(400);
+
+    // Valid answer -> 200
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/runs/run-1/questions/q-1/answer',
+      headers,
+      payload: { answer: 'Option A' },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual(answered);
+    expect(answerQuestion).toHaveBeenCalledWith({ id: 'user-one' }, 'run-1', 'q-1', { answer: 'Option A' });
+
+    // Unwired handler -> CAPABILITY_UNAVAILABLE
+    const unwired = await bare.inject({
+      method: 'POST',
+      url: '/api/runs/run-1/questions/q-1/answer',
+      headers,
+      payload: { answer: 'Option A' },
+    });
+    expect(unwired.statusCode).toBe(409);
+    expect(unwired.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  } finally {
+    await app.close();
+    await bare.close();
+  }
+});

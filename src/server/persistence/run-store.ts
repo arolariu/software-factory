@@ -114,7 +114,7 @@ type RunRow = {
   id: string; requester_id: string; connection_id: string; repo_id: string; identity_id: string; connection_generation: number;
   copilot_account_id: string; repo_owner: string; repo_name: string; provider_repo_id: string; default_branch: string;
   requester_login: string; requester_github_id: string; work_item_key: string; parent_issue_number: number; title: string;
-  issue_url: string; work_mode: WorkMode; custom_instructions: string | null;
+  issue_url: string; work_mode: WorkMode; runner_id: string | null; custom_instructions: string | null;
   planner_model: string; planner_effort: string | null; implementer_model: string;
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
   merger_model: string | null; merger_effort: string | null;
@@ -256,7 +256,7 @@ const toRun = (row: RunRow): RunRecord => ({
   repoName: row.repo_name, providerRepoId: row.provider_repo_id, defaultBranch: row.default_branch,
   requesterLogin: row.requester_login, requesterGithubId: row.requester_github_id, workItemKey: row.work_item_key,
   parentIssueNumber: row.parent_issue_number, title: row.title, issueUrl: row.issue_url, workMode: row.work_mode,
-  customInstructions: row.custom_instructions,
+  runnerId: row.runner_id, customInstructions: row.custom_instructions,
   planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
@@ -375,15 +375,18 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     VALUES (?,?,?,?,?,?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
-      parent_issue_number,title,issue_url,work_mode,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
+      parent_issue_number,title,issue_url,work_mode,runner_id,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
       reviewer_effort,reviewer_same_family,merger_model,merger_effort,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at,
       sync_mode,owner_device_id,owner_device_name,ownership_epoch,snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
-      @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
+      @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,@runnerId,
       @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,@mergerModel,@mergerEffort,
       @conflictMaxAttempts,@conflictStageMs,'planning',@at,@at,@at,
       'owned',@ownerDeviceId,@ownerDeviceName,1,1,0,0,NULL)
     ON CONFLICT DO NOTHING`);
+  const updateRunRunnerIdStmt = db.prepare<[string, number, string]>(
+    "UPDATE runs SET runner_id=?,updated_at=? WHERE id=? AND work_mode='byoc'",
+  );
   const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
   const activeForIssue = db.prepare<[string, string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND work_item_key=? AND ${nonterminal}
     ORDER BY CASE WHEN sync_mode='owned' AND state<>'stopping' THEN 0 WHEN sync_mode='owned' THEN 1 ELSE 2 END, created_at DESC, id LIMIT 1`);
@@ -403,7 +406,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         ((state<>'awaiting_approval' OR work_mode='github_managed' OR pull_number IS NOT NULL)
           AND (state<>'needs_attention' OR attention_code IN
             ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED','VISUAL_EVIDENCE_INVALID'))
-          AND (state<>'needs_recovery' OR resume_state='planning')
+          AND (state<>'needs_recovery' OR (resume_state='planning' AND (attention_code IS NULL OR attention_code<>'RUNNER_LOST')))
           AND next_poll_at<=?)
         OR id IN (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?)
       )
@@ -428,7 +431,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const insertHydratedRun = db.prepare(`INSERT INTO runs (
       id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
       repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,
-      work_item_key,parent_issue_number,title,issue_url,work_mode,custom_instructions,
+      work_item_key,parent_issue_number,title,issue_url,work_mode,runner_id,custom_instructions,
       planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,reviewer_effort,reviewer_same_family,
       merger_model,merger_effort,conflict_max_attempts,conflict_stage_ms,state,resume_state,attention_code,attention_note,
       pending_feedback,plan_correction_used,pull_number,pull_url,pull_head_sha,pull_draft,
@@ -437,7 +440,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     ) VALUES (
       @id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,
       @repoOwner,@repoName,@providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,
-      @workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,@customInstructions,
+      @workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,@runnerId,@customInstructions,
       @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,
       @mergerModel,@mergerEffort,@conflictMaxAttempts,@conflictStageMs,@state,@resumeState,@attentionCode,@attentionNote,
       @pendingFeedback,@planCorrectionUsed,@pullNumber,@pullUrl,@pullHeadSha,@pullDraft,
@@ -450,7 +453,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       repo_owner=@repoOwner,repo_name=@repoName,provider_repo_id=@providerRepoId,default_branch=@defaultBranch,
       requester_login=@requesterLogin,requester_github_id=@requesterGithubId,
       work_item_key=@workItemKey,parent_issue_number=@parentIssueNumber,title=@title,issue_url=@issueUrl,
-      work_mode=@workMode,custom_instructions=@customInstructions,
+      work_mode=@workMode,runner_id=@runnerId,custom_instructions=@customInstructions,
       planner_model=@plannerModel,planner_effort=@plannerEffort,implementer_model=@implementerModel,implementer_effort=@implementerEffort,
       reviewer_model=@reviewerModel,reviewer_effort=@reviewerEffort,reviewer_same_family=@reviewerSameFamily,
       merger_model=@mergerModel,merger_effort=@mergerEffort,conflict_max_attempts=@conflictMaxAttempts,conflict_stage_ms=@conflictStageMs,
@@ -1011,6 +1014,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       updatedAt: run.updatedAt,
       ownerDeviceId: run.ownerDeviceId,
       ownerDeviceName: run.ownerDeviceName,
+      runnerId: run.runnerId ?? null,
       ownershipEpoch: run.ownershipEpoch,
       snapshotVersion: run.snapshotVersion,
       remoteBlobSha: run.remoteBlobSha,
@@ -1321,7 +1325,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const id = randomUUID();
       const { planner, implementer, reviewer, merger } = run;
       const inserted = insertRun.run({
-        ...run, id, customInstructions: run.customInstructions ?? null,
+        ...run, id, runnerId: run.runnerId ?? null, customInstructions: run.customInstructions ?? null,
         ownerDeviceId: run.ownerDeviceId ?? null, ownerDeviceName: run.ownerDeviceName ?? null,
         plannerModel: planner.model, plannerEffort: planner.reasoningEffort, implementerModel: implementer.model,
         implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model, reviewerEffort: reviewer.reasoningEffort,
@@ -1331,6 +1335,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       });
       if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');
       return id;
+    },
+    updateRunnerId(runId: string, runnerId: string): boolean {
+      const changed = updateRunRunnerIdStmt.run(runnerId, now(), runId).changes > 0;
+      if (changed) touchOwnedSnapshotVersion.run(runId);
+      return changed;
     },
     run: load,
     bumpSnapshotVersion(runId: string): number {

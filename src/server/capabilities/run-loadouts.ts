@@ -383,6 +383,11 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
       }).immediate();
     },
 
+    getDigest(runId: string, role: RunLoadoutRole): string | null {
+      const storedRole = resolveStoredRole(runId, role);
+      return selectLoadout.get(runId, storedRole)?.digest ?? null;
+    },
+
     getManifest(runId: string, role: RunLoadoutRole, digest: string): PinnedLoadoutManifest | null {
       const storedRole = resolveStoredRole(runId, role);
       const row = selectLoadout.get(runId, storedRole);
