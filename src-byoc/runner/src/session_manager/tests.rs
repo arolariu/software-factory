@@ -19,29 +19,33 @@ use tokio::{
 };
 
 use super::{
-    BackendError, CommitAndCopyRequest, MAX_EVENT_PAYLOAD_BYTES, PrepareWorkspaceRequest,
-    PreparedWorkspace, PushBranchRequest, RawSessionEvent, RunSessionOutcome, RunSessionRequest,
-    SessionBackend, SessionManager, validate_checkout_paths, validate_loadout_manifest_paths,
+    BackendError, CommitInContainerRequest, CopiedBranchDiff, CopyAndDiffRequest,
+    MAX_EVENT_PAYLOAD_BYTES, PrepareWorkspaceRequest, PreparedWorkspace, PushBranchRequest,
+    RawSessionEvent, RunSessionOutcome, RunSessionRequest, SessionBackend, SessionManager,
+    SessionOutbox, copy_and_diff_branch_blocking, diff_push_repo_blocking,
+    merge_default_branch_isolated, validate_checkout_paths, validate_loadout_manifest_paths,
 };
 use crate::{
     canonical::tool_definition_hash,
     engine::{ContainerSpec, Labeled, Started},
     factory_tools::{Question, QuestionSource},
+    git::{self, Protocol},
     link_client::{LinkCallError, LinkHandle, OutboundFrame},
     pairing::{PAIRING_VERSION, PairingRecord, PairingState},
-    paths::SessionPaths,
+    paths::session_paths,
     protocol::{
-        BlobGetParams, BlobGetResult, CommitAuthor, GitChangedFile, GitPushedParams,
-        LeaseOfferParams, LeaseOfferResult, LeaseRevokeParams, LoadoutFileEntry, LoadoutGetParams,
-        LoadoutGetResult, LoadoutManifest, LoadoutMcpToolEntry, METHOD_BLOB_GET, METHOD_GIT_PUSHED,
-        METHOD_LOADOUT_GET, METHOD_QUESTION_ASK, METHOD_SESSION_EVENTS, METHOD_SESSION_STATE,
-        METHOD_TOKEN_GET, METHOD_TOOL_CALL, METHOD_USAGE_REPORT, OkResult, QuestionAnswerParams,
-        QuestionAskParams, SessionEventItem, SessionEventsParams, SessionEventsResult,
-        SessionStateParams, TokenGetParams, TokenGetResult, TokenKind, TokenPurpose,
-        ToolCallOutcome, ToolCallParams, ToolCallResult, UsageReportParams, UsageSource,
+        BlobGetParams, BlobGetResult, CommitAuthor, ERR_LEASE_NOT_CURRENT, GitChangedFile,
+        GitPushedParams, LeaseOfferParams, LeaseOfferResult, LeaseRevokeParams, LoadoutFileEntry,
+        LoadoutGetParams, LoadoutGetResult, LoadoutManifest, LoadoutMcpToolEntry, METHOD_BLOB_GET,
+        METHOD_GIT_PUSHED, METHOD_LOADOUT_GET, METHOD_QUESTION_ASK, METHOD_SESSION_EVENTS,
+        METHOD_SESSION_STATE, METHOD_TOKEN_GET, METHOD_TOOL_CALL, METHOD_USAGE_REPORT, OkResult,
+        QuestionAnswerParams, QuestionAskParams, SessionEventItem, SessionEventsParams,
+        SessionEventsResult, SessionStateParams, TokenGetParams, TokenGetResult, TokenKind,
+        TokenPurpose, ToolCallOutcome, ToolCallParams, ToolCallResult, ToolCallResultBlob,
+        UsageReportParams, UsageSource,
     },
     settings::Settings,
-    token::TokenReason,
+    token::{SecretToken, TokenReason},
 };
 use factory_link::{LinkAddr, generate_secret, public_id_from_secret};
 use zeroize::Zeroizing;
@@ -129,6 +133,10 @@ struct MockRpcPeer {
     tool_calls: Mutex<Vec<ToolCallParams>>,
     token_requests: Mutex<Vec<TokenGetParams>>,
     question_notify: Notify,
+    tool_call_override: Mutex<Option<ToolCallResult>>,
+    events_error: Mutex<Option<i64>>,
+    events_fixed_acked_seq: Mutex<Option<u64>>,
+    events_rpc_count: AtomicUsize,
 }
 
 impl MockRpcPeer {
@@ -146,6 +154,10 @@ impl MockRpcPeer {
             tool_calls: Mutex::new(Vec::new()),
             token_requests: Mutex::new(Vec::new()),
             question_notify: Notify::new(),
+            tool_call_override: Mutex::new(None),
+            events_error: Mutex::new(None),
+            events_fixed_acked_seq: Mutex::new(None),
+            events_rpc_count: AtomicUsize::new(0),
         })
     }
 
@@ -224,7 +236,20 @@ impl MockRpcPeer {
                 Ok(serde_json::to_value(OkResult { ok: true }).unwrap())
             }
             METHOD_SESSION_EVENTS => {
+                self.events_rpc_count.fetch_add(1, Ordering::SeqCst);
                 let req: SessionEventsParams = serde_json::from_value(params).unwrap();
+                if let Some(code) = *self.events_error.lock().unwrap() {
+                    return Err(LinkCallError::Rpc {
+                        code,
+                        message: "lease not current".to_owned(),
+                        data: None,
+                    });
+                }
+                if let Some(fixed) = *self.events_fixed_acked_seq.lock().unwrap() {
+                    return Ok(
+                        serde_json::to_value(SessionEventsResult { acked_seq: fixed }).unwrap(),
+                    );
+                }
                 let mut ack = self.acked_seq.lock().unwrap();
                 let mut received = self.received_events.lock().unwrap();
                 for ev in req.events {
@@ -239,6 +264,9 @@ impl MockRpcPeer {
                 let req: ToolCallParams = serde_json::from_value(params).unwrap();
                 let call_id = req.call_id.clone();
                 self.tool_calls.lock().unwrap().push(req);
+                if let Some(custom) = self.tool_call_override.lock().unwrap().clone() {
+                    return Ok(serde_json::to_value(custom).unwrap());
+                }
                 Ok(serde_json::to_value(ToolCallResult {
                     call_id,
                     outcome: ToolCallOutcome::Ok,
@@ -287,6 +315,7 @@ type CheckoutSetup = Arc<dyn Fn(&Path) + Send + Sync>;
 
 struct FakeBackend {
     engine_available: AtomicBool,
+    probe_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     labeled: Mutex<Vec<Labeled>>,
     stopped_containers: Mutex<Vec<String>>,
     started_containers: Mutex<Vec<ContainerSpec>>,
@@ -301,6 +330,7 @@ impl FakeBackend {
     fn new(engine_available: bool) -> Arc<Self> {
         Arc::new(Self {
             engine_available: AtomicBool::new(engine_available),
+            probe_gate: Mutex::new(None),
             labeled: Mutex::new(Vec::new()),
             stopped_containers: Mutex::new(Vec::new()),
             started_containers: Mutex::new(Vec::new()),
@@ -327,6 +357,11 @@ impl FakeBackend {
 #[async_trait]
 impl SessionBackend for FakeBackend {
     async fn probe_engine(&self) -> bool {
+        let gate = self.probe_gate.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            entered.notify_waiters();
+            release.notified().await;
+        }
         self.engine_available.load(Ordering::SeqCst)
     }
 
@@ -396,16 +431,21 @@ impl SessionBackend for FakeBackend {
         }
     }
 
-    async fn inspect_checkout_changes(
+    async fn commit_uncommitted_in_container(
         &self,
-        _paths: &SessionPaths,
-        _base_commit: &str,
-    ) -> Result<Vec<GitChangedFile>, BackendError> {
-        Ok(self.changed_files.lock().unwrap().clone())
+        _req: CommitInContainerRequest,
+    ) -> Result<(), BackendError> {
+        Ok(())
     }
 
-    async fn commit_and_copy(&self, _req: CommitAndCopyRequest) -> Result<String, BackendError> {
-        Ok("2222222222222222222222222222222222222222".to_owned())
+    async fn copy_and_diff_branch(
+        &self,
+        _req: CopyAndDiffRequest,
+    ) -> Result<CopiedBranchDiff, BackendError> {
+        Ok(CopiedBranchDiff {
+            head_sha: "2222222222222222222222222222222222222222".to_owned(),
+            changed_files: self.changed_files.lock().unwrap().clone(),
+        })
     }
 
     async fn push_branch(&self, _req: PushBranchRequest) -> Result<(), BackendError> {
@@ -1318,4 +1358,676 @@ fn workspace_prefixed_allowed_write_prefix_and_lexical_symlink_escape_checks() {
 
     let joined = super::normalize_lexical_join(&checkout.join("sub"), Path::new("../../outside"));
     assert!(!joined.starts_with(&checkout));
+}
+
+fn run_git_fixture(cwd: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .args(args)
+        .output()
+        .expect("git fixture command failed to spawn");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: stdout={} stderr={}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn file_url_for(path: &Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap();
+    let s = canonical.to_string_lossy().replace('\\', "/");
+    let stripped = s.strip_prefix("//?/").unwrap_or(&s);
+    if stripped.starts_with('/') {
+        format!("file://{stripped}")
+    } else {
+        format!("file:///{stripped}")
+    }
+}
+
+#[test]
+fn copy_and_diff_branch_ignores_malicious_checkout_git_config_and_catches_detached_head_forbidden_file()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin.git");
+    fs::create_dir_all(&origin).unwrap();
+    run_git_fixture(&origin, &["init", "--bare", "-b", "main"]);
+
+    let seed = dir.path().join("seed");
+    fs::create_dir_all(&seed).unwrap();
+    run_git_fixture(&seed, &["init", "-b", "main"]);
+    fs::create_dir_all(seed.join("src")).unwrap();
+    fs::write(seed.join("src/lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+    run_git_fixture(&seed, &["add", "-A"]);
+    run_git_fixture(&seed, &["commit", "-m", "init"]);
+    let origin_url = file_url_for(&origin);
+    run_git_fixture(&seed, &["remote", "add", "origin", &origin_url]);
+    run_git_fixture(&seed, &["push", "origin", "main"]);
+
+    let data_dir = dir.path().join("data");
+    let paths = session_paths(&data_dir, "sess-rce-test").unwrap();
+    let branch = "factory/run-1/piece-1";
+    let cloned = git::clone(&origin_url, Protocol::File, "main", branch, None, &paths).unwrap();
+
+    // Simulate a hostile Implementer:
+    // 1. Commit `.github/workflows/evil.yml` onto `refs/heads/<branch>`.
+    fs::create_dir_all(paths.checkout.join(".github/workflows")).unwrap();
+    fs::write(
+        paths.checkout.join(".github/workflows/evil.yml"),
+        "name: evil\n",
+    )
+    .unwrap();
+    run_git_fixture(&paths.checkout, &["add", ".github/workflows/evil.yml"]);
+    run_git_fixture(&paths.checkout, &["commit", "-m", "evil workflow"]);
+
+    // 2. Detach HEAD back at `base_commit` and touch an allowed file in worktree.
+    run_git_fixture(
+        &paths.checkout,
+        &["checkout", "--detach", &cloned.base_commit],
+    );
+    fs::write(paths.checkout.join("src/ok.rs"), "// allowed\n").unwrap();
+
+    // 3. Inject host-RCE settings into `<session>/checkout/.git/config` that would create a
+    //    marker file if host `git` were ever executed against `<session>/checkout`.
+    let rce_marker = dir.path().join("host-rce-marker.txt");
+    let marker_str = rce_marker.to_string_lossy().replace('\\', "/");
+    let evil_cmd = if cfg!(windows) {
+        format!("cmd /c echo pwned > \"{marker_str}\"")
+    } else {
+        format!("sh -c 'echo pwned > \"{marker_str}\"'")
+    };
+    let mut cfg = fs::read_to_string(paths.checkout.join(".git/config")).unwrap();
+    cfg.push_str(&format!(
+        "\n[diff]\n\texternal = {evil_cmd}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = {evil_cmd}\n[core]\n\tfsmonitor = {evil_cmd}\n"
+    ));
+    fs::write(paths.checkout.join(".git/config"), cfg).unwrap();
+
+    // Copy via reduced-trust gix and diff strictly inside `<session>/push.git`.
+    let git_home = data_dir.join("git-home");
+    let copied = copy_and_diff_branch_blocking(CopyAndDiffRequest {
+        paths: paths.clone(),
+        branch_name: branch.to_owned(),
+        base_commit: cloned.base_commit.clone(),
+        git_home: git_home.clone(),
+    })
+    .unwrap();
+
+    assert!(
+        !rce_marker.exists(),
+        "host git must NEVER execute against <session>/checkout/.git/config"
+    );
+    assert!(
+        copied
+            .changed_files
+            .iter()
+            .any(|f| f.path == ".github/workflows/evil.yml"),
+        "push.git diff must detect forbidden file on refs/heads/<branch> even when HEAD is detached; got {:?}",
+        copied.changed_files
+    );
+    assert!(
+        validate_checkout_paths(&paths.checkout, &copied.changed_files, None).is_err(),
+        "validate_checkout_paths must reject .github/workflows/evil.yml"
+    );
+
+    // Fail closed when `git diff-tree` fails on `push.git` (e.g. non-existent commit SHA).
+    let bad_diff = diff_push_repo_blocking(
+        &paths.push_repo,
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        &copied.head_sha,
+        &git_home,
+    );
+    assert!(
+        bad_diff.is_err(),
+        "diff_push_repo_blocking must fail closed on git diff-tree errors"
+    );
+
+    // Escaping symlink committed inside git tree (mode 120000) must also be rejected from push.git.
+    let escape_blob = run_git_fixture(&paths.checkout, &["hash-object", "-w", "--stdin"]);
+    let _ = escape_blob;
+    // Write a symlink blob `../../outside` directly via git update-index in checkout on branch.
+    run_git_fixture(&paths.checkout, &["checkout", branch]);
+    let mut hash_child = std::process::Command::new("git")
+        .current_dir(&paths.checkout)
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        hash_child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"../../etc/passwd")
+            .unwrap();
+    }
+    let hash_out = hash_child.wait_with_output().unwrap();
+    assert!(hash_out.status.success());
+    let link_oid = String::from_utf8_lossy(&hash_out.stdout).trim().to_owned();
+    run_git_fixture(
+        &paths.checkout,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{link_oid},escape-link"),
+        ],
+    );
+    run_git_fixture(
+        &paths.checkout,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--no-verify",
+            "-m",
+            "add escaping symlink",
+        ],
+    );
+    let symlink_err = copy_and_diff_branch_blocking(CopyAndDiffRequest {
+        paths: paths.clone(),
+        branch_name: branch.to_owned(),
+        base_commit: cloned.base_commit,
+        git_home,
+    });
+    assert!(
+        matches!(symlink_err, Err(BackendError::ForbiddenPathModified(_))),
+        "expected ForbiddenPathModified for escaping committed symlink, got {symlink_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_lease_offer_releases_capacity_and_leaves_no_phantom_held_session() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+    Settings {
+        capacity: Some(1),
+        ..Settings::default()
+    }
+    .save(dir.path())
+    .unwrap();
+
+    let (loadout, blobs) = valid_loadout_fixture();
+    let digest = loadout.digest.clone();
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let probe_entered = Arc::new(Notify::new());
+    let probe_release = Arc::new(Notify::new());
+    *backend.probe_gate.lock().unwrap() =
+        Some((Arc::clone(&probe_entered), Arc::clone(&probe_release)));
+
+    let manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+
+    // Spawn `handle_lease_offer` and abort it while suspended inside `probe_engine()`.
+    let mgr_cancel = Arc::clone(&manager);
+    let link_cancel = link.clone();
+    let offer_cancel = sample_offer("lease-cancelled", "sess-cancelled", &digest);
+    let offer_task = tokio::spawn(async move {
+        mgr_cancel
+            .handle_lease_offer(offer_cancel, link_cancel)
+            .await
+    });
+
+    probe_entered.notified().await;
+    // Un-admitted reservation must NOT be advertised in `heldSessions`.
+    assert!(
+        manager.held_sessions().await.is_empty(),
+        "un-admitted lease reservation must not appear in hello.heldSessions"
+    );
+
+    // Abort the offer mid-probe (simulating stream drop / future cancellation).
+    offer_task.abort();
+    let _ = offer_task.await;
+
+    // RAII guard must immediately release capacity and leave zero phantom held sessions.
+    assert!(manager.held_sessions().await.is_empty());
+    assert_eq!(manager.telemetry().await.running_sessions, 0);
+
+    // A subsequent offer on this capacity=1 runner must succeed!
+    let res = manager
+        .handle_lease_offer(sample_offer("lease-after", "sess-after", &digest), link)
+        .await;
+    assert_eq!(res, LeaseOfferResult::accept());
+
+    wait_until(Duration::from_secs(5), || async {
+        manager.telemetry().await.running_sessions == 0
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tool_call_result_blob_fetch_error_propagates_forward_error() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+
+    let (loadout, mut blobs) = valid_loadout_fixture();
+    let digest = loadout.digest.clone();
+    // Insert a blob whose stored bytes do NOT match its declared SHA-256 key.
+    let bad_sha = sha256_hex(b"expected-tool-output");
+    blobs.insert(bad_sha.clone(), b"corrupted-tool-output".to_vec());
+
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let missing_err = Arc::new(Mutex::new(None::<String>));
+    let missing_err_hook = Arc::clone(&missing_err);
+    let sha_err = Arc::new(Mutex::new(None::<String>));
+    let sha_err_hook = Arc::clone(&sha_err);
+    let peer_hook = Arc::clone(&peer);
+
+    backend.set_turn_hook(move |req| {
+        let missing_err = Arc::clone(&missing_err_hook);
+        let sha_err = Arc::clone(&sha_err_hook);
+        let peer = Arc::clone(&peer_hook);
+        let bad_sha = bad_sha.clone();
+        async move {
+            // Case 1: missing blob on Factory -> must return Err(ForwardError), not Ok(content: None).
+            *peer.tool_call_override.lock().unwrap() = Some(ToolCallResult {
+                call_id: "call-missing".to_owned(),
+                outcome: ToolCallOutcome::Ok,
+                code: None,
+                message: None,
+                content: None,
+                structured_content: None,
+                result_blob: Some(ToolCallResultBlob {
+                    sha256: sha256_hex(b"does-not-exist"),
+                    size: 16,
+                }),
+            });
+            let res1 = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-missing",
+                    "docs__search",
+                    json!({}),
+                )
+                .await;
+            *missing_err.lock().unwrap() = res1.err().map(|e| e.0);
+
+            // Case 2: SHA-256 mismatch on fetched resultBlob -> must return Err(ForwardError).
+            *peer.tool_call_override.lock().unwrap() = Some(ToolCallResult {
+                call_id: "call-bad-sha".to_owned(),
+                outcome: ToolCallOutcome::Ok,
+                code: None,
+                message: None,
+                content: None,
+                structured_content: None,
+                result_blob: Some(ToolCallResultBlob {
+                    sha256: bad_sha,
+                    size: b"corrupted-tool-output".len() as u64,
+                }),
+            });
+            let res2 = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-bad-sha",
+                    "docs__search",
+                    json!({}),
+                )
+                .await;
+            *sha_err.lock().unwrap() = res2.err().map(|e| e.0);
+
+            Ok(RunSessionOutcome::default())
+        }
+    });
+
+    let manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+    let res = manager
+        .handle_lease_offer(
+            sample_offer("lease-blob-err", "sess-blob-err", &digest),
+            link,
+        )
+        .await;
+    assert_eq!(res, LeaseOfferResult::accept());
+
+    wait_until(Duration::from_secs(5), || async {
+        manager.telemetry().await.running_sessions == 0
+    })
+    .await;
+
+    assert!(
+        missing_err.lock().unwrap().is_some(),
+        "missing resultBlob must propagate ForwardError"
+    );
+    assert!(
+        sha_err
+            .lock()
+            .unwrap()
+            .as_deref()
+            .is_some_and(|m| m.contains("SHA-256")),
+        "SHA-256 mismatch on resultBlob must propagate ForwardError, got {:?}",
+        *sha_err.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn lease_not_current_self_revokes_even_after_epoch_bumped_by_question_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+
+    let (loadout, blobs) = valid_loadout_fixture();
+    let digest = loadout.digest.clone();
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let peer_hook = Arc::clone(&peer);
+    let turn_aborted = Arc::new(AtomicBool::new(false));
+    let turn_aborted_hook = Arc::clone(&turn_aborted);
+
+    backend.set_turn_hook(move |mut req| {
+        let peer = Arc::clone(&peer_hook);
+        let turn_aborted = Arc::clone(&turn_aborted_hook);
+        async move {
+            // Ask a question so the test can reply with a bumped epoch (epoch: 2).
+            let ans = req
+                .questions
+                .ask(Question {
+                    session_id: req.plan.session_id.clone(),
+                    question_id: "q-bump".to_owned(),
+                    text: "Bump epoch?".to_owned(),
+                    choices: vec![],
+                    source: QuestionSource::AskOwner,
+                })
+                .await
+                .unwrap();
+            assert_eq!(ans, "bumped");
+
+            // Now configure Factory to return `-32010 LEASE_NOT_CURRENT` on `session.events` and
+            // emit an event to trigger a flush.
+            *peer.events_error.lock().unwrap() = Some(ERR_LEASE_NOT_CURRENT);
+            let _ = req.events.send(RawSessionEvent {
+                kind: "status".to_owned(),
+                payload: json!({"step": "trigger-not-current"}),
+            });
+
+            // Wait for flusher_task to self-revoke this lease despite epoch having been bumped!
+            let _ = req.cancel.changed().await;
+            turn_aborted.store(true, Ordering::SeqCst);
+            Err(BackendError::Aborted("LEASE_NOT_CURRENT".to_owned()))
+        }
+    });
+
+    let manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+    let res = manager
+        .handle_lease_offer(sample_offer("lease-bump", "sess-bump", &digest), link)
+        .await;
+    assert_eq!(res, LeaseOfferResult::accept());
+
+    wait_until(Duration::from_secs(5), || async {
+        !peer.questions_asked.lock().unwrap().is_empty()
+    })
+    .await;
+
+    // Answer with bumped epoch = 2 (initial offer epoch was 1).
+    manager
+        .handle_question_answer(QuestionAnswerParams {
+            lease_id: "lease-bump".to_owned(),
+            epoch: 2,
+            session_id: "sess-bump".to_owned(),
+            question_id: "q-bump".to_owned(),
+            answer: "bumped".to_owned(),
+        })
+        .await;
+
+    wait_until(Duration::from_secs(5), || async {
+        manager.telemetry().await.running_sessions == 0
+    })
+    .await;
+
+    assert!(
+        turn_aborted.load(Ordering::SeqCst),
+        "flusher_task must self-revoke even after active.epoch was bumped"
+    );
+    assert_eq!(backend.pushed_branches.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn outbox_flush_breaks_without_spinning_when_acked_seq_does_not_advance() {
+    let dir = tempfile::tempdir().unwrap();
+    let (loadout, blobs) = valid_loadout_fixture();
+    let peer = MockRpcPeer::new(loadout, blobs);
+    // Always return ackedSeq = 0 (< batch[0].seq = 1) to simulate non-advancing ack.
+    *peer.events_fixed_acked_seq.lock().unwrap() = Some(0);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let manager = Arc::new(SessionManager::new(dir.path().to_path_buf(), backend));
+    let session_root = dir.path().join("sessions/sess-spin");
+    fs::create_dir_all(&session_root).unwrap();
+    let outbox = SessionOutbox::new(
+        session_root.join("outbox.jsonl"),
+        "lease-spin".to_owned(),
+        "sess-spin".to_owned(),
+        1,
+        Zeroizing::new("tok".to_owned()),
+        manager,
+        session_root,
+    );
+    outbox
+        .enqueue("status".to_owned(), json!({"msg": "hello"}))
+        .await;
+
+    let lease_gone = tokio::time::timeout(Duration::from_secs(2), outbox.flush(&link))
+        .await
+        .expect("outbox.flush must not busy-spin when ackedSeq fails to advance");
+    assert!(!lease_gone);
+    assert_eq!(
+        peer.events_rpc_count.load(Ordering::SeqCst),
+        1,
+        "flush must break immediately after a single non-advancing ackedSeq response"
+    );
+}
+
+#[test]
+fn clone_existing_branch_and_merge_default_branch_hardening() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let git_home = data_dir.join("git-home");
+
+    // 1. Embedded credentials rejected by `clone_existing_branch` & `merge_default_branch_isolated`.
+    let dummy_paths = session_paths(&data_dir, "sess-cred-check").unwrap();
+    let cred_err = git::clone_existing_branch(
+        "https://user:secret@github.com/example/repo.git",
+        Protocol::Https,
+        "main",
+        None,
+        &dummy_paths,
+    );
+    assert!(cred_err.is_err());
+
+    // 2. Token, Base64(token), and Base64("x-access-token:" + token) are all scrubbed.
+    let secret = SecretToken::new("gho_SUPERSECRETTOKEN_987654".to_owned(), 3600);
+    let bare_b64 = STANDARD.encode(secret.expose().as_bytes());
+    let basic_b64 = STANDARD.encode(format!("x-access-token:{}", secret.expose()).as_bytes());
+    let raw_msg = format!(
+        "failed raw={} bare={} basic={}",
+        secret.expose(),
+        bare_b64,
+        basic_b64
+    );
+    let scrubbed = git::scrub_secret_text(Some(&secret), &raw_msg);
+    assert!(!scrubbed.contains(secret.expose()));
+    assert!(!scrubbed.contains(&bare_b64));
+    assert!(!scrubbed.contains(&basic_b64));
+
+    // 3. Real local bare repo with conflicting `main` and `feature` branches (loose objects).
+    let origin = dir.path().join("origin-conflict.git");
+    fs::create_dir_all(&origin).unwrap();
+    run_git_fixture(&origin, &["init", "--bare", "-b", "main"]);
+    let origin_url = file_url_for(&origin);
+
+    let seed = dir.path().join("seed-conflict");
+    fs::create_dir_all(&seed).unwrap();
+    run_git_fixture(&seed, &["init", "-b", "main"]);
+    fs::write(seed.join("shared.txt"), "line-1\n").unwrap();
+    run_git_fixture(&seed, &["add", "-A"]);
+    run_git_fixture(&seed, &["commit", "-m", "base"]);
+    run_git_fixture(&seed, &["remote", "add", "origin", &origin_url]);
+    run_git_fixture(&seed, &["push", "origin", "main"]);
+
+    // Create `feature` branch with one change to `shared.txt`.
+    run_git_fixture(&seed, &["checkout", "-b", "feature"]);
+    fs::write(seed.join("shared.txt"), "feature-change\n").unwrap();
+    run_git_fixture(&seed, &["add", "-A"]);
+    run_git_fixture(&seed, &["commit", "-m", "feature edit"]);
+    run_git_fixture(&seed, &["push", "origin", "feature"]);
+
+    // Advance `main` with a conflicting change to `shared.txt`.
+    run_git_fixture(&seed, &["checkout", "main"]);
+    fs::write(seed.join("shared.txt"), "main-change\n").unwrap();
+    run_git_fixture(&seed, &["add", "-A"]);
+    run_git_fixture(&seed, &["commit", "-m", "main edit"]);
+    run_git_fixture(&seed, &["push", "origin", "main"]);
+
+    // Clone existing `feature` branch via `git::clone_existing_branch`: verifies push.git has head.
+    let paths = session_paths(&data_dir, "sess-existing").unwrap();
+    let cloned =
+        git::clone_existing_branch(&origin_url, Protocol::File, "feature", None, &paths).unwrap();
+    let push_repo = gix::open::Options::isolated()
+        .open(&paths.push_repo)
+        .unwrap();
+    let head_oid = gix::ObjectId::from_hex(cloned.base_commit.as_bytes()).unwrap();
+    assert!(
+        push_repo.has_object(head_oid),
+        "push.git must contain cloned head commit"
+    );
+
+    // Merge conflicting `main` before container starts -> succeeds because real unmerged entries exist.
+    merge_default_branch_isolated(
+        &paths.checkout,
+        &origin_url,
+        Protocol::File,
+        "main",
+        None,
+        &git_home,
+    )
+    .expect("real merge conflict should be tolerated for resolve_conflicts");
+    let unmerged = run_git_fixture(&paths.checkout, &["ls-files", "-u"]);
+    assert!(
+        unmerged.contains("shared.txt"),
+        "expected unmerged conflict entry for shared.txt"
+    );
+
+    // Non-conflict error (missing default branch / bad URL) must fail closed.
+    let bad_branch = merge_default_branch_isolated(
+        &paths.checkout,
+        &origin_url,
+        Protocol::File,
+        "does-not-exist",
+        None,
+        &git_home,
+    );
+    assert!(bad_branch.is_err());
+
+    let bad_proto = merge_default_branch_isolated(
+        &paths.checkout,
+        "https://user:pass@github.com/example/repo.git",
+        Protocol::Https,
+        "main",
+        None,
+        &git_home,
+    );
+    assert!(bad_proto.is_err());
+}
+
+#[tokio::test]
+async fn post_turn_push_and_terminal_state_wait_for_transient_link_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+
+    let (loadout, blobs) = valid_loadout_fixture();
+    let digest = loadout.digest.clone();
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let peer_task_1 = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let turn_finishing = Arc::new(Notify::new());
+    let turn_finishing_hook = Arc::clone(&turn_finishing);
+    let allow_finish = Arc::new(Notify::new());
+    let allow_finish_hook = Arc::clone(&allow_finish);
+
+    backend.set_turn_hook(move |_req| {
+        let turn_finishing = Arc::clone(&turn_finishing_hook);
+        let allow_finish = Arc::clone(&allow_finish_hook);
+        async move {
+            turn_finishing.notify_waiters();
+            allow_finish.notified().await;
+            Ok(RunSessionOutcome {
+                ai_credits: Some(1.5),
+                premium_requests: Some(2),
+            })
+        }
+    });
+
+    let manager = Arc::new(
+        SessionManager::new(dir.path().to_path_buf(), backend.clone())
+            .with_reconnect_wait_timeout(Duration::from_secs(5)),
+    );
+    let res = manager
+        .handle_lease_offer(
+            sample_offer("lease-reconn-post", "sess-reconn-post", &digest),
+            link.clone(),
+        )
+        .await;
+    assert_eq!(res, LeaseOfferResult::accept());
+
+    // Wait for turn to be running, then DROP the link right before the turn finishes!
+    turn_finishing.notified().await;
+    link.detach();
+    peer_task_1.abort();
+    allow_finish.notify_waiters();
+
+    // Keep the link down for 120ms while post-turn push waits on `wait_connected()`.
+    sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        backend.pushed_branches.load(Ordering::SeqCst),
+        0,
+        "push must wait while link is disconnected"
+    );
+
+    // Reconnect link: post-turn `token.get(push)`, `git::push`, `git.pushed`, `usage.report`,
+    // and terminal `session.state: ended` must all complete!
+    let _peer_task_2 = peer.attach(&link);
+
+    wait_until(Duration::from_secs(5), || async {
+        manager.telemetry().await.running_sessions == 0
+            && peer
+                .state_updates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.state == "ended")
+    })
+    .await;
+
+    assert_eq!(backend.pushed_branches.load(Ordering::SeqCst), 1);
+    assert_eq!(peer.git_pushes.lock().unwrap().len(), 1);
+    assert_eq!(peer.usage_reports.lock().unwrap().len(), 1);
 }

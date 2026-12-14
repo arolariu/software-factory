@@ -72,7 +72,7 @@ pub enum Protocol {
 }
 
 impl Protocol {
-    fn scheme(self) -> &'static str {
+    pub(crate) fn scheme(self) -> &'static str {
         match self {
             Protocol::Https => "https",
             Protocol::File => "file",
@@ -88,7 +88,7 @@ impl Protocol {
 
     /// The URL must use this protocol's scheme, and its authority must hold no user or password:
     /// a clone writes the URL into the checkout's configuration, where the agent can read it.
-    fn check(self, url: &str) -> Result<(), GitError> {
+    pub(crate) fn check(self, url: &str) -> Result<(), GitError> {
         let rest = url
             .strip_prefix(self.prefix())
             .ok_or(GitError::Protocol(self.prefix()))?;
@@ -234,6 +234,56 @@ pub fn clone(
     })
 }
 
+/// Clones an already-existing `session_branch` into the session's checkout with isolated gitoxide
+/// and seeds the bare push repository with the clone's packs and loose objects.
+///
+/// Validates `url` against `protocol` (rejecting embedded credentials), scrubs `token` and its
+/// Base64 forms from every error message, and verifies `push_repo.has_object(head)` before
+/// returning.
+pub fn clone_existing_branch(
+    url: &str,
+    protocol: Protocol,
+    session_branch: &str,
+    token: Option<&SecretToken>,
+    paths: &SessionPaths,
+) -> Result<Cloned, GitError> {
+    protocol.check(url)?;
+    let session_ref = branch_ref(session_branch)?;
+    let secrets = Secrets::new(token);
+    let failed = |err: gix::Error| gitoxide_error(&secrets, "could not clone the repository", &err);
+
+    let password = token.map(|token| Zeroizing::new(token.expose().to_owned()));
+    let interrupt = AtomicBool::new(false);
+    let mut fetch = gix::clone::PrepareFetch::new(
+        url,
+        &paths.checkout,
+        gix::create::Kind::WithWorktree,
+        gix::create::Options::default(),
+        gix::open::Options::isolated(),
+    )
+    .and_then(|fetch| fetch.with_ref_name(Some(session_ref.as_bstr())))
+    .map_err(failed)?
+    .configure_connection(move |connection| {
+        let password = password.clone();
+        connection.set_credentials(move |action| {
+            credentials(action, password.as_ref().map(|password| password.as_str()))
+        });
+        Ok(())
+    });
+    let (mut checkout, _) = fetch
+        .fetch_then_checkout(gix::progress::Discard, &interrupt)
+        .map_err(failed)?;
+    let (repo, _) = checkout
+        .main_worktree(gix::progress::Discard, &interrupt)
+        .map_err(failed)?;
+    let head = repo.head_id().map_err(failed)?.detach();
+
+    seed_push_repo(paths, session_ref, head)?;
+    Ok(Cloned {
+        base_commit: head.to_string(),
+    })
+}
+
 /// The answer to every request for credentials: the token, or no credentials at all, never a
 /// prompt nor a helper.
 fn credentials(action: Action, password: Option<&str>) -> gix::Result<Option<Outcome>> {
@@ -254,8 +304,8 @@ fn credentials(action: Action, password: Option<&str>) -> gix::Result<Option<Out
     }
 }
 
-/// A bare repository of the runner's own, outside the checkout, with the clone's packs and the
-/// base branch.
+/// A bare repository of the runner's own, outside the checkout, with the clone's packs, loose
+/// objects, and base branch.
 fn seed_push_repo(
     paths: &SessionPaths,
     base_ref: FullName,
@@ -277,26 +327,17 @@ fn seed_push_repo(
     .map_err(failed)?
     .to_thread_local();
 
-    let packs = paths.checkout.join(".git").join("objects").join("pack");
-    let seeded = paths.push_repo.join("objects").join("pack");
-    let copy_packs = || -> io::Result<()> {
-        for entry in fs::read_dir(&packs)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                fs::copy(entry.path(), seeded.join(entry.file_name()))?;
-            }
-        }
-        Ok(())
-    };
-    copy_packs().map_err(|err| {
+    let src_objects = paths.checkout.join(".git").join("objects");
+    let dst_objects = paths.push_repo.join("objects");
+    copy_objects_dir(&src_objects, &dst_objects).map_err(|err| {
         GitError::Io(format!(
-            "could not copy the clone's packs into {}: {err}",
-            seeded.display()
+            "could not copy the clone's objects into {}: {err}",
+            dst_objects.display()
         ))
     })?;
     if !push_repo.has_object(base) {
         return Err(GitError::Gitoxide(
-            "the clone's packs don't hold the base commit".to_owned(),
+            "the clone's objects don't hold the base commit".to_owned(),
         ));
     }
     push_repo
@@ -307,6 +348,44 @@ fn seed_push_repo(
             "clone: the base branch",
         ))
         .map_err(failed)?;
+    Ok(())
+}
+
+/// Copies packfiles (`pack/*`) and loose object fan-out directories (`[0-9a-f]{2}/*`) from a
+/// freshly cloned checkout into the runner's bare push repository.
+fn copy_objects_dir(src_objects: &Path, dst_objects: &Path) -> io::Result<()> {
+    let src_packs = src_objects.join("pack");
+    let dst_packs = dst_objects.join("pack");
+    if src_packs.is_dir() {
+        fs::create_dir_all(&dst_packs)?;
+        for entry in fs::read_dir(&src_packs)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                fs::copy(entry.path(), dst_packs.join(entry.file_name()))?;
+            }
+        }
+    }
+
+    for entry in fs::read_dir(src_objects)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.len() == 2 && name_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let dst_fanout = dst_objects.join(&name);
+            fs::create_dir_all(&dst_fanout)?;
+            for obj in fs::read_dir(entry.path())? {
+                let obj = obj?;
+                if obj.file_type()?.is_file() {
+                    fs::copy(obj.path(), dst_fanout.join(obj.file_name()))?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1071,10 +1150,12 @@ fn object_id(hex: &str) -> Result<ObjectId, GitError> {
         .map_err(|_| GitError::Invalid(format!("{hex:?} is not a full object ID")))
 }
 
-/// The token and its Base64 header form, to remove from anything captured before it's used.
+/// The token and its Base64 forms, to remove from anything captured before it's used.
 #[derive(Default)]
 struct Secrets<'a> {
     token: Option<&'a str>,
+    /// `base64(token)` in case a transport or error quotes it directly.
+    token_base64: Option<Zeroizing<String>>,
     /// `base64("x-access-token:" + token)`, for an `Authorization: Basic` header.
     basic: Option<Zeroizing<String>>,
 }
@@ -1084,6 +1165,7 @@ impl<'a> Secrets<'a> {
         let token = token
             .map(SecretToken::expose)
             .filter(|token| !token.is_empty());
+        let token_base64 = token.map(|token| Zeroizing::new(STANDARD.encode(token.as_bytes())));
         let basic = token.map(|token| {
             let mut plain =
                 Zeroizing::new(String::with_capacity(TOKEN_USER.len() + 1 + token.len()));
@@ -1092,16 +1174,31 @@ impl<'a> Secrets<'a> {
             plain.push_str(token);
             Zeroizing::new(STANDARD.encode(plain.as_bytes()))
         });
-        Secrets { token, basic }
+        Secrets {
+            token,
+            token_base64,
+            basic,
+        }
     }
 
-    /// The Base64 form first: it's the longer one.
+    /// Longest Base64 forms first, then raw token.
     fn all(&self) -> Vec<&str> {
-        [self.basic.as_deref().map(String::as_str), self.token]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            self.basic.as_deref().map(String::as_str),
+            self.token_base64.as_deref().map(String::as_str),
+            self.token,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
+}
+
+/// Scrubs `token`, `base64(token)`, and `base64("x-access-token:" + token)` from `text` and
+/// bounds the result to [`MAX_ERROR_TEXT`].
+pub(crate) fn scrub_secret_text(token: Option<&SecretToken>, text: &str) -> String {
+    let secrets = Secrets::new(token);
+    bounded_text(&secrets, |out| out.write_str(text))
 }
 
 /// Text written up to `limit` bytes, cut on a character boundary. Past the limit it refuses

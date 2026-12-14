@@ -22,7 +22,7 @@ use thiserror::Error;
 use tokio::{
     io::BufReader,
     sync::{RwLock, mpsc, oneshot, watch},
-    task::{JoinHandle, JoinSet},
+    task::JoinHandle,
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 use zeroize::Zeroizing;
@@ -134,6 +134,25 @@ impl LinkHandle {
     /// attached).
     pub fn subscribe_reconnect(&self) -> watch::Receiver<u64> {
         self.inner.generation_tx.subscribe()
+    }
+
+    /// Waits until an active stream sender is attached to this handle.
+    ///
+    /// Returns `true` as soon as connected (immediately if already connected), or `false` if the
+    /// handle's reconnect channel is closed while still disconnected.
+    pub async fn wait_connected(&self) -> bool {
+        if self.is_connected() {
+            return true;
+        }
+        let mut rx = self.subscribe_reconnect();
+        loop {
+            if self.is_connected() {
+                return true;
+            }
+            if rx.changed().await.is_err() {
+                return self.is_connected();
+            }
+        }
     }
 
     pub(crate) fn attach(&self, tx: mpsc::Sender<OutboundFrame>) {
@@ -1249,7 +1268,6 @@ async fn run_stream_protocol(
     let mut pending_heartbeats: BTreeMap<u64, Instant> = BTreeMap::new();
     let mut pending_calls: HashMap<u64, oneshot::Sender<Result<serde_json::Value, LinkCallError>>> =
         HashMap::new();
-    let mut inbound_tasks: JoinSet<()> = JoinSet::new();
 
     loop {
         let earliest_deadline = pending_heartbeats
@@ -1260,7 +1278,6 @@ async fn run_stream_protocol(
 
         tokio::select! {
             _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
-            Some(_) = inbound_tasks.join_next(), if !inbound_tasks.is_empty() => {}
             Ok(()) = telemetry_rx.changed() => {
                 let live = *telemetry_rx.borrow_and_update();
                 let mut guard = status.write().await;
@@ -1500,21 +1517,29 @@ async fn run_stream_protocol(
                             && let Ok(rot) = serde_json::from_value::<TokenRotatedParams>(params)
                             && rot.kind == TokenRotatedKind::Copilot
                         {
+                            // Detach from stream teardown so an already-received rotation finishes.
                             let mgr = Arc::clone(session_manager);
-                            inbound_tasks.spawn(async move {
+                            tokio::spawn(async move {
                                 mgr.handle_token_rotated().await;
                             });
                         }
                     }
                     JsonRpcMessage::Request { id, method, params } => {
-                        // Always dispatch asynchronously so handlers calling back into
-                        // `LinkHandle::call` can never deadlock the frame reader loop.
+                        // Dispatch detached from stream teardown so already-received state-mutating
+                        // RPCs (`lease.offer`, `lease.revoke`, `question.answer`) always finish
+                        // applying even if the QUIC stream drops immediately afterward, while
+                        // never blocking the frame reader loop.
                         let mgr = Arc::clone(session_manager);
                         let handle = link_handle.clone();
                         let reply_tx = outbound_tx.clone();
-                        inbound_tasks.spawn(async move {
-                            let reply = dispatch_inbound_request(id, method, params, mgr, handle).await;
-                            let _ = reply_tx.send(OutboundFrame::Raw(reply)).await;
+                        tokio::spawn(async move {
+                            let reply =
+                                dispatch_inbound_request(id, method, params, mgr, handle).await;
+                            let _ = timeout(
+                                Duration::from_secs(5),
+                                reply_tx.send(OutboundFrame::Raw(reply)),
+                            )
+                            .await;
                         });
                     }
                 },

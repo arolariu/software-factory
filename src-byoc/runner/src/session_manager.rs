@@ -13,7 +13,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, RwLock as StdRwLock,
+        Arc, Mutex as StdMutex, RwLock as StdRwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -68,6 +68,9 @@ use crate::{
 pub const MAX_EVENT_PAYLOAD_BYTES: usize = 4096;
 /// Default timeout while waiting for an owner's `question.answer` (10 minutes).
 pub const DEFAULT_QUESTION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Default deadline to wait for link reconnection before giving up on post-turn push and terminal
+/// session state reporting.
+pub const DEFAULT_RECONNECT_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Maximum number of unacknowledged events retained per session outbox.
 const MAX_OUTBOX_EVENTS: usize = 500;
 /// Maximum events sent in a single `session.events` batch.
@@ -172,15 +175,30 @@ pub struct RunSessionOutcome {
     pub premium_requests: Option<u64>,
 }
 
-/// Parameters for [`SessionBackend::commit_and_copy`].
+/// Parameters for [`SessionBackend::commit_uncommitted_in_container`].
 #[derive(Debug, Clone)]
-pub struct CommitAndCopyRequest {
+pub struct CommitInContainerRequest {
+    pub container_id: String,
+    pub branch_name: String,
+    pub author: CommitAuthor,
+    pub commit_message: String,
+}
+
+/// Parameters for [`SessionBackend::copy_and_diff_branch`].
+#[derive(Debug, Clone)]
+pub struct CopyAndDiffRequest {
     pub paths: SessionPaths,
     pub branch_name: String,
     pub base_commit: String,
-    pub author: CommitAuthor,
-    pub commit_message: String,
     pub git_home: PathBuf,
+}
+
+/// Result of copying `refs/heads/<branch_name>` into `<session>/push.git` and computing the exact
+/// tree diff against `base_commit` inside the trusted `push.git`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopiedBranchDiff {
+    pub head_sha: String,
+    pub changed_files: Vec<GitChangedFile>,
 }
 
 /// Parameters for [`SessionBackend::push_branch`].
@@ -211,12 +229,18 @@ pub trait SessionBackend: Send + Sync {
     ) -> Result<PreparedWorkspace, BackendError>;
     async fn start_container(&self, spec: ContainerSpec) -> Result<Started, BackendError>;
     async fn run_session(&self, req: RunSessionRequest) -> Result<RunSessionOutcome, BackendError>;
-    async fn inspect_checkout_changes(
+    /// Stages and commits any uncommitted changes inside the running session container onto
+    /// `refs/heads/<branch_name>` so host `git` never reads `<session>/checkout/.git/config`.
+    async fn commit_uncommitted_in_container(
         &self,
-        paths: &SessionPaths,
-        base_commit: &str,
-    ) -> Result<Vec<GitChangedFile>, BackendError>;
-    async fn commit_and_copy(&self, req: CommitAndCopyRequest) -> Result<String, BackendError>;
+        req: CommitInContainerRequest,
+    ) -> Result<(), BackendError>;
+    /// Copies `refs/heads/<branch_name>` from `<session>/checkout` into `<session>/push.git` via
+    /// reduced-trust `gix`, then diffs `base_commit..head` strictly inside `<session>/push.git`.
+    async fn copy_and_diff_branch(
+        &self,
+        req: CopyAndDiffRequest,
+    ) -> Result<CopiedBranchDiff, BackendError>;
     async fn push_branch(&self, req: PushBranchRequest) -> Result<(), BackendError>;
 }
 
@@ -329,25 +353,214 @@ impl SessionBackend for ContainerSessionBackend {
             .map_err(|_| BackendError::Runtime("session runtime task panicked".to_owned()))?
     }
 
-    async fn inspect_checkout_changes(
+    async fn commit_uncommitted_in_container(
         &self,
-        paths: &SessionPaths,
-        base_commit: &str,
-    ) -> Result<Vec<GitChangedFile>, BackendError> {
-        let paths = paths.clone();
-        let base_commit = base_commit.to_owned();
-        let git_home = self.data_dir.join("git-home");
-        tokio::task::spawn_blocking(move || {
-            inspect_checkout_changes_blocking(&paths, &base_commit, &git_home)
-        })
-        .await
-        .map_err(|_| BackendError::Git("inspect checkout task panicked".to_owned()))?
+        req: CommitInContainerRequest,
+    ) -> Result<(), BackendError> {
+        let expected_ref = format!("refs/heads/{}", req.branch_name);
+        gix::refs::FullName::try_from(expected_ref.as_str()).map_err(|_| {
+            BackendError::Git(format!("{:?} is not a valid branch name", req.branch_name))
+        })?;
+
+        let engine = self.connect_engine().await?;
+        let status = engine
+            .exec(
+                &req.container_id,
+                &[
+                    "git",
+                    "-C",
+                    "/workspace",
+                    "-c",
+                    "safe.directory=/workspace",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "status",
+                    "--porcelain=v1",
+                ],
+            )
+            .await
+            .map_err(|err| BackendError::Git(format!("container git status failed: {err}")))?;
+        if status.exit_code != 0 {
+            return Err(BackendError::Git(format!(
+                "container git status exited with {}: {}",
+                status.exit_code,
+                status.stderr.trim()
+            )));
+        }
+        if status.stdout.trim().is_empty() {
+            return Ok(());
+        }
+
+        // Ensure uncommitted changes always land on `refs/heads/<branch_name>`, never on a
+        // detached or foreign `HEAD`.
+        let sym = engine
+            .exec(
+                &req.container_id,
+                &[
+                    "git",
+                    "-C",
+                    "/workspace",
+                    "-c",
+                    "safe.directory=/workspace",
+                    "symbolic-ref",
+                    "-q",
+                    "HEAD",
+                ],
+            )
+            .await
+            .map_err(|err| {
+                BackendError::Git(format!("container git symbolic-ref failed: {err}"))
+            })?;
+        if sym.exit_code != 0 || sym.stdout.trim() != expected_ref {
+            let head_oid = engine
+                .exec(
+                    &req.container_id,
+                    &[
+                        "git",
+                        "-C",
+                        "/workspace",
+                        "-c",
+                        "safe.directory=/workspace",
+                        "rev-parse",
+                        "--verify",
+                        "HEAD",
+                    ],
+                )
+                .await
+                .map_err(|err| {
+                    BackendError::Git(format!("container git rev-parse HEAD failed: {err}"))
+                })?;
+            let branch_oid = engine
+                .exec(
+                    &req.container_id,
+                    &[
+                        "git",
+                        "-C",
+                        "/workspace",
+                        "-c",
+                        "safe.directory=/workspace",
+                        "rev-parse",
+                        "--verify",
+                        &expected_ref,
+                    ],
+                )
+                .await
+                .map_err(|err| {
+                    BackendError::Git(format!(
+                        "container git rev-parse {expected_ref} failed: {err}"
+                    ))
+                })?;
+            if head_oid.exit_code != 0
+                || branch_oid.exit_code != 0
+                || head_oid.stdout.trim().is_empty()
+                || head_oid.stdout.trim() != branch_oid.stdout.trim()
+            {
+                return Err(BackendError::Git(format!(
+                    "HEAD is not on {expected_ref}; refusing to commit uncommitted changes onto a detached or foreign HEAD"
+                )));
+            }
+            let attach = engine
+                .exec(
+                    &req.container_id,
+                    &[
+                        "git",
+                        "-C",
+                        "/workspace",
+                        "-c",
+                        "safe.directory=/workspace",
+                        "symbolic-ref",
+                        "HEAD",
+                        &expected_ref,
+                    ],
+                )
+                .await
+                .map_err(|err| {
+                    BackendError::Git(format!("container git symbolic-ref attach failed: {err}"))
+                })?;
+            if attach.exit_code != 0 {
+                return Err(BackendError::Git(format!(
+                    "container git symbolic-ref attach failed ({}): {}",
+                    attach.exit_code,
+                    attach.stderr.trim()
+                )));
+            }
+        }
+
+        let add = engine
+            .exec(
+                &req.container_id,
+                &[
+                    "git",
+                    "-C",
+                    "/workspace",
+                    "-c",
+                    "safe.directory=/workspace",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "add",
+                    "-A",
+                ],
+            )
+            .await
+            .map_err(|err| BackendError::Git(format!("container git add failed: {err}")))?;
+        if add.exit_code != 0 {
+            return Err(BackendError::Git(format!(
+                "container git add -A exited with {}: {}",
+                add.exit_code,
+                add.stderr.trim()
+            )));
+        }
+
+        let user_name = format!("user.name={}", req.author.name);
+        let user_email = format!("user.email={}", req.author.email);
+        let commit = engine
+            .exec(
+                &req.container_id,
+                &[
+                    "git",
+                    "-C",
+                    "/workspace",
+                    "-c",
+                    "safe.directory=/workspace",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    &user_name,
+                    "-c",
+                    &user_email,
+                    "commit",
+                    "--no-verify",
+                    "-m",
+                    &req.commit_message,
+                ],
+            )
+            .await
+            .map_err(|err| BackendError::Git(format!("container git commit failed: {err}")))?;
+        if commit.exit_code != 0 {
+            return Err(BackendError::Git(format!(
+                "container git commit exited with {}: {}",
+                commit.exit_code,
+                commit.stderr.trim()
+            )));
+        }
+        Ok(())
     }
 
-    async fn commit_and_copy(&self, req: CommitAndCopyRequest) -> Result<String, BackendError> {
-        tokio::task::spawn_blocking(move || commit_and_copy_blocking(req))
+    async fn copy_and_diff_branch(
+        &self,
+        req: CopyAndDiffRequest,
+    ) -> Result<CopiedBranchDiff, BackendError> {
+        tokio::task::spawn_blocking(move || copy_and_diff_branch_blocking(req))
             .await
-            .map_err(|_| BackendError::Git("commit_and_copy task panicked".to_owned()))?
+            .map_err(|_| BackendError::Git("copy_and_diff_branch task panicked".to_owned()))?
     }
 
     async fn push_branch(&self, req: PushBranchRequest) -> Result<(), BackendError> {
@@ -547,6 +760,10 @@ struct ActiveSession {
     state: String,
     last_acked_seq: u64,
     container_id: Option<String>,
+    /// True only once `handle_lease_offer` has finished probing, persisted `lease.json`, and
+    /// spawned the session task; prevents un-admitted reservations from leaking into
+    /// `hello.heldSessions`.
+    admitted: bool,
     revoked: Arc<AtomicBool>,
     cancel_tx: watch::Sender<bool>,
     token_refresh_tx: mpsc::Sender<SecretToken>,
@@ -560,13 +777,45 @@ struct ManagerState {
     engine_available: bool,
 }
 
+/// RAII guard that releases a reserved capacity slot in [`SessionManager`] if `handle_lease_offer`
+/// returns early, panics, or is cancelled while awaiting `probe_engine()`.
+struct LeaseReservationGuard {
+    manager: Arc<SessionManager>,
+    lease_id: Option<String>,
+}
+
+impl LeaseReservationGuard {
+    fn new(manager: Arc<SessionManager>, lease_id: String) -> Self {
+        Self {
+            manager,
+            lease_id: Some(lease_id),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.lease_id = None;
+    }
+}
+
+impl Drop for LeaseReservationGuard {
+    fn drop(&mut self) {
+        if let Some(lease_id) = self.lease_id.take() {
+            let mut guard = self.manager.lock_state();
+            guard.sessions.remove(&lease_id);
+            guard.questions.retain(|(lid, _), _| lid != &lease_id);
+            self.manager.publish_telemetry_locked(&guard);
+        }
+    }
+}
+
 /// Orchestrates all active BYOC session leases on this runner.
 pub struct SessionManager {
     data_dir: PathBuf,
     backend: Arc<dyn SessionBackend>,
-    state: Mutex<ManagerState>,
+    state: StdMutex<ManagerState>,
     telemetry_tx: watch::Sender<RunnerTelemetry>,
     question_timeout: Duration,
+    reconnect_wait_timeout: Duration,
 }
 
 impl SessionManager {
@@ -576,13 +825,14 @@ impl SessionManager {
         Self {
             data_dir,
             backend: runtime_backend,
-            state: Mutex::new(ManagerState {
+            state: StdMutex::new(ManagerState {
                 sessions: HashMap::new(),
                 questions: HashMap::new(),
                 engine_available: false,
             }),
             telemetry_tx,
             question_timeout: DEFAULT_QUESTION_TIMEOUT,
+            reconnect_wait_timeout: DEFAULT_RECONNECT_WAIT_TIMEOUT,
         }
     }
 
@@ -596,6 +846,17 @@ impl SessionManager {
     pub fn with_question_timeout(mut self, question_timeout: Duration) -> Self {
         self.question_timeout = question_timeout;
         self
+    }
+
+    /// Overrides how long post-turn push and terminal state RPCs wait for link reconnection
+    /// (defaults to 60 seconds).
+    pub fn with_reconnect_wait_timeout(mut self, reconnect_wait_timeout: Duration) -> Self {
+        self.reconnect_wait_timeout = reconnect_wait_timeout;
+        self
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, ManagerState> {
+        self.state.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     /// Subscribes to live [`RunnerTelemetry`] updates whenever sessions start/end or engine
@@ -625,7 +886,7 @@ impl SessionManager {
 
         cleanup_sessions_root(&self.data_dir);
         let engine_available = self.backend.probe_engine().await;
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         guard.engine_available = engine_available;
         self.publish_telemetry_locked(&guard);
     }
@@ -658,7 +919,7 @@ impl SessionManager {
 
         // Reserve capacity slot atomically before probing engine so concurrent offers never race.
         {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.lock_state();
             if guard.sessions.contains_key(&offer.lease_id)
                 || guard
                     .sessions
@@ -683,6 +944,7 @@ impl SessionManager {
                     state: "starting".to_owned(),
                     last_acked_seq: 0,
                     container_id: None,
+                    admitted: false,
                     revoked: Arc::clone(&revoked),
                     cancel_tx,
                     token_refresh_tx,
@@ -691,14 +953,18 @@ impl SessionManager {
                 },
             );
         }
+        // RAII guard ensures the reserved slot is released immediately if this future is
+        // cancelled or returns early before the session task is spawned.
+        let mut reservation = LeaseReservationGuard::new(Arc::clone(self), offer.lease_id.clone());
 
         let engine_ok = self.backend.probe_engine().await;
         if !engine_ok {
-            let mut guard = self.state.lock().await;
-            guard.engine_available = false;
-            guard.sessions.remove(&offer.lease_id);
-            self.publish_telemetry_locked(&guard);
+            self.lock_state().engine_available = false;
             return LeaseOfferResult::decline("ENGINE_UNAVAILABLE");
+        }
+
+        if revoked.load(Ordering::SeqCst) {
+            return LeaseOfferResult::decline("LEASE_REVOKED");
         }
 
         // Persist non-secret lease metadata atomically before replying `{ accepted: true }`.
@@ -715,9 +981,6 @@ impl SessionManager {
             container_id: None,
         };
         if write_persisted_lease(&paths.root, &persisted).is_err() {
-            let mut guard = self.state.lock().await;
-            guard.sessions.remove(&offer.lease_id);
-            self.publish_telemetry_locked(&guard);
             return LeaseOfferResult::decline("STORAGE_ERROR");
         }
 
@@ -739,11 +1002,13 @@ impl SessionManager {
                 .await;
         });
 
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         guard.engine_available = true;
         if let Some(active) = guard.sessions.get_mut(&lease_id_key) {
+            active.admitted = true;
             active.task = Some(task);
         }
+        reservation.disarm();
         self.publish_telemetry_locked(&guard);
         LeaseOfferResult::accept()
     }
@@ -751,7 +1016,7 @@ impl SessionManager {
     /// Immediately aborts an active lease if `revoke.epoch >= active.epoch`, skipping push and
     /// tearing down its container and workspace.
     pub async fn handle_lease_revoke(&self, revoke: LeaseRevokeParams) {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         if let Some(active) = guard.sessions.get_mut(&revoke.lease_id) {
             if revoke.epoch < active.epoch {
                 return;
@@ -765,10 +1030,21 @@ impl SessionManager {
             .retain(|(lease_id, _), _| lease_id != &revoke.lease_id);
     }
 
+    /// Unconditionally revokes a local lease regardless of epoch (used when Factory replies
+    /// `-32010 LEASE_NOT_CURRENT` to an outbox flush even if `active.epoch` was bumped earlier).
+    fn force_revoke_local(&self, lease_id: &str) {
+        let mut guard = self.lock_state();
+        if let Some(active) = guard.sessions.get_mut(lease_id) {
+            active.revoked.store(true, Ordering::SeqCst);
+            let _ = active.cancel_tx.send(true);
+        }
+        guard.questions.retain(|(lid, _), _| lid != lease_id);
+    }
+
     /// Resolves a waiting `question.ask` call on an active lease.
     pub async fn handle_question_answer(&self, answer: QuestionAnswerParams) {
         let waiter = {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.lock_state();
             if let Some(active) = guard.sessions.get_mut(&answer.lease_id) {
                 if answer.epoch < active.epoch || active.session_id != answer.session_id {
                     return;
@@ -790,10 +1066,11 @@ impl SessionManager {
     /// installation via `adapter::install_token`.
     pub async fn handle_token_rotated(&self) {
         let targets: Vec<(String, u64, String, mpsc::Sender<SecretToken>, LinkHandle)> = {
-            let guard = self.state.lock().await;
+            let guard = self.lock_state();
             guard
                 .sessions
                 .values()
+                .filter(|s| s.admitted)
                 .map(|s| {
                     (
                         s.lease_id.clone(),
@@ -856,7 +1133,7 @@ impl SessionManager {
         }
         cleanup_sessions_root(&self.data_dir);
 
-        let guard = self.state.lock().await;
+        let guard = self.lock_state();
         self.publish_telemetry_locked(&guard);
     }
 
@@ -876,7 +1153,7 @@ impl SessionManager {
     }
 
     async fn cancel_active_sessions(&self) -> Vec<JoinHandle<()>> {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         guard.questions.clear();
         let mut tasks = Vec::new();
         for active in guard.sessions.values_mut() {
@@ -889,12 +1166,13 @@ impl SessionManager {
         tasks
     }
 
-    /// Returns the live summary of all currently held leases for `hello.heldSessions`.
+    /// Returns the live summary of all currently held admitted leases for `hello.heldSessions`.
     pub async fn held_sessions(&self) -> Vec<HeldSessionSummary> {
-        let guard = self.state.lock().await;
+        let guard = self.lock_state();
         let mut items: Vec<HeldSessionSummary> = guard
             .sessions
             .values()
+            .filter(|s| s.admitted)
             .map(|s| HeldSessionSummary {
                 lease_id: s.lease_id.clone(),
                 epoch: s.epoch,
@@ -910,14 +1188,15 @@ impl SessionManager {
     /// Probes engine availability and returns live runner telemetry.
     pub async fn telemetry(&self) -> RunnerTelemetry {
         let engine_available = self.backend.probe_engine().await;
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         guard.engine_available = engine_available;
         self.publish_telemetry_locked(&guard)
     }
 
     fn publish_telemetry_locked(&self, guard: &ManagerState) -> RunnerTelemetry {
+        let running = guard.sessions.values().filter(|s| s.admitted).count();
         let telemetry = RunnerTelemetry {
-            running_sessions: u32::try_from(guard.sessions.len()).unwrap_or(u32::MAX),
+            running_sessions: u32::try_from(running).unwrap_or(u32::MAX),
             parked_sessions: 0,
             engine_available: guard.engine_available,
         };
@@ -966,7 +1245,7 @@ impl SessionManager {
         container_id: Option<String>,
     ) {
         let persisted = {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.lock_state();
             let Some(active) = guard.sessions.get_mut(lease_id) else {
                 return;
             };
@@ -992,7 +1271,7 @@ impl SessionManager {
 
     async fn update_last_acked_seq(&self, lease_id: &str, session_root: &Path, acked_seq: u64) {
         let persisted = {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.lock_state();
             let Some(active) = guard.sessions.get_mut(lease_id) else {
                 return;
             };
@@ -1017,7 +1296,7 @@ impl SessionManager {
     }
 
     async fn current_epoch(&self, lease_id: &str, fallback: u64) -> u64 {
-        let guard = self.state.lock().await;
+        let guard = self.lock_state();
         guard
             .sessions
             .get(lease_id)
@@ -1030,16 +1309,80 @@ impl SessionManager {
         question_id: String,
     ) -> oneshot::Receiver<String> {
         let (tx, rx) = oneshot::channel();
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         guard.questions.insert((lease_id, question_id), tx);
         rx
     }
 
     async fn remove_question_waiter(&self, lease_id: &str, question_id: &str) {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         guard
             .questions
             .remove(&(lease_id.to_owned(), question_id.to_owned()));
+    }
+
+    async fn wait_link_connected_until(
+        &self,
+        link: &LinkHandle,
+        deadline: tokio::time::Instant,
+        revoked: &AtomicBool,
+        cancel_rx: &watch::Receiver<bool>,
+    ) -> bool {
+        if revoked.load(Ordering::SeqCst) || *cancel_rx.borrow() {
+            return false;
+        }
+        if link.is_connected() {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let mut cancel = cancel_rx.clone();
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancel) => false,
+            _ = tokio::time::sleep(remaining) => false,
+            connected = link.wait_connected() => connected && !revoked.load(Ordering::SeqCst),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn call_waiting_reconnect_until<P, R, F>(
+        &self,
+        link: &LinkHandle,
+        lease_id: &str,
+        fallback_epoch: u64,
+        method: &str,
+        make_params: F,
+        deadline: tokio::time::Instant,
+        revoked: &AtomicBool,
+        cancel_rx: &watch::Receiver<bool>,
+    ) -> Result<R, LinkCallError>
+    where
+        P: Serialize,
+        R: serde::de::DeserializeOwned,
+        F: Fn(u64) -> P,
+    {
+        loop {
+            if !self
+                .wait_link_connected_until(link, deadline, revoked, cancel_rx)
+                .await
+            {
+                return Err(LinkCallError::Disconnected);
+            }
+            let epoch = self.current_epoch(lease_id, fallback_epoch).await;
+            let params = make_params(epoch);
+            match link.call::<P, R>(method, &params).await {
+                Ok(res) => return Ok(res),
+                Err(LinkCallError::Disconnected) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(LinkCallError::Disconnected);
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1078,19 +1421,12 @@ impl SessionManager {
         let mut flush_cancel = cancel_rx.clone();
         let manager_flush = Arc::clone(&self);
         let lease_id_flush = offer.lease_id.clone();
-        let epoch_flush = offer.epoch;
         let flusher_task = tokio::spawn(async move {
             let mut reconnect_rx = link_flush.subscribe_reconnect();
             loop {
                 let lease_gone = outbox_flush.flush(&link_flush).await;
                 if lease_gone {
-                    manager_flush
-                        .handle_lease_revoke(LeaseRevokeParams {
-                            lease_id: lease_id_flush.clone(),
-                            epoch: epoch_flush,
-                            reason: "LEASE_NOT_CURRENT".to_owned(),
-                        })
-                        .await;
+                    manager_flush.force_revoke_local(&lease_id_flush);
                     break;
                 }
                 tokio::select! {
@@ -1123,26 +1459,35 @@ impl SessionManager {
             )
             .await;
 
-        // Finish ingesting any queued events and do a final best-effort outbox flush before
-        // reporting terminal session state.
+        // Finish ingesting any queued events and do a final outbox flush (waiting for transient
+        // reconnect up to `reconnect_wait_timeout`) before reporting terminal session state.
         drop(event_tx);
         let _ = ingest_task.await;
-        if !revoked.load(Ordering::SeqCst) {
-            let _ = outbox.flush(&link).await;
-        }
         flusher_task.abort();
         let _ = flusher_task.await;
 
-        // Report terminal state unless revoked/unpaired.
-        let epoch = self.current_epoch(&offer.lease_id, offer.epoch).await;
-        if !revoked.load(Ordering::SeqCst) {
+        let terminal_deadline = tokio::time::Instant::now() + self.reconnect_wait_timeout;
+        let mut lease_not_current = false;
+        if !revoked.load(Ordering::SeqCst)
+            && self
+                .wait_link_connected_until(&link, terminal_deadline, &revoked, &cancel_rx)
+                .await
+        {
+            lease_not_current = outbox.flush(&link).await;
+        }
+
+        // Report terminal state unless revoked/unpaired or Factory reported LEASE_NOT_CURRENT.
+        if !revoked.load(Ordering::SeqCst) && !lease_not_current {
             match run_result {
                 Ok(outcome) => {
                     if outcome.ai_credits.is_some() || outcome.premium_requests.is_some() {
-                        let _ = link
-                            .call::<UsageReportParams, OkResult>(
+                        let _ = self
+                            .call_waiting_reconnect_until::<UsageReportParams, OkResult, _>(
+                                &link,
+                                &offer.lease_id,
+                                offer.epoch,
                                 METHOD_USAGE_REPORT,
-                                &UsageReportParams {
+                                |epoch| UsageReportParams {
                                     lease_id: offer.lease_id.clone(),
                                     epoch,
                                     session_id: offer.session_id.clone(),
@@ -1150,33 +1495,46 @@ impl SessionManager {
                                     premium_requests: outcome.premium_requests,
                                     source: UsageSource::Sdk,
                                 },
+                                terminal_deadline,
+                                &revoked,
+                                &cancel_rx,
                             )
                             .await;
                     }
-                    let _ = link
-                        .call::<SessionStateParams, OkResult>(
+                    let _ = self
+                        .call_waiting_reconnect_until::<SessionStateParams, OkResult, _>(
+                            &link,
+                            &offer.lease_id,
+                            offer.epoch,
                             METHOD_SESSION_STATE,
-                            &SessionStateParams {
+                            |epoch| SessionStateParams {
                                 lease_id: offer.lease_id.clone(),
                                 epoch,
                                 session_id: offer.session_id.clone(),
                                 state: "ended".to_owned(),
                                 head_sha: outcome.result_sha.clone(),
-                                base_sha: Some(outcome.base_sha),
-                                result_sha: outcome.result_sha,
+                                base_sha: Some(outcome.base_sha.clone()),
+                                result_sha: outcome.result_sha.clone(),
                                 error_code: None,
                                 error_category: None,
                                 error_note: None,
                                 exit_code: Some(0),
                             },
+                            terminal_deadline,
+                            &revoked,
+                            &cancel_rx,
                         )
                         .await;
                 }
                 Err(failure) => {
-                    let _ = link
-                        .call::<SessionStateParams, OkResult>(
+                    let redacted_note = redact_text(&failure.note, Some(&conn_token));
+                    let _ = self
+                        .call_waiting_reconnect_until::<SessionStateParams, OkResult, _>(
+                            &link,
+                            &offer.lease_id,
+                            offer.epoch,
                             METHOD_SESSION_STATE,
-                            &SessionStateParams {
+                            |epoch| SessionStateParams {
                                 lease_id: offer.lease_id.clone(),
                                 epoch,
                                 session_id: offer.session_id.clone(),
@@ -1186,9 +1544,12 @@ impl SessionManager {
                                 result_sha: None,
                                 error_code: Some(failure.code.to_owned()),
                                 error_category: Some(failure.category.to_owned()),
-                                error_note: Some(redact_text(&failure.note, Some(&conn_token))),
+                                error_note: Some(redacted_note.clone()),
                                 exit_code: Some(1),
                             },
+                            terminal_deadline,
+                            &revoked,
+                            &cancel_rx,
                         )
                         .await;
                 }
@@ -1201,7 +1562,7 @@ impl SessionManager {
         }
         let _ = remove_dir_best_effort(&paths.root);
 
-        let mut guard = self.state.lock().await;
+        let mut guard = self.lock_state();
         guard.sessions.remove(&offer.lease_id);
         guard
             .questions
@@ -1453,44 +1814,59 @@ impl SessionManager {
 
         check_revoked()?;
 
-        // 8. Post-turn checkout path validation, commit, copy, push, and `git.pushed`.
+        // 8. Post-turn commit (inside container), container stop, reduced-trust copy into
+        // `<session>/push.git`, exact tree-diff validation on `push.git`, push, and `git.pushed`.
         let mut result_sha = Some(workspace.head_sha.clone());
         if offer.push_branch {
-            let changed_files = self
+            if let Some(cid) = container_id_slot.as_deref() {
+                self.backend
+                    .commit_uncommitted_in_container(CommitInContainerRequest {
+                        container_id: cid.to_owned(),
+                        branch_name: offer.branch_name.clone(),
+                        author: offer.author.clone(),
+                        commit_message: offer.commit_message.clone(),
+                    })
+                    .await
+                    .map_err(map_backend_error)?;
+            }
+
+            // Stop container before reading checkout objects to prevent any TOCTOU race.
+            if let Some(cid) = container_id_slot.take() {
+                let _ = self.backend.stop_and_remove_container(&cid).await;
+            }
+
+            check_revoked()?;
+            let copied = self
                 .backend
-                .inspect_checkout_changes(paths, &workspace.base_commit)
+                .copy_and_diff_branch(CopyAndDiffRequest {
+                    paths: paths.clone(),
+                    branch_name: offer.branch_name.clone(),
+                    base_commit: workspace.base_commit.clone(),
+                    git_home: git_home.clone(),
+                })
                 .await
                 .map_err(map_backend_error)?;
 
-            // Review Focus #1: verify modified/untracked files and symlinks BEFORE committing/pushing.
+            // Review Focus #1: verify the exact tree diff copied into `<session>/push.git`
+            // (and checkout symlinks) BEFORE requesting a push token or calling `git::push`.
             validate_checkout_paths(
                 &paths.checkout,
-                &changed_files,
+                &copied.changed_files,
                 offer.allowed_write_prefixes.as_deref(),
             )
             .map_err(|reason| LeaseFailure::new("FORBIDDEN_PATH_MODIFIED", "security", reason))?;
 
-            if !changed_files.is_empty() {
+            if !copied.changed_files.is_empty() {
                 check_revoked()?;
-                let new_head = self
-                    .backend
-                    .commit_and_copy(CommitAndCopyRequest {
-                        paths: paths.clone(),
-                        branch_name: offer.branch_name.clone(),
-                        base_commit: workspace.base_commit.clone(),
-                        author: offer.author.clone(),
-                        commit_message: offer.commit_message.clone(),
-                        git_home: git_home.clone(),
-                    })
-                    .await
-                    .map_err(map_backend_error)?;
-
-                check_revoked()?;
-                let epoch = self.current_epoch(&offer.lease_id, offer.epoch).await;
-                let push_token_res = link
-                    .call::<TokenGetParams, TokenGetResult>(
+                let push_deadline = tokio::time::Instant::now() + self.reconnect_wait_timeout;
+                let new_head = copied.head_sha;
+                let push_token_res = self
+                    .call_waiting_reconnect_until::<TokenGetParams, TokenGetResult, _>(
+                        link,
+                        &offer.lease_id,
+                        offer.epoch,
                         METHOD_TOKEN_GET,
-                        &TokenGetParams {
+                        |epoch| TokenGetParams {
                             lease_id: offer.lease_id.clone(),
                             epoch,
                             session_id: offer.session_id.clone(),
@@ -1499,6 +1875,9 @@ impl SessionManager {
                             branch: Some(offer.branch_name.clone()),
                             head_sha: Some(new_head.clone()),
                         },
+                        push_deadline,
+                        revoked,
+                        &cancel_rx,
                     )
                     .await
                     .map_err(|err| {
@@ -1522,18 +1901,23 @@ impl SessionManager {
                     .await
                     .map_err(map_backend_error)?;
 
-                let epoch = self.current_epoch(&offer.lease_id, offer.epoch).await;
-                link.call::<GitPushedParams, OkResult>(
+                self.call_waiting_reconnect_until::<GitPushedParams, OkResult, _>(
+                    link,
+                    &offer.lease_id,
+                    offer.epoch,
                     METHOD_GIT_PUSHED,
-                    &GitPushedParams {
+                    |epoch| GitPushedParams {
                         lease_id: offer.lease_id.clone(),
                         epoch,
                         session_id: offer.session_id.clone(),
                         branch: offer.branch_name.clone(),
                         base_sha: workspace.base_commit.clone(),
                         head_sha: new_head.clone(),
-                        changed_files,
+                        changed_files: copied.changed_files.clone(),
                     },
+                    push_deadline,
+                    revoked,
+                    &cancel_rx,
                 )
                 .await
                 .map_err(|err| LeaseFailure::new("GIT_PUSH_ACK_FAILED", "link", err.to_string()))?;
@@ -1899,9 +2283,16 @@ impl ToolForwarder for LinkToolForwarder {
             && res.content.is_none()
             && res.structured_content.is_none()
             && let Some(blob) = res.result_blob.clone()
-            && let Ok(bytes) =
-                fetch_blob_chunks(&self.lease_id, epoch, &blob.sha256, blob.size, &self.link).await
         {
+            let bytes =
+                fetch_blob_chunks(&self.lease_id, epoch, &blob.sha256, blob.size, &self.link)
+                    .await
+                    .map_err(|err| {
+                        ForwardError(format!(
+                            "failed to fetch tool result blob {}: {}",
+                            blob.sha256, err.note
+                        ))
+                    })?;
             if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
                 res.content = Some(parsed);
             } else {
@@ -2116,19 +2507,24 @@ impl SessionOutbox {
                 .await
             {
                 Ok(res) => {
-                    let new_acked = {
+                    let (new_acked, removed_any) = {
                         let mut guard = self.inner.lock().await;
+                        let before_len = guard.queue.len();
                         guard.last_acked_seq = guard.last_acked_seq.max(res.acked_seq);
                         let ack = guard.last_acked_seq;
                         while guard.queue.front().is_some_and(|item| item.seq <= ack) {
                             guard.queue.pop_front();
                         }
+                        let removed_any = guard.queue.len() < before_len;
                         let _ = persist_outbox(&self.path, &guard.queue);
-                        ack
+                        (ack, removed_any)
                     };
                     self.manager
                         .update_last_acked_seq(&self.lease_id, &self.session_root, new_acked)
                         .await;
+                    if !removed_any {
+                        return false;
+                    }
                 }
                 Err(err) if err.is_lease_not_current() => return true,
                 Err(_) => return false,
@@ -2796,18 +3192,26 @@ fn prepare_workspace_blocking(
         });
     }
 
-    // Existing branch: clone `branch_name` directly using isolated gitoxide and seed `push.git`.
-    let head_sha = clone_existing_branch_gix(
+    // Existing branch: clone `branch_name` directly using isolated gitoxide (validating URL,
+    // scrubbing token + Base64 forms from errors, and seeding packs + loose objects into
+    // `push.git` with `has_object` verification).
+    let cloned = git::clone_existing_branch(
         &req.repo_url,
+        Protocol::Https,
         &req.branch_name,
         req.token.as_ref(),
         &req.paths,
-    )?;
+    )
+    .map_err(|err| BackendError::Git(err.to_string()))?;
 
+    // Conflict-resolution merge runs strictly here during workspace preparation BEFORE any
+    // container is created, while `<session>/checkout` is freshly cloned and untouched by any
+    // agent.
     if req.pass_kind == "resolve_conflicts" {
         merge_default_branch_isolated(
             &req.paths.checkout,
             &req.repo_url,
+            Protocol::Https,
             &req.default_branch,
             req.token.as_ref(),
             &req.git_home,
@@ -2815,97 +3219,9 @@ fn prepare_workspace_blocking(
     }
 
     Ok(PreparedWorkspace {
-        base_commit: head_sha.clone(),
-        head_sha,
+        base_commit: cloned.base_commit.clone(),
+        head_sha: cloned.base_commit,
     })
-}
-
-fn clone_existing_branch_gix(
-    url: &str,
-    branch: &str,
-    token: Option<&SecretToken>,
-    paths: &SessionPaths,
-) -> Result<String, BackendError> {
-    if !url.starts_with("https://") {
-        return Err(BackendError::Git(
-            "the repository URL must start with https://".to_owned(),
-        ));
-    }
-    let branch_ref = gix::refs::FullName::try_from(format!("refs/heads/{branch}").as_str())
-        .map_err(|_| BackendError::Git(format!("{branch:?} is not a valid branch name")))?;
-    let password = token.map(|t| Zeroizing::new(t.expose().to_owned()));
-    let interrupt = AtomicBool::new(false);
-    let mut fetch = gix::clone::PrepareFetch::new(
-        url,
-        &paths.checkout,
-        gix::create::Kind::WithWorktree,
-        gix::create::Options::default(),
-        gix::open::Options::isolated(),
-    )
-    .and_then(|f| f.with_ref_name(Some(branch_ref.as_bstr())))
-    .map_err(|err| BackendError::Git(format!("could not clone branch: {err}")))?
-    .configure_connection(move |conn| {
-        let password = password.clone();
-        conn.set_credentials(move |action| match (action, password.as_deref()) {
-            (gix::credentials::helper::Action::Get(ctx), Some(pw)) => {
-                Ok(Some(gix::credentials::protocol::Outcome {
-                    credentials: gix::sec::identity::Credentials::UsernamePassword {
-                        username: "x-access-token".to_owned(),
-                        password: pw.to_owned(),
-                        oauth_refresh_token: None,
-                    },
-                    next: ctx.into(),
-                }))
-            }
-            (gix::credentials::helper::Action::Get(_), None) => {
-                Err(gix::error::message("missing git token").into())
-            }
-            _ => Ok(None),
-        });
-        Ok(())
-    });
-
-    let (mut checkout, _) = fetch
-        .fetch_then_checkout(gix::progress::Discard, &interrupt)
-        .map_err(|err| BackendError::Git(format!("could not fetch branch: {err}")))?;
-    let (repo, _) = checkout
-        .main_worktree(gix::progress::Discard, &interrupt)
-        .map_err(|err| BackendError::Git(format!("could not checkout worktree: {err}")))?;
-    let head = repo
-        .head_id()
-        .map_err(|err| BackendError::Git(format!("could not read HEAD: {err}")))?
-        .detach();
-
-    let push_repo = gix::ThreadSafeRepository::init_opts(
-        &paths.push_repo,
-        gix::create::Kind::Bare,
-        gix::create::Options::default(),
-        gix::open::Options::isolated(),
-    )
-    .map_err(|err| BackendError::Git(format!("could not init push repo: {err}")))?
-    .to_thread_local();
-
-    let src_packs = paths.checkout.join(".git").join("objects").join("pack");
-    let dst_packs = paths.push_repo.join("objects").join("pack");
-    if let Ok(entries) = fs::read_dir(&src_packs) {
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_file()) {
-                fs::copy(entry.path(), dst_packs.join(entry.file_name())).map_err(|err| {
-                    BackendError::Git(format!("could not seed push packs: {err}"))
-                })?;
-            }
-        }
-    }
-    push_repo
-        .edit_reference(gix::refs::transaction::RefEdit::update(
-            branch_ref,
-            head,
-            gix::refs::transaction::PreviousValue::Any,
-            "clone: existing session branch",
-        ))
-        .map_err(|err| BackendError::Git(format!("could not seed push ref: {err}")))?;
-
-    Ok(head.to_string())
 }
 
 fn prepare_isolated_git_home(git_home: &Path) -> Result<(), BackendError> {
@@ -2919,7 +3235,7 @@ fn prepare_isolated_git_home(git_home: &Path) -> Result<(), BackendError> {
     Ok(())
 }
 
-fn isolated_git_command(git_home: &Path) -> Command {
+fn isolated_git_command(git_home: &Path, extra_configs: &[(&str, &OsStr)]) -> Command {
     let mut cmd = Command::new("git");
     cmd.env_clear();
     for var in GIT_INHERITED_ENV {
@@ -2928,61 +3244,92 @@ fn isolated_git_command(git_home: &Path) -> Command {
         }
     }
     let no_hooks = git_home.join(NO_GIT_HOOKS);
+    let mut configs: Vec<(&str, &OsStr)> = vec![
+        ("core.hooksPath", no_hooks.as_os_str()),
+        ("core.fsmonitor", OsStr::new("false")),
+        ("credential.helper", OsStr::new("")),
+        ("http.followRedirects", OsStr::new("false")),
+    ];
+    configs.extend_from_slice(extra_configs);
+
     cmd.env("HOME", git_home)
         .env("XDG_CONFIG_HOME", git_home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", git_home.join(EMPTY_GIT_CONFIG))
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_COUNT", "4")
-        .env("GIT_CONFIG_KEY_0", "core.hooksPath")
-        .env("GIT_CONFIG_VALUE_0", no_hooks.as_os_str())
-        .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
-        .env("GIT_CONFIG_VALUE_1", OsStr::new("false"))
-        .env("GIT_CONFIG_KEY_2", "credential.helper")
-        .env("GIT_CONFIG_VALUE_2", OsStr::new(""))
-        .env("GIT_CONFIG_KEY_3", "http.followRedirects")
-        .env("GIT_CONFIG_VALUE_3", OsStr::new("false"));
+        .env("GIT_CONFIG_COUNT", configs.len().to_string());
+    for (idx, (key, val)) in configs.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{idx}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{idx}"), val);
+    }
     cmd
 }
 
+/// Fetches `default_branch` and starts a `--no-commit --no-ff` merge into a freshly cloned
+/// checkout BEFORE the session container starts (checkout is guaranteed untouched by any agent).
 fn merge_default_branch_isolated(
     checkout: &Path,
     repo_url: &str,
+    protocol: Protocol,
     default_branch: &str,
     token: Option<&SecretToken>,
     git_home: &Path,
 ) -> Result<(), BackendError> {
+    protocol
+        .check(repo_url)
+        .map_err(|err| BackendError::Git(err.to_string()))?;
+    let remote_ref = format!("refs/heads/{default_branch}");
+    gix::refs::FullName::try_from(remote_ref.as_str())
+        .map_err(|_| BackendError::Git(format!("{default_branch:?} is not a valid branch name")))?;
+
     prepare_isolated_git_home(git_home)?;
-    let mut fetch_cmd = isolated_git_command(git_home);
-    fetch_cmd.current_dir(checkout).args([
-        "fetch",
-        "--no-tags",
-        repo_url,
-        &format!("refs/heads/{default_branch}:refs/remotes/origin/{default_branch}"),
-    ]);
-    if let Some(tok) = token {
-        let raw = Zeroizing::new(format!("x-access-token:{}", tok.expose()));
-        let header = Zeroizing::new(format!(
-            "Authorization: Basic {}",
-            STANDARD.encode(raw.as_bytes())
-        ));
-        fetch_cmd
-            .env("GIT_CONFIG_COUNT", "5")
-            .env("GIT_CONFIG_KEY_4", "http.extraHeader")
-            .env("GIT_CONFIG_VALUE_4", header.as_str());
-    }
-    let fetch_out = fetch_cmd
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| BackendError::Git(format!("git fetch failed: {err}")))?;
-    if !fetch_out.status.success() {
-        return Err(BackendError::Git(
-            "git fetch default branch for conflict resolution failed".to_owned(),
-        ));
+    let allowed_key = format!("protocol.{}.allow", protocol.scheme());
+    let header = match (protocol, token) {
+        (Protocol::Https, Some(tok)) => {
+            let raw = Zeroizing::new(format!("x-access-token:{}", tok.expose()));
+            Some(Zeroizing::new(format!(
+                "Authorization: Basic {}",
+                STANDARD.encode(raw.as_bytes())
+            )))
+        }
+        _ => None,
+    };
+    let mut fetch_configs: Vec<(&str, &OsStr)> = vec![
+        ("protocol.allow", OsStr::new("never")),
+        (allowed_key.as_str(), OsStr::new("always")),
+    ];
+    if let Some(ref hdr) = header {
+        fetch_configs.push(("http.extraHeader", OsStr::new(hdr.as_str())));
     }
 
-    // Merge without committing; exit status 1 is expected when conflict markers are written.
-    let _ = isolated_git_command(git_home)
+    let fetch_out = isolated_git_command(git_home, &fetch_configs)
+        .current_dir(checkout)
+        .args([
+            "fetch",
+            "--no-tags",
+            repo_url,
+            &format!("{remote_ref}:refs/remotes/origin/{default_branch}"),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| {
+            BackendError::Git(git::scrub_secret_text(
+                token,
+                &format!("git fetch failed: {err}"),
+            ))
+        })?;
+    if !fetch_out.status.success() {
+        let stderr = String::from_utf8_lossy(&fetch_out.stderr);
+        return Err(BackendError::Git(git::scrub_secret_text(
+            token,
+            &format!(
+                "git fetch default branch for conflict resolution failed: {}",
+                stderr.trim()
+            ),
+        )));
+    }
+
+    let merge_out = isolated_git_command(git_home, &[])
         .current_dir(checkout)
         .args([
             "merge",
@@ -2993,71 +3340,154 @@ fn merge_default_branch_isolated(
         .stdin(Stdio::null())
         .output()
         .map_err(|err| BackendError::Git(format!("git merge failed: {err}")))?;
+    if !merge_out.status.success() {
+        // Only tolerate a non-zero merge exit when git recorded actual unmerged conflict entries
+        // in the index; fail closed on any other git error.
+        let unmerged = isolated_git_command(git_home, &[])
+            .current_dir(checkout)
+            .args(["ls-files", "-u"])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|err| BackendError::Git(format!("git ls-files -u failed: {err}")))?;
+        if !unmerged.status.success() || unmerged.stdout.iter().all(u8::is_ascii_whitespace) {
+            let stderr = String::from_utf8_lossy(&merge_out.stderr);
+            return Err(BackendError::Git(format!(
+                "git merge default branch failed without conflict entries: {}",
+                stderr.trim()
+            )));
+        }
+    }
     Ok(())
 }
 
-fn inspect_checkout_changes_blocking(
-    paths: &SessionPaths,
+/// Copies `refs/heads/<branch_name>` from `<session>/checkout` into `<session>/push.git` via
+/// reduced-trust `gix` (`git::copy_new_objects`, never invoking host `git` on `<session>/checkout`),
+/// then computes the exact tree diff `base_commit..head` strictly inside the trusted
+/// `<session>/push.git` bare repository, failing closed on any diff error or escaping symlink.
+fn copy_and_diff_branch_blocking(
+    req: CopyAndDiffRequest,
+) -> Result<CopiedBranchDiff, BackendError> {
+    let copied = git::copy_new_objects(
+        &req.paths,
+        &req.branch_name,
+        &req.base_commit,
+        PushLimits::default(),
+    )
+    .map_err(|err| BackendError::Git(err.to_string()))?;
+
+    let changed_files = diff_push_repo_blocking(
+        &req.paths.push_repo,
+        &req.base_commit,
+        &copied.head,
+        &req.git_home,
+    )?;
+
+    Ok(CopiedBranchDiff {
+        head_sha: copied.head,
+        changed_files,
+    })
+}
+
+/// Computes the exact tree diff between `base_commit` and `head_sha` inside the trusted bare
+/// `<session>/push.git` repository (which the agent never mounts or sees). Fails closed on any
+/// non-zero git exit status, malformed diff output, or committed symlink escaping the repo root.
+fn diff_push_repo_blocking(
+    push_repo: &Path,
     base_commit: &str,
+    head_sha: &str,
     git_home: &Path,
 ) -> Result<Vec<GitChangedFile>, BackendError> {
-    git::check_checkout(&paths.checkout).map_err(|err| BackendError::Git(err.to_string()))?;
     prepare_isolated_git_home(git_home)?;
 
-    let mut changed: HashMap<String, String> = HashMap::new();
-
-    // 1. Committed changes since base_commit.
-    let diff_out = isolated_git_command(git_home)
-        .current_dir(&paths.checkout)
+    let diff_out = isolated_git_command(git_home, &[("protocol.allow", OsStr::new("never"))])
+        .current_dir(push_repo)
+        .arg("--git-dir")
+        .arg(push_repo)
         .args([
-            "diff",
-            "--name-status",
+            "diff-tree",
+            "-r",
+            "--no-commit-id",
+            "--raw",
             "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
             "-z",
-            &format!("{base_commit}..HEAD"),
+            base_commit,
+            head_sha,
         ])
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| BackendError::Git(format!("git diff failed: {err}")))?;
-    if diff_out.status.success() {
-        let mut parts = diff_out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty());
-        while let (Some(status), Some(path)) = (parts.next(), parts.next()) {
-            let status_s = String::from_utf8_lossy(status).into_owned();
-            let path_s = String::from_utf8_lossy(path).into_owned();
-            changed.insert(path_s, status_s);
-        }
+        .map_err(|err| BackendError::Git(format!("git diff-tree on push.git failed: {err}")))?;
+    if !diff_out.status.success() {
+        let stderr = String::from_utf8_lossy(&diff_out.stderr);
+        return Err(BackendError::Git(format!(
+            "git diff-tree on push.git failed: {}",
+            stderr.trim()
+        )));
     }
 
-    // 2. Uncommitted modified / staged / untracked files.
-    let status_out = isolated_git_command(git_home)
-        .current_dir(&paths.checkout)
-        .args(["status", "--porcelain=v1", "-z", "-uall"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| BackendError::Git(format!("git status failed: {err}")))?;
-    if !status_out.status.success() {
-        return Err(BackendError::Git("git status failed".to_owned()));
+    let raw = diff_out
+        .stdout
+        .strip_suffix(b"\0")
+        .unwrap_or(&diff_out.stdout);
+    if raw.is_empty() {
+        return Ok(Vec::new());
     }
-    let mut entries = status_out.stdout.split(|&b| b == 0);
-    while let Some(rec) = entries.next() {
-        if rec.len() < 4 {
-            continue;
-        }
-        let code = String::from_utf8_lossy(&rec[..2]).trim().to_owned();
-        let path_s = String::from_utf8_lossy(&rec[3..]).into_owned();
-        if code.contains('R') || code.contains('C') {
-            let _ = entries.next();
-        }
-        let status_label = if code == "??" {
-            "A".to_owned()
-        } else if code.contains('D') {
-            "D".to_owned()
-        } else if code.contains('A') {
-            "A".to_owned()
-        } else {
-            "M".to_owned()
+
+    let mut gix_push: Option<gix::Repository> = None;
+    let mut changed: HashMap<String, String> = HashMap::new();
+    let mut parts = raw.split(|&b| b == 0);
+    while let Some(meta_bytes) = parts.next() {
+        let Some(path_bytes) = parts.next() else {
+            return Err(BackendError::Git(
+                "malformed git diff-tree --raw -z output: missing path".to_owned(),
+            ));
         };
-        changed.insert(path_s, status_label);
+        let meta = std::str::from_utf8(meta_bytes).map_err(|_| {
+            BackendError::Git("malformed git diff-tree --raw -z header (non-UTF-8)".to_owned())
+        })?;
+        let Some(rest) = meta.strip_prefix(':') else {
+            return Err(BackendError::Git(format!(
+                "malformed git diff-tree --raw header: {meta:?}"
+            )));
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() != 5 {
+            return Err(BackendError::Git(format!(
+                "malformed git diff-tree --raw header fields: {meta:?}"
+            )));
+        }
+        let new_mode = fields[1];
+        let new_oid_hex = fields[3];
+        let status = fields[4].to_owned();
+        let path = String::from_utf8_lossy(path_bytes).into_owned();
+
+        // Validate any added or modified symlink target directly from the verified blob in
+        // `<session>/push.git` so escaping symlinks in committed trees are blocked even if absent
+        // from the worktree.
+        if new_mode == "120000" {
+            let repo = match gix_push.as_ref() {
+                Some(repo) => repo,
+                None => {
+                    let opened = gix::open::Options::isolated()
+                        .open(push_repo)
+                        .map_err(|err| {
+                            BackendError::Git(format!("could not open push.git: {err}"))
+                        })?;
+                    gix_push.insert(opened)
+                }
+            };
+            let oid = gix::ObjectId::from_hex(new_oid_hex.as_bytes()).map_err(|_| {
+                BackendError::Git(format!("invalid symlink blob oid {new_oid_hex:?}"))
+            })?;
+            let obj = repo.find_object(oid).map_err(|err| {
+                BackendError::Git(format!("could not read symlink blob {oid}: {err}"))
+            })?;
+            validate_committed_symlink_target(&path, &obj.data)
+                .map_err(BackendError::ForbiddenPathModified)?;
+        }
+
+        changed.insert(path, status);
     }
 
     let mut list: Vec<GitChangedFile> = changed
@@ -3068,57 +3498,50 @@ fn inspect_checkout_changes_blocking(
     Ok(list)
 }
 
-fn commit_and_copy_blocking(req: CommitAndCopyRequest) -> Result<String, BackendError> {
-    git::check_checkout(&req.paths.checkout).map_err(|err| BackendError::Git(err.to_string()))?;
-    prepare_isolated_git_home(&req.git_home)?;
-
-    let status_out = isolated_git_command(&req.git_home)
-        .current_dir(&req.paths.checkout)
-        .args(["status", "--porcelain=v1"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| BackendError::Git(format!("git status failed: {err}")))?;
-
-    if status_out.status.success() && !status_out.stdout.is_empty() {
-        let add = isolated_git_command(&req.git_home)
-            .current_dir(&req.paths.checkout)
-            .args(["add", "-A"])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|err| BackendError::Git(format!("git add failed: {err}")))?;
-        if !add.status.success() {
-            return Err(BackendError::Git("git add -A failed".to_owned()));
-        }
-
-        let commit = isolated_git_command(&req.git_home)
-            .current_dir(&req.paths.checkout)
-            .args([
-                "-c",
-                &format!("user.name={}", req.author.name),
-                "-c",
-                &format!("user.email={}", req.author.email),
-                "commit",
-                "--no-verify",
-                "-m",
-                &req.commit_message,
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|err| BackendError::Git(format!("git commit failed: {err}")))?;
-        if !commit.status.success() {
-            return Err(BackendError::Git("git commit failed".to_owned()));
+fn validate_committed_symlink_target(link_path: &str, target_bytes: &[u8]) -> Result<(), String> {
+    let target = std::str::from_utf8(target_bytes)
+        .map_err(|_| format!("committed symlink {link_path:?} has non-UTF-8 target"))?;
+    if target.is_empty() || target.contains('\0') {
+        return Err(format!(
+            "committed symlink {link_path:?} has empty or NUL target"
+        ));
+    }
+    if target.starts_with('/') || target.starts_with('\\') {
+        return Err(format!(
+            "committed symlink {link_path:?} points to absolute path {target:?}"
+        ));
+    }
+    for comp in Path::new(target).components() {
+        if matches!(comp, Component::Prefix(_) | Component::RootDir) {
+            return Err(format!(
+                "committed symlink {link_path:?} points to absolute/drive path {target:?}"
+            ));
         }
     }
-
-    let copied = git::copy_new_objects(
-        &req.paths,
-        &req.branch_name,
-        &req.base_commit,
-        PushLimits::default(),
-    )
-    .map_err(|err| BackendError::Git(err.to_string()))?;
-
-    Ok(copied.head)
+    let rel_segments = normalize_checkout_relative_path(link_path)?;
+    let mut depth: isize = rel_segments.len().saturating_sub(1) as isize;
+    for seg in target.replace('\\', "/").split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(format!(
+                        "committed symlink {link_path:?} target {target:?} escapes repository root"
+                    ));
+                }
+            }
+            other if other.contains(':') => {
+                return Err(format!(
+                    "committed symlink {link_path:?} target {target:?} contains drive prefix"
+                ));
+            }
+            _ => {
+                depth += 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
