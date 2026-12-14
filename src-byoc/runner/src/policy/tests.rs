@@ -1,6 +1,6 @@
 use super::{
-    Decision, Permission, READ_TOOLS, Role, SHARED_TOOLS, SHELL_TOOLS, WRITE_TOOLS, builtin_tools,
-    decide,
+    Decision, Permission, READ_TOOLS, Role, SHARED_TOOLS, SHELL_TOOLS, WRITE_TOOLS, WriteScope,
+    builtin_tools, decide, decide_scoped,
 };
 use crate::gate::{ObservedTool, PinnedTool, ToolGate};
 
@@ -8,11 +8,11 @@ use crate::gate::{ObservedTool, PinnedTool, ToolGate};
 fn role_tool_lists() {
     assert_eq!(
         builtin_tools(Role::Planner),
-        [READ_TOOLS, SHARED_TOOLS].concat()
+        [READ_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat()
     );
     assert_eq!(
         builtin_tools(Role::Reviewer),
-        [READ_TOOLS, SHELL_TOOLS, SHARED_TOOLS].concat()
+        [READ_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat()
     );
     assert_eq!(
         builtin_tools(Role::Implementer),
@@ -59,7 +59,7 @@ fn role_decisions() {
     };
     for (role, permission, allowed) in [
         (Role::Planner, Permission::Shell, false),
-        (Role::Reviewer, Permission::Shell, true),
+        (Role::Reviewer, Permission::Shell, false),
         (Role::Implementer, Permission::Shell, true),
         (Role::Implementer, write("/workspace/src/a.rs"), true),
         (Role::Implementer, write("/workspace"), true),
@@ -70,6 +70,28 @@ fn role_decisions() {
         ),
         (Role::Reviewer, write("/workspace/a"), false),
         (Role::Planner, write("/workspace/a"), false),
+        (Role::Implementer, write("/workspace/.git/config"), false),
+        (Role::Implementer, write("/workspace/.git"), false),
+        (
+            Role::Implementer,
+            write("/workspace/sub/.git/hooks/pre-commit"),
+            false,
+        ),
+        (
+            Role::Implementer,
+            write("/workspace/.github/workflows/ci.yml"),
+            false,
+        ),
+        (
+            Role::Implementer,
+            write("/workspace/.github/workflows"),
+            false,
+        ),
+        (
+            Role::Implementer,
+            write("/workspace/docs/../../workspace/.git/HEAD"),
+            false,
+        ),
         (Role::Implementer, write("/workspace/../etc/passwd"), false),
         (Role::Implementer, write("/workspace/../workspace/a"), false),
         (Role::Implementer, write("/x/../workspace/a"), false),
@@ -100,5 +122,109 @@ fn role_decisions() {
                 "{role:?} {permission:?} gave {decision:?}"
             );
         }
+    }
+}
+
+#[test]
+fn planner_and_reviewer_can_write_only_inside_allowed_prefixes() {
+    let write = |path: &str| Permission::Write {
+        path: path.to_owned(),
+    };
+    let scope = WriteScope {
+        allowed_prefixes: vec!["docs/plans/issue-42/".to_owned()],
+    };
+    let abs_scope = WriteScope {
+        allowed_prefixes: vec!["/workspace/docs/plans/issue-42/".to_owned()],
+    };
+
+    for role in [Role::Planner, Role::Reviewer] {
+        let g = gate(role);
+
+        // Shell is always denied for Planner and Reviewer.
+        assert!(
+            matches!(
+                decide_scoped(role, &Permission::Shell, &g, &scope),
+                Decision::Deny(_)
+            ),
+            "{role:?} must not run shell"
+        );
+
+        // Writes inside allowed_prefixes are allowed (both relative and /workspace-prefixed forms).
+        for active_scope in [&scope, &abs_scope] {
+            for allowed_path in [
+                "/workspace/docs/plans/issue-42/plan.md",
+                "/workspace/docs/plans/issue-42/adr.md",
+                "/workspace/docs/plans/issue-42/reviews/piece-1-round-1.md",
+                "/workspace/docs/plans/issue-42/sub/../plan.md",
+            ] {
+                assert_eq!(
+                    decide_scoped(role, &write(allowed_path), &g, active_scope),
+                    Decision::Allow,
+                    "{role:?} {allowed_path}"
+                );
+            }
+
+            // Review Focus #1: path traversal, sibling prefix, outside prefix, .git, .github/workflows.
+            for denied_path in [
+                "/workspace/docs/plans/issue-42/../../../src/app.ts",
+                "/workspace/docs/plans/issue-42/../issue-43/plan.md",
+                "/workspace/docs/plans/issue-420/plan.md",
+                "/workspace/docs/plans/issue-42",
+                "/workspace/src/main.rs",
+                "/workspace/.git/config",
+                "/workspace/docs/plans/issue-42/.git/config",
+                "/workspace/.github/workflows/ci.yml",
+                "/workspace/docs/plans/issue-42/../../../.github/workflows/ci.yml",
+                "/workspace/docs/plans/issue-42/../../../../etc/passwd",
+                "docs/plans/issue-42/plan.md",
+            ] {
+                assert!(
+                    matches!(
+                        decide_scoped(role, &write(denied_path), &g, active_scope),
+                        Decision::Deny(_)
+                    ),
+                    "{role:?} must deny {denied_path}"
+                );
+            }
+        }
+
+        // Empty scope denies every write for Planner and Reviewer.
+        assert!(matches!(
+            decide_scoped(
+                role,
+                &write("/workspace/docs/plans/issue-42/plan.md"),
+                &g,
+                &WriteScope::default()
+            ),
+            Decision::Deny(_)
+        ));
+    }
+
+    // Unsafe prefixes in WriteScope are ignored and cannot widen access.
+    let unsafe_scope = WriteScope {
+        allowed_prefixes: vec![
+            "docs/../src/".to_owned(),
+            ".git/".to_owned(),
+            ".github/workflows/".to_owned(),
+            "/etc/".to_owned(),
+            "/workspace/".to_owned(),
+            "".to_owned(),
+        ],
+    };
+    let planner_gate = gate(Role::Planner);
+    for path in [
+        "/workspace/src/main.rs",
+        "/workspace/.git/config",
+        "/workspace/.github/workflows/ci.yml",
+        "/etc/passwd",
+        "/workspace/README.md",
+    ] {
+        assert!(
+            matches!(
+                decide_scoped(Role::Planner, &write(path), &planner_gate, &unsafe_scope),
+                Decision::Deny(_)
+            ),
+            "unsafe prefix must not allow {path}"
+        );
     }
 }

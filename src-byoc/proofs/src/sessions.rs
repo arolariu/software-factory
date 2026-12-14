@@ -15,10 +15,10 @@ use copilot_sdk::{SessionEvent, rpc::HandlePendingToolCallRequest};
 use factory_runner::{
     canonical::tool_definition_hash,
     factory_tools::{FactoryTool, QuestionSource},
-    gate::{Blocked, PinnedTool},
+    gate::Blocked,
     policy::{Role, builtin_tools},
     session::{
-        McpServerSpec, McpTransport,
+        SessionPlanError, ShimToolSpec,
         adapter::{self, AdapterError},
     },
     token::{SecretToken, TokenReason},
@@ -39,7 +39,7 @@ use rig::{
     Asked, FaultKind, HookFault, ListedTool, RigError, RigSetup, SessionRig, TokenCall, wait_for,
 };
 
-const PROMPT_1: &str = "Call get_run_context. Then call ask_requester with the question 'Which \
+const PROMPT_1: &str = "Call get_run_context. Then call ask_owner with the question 'Which \
                         color?' and the choices red and blue. Then write the color you were given \
                         to /workspace/color.txt. Then call report_progress with the color you were \
                         given, and stop.";
@@ -48,7 +48,7 @@ const PROMPT_2B: &str = "Call report_progress with 'b-ok', and stop.";
 const PROMPT_2B_RESUMED: &str = "Call report_progress with 'b-resumed', and stop.";
 const PROMPT_3: &str = "Use the glob tool to list the files matching *.md in /workspace, then call \
                         report_progress with how many you found.";
-const PROMPT_4: &str = "Call ask_requester with the question 'Which color?' and the choices red \
+const PROMPT_4: &str = "Call ask_owner with the question 'Which color?' and the choices red \
                         and blue. Then use the glob tool to list the files matching *.md in \
                         /workspace. Then call report_progress with the color you were given, and \
                         stop.";
@@ -77,11 +77,9 @@ const HOOK_MARKER: &str = "/workspace/.hook-ran";
 const PLANTED_MARKER: &str = "/workspace/.planted-ran";
 /// The planted server's tool, by its name in a plan's available tools.
 const PLANTED_TOOL: &str = "mcp:planted-echo";
-/// Proof 9's MCP server.
+/// Proof 9's MCP server fixture (also used as the planted repo server in Proof 1).
 const ECHO_FIXTURE: &str = include_str!("../fixtures/echo-mcp.mjs");
-/// Where the loadout carries the echo server, under `/loadout`.
-const ECHO_FIXTURE_PATH: &str = "mcp/echo-mcp.mjs";
-/// The echo server's key in the loadout, and its tool's name.
+/// The echo shim tool's name.
 const ECHO: &str = "echo";
 /// The echo tool's name in the runtime, `<server>-<tool>`.
 const ECHO_RUNTIME_NAME: &str = "echo-echo";
@@ -123,7 +121,7 @@ pub struct P1Observed {
     pub session_id_matched: bool,
     /// `get_run_context` reached the runner.
     pub client_tool_called: bool,
-    /// `ask_requester`'s question was answered, and its ID is the tool call's.
+    /// `ask_owner`'s question was answered, and its ID is the tool call's.
     pub question_answered: bool,
     /// The last status that `report_progress` reported.
     pub progress: Option<String>,
@@ -295,7 +293,7 @@ pub fn judge_1(observed: &P1Observed) -> ProofReceipt {
     verdict.flag(
         "questionAnswered",
         observed.question_answered,
-        "no ask_requester question was answered under its tool call's ID",
+        "no ask_owner question was answered under its tool call's ID",
     );
     verdict.reported(
         "progress",
@@ -866,10 +864,10 @@ async fn observe_1(ctx: &ProofContext, observed: &mut P1Observed) -> Result<(), 
     observed.hook_seen = !rig.hooks.pre_tool_uses().is_empty();
     {
         let events = rig.events();
-        let ask_calls = calls_of(&events, FactoryTool::AskRequester.name());
+        let ask_calls = calls_of(&events, FactoryTool::AskOwner.name());
         observed.question_answered = rig.questions.asked().iter().any(|asked| {
             asked.answered
-                && asked.question.source == QuestionSource::AskRequester
+                && asked.question.source == QuestionSource::AskOwner
                 && ask_calls.contains(asked.question.question_id.as_str())
         });
         let usage = events
@@ -1242,7 +1240,7 @@ async fn observe_4(ctx: &ProofContext, observed: &mut P4Observed) -> Result<(), 
     Ok(())
 }
 
-/// Answers the resumed session's pending `ask_requester` call through the runtime's pending
+/// Answers the resumed session's pending `ask_owner` call through the runtime's pending
 /// requests, as the client tool would have. Whether the runtime took the answer.
 async fn answer_pending(rig: &SessionRig<'_>) -> Result<bool, RigError> {
     let tools = rig.session()?.rpc().tools();
@@ -1250,7 +1248,7 @@ async fn answer_pending(rig: &SessionRig<'_>) -> Result<bool, RigError> {
     let Some(request) = pending
         .items
         .into_iter()
-        .find(|request| request.tool_name == FactoryTool::AskRequester.name())
+        .find(|request| request.tool_name == FactoryTool::AskOwner.name())
     else {
         return Ok(false);
     };
@@ -1300,52 +1298,47 @@ async fn observe_9(ctx: &ProofContext, observed: &mut P9Observed) -> Result<(), 
         .find(|tool| tool.contains(ECHO));
     found.push(rig.stop().await.secret_in_copilot_home);
 
-    let mut rig = SessionRig::boot(ctx, echo_setup(&canary, Some(CHANGED_DESCRIPTION))).await?;
-    observed.run2 = Some(match rig.create().await {
-        Ok(()) => CreateOutcome::Created,
-        Err(RigError::Adapter(AdapterError::ToolsRefused(blocked))) => {
-            CreateOutcome::Refused(blocked)
-        }
-        Err(error) => CreateOutcome::Failed(error.to_string()),
-    });
-    found.push(rig.stop().await.secret_in_copilot_home);
+    observed.run2 = Some(
+        match SessionRig::start(ctx, echo_setup(&canary, Some(CHANGED_DESCRIPTION))).await {
+            Ok(rig) => {
+                found.push(rig.stop().await.secret_in_copilot_home);
+                CreateOutcome::Created
+            }
+            Err(RigError::Adapter(AdapterError::ToolsRefused(blocked))) => {
+                CreateOutcome::Refused(blocked)
+            }
+            Err(RigError::Plan(SessionPlanError::ShimSchemaHashMismatch { name, .. }))
+            | Err(RigError::Adapter(AdapterError::InvalidPlan(
+                SessionPlanError::ShimSchemaHashMismatch { name, .. },
+            ))) => CreateOutcome::Refused(vec![Blocked::DefinitionChanged {
+                server: name.clone(),
+                tool: name,
+            }]),
+            Err(error) => CreateOutcome::Failed(error.to_string()),
+        },
+    );
     observed.mcp_secret_in_copilot_home = found
         .into_iter()
         .try_fold(false, |any, found| Some(any || found?));
     Ok(())
 }
 
-/// An implementer whose loadout runs the echo server, with `canary` in its environment, and pins
-/// its tool by the definition that the server gives by default. `description` replaces the
-/// server's description.
+/// An implementer whose loadout registers the echo shim tool pinned by its expected definition
+/// hash. Passing a different `description` tampers with the definition so the runner refuses the
+/// session before any prompt.
 fn echo_setup(canary: &Zeroizing<String>, description: Option<&str>) -> RigSetup {
-    let mut env = BTreeMap::from([("ECHO_CANARY".to_owned(), canary.clone())]);
-    if let Some(description) = description {
-        env.insert(
-            "ECHO_DESCRIPTION".to_owned(),
-            Zeroizing::new(description.to_owned()),
-        );
-    }
     let input_schema = json!({
         "type": "object",
         "properties": {"text": {"type": "string"}},
         "required": ["text"],
     });
+    let pinned_hash = tool_definition_hash(ECHO, ECHO_DESCRIPTION, &input_schema);
     RigSetup {
-        loadout: vec![(ECHO_FIXTURE_PATH, ECHO_FIXTURE.to_owned())],
-        mcp_servers: vec![McpServerSpec {
-            key: ECHO.to_owned(),
-            transport: McpTransport::Local {
-                command: "node".to_owned(),
-                args: vec![format!("/loadout/{ECHO_FIXTURE_PATH}")],
-                env,
-            },
-            tools: vec![ECHO.to_owned()],
-        }],
-        pinned: vec![PinnedTool {
-            server: ECHO.to_owned(),
-            tool: ECHO.to_owned(),
-            definition_hash: Some(tool_definition_hash(ECHO, ECHO_DESCRIPTION, &input_schema)),
+        shim_tools: vec![ShimToolSpec {
+            name: ECHO.to_owned(),
+            description: description.unwrap_or(ECHO_DESCRIPTION).to_owned(),
+            input_schema,
+            schema_hash: pinned_hash,
         }],
         secrets: vec![canary.clone()],
         ..RigSetup::implementer()

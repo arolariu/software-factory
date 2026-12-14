@@ -82,18 +82,28 @@ fn pre_tool_use(tool_name: &str) -> HookEvent {
 
 #[test]
 fn allows_role_builtins_and_client_tools() {
-    let mut gate = ToolGate::new(Role::Planner, vec!["submit_plan".to_owned()], vec![]);
+    let mut gate = ToolGate::new(
+        Role::Planner,
+        vec!["ask_owner".to_owned(), "docs__search".to_owned()],
+        vec![],
+    );
     for name in builtin_tools(Role::Planner)
         .into_iter()
-        .chain(["submit_plan"])
+        .chain(["ask_owner", "docs__search"])
     {
         assert_eq!(gate.check(name), Ok(()), "{name}");
     }
 
-    // The runtime has built-in tools that a planner doesn't get.
-    gate.observe(&[builtin("view"), builtin("edit"), builtin("bash")]);
+    // Planners and reviewers can write (scoped by policy) but do not get shell tools or web_fetch.
+    gate.observe(&[
+        builtin("view"),
+        builtin("edit"),
+        builtin("bash"),
+        builtin("web_fetch"),
+    ]);
     assert_eq!(gate.check("view"), Ok(()));
-    for name in ["edit", "bash"] {
+    assert_eq!(gate.check("edit"), Ok(()));
+    for name in ["bash", "web_fetch"] {
         assert_eq!(
             gate.check(name),
             Err(Blocked::NotInLoadout(name.to_owned()))

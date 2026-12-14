@@ -24,7 +24,7 @@ fn valid_input(tool: FactoryTool) -> Value {
             }],
         }),
         FactoryTool::ReportProgress => json!({"status": "The tests pass."}),
-        FactoryTool::AskRequester => {
+        FactoryTool::AskOwner => {
             json!({"question": "Which color?", "choices": ["red", "blue"]})
         }
         FactoryTool::ReportFinding => json!({
@@ -72,36 +72,28 @@ fn object_schemas(schema: &Value, pointer: String, found: &mut Vec<(String, Valu
 
 #[test]
 fn roles_get_the_design_tools() {
+    assert_eq!(FactoryTool::AskOwner.name(), "ask_owner");
     assert_eq!(
         names(Role::Planner),
-        [
-            "get_run_context",
-            "submit_plan",
-            "ask_requester",
-            "report_finding"
-        ]
+        ["get_run_context", "ask_owner", "report_finding"]
     );
     assert_eq!(
         names(Role::Implementer),
         [
             "get_run_context",
             "report_progress",
-            "ask_requester",
+            "ask_owner",
             "report_finding"
         ]
     );
     assert_eq!(
         names(Role::Reviewer),
-        [
-            "get_run_context",
-            "submit_review",
-            "ask_requester",
-            "report_finding"
-        ]
+        ["get_run_context", "ask_owner", "report_finding"]
     );
     for tool in FactoryTool::ALL {
         assert_eq!(FactoryTool::from_name(tool.name()), Some(tool));
     }
+    assert_eq!(FactoryTool::from_name("ask_requester"), None);
     assert_eq!(FactoryTool::from_name("ask_user"), None);
 }
 
@@ -110,8 +102,8 @@ fn limits_follow_the_design() {
     // Each text's longest value passes, and one character more or an empty text fails.
     for (tool, pointer, longest) in [
         (FactoryTool::ReportProgress, "/status", 200),
-        (FactoryTool::AskRequester, "/question", 1000),
-        (FactoryTool::AskRequester, "/choices/1", 200),
+        (FactoryTool::AskOwner, "/question", 1000),
+        (FactoryTool::AskOwner, "/choices/1", 200),
         (FactoryTool::ReportFinding, "/path", 300),
         (FactoryTool::ReportFinding, "/summary", 500),
         (FactoryTool::ReportFinding, "/suggestion", 1000),
@@ -135,13 +127,13 @@ fn limits_follow_the_design() {
     unnumbered.as_object_mut().unwrap().remove("line");
     for (tool, pointer, value, rejected) in [
         (
-            FactoryTool::AskRequester,
+            FactoryTool::AskOwner,
             "/choices",
             Value::from(vec!["a"; 6]),
             None,
         ),
         (
-            FactoryTool::AskRequester,
+            FactoryTool::AskOwner,
             "/choices",
             Value::from(vec!["a"; 7]),
             Some("/choices"),
@@ -233,10 +225,7 @@ fn limits_follow_the_design() {
         Some("/suggestion")
     );
     let without_choices = json!({"question": "What should the flag be called?"});
-    assert_eq!(
-        rejected_at(FactoryTool::AskRequester, &without_choices),
-        None
-    );
+    assert_eq!(rejected_at(FactoryTool::AskOwner, &without_choices), None);
     assert_eq!(
         rejected_at(FactoryTool::GetRunContext, &json!(null)).as_deref(),
         Some("")
@@ -281,8 +270,8 @@ fn definition_hashes_match_the_pinned_contract() {
             FactoryTool::ReportProgress => {
                 "3cdaf7105c248ef75efa8110dd604b23f2423fe3f4c23ec680403ecb48a6f717"
             }
-            FactoryTool::AskRequester => {
-                "cd4efda4dd8ac871606425f128f1065e1fc44437b92197e6c1e3be65ca86188c"
+            FactoryTool::AskOwner => {
+                "e9d7233bad81de39d9636e99f6a098f3ebb44407f57231f34cd99de5bb498bbb"
             }
             FactoryTool::ReportFinding => {
                 "9d78ce2e71975f43a0db0424058abde4e395d6b6402ffe851c3554736c7d1396"

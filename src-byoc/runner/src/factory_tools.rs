@@ -1,14 +1,14 @@
 //! The `software-factory` tools: the client tools that the runner defines in each session, by
 //! role. Their names, descriptions and input schemas ship with each release, and loadouts pin each
 //! tool by the hash of its definition, so changing any of them changes that contract. The runner
-//! checks each call's input, then forwards the call to the factory. A call to `ask_requester`, like
-//! one to the runtime's built-in `ask_user`, becomes a question for the requester.
+//! checks each call's input, then forwards the call to the factory. A call to `ask_owner`, like
+//! one to the runtime's built-in `ask_user`, becomes a question for the owner.
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::{canonical::tool_definition_hash, policy::Role};
+use crate::{canonical::tool_definition_hash, policy::Role, protocol::ToolCallResult};
 
 /// A full commit SHA in lower-case hex: the only pattern in the schemas.
 const HEAD_SHA_PATTERN: &str = "^[0-9a-f]{40}$";
@@ -21,7 +21,7 @@ pub enum FactoryTool {
     SubmitPlan,
     SubmitReview,
     ReportProgress,
-    AskRequester,
+    AskOwner,
     ReportFinding,
 }
 
@@ -31,7 +31,7 @@ impl FactoryTool {
         FactoryTool::SubmitPlan,
         FactoryTool::SubmitReview,
         FactoryTool::ReportProgress,
-        FactoryTool::AskRequester,
+        FactoryTool::AskOwner,
         FactoryTool::ReportFinding,
     ];
 
@@ -42,7 +42,7 @@ impl FactoryTool {
             FactoryTool::SubmitPlan => "submit_plan",
             FactoryTool::SubmitReview => "submit_review",
             FactoryTool::ReportProgress => "report_progress",
-            FactoryTool::AskRequester => "ask_requester",
+            FactoryTool::AskOwner => "ask_owner",
             FactoryTool::ReportFinding => "report_finding",
         }
     }
@@ -61,8 +61,8 @@ impl FactoryTool {
             FactoryTool::ReportProgress => {
                 "Reports one short status line to the requester, at most once a minute."
             }
-            FactoryTool::AskRequester => {
-                "Asks the requester a question and waits for the answer. Use it only when you can't continue without their decision."
+            FactoryTool::AskOwner => {
+                "Asks the owner a question and waits for the answer. Use it only when you can't continue without their decision."
             }
             FactoryTool::ReportFinding => {
                 "Reports a problem you found outside this piece's scope, with a path and a suggestion."
@@ -121,7 +121,7 @@ impl FactoryTool {
                 "required": ["status"],
                 "additionalProperties": false,
             }),
-            FactoryTool::AskRequester => json!({
+            FactoryTool::AskOwner => json!({
                 "type": "object",
                 "properties": {
                     "question": text_up_to(1000),
@@ -143,13 +143,14 @@ impl FactoryTool {
         }
     }
 
-    /// The roles whose sessions get the tool.
+    /// The roles whose sessions get the tool by default. Planners and reviewers write artifacts
+    /// directly under their scoped `docs/plans/issue-<num>/` prefixes rather than requiring
+    /// `submit_plan` or `submit_review`.
     pub fn roles(self) -> &'static [Role] {
         match self {
-            FactoryTool::SubmitPlan => &[Role::Planner],
-            FactoryTool::SubmitReview => &[Role::Reviewer],
+            FactoryTool::SubmitPlan | FactoryTool::SubmitReview => &[],
             FactoryTool::ReportProgress => &[Role::Implementer],
-            FactoryTool::GetRunContext | FactoryTool::AskRequester | FactoryTool::ReportFinding => {
+            FactoryTool::GetRunContext | FactoryTool::AskOwner | FactoryTool::ReportFinding => {
                 ALL_ROLES
             }
         }
@@ -307,22 +308,23 @@ fn child(pointer: &str, name: &str) -> String {
     format!("{pointer}/{}", name.replace('~', "~0").replace('/', "~1"))
 }
 
-/// Forwards calls of the `software-factory` tools, except `ask_requester`, to the factory, which
-/// binds each one to the session's run and role.
+/// Forwards calls of built-in `software-factory` tools (except `ask_owner`) and pinned MCP shim
+/// tools to the factory, which binds each call to the session's run, role and lease.
 #[async_trait]
 pub trait ToolForwarder: Send + Sync {
-    /// Forwards the call `call_id`, whose input passed [`validate`], and returns the factory's
-    /// result for the agent.
-    async fn call(
+    /// Forwards `call_id` for `tool_name` to the factory and returns its structured
+    /// [`ToolCallResult`] (`ok`, `tool_error`, `refused`, or `failed`).
+    async fn call_tool(
         &self,
         session_id: &str,
         call_id: &str,
-        tool: FactoryTool,
+        tool_name: &str,
         input: Value,
-    ) -> Result<Value, ForwardError>;
+    ) -> Result<ToolCallResult, ForwardError>;
 }
 
-/// Why a forwarded call failed. The agent sees the message, so it never holds a secret.
+/// Why a forwarded call failed before reaching a [`ToolCallResult`]. The agent sees the message,
+/// so it never holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("the call to the factory failed: {0}")]
 pub struct ForwardError(pub String);
@@ -330,13 +332,13 @@ pub struct ForwardError(pub String);
 /// What asked a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestionSource {
-    /// The `ask_requester` tool.
-    AskRequester,
+    /// The `ask_owner` tool.
+    AskOwner,
     /// The runtime's built-in `ask_user` tool.
     AskUser,
 }
 
-/// A session's question for the requester.
+/// A session's question for the owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub session_id: String,
@@ -348,10 +350,10 @@ pub struct Question {
     pub source: QuestionSource,
 }
 
-/// Puts questions to the requester through the factory.
+/// Puts questions to the owner through the factory.
 #[async_trait]
 pub trait QuestionSink: Send + Sync {
-    /// Waits for the requester's answer, which reaches the agent as data.
+    /// Waits for the owner's answer, which reaches the agent as data.
     async fn ask(&self, question: Question) -> Result<String, QuestionError>;
 }
 

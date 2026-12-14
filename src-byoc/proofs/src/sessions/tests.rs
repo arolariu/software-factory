@@ -686,7 +686,7 @@ fn asked(answered: bool) -> Asked {
             question_id: "call-1".to_owned(),
             text: "Which color?".to_owned(),
             choices: vec!["red".to_owned(), "blue".to_owned()],
-            source: QuestionSource::AskRequester,
+            source: QuestionSource::AskOwner,
         },
         answered,
     }

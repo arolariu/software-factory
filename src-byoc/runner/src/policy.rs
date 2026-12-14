@@ -1,4 +1,5 @@
-//! The role policy: each role's built-in tools, and the runner's answers to permission requests.
+//! The role policy: each role's built-in tools, scoped write containment, and the runner's
+//! answers to permission requests.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,15 +19,40 @@ pub const SHELL_TOOLS: &[&str] = &["bash", "read_bash", "write_bash", "stop_bash
 pub const WRITE_TOOLS: &[&str] = &["create", "edit", "apply_patch"];
 pub const SHARED_TOOLS: &[&str] = &["skill", "task", "ask_user", "report_intent"];
 
-/// The runtime's built-in tools that `role` gets. Every role reads, reviewers and implementers
-/// also run a shell, and implementers also write.
+/// The runtime's built-in tools that `role` gets. Every role reads and has scoped write tools
+/// (`Planner` and `Reviewer` are restricted to their allowed prefixes by [`decide_scoped`]), and
+/// only implementers run a shell.
 pub fn builtin_tools(role: Role) -> Vec<&'static str> {
     let groups: &[&[&'static str]] = match role {
-        Role::Planner => &[READ_TOOLS, SHARED_TOOLS],
-        Role::Reviewer => &[READ_TOOLS, SHELL_TOOLS, SHARED_TOOLS],
+        Role::Planner | Role::Reviewer => &[READ_TOOLS, WRITE_TOOLS, SHARED_TOOLS],
         Role::Implementer => &[READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS],
     };
     groups.concat()
+}
+
+/// Allowed workspace write prefixes for [`Role::Planner`] and [`Role::Reviewer`] sessions (for
+/// example `"docs/plans/issue-42/"` or `"/workspace/docs/plans/issue-42/"`). Any prefix containing
+/// `..`, `.git`, `.github/workflows`, backslashes, or pointing outside `/workspace` is ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WriteScope {
+    pub allowed_prefixes: Vec<String>,
+}
+
+impl WriteScope {
+    /// Whether `rel` (already normalized segments below `/workspace`) falls inside at least one
+    /// valid prefix in [`Self::allowed_prefixes`].
+    fn allows_relative_segments(&self, rel: &[&str]) -> bool {
+        self.allowed_prefixes.iter().any(|prefix| {
+            let Some((normalized, dir_only)) = normalize_allowed_prefix(prefix) else {
+                return false;
+            };
+            if dir_only {
+                rel.len() > normalized.len() && rel.starts_with(&normalized)
+            } else {
+                rel.starts_with(&normalized)
+            }
+        })
+    }
 }
 
 /// What a session's permission request asks for. Paths are absolute paths in the session
@@ -53,17 +79,27 @@ pub enum Decision {
 const WORKSPACE: &str = "/workspace";
 const LOADOUT: &str = "/loadout";
 
-/// Answers a permission request from a session of `role`, whose tools `gate` decides.
+/// Answers a permission request from a session of `role`, whose tools `gate` decides, with an
+/// empty [`WriteScope`].
 pub fn decide(role: Role, permission: &Permission, gate: &ToolGate) -> Decision {
+    decide_scoped(role, permission, gate, &WriteScope::default())
+}
+
+/// Answers a permission request from a session of `role`, whose tools `gate` decides and whose
+/// [`Role::Planner`] / [`Role::Reviewer`] file writes are restricted to `scope`.
+pub fn decide_scoped(
+    role: Role,
+    permission: &Permission,
+    gate: &ToolGate,
+    scope: &WriteScope,
+) -> Decision {
     match permission {
-        Permission::Shell if role == Role::Planner => {
-            Decision::Deny("planners can't run shell commands".to_owned())
-        }
-        Permission::Shell => Decision::Allow,
-        Permission::Write { .. } if role != Role::Implementer => {
-            Decision::Deny("only implementers can write files".to_owned())
-        }
-        Permission::Write { path } => within(path, &[WORKSPACE]),
+        Permission::Shell => match role {
+            Role::Implementer => Decision::Allow,
+            Role::Planner => Decision::Deny("planners can't run shell commands".to_owned()),
+            Role::Reviewer => Decision::Deny("reviewers can't run shell commands".to_owned()),
+        },
+        Permission::Write { path } => decide_write(role, path, scope),
         Permission::Read { path } => within(path, &[WORKSPACE, LOADOUT]),
         Permission::Mcp { runtime_name: name } | Permission::ClientTool { name } => {
             match gate.check(name) {
@@ -74,6 +110,102 @@ pub fn decide(role: Role, permission: &Permission, gate: &ToolGate) -> Decision 
         Permission::Url => Decision::Deny("sessions can't fetch URLs".to_owned()),
         Permission::Other => Decision::Deny("the role's policy doesn't allow this".to_owned()),
     }
+}
+
+fn decide_write(role: Role, path: &str, scope: &WriteScope) -> Decision {
+    let Some(rel) = workspace_relative_segments(path) else {
+        return Decision::Deny(format!("{path:?} is outside {WORKSPACE}"));
+    };
+    if let Some(reason) = forbidden_write_reason(&rel, path) {
+        return Decision::Deny(reason);
+    }
+    match role {
+        Role::Implementer => Decision::Allow,
+        Role::Planner | Role::Reviewer => {
+            if scope.allows_relative_segments(&rel) {
+                Decision::Allow
+            } else {
+                Decision::Deny(format!(
+                    "{path:?} is outside this session's allowed write prefixes"
+                ))
+            }
+        }
+    }
+}
+
+/// Resolves an absolute path inside `/workspace` into normalized segments below `/workspace`.
+/// Returns `None` if `path` is not absolute, contains `\\` or NUL, does not start with
+/// `/workspace`, or uses `..` to climb out of `/workspace`.
+fn workspace_relative_segments(path: &str) -> Option<Vec<&str>> {
+    if path.contains('\\') || path.contains('\0') {
+        return None;
+    }
+    let path = path.strip_prefix('/')?;
+    let mut segments = path
+        .split('/')
+        .filter(|segment| !matches!(*segment, "" | "."));
+    if segments.next() != Some("workspace") {
+        return None;
+    }
+    let mut rel = Vec::new();
+    for segment in segments {
+        if segment == ".." {
+            rel.pop()?;
+        } else {
+            rel.push(segment);
+        }
+    }
+    Some(rel)
+}
+
+/// Normalizes a prefix in [`WriteScope::allowed_prefixes`] into relative segments below
+/// `/workspace`, returning `(segments, dir_only)`. Rejects empty prefixes, `..`, `.git`,
+/// `.github/workflows`, backslashes, NUL bytes, and absolute paths outside `/workspace`.
+fn normalize_allowed_prefix(prefix: &str) -> Option<(Vec<&str>, bool)> {
+    if prefix.is_empty() || prefix.contains('\\') || prefix.contains('\0') {
+        return None;
+    }
+    let dir_only = prefix.ends_with('/');
+    let rel: Vec<&str> = if let Some(rest) = prefix.strip_prefix('/') {
+        let mut segs = rest.split('/').filter(|s| !matches!(*s, "" | "."));
+        if segs.next() != Some("workspace") {
+            return None;
+        }
+        segs.collect()
+    } else {
+        prefix
+            .split('/')
+            .filter(|s| !matches!(*s, "" | "."))
+            .collect()
+    };
+    if rel.is_empty() || rel.contains(&"..") || is_forbidden_write_target(&rel) {
+        return None;
+    }
+    Some((rel, dir_only))
+}
+
+/// Whether `rel` targets `.git` (any segment) or `.github/workflows` (exact or descendant).
+/// Case-insensitive comparison guards host bind-mounts on case-insensitive filesystems.
+fn is_forbidden_write_target(rel: &[&str]) -> bool {
+    rel.iter().any(|seg| seg.eq_ignore_ascii_case(".git"))
+        || (rel.len() >= 2
+            && rel[0].eq_ignore_ascii_case(".github")
+            && rel[1].eq_ignore_ascii_case("workflows"))
+}
+
+fn forbidden_write_reason(rel: &[&str], path: &str) -> Option<String> {
+    if rel.iter().any(|seg| seg.eq_ignore_ascii_case(".git")) {
+        return Some(format!("writes to .git are not allowed ({path:?})"));
+    }
+    if rel.len() >= 2
+        && rel[0].eq_ignore_ascii_case(".github")
+        && rel[1].eq_ignore_ascii_case("workflows")
+    {
+        return Some(format!(
+            "writes to .github/workflows are not allowed ({path:?})"
+        ));
+    }
+    None
 }
 
 fn within(path: &str, roots: &[&str]) -> Decision {
@@ -88,6 +220,9 @@ fn within(path: &str, roots: &[&str]) -> Decision {
 /// segments, it starts with `root`'s segments, and each later `..` removes a segment below `root`.
 /// A `..` that would climb out of `root` makes the path outside.
 fn inside(path: &str, root: &str) -> bool {
+    if path.contains('\\') || path.contains('\0') {
+        return false;
+    }
     let Some(path) = path.strip_prefix('/') else {
         return false;
     };
