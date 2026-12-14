@@ -482,6 +482,118 @@ describe('createByocTokenBroker', () => {
     expect(h.grants.getState('runner-1')).toBe('active');
   });
 
+  it('rotateIfLent awaits and rotates when copilot_token_lent starts false and issueToken(copilot) refresh is in flight', async () => {
+    h.seedGrant('runner-1', {
+      accessToken: 'ghu_idle_65m',
+      refreshToken: 'ghr_idle_1',
+      expiresAt: h.now() + 65 * 60_000,
+    });
+    expect(h.lent.get('runner-1') ?? false).toBe(false);
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const seenRefreshTokens: string[] = [];
+
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = new URLSearchParams(String(init?.body));
+      const rt = body.get('refresh_token')!;
+      seenRefreshTokens.push(rt);
+      if (rt === 'ghr_idle_1') {
+        await firstGate;
+        return jsonResponse({
+          access_token: 'ghu_idle_2',
+          refresh_token: 'ghr_idle_2',
+          expires_in: 28_800,
+          token_type: 'bearer',
+        });
+      }
+      if (rt === 'ghr_idle_2') {
+        return jsonResponse({
+          access_token: 'ghu_idle_3',
+          refresh_token: 'ghr_idle_3',
+          expires_in: 28_800,
+          token_type: 'bearer',
+        });
+      }
+      throw new Error(`Unexpected refresh token: ${rt}`);
+    });
+
+    const broker = h.makeBroker(fetcher);
+    const issuePromise = broker.issueToken({ runnerId: 'runner-1', lease: h.makeLease(), kind: 'copilot' });
+    // Still lent === false while refresh HTTP POST is in flight
+    expect(h.lent.get('runner-1') ?? false).toBe(false);
+    const rotatePromise = broker.rotateIfLent('runner-1', 'run_stopped');
+
+    releaseFirst();
+    const issued = await issuePromise;
+    await rotatePromise;
+
+    expect(issued).toEqual({ token: 'ghu_idle_2', expiresInSecs: 28_800 });
+    expect(seenRefreshTokens).toEqual(['ghr_idle_1', 'ghr_idle_2']);
+    expect(h.grants.readGrant('runner-1')?.tokens.accessToken).toBe('ghu_idle_3');
+    expect(h.lent.get('runner-1')).toBe(false);
+    expect(h.rotated).toEqual(['runner-1', 'runner-1']);
+    expect(h.grants.getState('runner-1')).toBe('active');
+
+    // When the in-flight refresh fails while lent === false, rotateIfLent skips rotation after awaiting
+    h.seedGrant('runner-2', {
+      accessToken: 'ghu_idle_fail_65m',
+      refreshToken: 'ghr_idle_fail_1',
+      expiresAt: h.now() + 65 * 60_000,
+    });
+    let releaseFail!: () => void;
+    const failGate = new Promise<void>((resolve) => { releaseFail = resolve; });
+    const failingFetcher = vi.fn<typeof fetch>(async () => {
+      await failGate;
+      return new Response('unavailable', { status: 503 });
+    });
+    const failingBroker = h.makeBroker(failingFetcher);
+    const failingIssue = failingBroker.issueToken({ runnerId: 'runner-2', lease: h.makeLease(), kind: 'copilot' });
+    const concurrentRotate = failingBroker.rotateIfLent('runner-2', 'unpaired');
+    releaseFail();
+    await expectBrokerError(failingIssue, 'PROVIDER_ERROR');
+    await concurrentRotate;
+    expect(failingFetcher).toHaveBeenCalledTimes(1);
+    expect(h.lent.get('runner-2') ?? false).toBe(false);
+  });
+
+  it('reuses a freshly refreshed token for concurrent waiters even when GitHub returns TTL < refreshThresholdMs', async () => {
+    h.seedGrant('runner-1', {
+      accessToken: 'ghu_short_ttl_old',
+      refreshToken: 'ghr_short_ttl_1',
+      expiresAt: h.now() + 65 * 60_000,
+    });
+
+    let releaseRefresh!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      await gate;
+      return jsonResponse({
+        access_token: 'ghu_short_ttl_fresh',
+        refresh_token: 'ghr_short_ttl_2',
+        expires_in: 1_800, // 30 min < 70 min refresh threshold
+        token_type: 'bearer',
+      });
+    });
+
+    const broker = h.makeBroker(fetcher);
+    const p1 = broker.issueToken({ runnerId: 'runner-1', lease: h.makeLease({ leaseId: 'l1' }), kind: 'copilot' });
+    const p2 = broker.issueToken({ runnerId: 'runner-1', lease: h.makeLease({ leaseId: 'l2' }), kind: 'copilot' });
+    const p3 = broker.issueToken({ runnerId: 'runner-1', lease: h.makeLease({ leaseId: 'l3' }), kind: 'copilot' });
+
+    releaseRefresh();
+    const results = await Promise.all([p1, p2, p3]);
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    for (const result of results) {
+      expect(result).toEqual({ token: 'ghu_short_ttl_fresh', expiresInSecs: 1_800 });
+    }
+    expect(h.rotated).toEqual(['runner-1']);
+    expect(h.lent.get('runner-1')).toBe(true);
+    expect(h.grants.getState('runner-1')).toBe('active');
+  });
+
   it('reuses an in-flight rotateIfLent result for concurrent issueToken(copilot) and deduplicates concurrent rotations', async () => {
     h.seedGrant('runner-1', {
       accessToken: 'ghu_old_lent',

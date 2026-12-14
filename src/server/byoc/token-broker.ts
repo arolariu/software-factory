@@ -235,6 +235,7 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
         if (!replaced) {
           throw new TokenBrokerError('GRANT_CHANGED', 'Runner Copilot grant changed during token refresh.');
         }
+        setCopilotTokenLent(runnerId, true);
         await notifyRotated(runnerId);
         return nextTokens;
       } catch (error) {
@@ -297,9 +298,10 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
       const existing = inFlight.get(runnerId);
       if (!existing) break;
       const awaited = await existing.promise;
-      if (awaited !== null && (awaited.expiresAt === null || awaited.expiresAt - now() >= refreshThresholdMs)) {
+      if (awaited !== null) {
+        const expiresInSecs = computeExpiresInSecs(awaited.expiresAt, now());
         setCopilotTokenLent(runnerId, true);
-        return { token: awaited.accessToken, expiresInSecs: computeExpiresInSecs(awaited.expiresAt, now()) };
+        return { token: awaited.accessToken, expiresInSecs };
       }
     }
 
@@ -311,7 +313,9 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
     const needsRefresh = grant.tokens.expiresAt !== null && grant.tokens.expiresAt - now() < refreshThresholdMs;
     const tokens = needsRefresh ? await startRefresh(runnerId, grant) : grant.tokens;
     const expiresInSecs = computeExpiresInSecs(tokens.expiresAt, now());
-    setCopilotTokenLent(runnerId, true);
+    if (!needsRefresh) {
+      setCopilotTokenLent(runnerId, true);
+    }
     return { token: tokens.accessToken, expiresInSecs };
   }
 
@@ -356,17 +360,16 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
     },
 
     async rotateIfLent(runnerId: string, reason: RotateReason): Promise<void> {
-      if (!getCopilotTokenLent(runnerId)) return;
-
       while (true) {
         const existing = inFlight.get(runnerId);
         if (!existing) break;
         await existing.promise.catch(() => null);
-        if (existing.kind === 'rotate' || !getCopilotTokenLent(runnerId)) {
+        if (existing.kind === 'rotate') {
           return;
         }
       }
 
+      if (!getCopilotTokenLent(runnerId)) return;
       await startRotation(runnerId, reason);
     },
   };
