@@ -594,14 +594,84 @@ describe('renderLocalInstruction', () => {
     expect(implRes.ok).toBe(true);
     if (!implRes.ok) return;
     expect(implRes.text).toContain('Bundled verification scripts');
-    expect(implRes.text).toContain('node "C:\\factory\\dist\\agents\\factory-implementer\\scripts\\check-scope.mjs"');
-    expect(implRes.text).toContain('node "C:\\factory\\dist\\agents\\factory-implementer\\scripts\\stage-evidence.mjs"');
+    expect(implRes.text).toContain(
+      'node "C:\\factory\\dist\\agents\\factory-implementer\\scripts\\check-scope.mjs" --workspace "<workspace>" --base <start-sha>',
+    );
+    expect(implRes.text).toContain(
+      'node "C:\\factory\\dist\\agents\\factory-implementer\\scripts\\stage-evidence.mjs" --workspace "<workspace>" --before <before-file> --before-alt "<before-alt>" --after <after-file> --after-alt "<after-alt>"',
+    );
     expect(implRes.text).toContain('<untrusted-data source="plan-piece">');
+
+    // Backend-only piece (visualEvidenceRequired: false) omits stage-evidence.mjs even when the package bundles it
+    const backendImplRes = renderLocalInstruction({
+      pass: 'implement_piece',
+      issueNumber: 42,
+      baseBranch: 'main',
+      workspacePath: '/tmp/ws-42',
+      visualEvidence: true,
+      piece,
+      planContext,
+      piecePosition: { index: 1, total: 2 },
+      pieceProgress: progress,
+      bundledScripts: [
+        { name: 'check-scope.mjs', path: '/opt/factory/dist/agents/factory-implementer/scripts/check-scope.mjs' },
+        { name: 'stage-evidence.mjs', path: '/opt/factory/dist/agents/factory-implementer/scripts/stage-evidence.mjs' },
+      ],
+    });
+    expect(backendImplRes.ok).toBe(true);
+    if (!backendImplRes.ok) return;
+    expect(backendImplRes.text).toContain(
+      'node "/opt/factory/dist/agents/factory-implementer/scripts/check-scope.mjs" --workspace "/tmp/ws-42" --base <start-sha>',
+    );
+    expect(backendImplRes.text).not.toContain('stage-evidence.mjs');
+
+    // Run-level visualEvidence: false also omits stage-evidence.mjs even for a UI piece
+    const disabledVisualRes = renderLocalInstruction({
+      pass: 'fix_piece',
+      issueNumber: 42,
+      baseBranch: 'main',
+      reviewPath: 'docs/plans/issue-42/reviews/piece-ui-round-1.md',
+      round: 1,
+      visualEvidence: false,
+      piece: uiPiece,
+      planContext,
+      findings: [],
+      failingChecks: [],
+      bundledScripts: [
+        { name: 'check-scope.mjs', path: '/opt/factory/dist/agents/factory-implementer/scripts/check-scope.mjs' },
+        { name: 'stage-evidence.mjs', path: '/opt/factory/dist/agents/factory-implementer/scripts/stage-evidence.mjs' },
+      ],
+    });
+    expect(disabledVisualRes.ok).toBe(true);
+    if (!disabledVisualRes.ok) return;
+    expect(disabledVisualRes.text).toContain('check-scope.mjs');
+    expect(disabledVisualRes.text).not.toContain('stage-evidence.mjs');
+
+    // fix_visual_evidence includes stage-evidence.mjs with required arguments and omits check-scope.mjs
+    const visualFixRes = renderLocalInstruction({
+      pass: 'fix_visual_evidence',
+      pullNumber: 99,
+      baseBranch: 'main',
+      workspacePath: '/tmp/ws-42',
+      planDirectory: 'docs/plans/issue-42',
+      problem: 'Missing after screenshot.',
+      bundledScripts: [
+        { name: 'check-scope.mjs', path: '/opt/factory/dist/agents/factory-implementer/scripts/check-scope.mjs' },
+        { name: 'stage-evidence.mjs', path: '/opt/factory/dist/agents/factory-implementer/scripts/stage-evidence.mjs' },
+      ],
+    });
+    expect(visualFixRes.ok).toBe(true);
+    if (!visualFixRes.ok) return;
+    expect(visualFixRes.text).toContain(
+      'node "/opt/factory/dist/agents/factory-implementer/scripts/stage-evidence.mjs" --workspace "/tmp/ws-42" --before <before-file> --before-alt "<before-alt>" --after <after-file> --after-alt "<after-alt>"',
+    );
+    expect(visualFixRes.text).not.toContain('check-scope.mjs');
 
     const reviewRes = renderLocalInstruction({
       pass: 'review_piece',
       issueNumber: 42,
       baseBranch: 'main',
+      workspacePath: '/tmp/ws-42',
       headSha: sha,
       reviewPath: 'docs/plans/issue-42/reviews/piece-stream-rows-round-1.md',
       round: 1,
@@ -619,12 +689,15 @@ describe('renderLocalInstruction', () => {
     expect(reviewRes.ok).toBe(true);
     if (!reviewRes.ok) return;
     expect(reviewRes.text).toContain('Bundled verification scripts');
-    expect(reviewRes.text).toContain('node "/opt/factory/dist/agents/factory-reviewer/scripts/validate-verdict.mjs"');
+    expect(reviewRes.text).toContain(
+      `node "/opt/factory/dist/agents/factory-reviewer/scripts/validate-verdict.mjs" --review "docs/plans/issue-42/reviews/piece-stream-rows-round-1.md" --piece-id "stream-rows" --round 1 --head-sha "${sha}" --checks 2 --workspace "/tmp/ws-42"`,
+    );
 
     const mergeRes = renderLocalInstruction({
       pass: 'resolve_conflicts',
       pullNumber: 99,
       baseBranch: 'main',
+      workspacePath: '/tmp/ws-42',
       planDirectory: 'docs/plans/issue-42',
       baseSha,
       headSha: sha,
@@ -638,7 +711,9 @@ describe('renderLocalInstruction', () => {
     expect(mergeRes.ok).toBe(true);
     if (!mergeRes.ok) return;
     expect(mergeRes.text).toContain('Bundled verification scripts');
-    expect(mergeRes.text).toContain('node "/opt/factory/dist/agents/factory-merger/scripts/check-merge-state.mjs"');
+    expect(mergeRes.text).toContain(
+      `node "/opt/factory/dist/agents/factory-merger/scripts/check-merge-state.mjs" --workspace "/tmp/ws-42" --mode active-merge --base-ref "main" --expected-head "${sha}" --expected-base "${baseSha}"`,
+    );
     expect(mergeRes.text).toContain('<untrusted-data source="conflicted-files">');
 
     // Empty bundledScripts omits the section cleanly

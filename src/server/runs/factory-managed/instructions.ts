@@ -1020,6 +1020,68 @@ function buildBlueprint(spec: LocalInstructionSpec): InstructionBlueprint {
   }
 }
 
+function needsVisualEvidence(spec: LocalInstructionSpec): boolean {
+  if (spec.pass === 'fix_visual_evidence') return true;
+  if (spec.pass === 'implement_piece' || spec.pass === 'fix_piece') {
+    return spec.visualEvidence && spec.piece.visualEvidenceRequired;
+  }
+  return false;
+}
+
+function formatBundledScriptInvocation(
+  spec: LocalInstructionSpec,
+  script: { readonly name: string; readonly path: string },
+  wsPath: string | undefined,
+): string | null {
+  const scriptPath = oneLine(script.path);
+  const wsArg = wsPath ? oneLine(wsPath) : '<workspace>';
+
+  switch (script.name) {
+    case 'validate-plan.mjs': {
+      if (
+        spec.pass !== 'planner_initial' &&
+        spec.pass !== 'planner_revise' &&
+        spec.pass !== 'planner_fix' &&
+        spec.pass !== 'planner_replan'
+      ) {
+        return null;
+      }
+      const docs = documentPaths(spec.issueNumber);
+      return `node "${scriptPath}" --plan "${docs.plan}" --adr "${docs.adr}" --issue ${spec.issueNumber}`;
+    }
+    case 'check-scope.mjs': {
+      if (spec.pass !== 'implement_piece' && spec.pass !== 'fix_piece') {
+        return null;
+      }
+      const targets =
+        spec.piece.targetPaths && spec.piece.targetPaths.length > 0
+          ? ` --target-paths "${spec.piece.targetPaths.map((p) => oneLine(p)).join(',')}"`
+          : '';
+      return `node "${scriptPath}" --workspace "${wsArg}" --base <start-sha>${targets}`;
+    }
+    case 'stage-evidence.mjs': {
+      if (!needsVisualEvidence(spec)) {
+        return null;
+      }
+      return `node "${scriptPath}" --workspace "${wsArg}" --before <before-file> --before-alt "<before-alt>" --after <after-file> --after-alt "<after-alt>"`;
+    }
+    case 'validate-verdict.mjs': {
+      if (spec.pass !== 'review_piece') {
+        return null;
+      }
+      return `node "${scriptPath}" --review "${oneLine(spec.reviewPath)}" --piece-id "${spec.piece.id}" --round ${spec.round} --head-sha "${spec.headSha}" --checks ${spec.piece.acceptanceChecks.length} --workspace "${wsArg}"`;
+    }
+    case 'check-merge-state.mjs': {
+      if (spec.pass !== 'resolve_conflicts') {
+        return null;
+      }
+      return `node "${scriptPath}" --workspace "${wsArg}" --mode active-merge --base-ref "${oneLine(spec.baseBranch)}" --expected-head "${spec.headSha}" --expected-base "${spec.baseSha}"`;
+    }
+    default:
+      return `node "${scriptPath}"`;
+  }
+}
+
 export function renderLocalInstruction(spec: LocalInstructionSpec): RenderInstructionResult {
   if (!Value.Check(LocalInstructionSpecSchema, spec)) {
     const raw: unknown = spec;
@@ -1042,15 +1104,23 @@ export function renderLocalInstruction(spec: LocalInstructionSpec): RenderInstru
     );
   }
   if (spec.bundledScripts && spec.bundledScripts.length > 0) {
-    blueprint.context.push({
-      label: 'Bundled verification scripts',
-      value: spec.bundledScripts.map(
-        (script) => `${safeCode(script.name)}: ${code(`node "${oneLine(script.path)}"`)}`,
-      ),
-    });
-    blueprint.verification.push(
-      'Run the bundled verification script(s) listed under Bundled verification scripts in Context before finishing.',
-    );
+    const applicableScripts = spec.bundledScripts
+      .map((script) => ({
+        name: script.name,
+        command: formatBundledScriptInvocation(spec, script, wsPath),
+      }))
+      .filter((entry): entry is { name: string; command: string } => entry.command !== null);
+    if (applicableScripts.length > 0) {
+      blueprint.context.push({
+        label: 'Bundled verification scripts',
+        value: applicableScripts.map(
+          (script) => `${safeCode(script.name)}: ${code(script.command)}`,
+        ),
+      });
+      blueprint.verification.push(
+        'Run each applicable bundled verification script listed under Bundled verification scripts in Context with its required arguments before finishing.',
+      );
+    }
   }
   return renderInstruction(blueprint, localSdkProfile);
 }
