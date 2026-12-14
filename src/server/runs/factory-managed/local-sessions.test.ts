@@ -2646,4 +2646,110 @@ describe('createLocalSessionSupervisor', () => {
     expect(sanitized['self']).toBe('[Circular]');
     expect(() => JSON.stringify(sanitized)).not.toThrow();
   });
+
+  it('enforces the 20-finding cap atomically at run scope across phases, turns, and transient retries', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      platform: 'linux',
+      maxTransientRetries: 1,
+      retryBackoffMs: [1],
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Planner turn records 12 findings
+    const tPlan = seedTurn(store, 996, {
+      passKind: 'planner_initial',
+      role: 'planner',
+    });
+    supervisor.enqueue(tPlan);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const planFindingTool = handles[0]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 1; i <= 12; i += 1) {
+      const res = await planFindingTool.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Planner finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+    handles[0]!.finish();
+    await waitFor(() => !supervisor.isLive(tPlan.sessionRowId));
+    expect(store.countRunFindings(tPlan.runId)).toBe(12);
+
+    // 2. Implementer turn on the SAME run records 5 findings, hits a transient retry, then records 3 more -> 20 total;
+    //    the 21st finding is capped atomically at run scope!
+    store.createPieces(tPlan.runId, {
+      summary: 'Test plan',
+      pieces: [{ id: 'p1', title: 'P1', scope: 'scope', acceptanceChecks: ['ok'], dependsOn: [] }],
+    });
+    const implSession = store.addSession({
+      runId: tPlan.runId,
+      pieceId: 'p1',
+      role: 'implementer',
+      workMode: 'factory_managed',
+      model: 'gpt-5',
+      reasoningEffort: null,
+      sessionId: null,
+      headSha: 'a'.repeat(40),
+      pendingTurnId: 'implement_piece',
+    });
+    store.addLocalTurn({
+      sessionRowId: implSession.id,
+      runId: tPlan.runId,
+      passKind: 'implement_piece',
+      baseSha: 'a'.repeat(40),
+    });
+    supervisor.enqueue({
+      ...tPlan,
+      sessionRowId: implSession.id,
+      pieceId: 'p1',
+      passKind: 'implement_piece',
+      agent: resolvePhaseAgent('implement_piece'),
+      prepareRetry: async () => {},
+    });
+
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const implFindingTool1 = handles[1]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 13; i <= 17; i += 1) {
+      const res = await implFindingTool1.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Impl attempt 1 finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+
+    // Trigger transient retry so a brand-new factory-tools instance is constructed on the same turn
+    handles[1]!.fail(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    const implFindingTool2 = handles[2]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 18; i <= 20; i += 1) {
+      const res = await implFindingTool2.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Impl retry finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+
+    // 21st finding must be capped!
+    const capped = await implFindingTool2.handler({
+      path: 'src/f-21.ts',
+      summary: 'Over-cap finding 21',
+      suggestion: 'Should not persist',
+    });
+    expect(JSON.parse(capped.textResultForLlm)).toEqual({
+      recorded: false,
+      capped: true,
+      count: 20,
+      limit: 20,
+    });
+    expect(store.countRunFindings(tPlan.runId)).toBe(20);
+
+    handles[2]!.finish();
+    await waitFor(() => !supervisor.isLive(implSession.id));
+  });
 });

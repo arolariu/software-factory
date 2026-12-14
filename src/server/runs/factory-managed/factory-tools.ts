@@ -190,12 +190,24 @@ function formatEscalationQuestion(question: string, choices: readonly string[]):
   return `${question}\nChoices:\n${lines.join('\n')}`;
 }
 
+export interface RecordedFindingInput {
+  path: string;
+  summary: string;
+  suggestion: string;
+  limit: number;
+}
+
+export type RecordedFindingOutcome =
+  | { recorded: true; count: number }
+  | { recorded: false; count: number };
+
 export function createLocalFactoryTools(options: {
   role: FactoryToolRole;
   workspacePath: string;
   toolContext: LocalToolContextInput;
   recordActivity: (label: string) => void;
   recordConsoleEvent: (kind: LocalSessionEventKind, summary: string, data?: Record<string, unknown>) => void;
+  recordFinding?: (finding: RecordedFindingInput) => RecordedFindingOutcome;
   onAskRequester: (escalation: AgentQuestionEscalation) => void;
   now?: () => number;
   maxFindings?: number;
@@ -206,6 +218,7 @@ export function createLocalFactoryTools(options: {
     toolContext,
     recordActivity,
     recordConsoleEvent,
+    recordFinding,
     onAskRequester,
     now = Date.now,
     maxFindings = DEFAULT_MAX_FINDINGS,
@@ -668,6 +681,32 @@ export function createLocalFactoryTools(options: {
         return jsonFailure({ recorded: false, error: suggestionCheck.error }, suggestionCheck.error);
       }
 
+      const cleanPath = redactSecrets(pathCheck.value.trim());
+      const cleanSummary = redactSecrets(summaryCheck.value.replace(/\s+/g, ' ').trim());
+      const cleanSuggestion = redactSecrets(suggestionCheck.value.replace(/\s+/g, ' ').trim());
+
+      if (recordFinding !== undefined) {
+        const outcome = recordFinding({
+          path: cleanPath,
+          summary: cleanSummary,
+          suggestion: cleanSuggestion,
+          limit: findingLimit,
+        });
+        if (!outcome.recorded) {
+          return jsonSuccess({
+            recorded: false,
+            capped: true,
+            count: outcome.count,
+            limit: findingLimit,
+          });
+        }
+        return jsonSuccess({
+          recorded: true,
+          count: outcome.count,
+          remaining: Math.max(0, findingLimit - outcome.count),
+        });
+      }
+
       if (findingsRecorded >= findingLimit) {
         return jsonSuccess({
           recorded: false,
@@ -678,9 +717,6 @@ export function createLocalFactoryTools(options: {
       }
 
       findingsRecorded += 1;
-      const cleanPath = redactSecrets(pathCheck.value.trim());
-      const cleanSummary = redactSecrets(summaryCheck.value.replace(/\s+/g, ' ').trim());
-      const cleanSuggestion = redactSecrets(suggestionCheck.value.replace(/\s+/g, ' ').trim());
       recordActivity(`Reported finding in ${cleanPath}: ${cleanSummary}`);
       recordConsoleEvent('status', `Out-of-scope finding in ${cleanPath}: ${cleanSummary}`, {
         tool: 'report_finding',

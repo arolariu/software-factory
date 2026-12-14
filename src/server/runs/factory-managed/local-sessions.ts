@@ -1002,6 +1002,37 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         redactAndTruncate(text, { maxChars, knownSecrets }).text;
 
       let supervisorEventSeq = 0;
+      const buildConsolePayload = (
+        summary: string,
+        opts?: {
+          toolName?: string | null;
+          toolCallId?: string | null;
+          detail?: string | null;
+          extra?: Record<string, unknown>;
+        },
+      ): Record<string, unknown> => {
+        const sanitizedExtra = opts?.extra
+          ? sanitizeConsoleExtra(opts.extra, (text) => safeRedact(text, MAX_DETAIL_CHARS))
+          : {};
+        const payload: Record<string, unknown> = {
+          ...sanitizedExtra,
+          summary: safeRedact(summary, MAX_SUMMARY_CHARS),
+          ...(opts?.toolName ? { toolName: opts.toolName } : {}),
+          ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
+        };
+        if (opts?.detail) {
+          const detailRes = redactAndTruncate(opts.detail, {
+            maxChars: MAX_DETAIL_CHARS,
+            knownSecrets,
+          });
+          payload['detail'] = detailRes.text;
+          if (detailRes.truncated) {
+            payload['truncated'] = true;
+            payload['originalChars'] = detailRes.originalChars;
+          }
+        }
+        return fitConsolePayload(payload);
+      };
 
       const recordConsoleEvent = (
         kind: LocalSessionEventKind,
@@ -1017,24 +1048,9 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         if (activityIngest) {
           supervisorEventSeq += 1;
           const at = opts?.at ?? now();
-          const redactedSummary = safeRedact(summary, MAX_SUMMARY_CHARS);
-          const payload: Record<string, unknown> = {
-            summary: redactedSummary,
-            ...(opts?.toolName ? { toolName: opts.toolName } : {}),
-            ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-            ...(opts?.extra ?? {}),
-          };
-          if (opts?.detail) {
-            const detailRes = redactAndTruncate(opts.detail, {
-              maxChars: MAX_DETAIL_CHARS,
-              knownSecrets,
-            });
-            payload['detail'] = detailRes.text;
-            if (detailRes.truncated) {
-              payload['truncated'] = true;
-              payload['originalChars'] = detailRes.originalChars;
-            }
-          }
+          const payload = buildConsolePayload(summary, opts);
+          const redactedSummary =
+            typeof payload['summary'] === 'string' ? payload['summary'] : safeRedact(summary, MAX_SUMMARY_CHARS);
           const eventIdBase = `supervisor:${input.sessionRowId}:${kind}:${supervisorEventSeq}`;
           if (kind === 'prompt') {
             safeRecordActivity({
@@ -1159,31 +1175,11 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             return;
           }
           if (!isLifecycle) eventCount += 1;
-          const sanitizedExtra = opts?.extra
-            ? sanitizeConsoleExtra(opts.extra, (text) => safeRedact(text, MAX_DETAIL_CHARS))
-            : {};
-          const payload: Record<string, unknown> = {
-            ...sanitizedExtra,
-            summary: safeRedact(summary, MAX_SUMMARY_CHARS),
-            ...(opts?.toolName ? { toolName: opts.toolName } : {}),
-            ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-          };
-          if (opts?.detail) {
-            const detailRes = redactAndTruncate(opts.detail, {
-              maxChars: MAX_DETAIL_CHARS,
-              knownSecrets,
-            });
-            payload['detail'] = detailRes.text;
-            if (detailRes.truncated) {
-              payload['truncated'] = true;
-              payload['originalChars'] = detailRes.originalChars;
-            }
-          }
           store.appendLocalSessionEvent({
             runId: input.runId,
             sessionRowId: input.sessionRowId,
             kind,
-            payload: fitConsolePayload(payload),
+            payload: buildConsolePayload(summary, opts),
             occurredAt: opts?.at ?? now(),
           });
         } catch {
@@ -1619,6 +1615,66 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                 recordConsoleEvent(kind, summary, {
                   toolName: typeof data?.['tool'] === 'string' ? data['tool'] : null,
                   ...(extra !== undefined ? { extra } : {}),
+                });
+              },
+              recordFinding: (finding) => {
+                return store.atomic(() => {
+                  const existing = store.countRunFindings(input.runId);
+                  if (existing >= finding.limit) {
+                    return { recorded: false as const, count: existing };
+                  }
+                  const nextCount = existing + 1;
+                  const at = now();
+                  store.addActivity(
+                    input.runId,
+                    'note',
+                    safeRedact(`Reported finding in ${finding.path}: ${finding.summary}`, MAX_SUMMARY_CHARS),
+                    input.pieceId,
+                  );
+                  store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
+                  store.updateSession(input.sessionRowId, { observedAt: at });
+                  const findingSummaryText = `Out-of-scope finding in ${finding.path}: ${finding.summary}`;
+                  const findingPayload = buildConsolePayload(findingSummaryText, {
+                    toolName: 'report_finding',
+                    extra: {
+                      tool: 'report_finding',
+                      path: finding.path,
+                      findingSummary: finding.summary,
+                      suggestion: finding.suggestion,
+                      count: nextCount,
+                      limit: finding.limit,
+                    },
+                  });
+                  if (activityIngest) {
+                    supervisorEventSeq += 1;
+                    const title =
+                      typeof findingPayload['summary'] === 'string'
+                        ? findingPayload['summary'].slice(0, 300)
+                        : 'Out-of-scope finding reported';
+                    safeRecordActivity({
+                      runId: input.runId,
+                      pieceId: input.pieceId,
+                      sessionRowId: input.sessionRowId,
+                      runtimeSource: 'factory_managed',
+                      eventId: `supervisor:${input.sessionRowId}:status:${supervisorEventSeq}`,
+                      sdkType: 'supervisor.status',
+                      category: 'lifecycle',
+                      level: 3,
+                      status: 'info',
+                      title,
+                      payload: findingPayload,
+                      occurredAt: at,
+                    });
+                  } else {
+                    store.appendLocalSessionEvent({
+                      runId: input.runId,
+                      sessionRowId: input.sessionRowId,
+                      kind: 'status',
+                      payload: findingPayload,
+                      occurredAt: at,
+                    });
+                  }
+                  return { recorded: true as const, count: nextCount };
                 });
               },
               onAskRequester: (escalation) => {

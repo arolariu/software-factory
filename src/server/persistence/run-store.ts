@@ -811,6 +811,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const countLocalSessionEventsRow = db.prepare<[string], { total: number }>(
     'SELECT COUNT(*) AS total FROM run_local_session_events WHERE session_row_id=?',
   );
+  const countRunFindingsRow = db.prepare<[string, string], { total: number }>(
+    `SELECT (
+      (SELECT COUNT(*) FROM run_local_session_events WHERE run_id=? AND kind='status' AND json_extract(payload_json, '$.toolName')='report_finding')
+      + (SELECT COUNT(*) FROM run_activity_events WHERE run_id=? AND sdk_type='supervisor.status' AND json_extract(payload_json, '$.toolName')='report_finding')
+    ) AS total`,
+  );
   const localSessionEventsByRun = db.prepare<[string, number, number], LocalSessionEventRow>(
     'SELECT * FROM run_local_session_events WHERE run_id=? AND seq>? ORDER BY seq ASC LIMIT ?',
   );
@@ -2053,6 +2059,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       return pendingActivityFinalizationRows.all(limit).map(toRun);
     },
     pruneOldActivityEvents: pruneOldActivityEventsTxn.immediate,
+    countRunFindings(runId: string): number {
+      return countRunFindingsRow.get(runId, runId)?.total ?? 0;
+    },
   };
 }
 export const localSessionEventRetentionMs = 30 * 86_400_000;
