@@ -322,84 +322,96 @@ function scanFilesForConflictMarkers(workspaceCanonical, candidatePaths, diagnos
   return { markers, failed };
 }
 
-function isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet) {
-  if (unmergedSet.has(relPath)) {
-    return false;
-  }
-
-  const fullPath = join(workspaceCanonical, relPath);
-  let st;
+function loadTreeOids(workspaceCanonical, ref) {
+  let output;
   try {
-    st = lstatSync(fullPath);
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      // Allow inherited workflow deletion only when both index and MERGE_HEAD lack the file.
-      const indexOid = readGitObjectOid(workspaceCanonical, `:0:${relPath}`);
-      const mergeHeadOid = readGitObjectOid(workspaceCanonical, `MERGE_HEAD:${relPath}`);
-      return indexOid === null && mergeHeadOid === null;
-    }
-    return false;
-  }
-
-  if (!st.isFile()) {
-    return false;
-  }
-
-  try {
-    const real = realpathSync(fullPath);
-    if (!isStrictlyInside(workspaceCanonical, real)) {
-      return false;
-    }
+    output = runGit(workspaceCanonical, ['ls-tree', '-r', '-z', ref]);
   } catch {
-    return false;
+    return null;
   }
-
-  let wtBytes;
-  try {
-    wtBytes = readFileSync(fullPath);
-  } catch {
-    return false;
-  }
-
-  const mergeHeadBytes = runGitBufferOrNull(workspaceCanonical, ['show', `MERGE_HEAD:${relPath}`]);
-  if (mergeHeadBytes === null) {
-    return false;
-  }
-
-  if (wtBytes.equals(mergeHeadBytes)) {
-    try {
-      const [indexOid, mergeHeadOid] = runGit(workspaceCanonical, [
-        'rev-parse',
-        `:0:${relPath}`,
-        `MERGE_HEAD:${relPath}`,
-      ])
-        .trim()
-        .split(/\r?\n/);
-      return Boolean(indexOid) && indexOid === mergeHeadOid;
-    } catch {
-      return false;
+  const map = new Map();
+  for (const entry of output.split('\0')) {
+    if (!entry) continue;
+    const tabIdx = entry.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const meta = entry.slice(0, tabIdx).split(' ');
+    const oid = meta[2];
+    const relPath = normalizeRelPath(entry.slice(tabIdx + 1));
+    if (oid && relPath) {
+      map.set(relPath, oid);
     }
   }
+  return map;
+}
 
-  // Only invoke git's clean-filter OID fallback when bytes differ solely by CRLF/LF (Windows core.autocrlf).
-  const normalizedWt = Buffer.from(wtBytes.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
-  if (!normalizedWt.equals(mergeHeadBytes)) {
-    return false;
-  }
-
+function loadIndexStage0Oids(workspaceCanonical) {
+  let output;
   try {
-    const [indexOid, mergeHeadOid] = runGit(workspaceCanonical, [
-      'rev-parse',
-      `:0:${relPath}`,
-      `MERGE_HEAD:${relPath}`,
-    ])
-      .trim()
-      .split(/\r?\n/);
-    const worktreeOid = runGit(workspaceCanonical, ['hash-object', '--', relPath]).trim();
-    return Boolean(indexOid) && indexOid === worktreeOid && indexOid === mergeHeadOid;
+    output = runGit(workspaceCanonical, ['ls-files', '--stage', '-z']);
   } catch {
-    return false;
+    return null;
   }
+  const map = new Map();
+  for (const entry of output.split('\0')) {
+    if (!entry) continue;
+    const tabIdx = entry.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const meta = entry.slice(0, tabIdx).split(' ');
+    const oid = meta[1];
+    const stage = meta[2];
+    if (stage !== '0') continue;
+    const relPath = normalizeRelPath(entry.slice(tabIdx + 1));
+    if (oid && relPath) {
+      map.set(relPath, oid);
+    }
+  }
+  return map;
+}
+
+function createMergeHeadInheritanceChecker(workspaceCanonical, unmergedSet, diagnostics) {
+  const mergeHeadOids = loadTreeOids(workspaceCanonical, 'MERGE_HEAD');
+  const indexOids = loadIndexStage0Oids(workspaceCanonical);
+  let unstagedDirty = null;
+  try {
+    const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames']);
+    unstagedDirty = new Set(parseNullPathList(diffOut));
+  } catch {
+    unstagedDirty = null;
+  }
+
+  if (mergeHeadOids === null || indexOids === null || unstagedDirty === null) {
+    diagnostics.push('Could not batch-inspect MERGE_HEAD and index state.');
+    return { failed: true, isInherited: () => false };
+  }
+
+  const cache = new Map();
+  const isInherited = (relPath) => {
+    const cached = cache.get(relPath);
+    if (cached !== undefined) return cached;
+
+    let result = false;
+    if (!unmergedSet.has(relPath) && !unstagedDirty.has(relPath)) {
+      const indexOid = indexOids.get(relPath) ?? null;
+      const mergeOid = mergeHeadOids.get(relPath) ?? null;
+      const fullPath = join(workspaceCanonical, relPath);
+      try {
+        const st = lstatSync(fullPath);
+        if (st.isFile()) {
+          const real = realpathSync(fullPath);
+          result = isStrictlyInside(workspaceCanonical, real) && indexOid !== null && indexOid === mergeOid;
+        }
+      } catch (error) {
+        if (error && error.code === 'ENOENT') {
+          result = indexOid === null && mergeOid === null;
+        }
+      }
+    }
+
+    cache.set(relPath, result);
+    return result;
+  };
+
+  return { failed: false, isInherited };
 }
 
 function isSafeNullHooksPath(value) {
@@ -767,13 +779,21 @@ function main() {
     diagnostics.push('Could not query git working tree status.');
   }
 
+  const mergeInheritance =
+    mode === 'active-merge' && hasMergeHead && dirtyFiles.length > 0
+      ? createMergeHeadInheritanceChecker(workspaceCanonical, unmergedSet, diagnostics)
+      : { failed: false, isInherited: () => false };
+  if (mergeInheritance.failed) {
+    inspectionFailed = true;
+  }
+
   const candidateSet = new Set(unmergedFiles);
   for (const relPath of dirtyFiles) {
     if (
       mode === 'active-merge' &&
       hasMergeHead &&
       !unmergedSet.has(relPath) &&
-      isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet)
+      mergeInheritance.isInherited(relPath)
     ) {
       // Exclude files inherited cleanly and unchanged from MERGE_HEAD (e.g. base-branch fixtures).
       continue;
@@ -819,16 +839,36 @@ function main() {
   }
 
   // Only verified base/pre-sync commits (never arbitrary merge parents HEAD^1 / HEAD^2) are trusted baselines.
-  const verifiedBaselineRefs = [];
-  if (baseSha !== null) verifiedBaselineRefs.push(baseSha);
-  if (preSyncHead !== null) verifiedBaselineRefs.push(preSyncHead);
+  // Batch tree OID loading once per ref so large syncs never spawn per-file Git processes.
+  const verifiedBaselineRefs = [...new Set([
+    ...(baseSha !== null ? [baseSha] : []),
+    ...(preSyncHead !== null ? [preSyncHead] : []),
+  ])];
+  let headTreeOids = null;
+  const baselineTreeMaps = [];
+  if (mode === 'clean' && headSha !== null && committedDiffSet.size > 0) {
+    headTreeOids = loadTreeOids(workspaceCanonical, 'HEAD');
+    if (headTreeOids === null) {
+      inspectionFailed = true;
+      diagnostics.push('Could not read HEAD tree for committed synchronization check.');
+    }
+    for (const ref of verifiedBaselineRefs) {
+      const refMap = loadTreeOids(workspaceCanonical, ref);
+      if (refMap === null) {
+        inspectionFailed = true;
+        diagnostics.push(`Could not read baseline tree "${ref}" for committed synchronization check.`);
+      } else {
+        baselineTreeMaps.push(refMap);
+      }
+    }
+  }
 
-  if (mode === 'clean' && headSha !== null) {
+  if (mode === 'clean' && headSha !== null && headTreeOids !== null) {
     for (const p of committedDiffSet) {
-      const headOid = readGitObjectOid(workspaceCanonical, `HEAD:${p}`);
+      const headOid = headTreeOids.get(p) ?? null;
       const unchangedFromVerifiedBaseline =
         headOid !== null &&
-        verifiedBaselineRefs.some((ref) => readGitObjectOid(workspaceCanonical, `${ref}:${p}`) === headOid);
+        baselineTreeMaps.some((refMap) => (refMap.get(p) ?? null) === headOid);
       if (!unchangedFromVerifiedBaseline) {
         candidateSet.add(p);
       }
@@ -849,20 +889,20 @@ function main() {
       const allowed =
         mode === 'active-merge' &&
         hasMergeHead &&
-        isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet);
+        mergeInheritance.isInherited(relPath);
       if (!allowed) {
         forbiddenSet.add(relPath);
       }
     }
   }
-  if (mode === 'clean' && headSha !== null) {
+  if (mode === 'clean' && headSha !== null && headTreeOids !== null) {
     for (const relPath of committedDiffSet) {
       if (isGitMetadataPath(relPath)) {
         forbiddenSet.add(relPath);
       } else if (isWorkflowPath(relPath)) {
-        const headOid = readGitObjectOid(workspaceCanonical, `HEAD:${relPath}`);
-        const matchesTrustedBaseline = verifiedBaselineRefs.some(
-          (ref) => readGitObjectOid(workspaceCanonical, `${ref}:${relPath}`) === headOid,
+        const headOid = headTreeOids.get(relPath) ?? null;
+        const matchesTrustedBaseline = baselineTreeMaps.some(
+          (refMap) => (refMap.get(relPath) ?? null) === headOid,
         );
         if (!matchesTrustedBaseline) {
           forbiddenSet.add(relPath);
