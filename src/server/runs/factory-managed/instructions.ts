@@ -1042,6 +1042,8 @@ function needsVisualEvidence(spec: LocalInstructionSpec): boolean {
   return false;
 }
 
+const SHELL_SAFE_TARGET_PATH = /^[A-Za-z0-9._/@:+-]+$/;
+
 function formatBundledScriptInvocation(
   spec: LocalInstructionSpec,
   script: { readonly name: string; readonly path: string },
@@ -1067,10 +1069,10 @@ function formatBundledScriptInvocation(
       if (spec.pass !== 'implement_piece' && spec.pass !== 'fix_piece') {
         return null;
       }
-      const targets =
-        spec.piece.targetPaths && spec.piece.targetPaths.length > 0
-          ? ` --target-paths "${spec.piece.targetPaths.map((p) => oneLine(p)).join(',')}"`
-          : '';
+      const rawTargets = spec.piece.targetPaths ?? [];
+      const allShellSafe =
+        rawTargets.length > 0 && rawTargets.every((entry) => SHELL_SAFE_TARGET_PATH.test(entry));
+      const targets = allShellSafe ? ` --target-paths "${rawTargets.join(',')}"` : '';
       return `node "${scriptPath}" --workspace "${wsArg}" --base <start-sha>${targets}`;
     }
     case 'stage-evidence.mjs': {
@@ -1089,7 +1091,9 @@ function formatBundledScriptInvocation(
       if (spec.pass !== 'resolve_conflicts') {
         return null;
       }
-      return `node "${scriptPath}" --workspace "${wsArg}" --mode active-merge --base-ref "${oneLine(spec.baseBranch)}" --expected-head "${spec.headSha}" --expected-base "${spec.baseSha}"`;
+      const baseName = oneLine(spec.baseBranch);
+      const baseRef = baseName.startsWith('refs/') ? baseName : `refs/remotes/origin/${baseName}`;
+      return `node "${scriptPath}" --workspace "${wsArg}" --mode active-merge --base-ref "${baseRef}" --expected-head "${spec.headSha}" --expected-base "${spec.baseSha}"`;
     }
     default:
       return `node "${scriptPath}"`;

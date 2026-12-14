@@ -712,9 +712,33 @@ describe('renderLocalInstruction', () => {
     if (!mergeRes.ok) return;
     expect(mergeRes.text).toContain('Bundled verification scripts');
     expect(mergeRes.text).toContain(
-      `node "/opt/factory/dist/agents/factory-merger/scripts/check-merge-state.mjs" --workspace "/tmp/ws-42" --mode active-merge --base-ref "main" --expected-head "${sha}" --expected-base "${baseSha}"`,
+      `node "/opt/factory/dist/agents/factory-merger/scripts/check-merge-state.mjs" --workspace "/tmp/ws-42" --mode active-merge --base-ref "refs/remotes/origin/main" --expected-head "${sha}" --expected-base "${baseSha}"`,
     );
     expect(mergeRes.text).toContain('<untrusted-data source="conflicted-files">');
+
+    // Shell-metacharacter targetPaths like src/$(touch injected).ts are NOT interpolated into --target-paths
+    const shellInjectionPiece = { ...piece, targetPaths: ['src/$(touch injected).ts'] };
+    const injectedRes = renderLocalInstruction({
+      pass: 'implement_piece',
+      issueNumber: 42,
+      baseBranch: 'main',
+      workspacePath: '/tmp/ws-42',
+      visualEvidence: false,
+      piece: shellInjectionPiece,
+      planContext,
+      piecePosition: { index: 1, total: 2 },
+      pieceProgress: progress,
+      bundledScripts: [
+        { name: 'check-scope.mjs', path: '/opt/factory/dist/agents/factory-implementer/scripts/check-scope.mjs' },
+      ],
+    });
+    expect(injectedRes.ok).toBe(true);
+    if (injectedRes.ok) {
+      expect(injectedRes.text).toContain(
+        'node "/opt/factory/dist/agents/factory-implementer/scripts/check-scope.mjs" --workspace "/tmp/ws-42" --base <start-sha>',
+      );
+      expect(injectedRes.text).not.toContain('--target-paths');
+    }
 
     // Empty bundledScripts omits the section cleanly
     const emptyScriptsRes = renderLocalInstruction({
