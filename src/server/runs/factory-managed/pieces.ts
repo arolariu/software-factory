@@ -21,7 +21,9 @@ import {
   type SessionRole,
   type Verdict,
 } from '../types.js';
+import { resolvePhaseAgent, type ResolvedPhaseAgent } from './agent-binding.js';
 import {
+  clipNote,
   commitSubject,
   effectivePhaseCtx,
   formatForbiddenPathsNote,
@@ -33,6 +35,7 @@ import {
   workspaceRetentionMs,
   type LocalPhaseContext,
 } from './context.js';
+import type { LocalToolContextInput } from './factory-tools.js';
 import { renderLocalInstruction } from './instructions.js';
 import { publishStagedVisualEvidence } from './visual-evidence.js';
 import { watchLocalPull } from './watch.js';
@@ -283,6 +286,28 @@ function piecePromptSummary(
   }
 }
 
+function pieceToolContext(
+  run: RunRecord,
+  piece: PieceRecord,
+  planSummary: string,
+  review?: LocalToolContextInput['review'],
+): LocalToolContextInput {
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary,
+    piece: {
+      id: piece.pieceId,
+      title: piece.title,
+      scope: piece.scope,
+      acceptanceChecks: piece.acceptanceChecks,
+      dependsOn: piece.dependsOn,
+    },
+    ...(review !== undefined && { review }),
+  };
+}
+
 function launchPieceTurn(
   ctx: LocalPhaseContext,
   input: {
@@ -292,11 +317,14 @@ function launchPieceTurn(
     workspacePath: string;
     snapshot: WorkspaceSnapshot;
     prompt: string;
+    agent: ResolvedPhaseAgent;
+    toolContext: LocalToolContextInput;
     piecePatch?: PiecePatch;
     addReviewRound?: boolean;
     followUpRoundAttempt?: number;
   },
 ): void {
+  const agentScripts = input.agent.scripts.map((script) => script.name);
   const launched = ctx.store.atomic(() => {
     if (!isWorking(ctx)) return null;
     const currentRun = ctx.store.run(ctx.run.id) as RunRecord;
@@ -329,6 +357,10 @@ function launchPieceTurn(
       passKind: input.passKind,
       baseSha: input.snapshot.headSha,
       promptSummary,
+      agentPackage: input.agent.packageName,
+      agentName: input.agent.agentName,
+      agentSkills: input.agent.skills,
+      agentScripts,
     });
     if (input.addReviewRound) {
       ctx.store.addRound({
@@ -362,6 +394,8 @@ function launchPieceTurn(
     reasoningEffort: launched.choice.reasoningEffort,
     prompt: input.prompt,
     promptSummary: launched.promptSummary,
+    agent: input.agent,
+    toolContext: input.toolContext,
     prepareRetry: (retrySignal) => ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, retrySignal),
     copilotToken: ctx.copilotToken,
   });
@@ -385,11 +419,13 @@ async function requestImplementation(ctx: LocalPhaseContext, piece: PieceRecord,
     return;
   }
 
+  const phaseAgent = resolvePhaseAgent('implement_piece');
   const rendered = renderLocalInstruction({
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
     workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
     piece: context.piece,
     planContext: context.planContext,
@@ -416,6 +452,8 @@ async function requestImplementation(ctx: LocalPhaseContext, piece: PieceRecord,
     workspacePath: prepared.workspacePath,
     snapshot: prepared.snapshot,
     prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary),
     piecePatch: {
       state: 'implementing',
       attempts: piece.attempts + 1,
@@ -426,7 +464,11 @@ async function requestImplementation(ctx: LocalPhaseContext, piece: PieceRecord,
   });
 }
 
-async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
+async function followImplementer(
+  ctx: LocalPhaseContext,
+  piece: PieceRecord,
+  pull: PullInfo,
+): Promise<string | null> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const row = ctx.store.activeSession(run.id, 'implementer', piece.pieceId);
   const revisingRound = piece.state === 'revising'
@@ -444,17 +486,17 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
 
   if (row === undefined) {
     await failImplementer();
-    return;
+    return null;
   }
 
   const turn = ctx.store.localTurn(row.id);
   if (turn === undefined) {
     await failImplementer();
-    return;
+    return null;
   }
 
   if (turn.status === 'queued' || turn.status === 'running') {
-    if (ctx.supervisor.isLive(row.id)) return;
+    if (ctx.supervisor.isLive(row.id)) return null;
     ctx.store.atomic(() => {
       ctx.store.updateLocalTurn(row.id, {
         status: 'failed',
@@ -470,18 +512,18 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
       ctx.store.addActivity(run.id, 'note', interruptedImplementerNote, piece.pieceId);
     });
     await retainOrCleanupWorkspace(ctx, 'retain');
-    return;
+    return null;
   }
 
   if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
     await failImplementer(turn.errorNote ?? undefined);
-    return;
+    return questionNoteForTurn(turn);
   }
 
   const ws = ctx.store.workspace(run.id);
   if (ws === undefined) {
     await failImplementer(missingWorkspaceNote);
-    return;
+    return null;
   }
 
   const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
@@ -501,8 +543,8 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
         phaseCtx,
         uploader: ctx.visualUploader,
       });
-      if (published.status === 'pending') return;
-      if (!isWorking(ctx)) return;
+      if (published.status === 'pending') return null;
+      if (!isWorking(ctx)) return null;
       if (published.status === 'failed') {
         ctx.store.addActivity(run.id, 'note', published.reason, piece.pieceId);
       }
@@ -514,7 +556,7 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
       recordPostTurnValidationFailure(ctx, row.id, { code: valid.code, summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
       await failImplementer(note);
-      return;
+      return null;
     }
 
     const committed = await ctx.workspace.commitAll({
@@ -528,7 +570,7 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
     if (committed === null) {
       recordPostTurnValidationFailure(ctx, row.id, { code: 'NO_CHANGES', summary: pieceNotes.noChanges });
       await failImplementer(pieceNotes.noChanges);
-      return;
+      return null;
     }
 
     const planChanged = classifyChanges(committed.files, run.parentIssueNumber).planDocuments.length > 0;
@@ -558,9 +600,9 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
   );
   if (pushResult.status === 'failed') {
     await failImplementer(refusal({ pieceId: piece.pieceId, kind: 'push_branch', subject: pushSubj }, pushResult.code));
-    return;
+    return null;
   }
-  if (proceed(phaseCtx, pushResult) === null) return;
+  if (proceed(phaseCtx, pushResult) === null) return null;
 
   ctx.store.atomic(() => {
     ctx.store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
@@ -572,6 +614,7 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
       checksWaitStartedAt: null,
     });
   });
+  return null;
 }
 
 async function requestReview(
@@ -601,11 +644,13 @@ async function requestReview(
     return;
   }
 
+  const phaseAgent = resolvePhaseAgent('review_piece');
   const rendered = renderLocalInstruction({
     pass: 'review_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
     workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
     headSha: prepared.snapshot.headSha,
     reviewPath: path,
     ...(prev !== null && { previousReviewPath: prev }),
@@ -617,6 +662,7 @@ async function requestReview(
     planContext: context.planContext,
     piecePosition: context.piecePosition,
     pieceProgress: context.pieceProgress,
+    retryGuidance: piece.retryGuidance,
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
@@ -637,6 +683,14 @@ async function requestReview(
     workspacePath: prepared.workspacePath,
     snapshot: prepared.snapshot,
     prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary, {
+      pieceId: piece.pieceId,
+      round: attempt,
+      headSha: prepared.snapshot.headSha,
+      acceptanceCheckCount: piece.acceptanceChecks.length,
+    }),
+    piecePatch: { retryGuidance: null },
     addReviewRound: true,
   });
 }
@@ -668,13 +722,13 @@ async function followReviewer(
   piece: PieceRecord,
   round: RoundRecord,
   pull: PullInfo,
-): Promise<void> {
+): Promise<string | null> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const row = ctx.store.sessions(run.id).find(({ id }) => id === round.reviewerSession);
   if (row === undefined || !row.active) {
     block(ctx, piece, { blocker: 'reviewer_failed' }, { round: round.attempt });
     await retainOrCleanupWorkspace(ctx, 'retain');
-    return;
+    return null;
   }
 
   const failReview = async (note?: string): Promise<void> => {
@@ -689,11 +743,11 @@ async function followReviewer(
   const turn = ctx.store.localTurn(row.id);
   if (turn === undefined) {
     await failReview();
-    return;
+    return null;
   }
 
   if (turn.status === 'queued' || turn.status === 'running') {
-    if (ctx.supervisor.isLive(row.id)) return;
+    if (ctx.supervisor.isLive(row.id)) return null;
     ctx.store.atomic(() => {
       ctx.store.updateLocalTurn(row.id, {
         status: 'failed',
@@ -707,18 +761,18 @@ async function followReviewer(
       ctx.store.addActivity(run.id, 'note', interruptedReviewerNote, piece.pieceId);
     });
     await retainOrCleanupWorkspace(ctx, 'retain');
-    return;
+    return null;
   }
 
   if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
     await failReview(turn.errorNote ?? undefined);
-    return;
+    return questionNoteForTurn(turn);
   }
 
   const ws = ctx.store.workspace(run.id);
   if (ws === undefined) {
     await failReview(missingWorkspaceNote);
-    return;
+    return null;
   }
 
   const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
@@ -739,7 +793,7 @@ async function followReviewer(
       recordPostTurnValidationFailure(ctx, row.id, { code: valid.code, summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
       await failReview(note);
-      return;
+      return null;
     }
 
     if (!valid.files.some((file) => file.path === path)) {
@@ -747,7 +801,7 @@ async function followReviewer(
       recordPostTurnValidationFailure(ctx, row.id, { code: 'REVIEW_FILE_MISSING', summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
       await failReview(note);
-      return;
+      return null;
     }
 
     const elsewhere = valid.files.some(
@@ -760,7 +814,7 @@ async function followReviewer(
       });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
       useUpRound(ctx, piece, round, row, turn.baseSha);
-      return;
+      return null;
     }
 
     const text = await ctx.workspace.readFile(wsPath, path, undefined, ctx.signal);
@@ -770,7 +824,7 @@ async function followReviewer(
       recordPostTurnValidationFailure(ctx, row.id, { code: read.problem, summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
       await failReview(note);
-      return;
+      return null;
     }
 
     const committed = await ctx.workspace.commitAll({
@@ -785,7 +839,7 @@ async function followReviewer(
       const note = verdictProblemNote('REVIEW_FILE_MISSING', path);
       recordPostTurnValidationFailure(ctx, row.id, { code: 'REVIEW_FILE_MISSING', summary: note });
       await failReview(note);
-      return;
+      return null;
     }
 
     ctx.store.atomic(() => {
@@ -814,15 +868,15 @@ async function followReviewer(
   );
   if (pushResult.status === 'failed') {
     await failReview(refusal({ pieceId: piece.pieceId, kind: 'push_branch', subject: pushSubj }, pushResult.code));
-    return;
+    return null;
   }
-  if (proceed(phaseCtx, pushResult) === null) return;
+  if (proceed(phaseCtx, pushResult) === null) return null;
 
   const committedText = await ctx.workspace.readFile(wsPath, path, resultSha, ctx.signal);
   const committedRead = validateReviewDocument({ text: committedText, expected: expectedVerdict });
   if (!committedRead.ok) {
     await failReview(verdictProblemNote(committedRead.problem, path, committedRead.diagnostics));
-    return;
+    return null;
   }
 
   ctx.store.atomic(() => {
@@ -834,6 +888,7 @@ async function followReviewer(
       verdict: committedRead.verdict,
     });
   });
+  return null;
 }
 
 function discardRound(ctx: LocalPhaseContext, piece: PieceRecord, round: RoundRecord, pull: PullInfo): void {
@@ -875,11 +930,13 @@ async function requestFix(
     return;
   }
 
+  const phaseAgent = resolvePhaseAgent('fix_piece');
   const rendered = renderLocalInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
     workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
     reviewPath: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
     round: round.attempt,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
@@ -907,6 +964,13 @@ async function requestFix(
     workspacePath: prepared.workspacePath,
     snapshot: prepared.snapshot,
     prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary, {
+      pieceId: piece.pieceId,
+      round: round.attempt,
+      headSha: round.headSha,
+      acceptanceCheckCount: piece.acceptanceChecks.length,
+    }),
     followUpRoundAttempt: round.attempt,
     piecePatch: {
       state: 'revising',
@@ -961,43 +1025,48 @@ async function actOnVerdict(
   });
 }
 
-async function review(ctx: LocalPhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
+async function review(ctx: LocalPhaseContext, piece: PieceRecord, pull: PullInfo): Promise<string | null> {
   const rounds = ctx.store.rounds(ctx.run.id, piece.pieceId);
   const round = rounds.at(-1);
   if (round?.state === 'reviewing') {
-    await followReviewer(ctx, piece, round, pull);
-    return;
+    return followReviewer(ctx, piece, round, pull);
   }
   if (round?.state === 'posted') {
     await actOnVerdict(ctx, piece, round as Reviewed, pull);
-    return;
+    return null;
   }
   await requestReview(ctx, piece, pull, rounds);
+  return null;
 }
 
-async function advance(ctx: LocalPhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
+async function advance(ctx: LocalPhaseContext, piece: PieceRecord, pull: PullInfo): Promise<string | null> {
   switch (piece.state) {
     case 'pending':
       await requestImplementation(ctx, piece, pull);
-      return;
+      return null;
     case 'implementing':
     case 'revising':
-      await followImplementer(ctx, piece, pull);
-      return;
+      return followImplementer(ctx, piece, pull);
     case 'in_review':
-      await review(ctx, piece, pull);
-      return;
+      return review(ctx, piece, pull);
+    default:
+      return null;
   }
 }
 
-function settle(ctx: LocalPhaseContext): void {
+function questionNoteForTurn(turn: { errorCode: string | null; errorNote: string | null }): string | null {
+  return turn.errorCode === 'AGENT_QUESTION' && turn.errorNote ? clipNote(turn.errorNote) : null;
+}
+
+function settle(ctx: LocalPhaseContext, questionNote: string | null = null): void {
   const { store } = ctx;
   const run = store.run(ctx.run.id) as RunRecord;
-  const blocked = (currentPiece(ctx)?.blocker ?? null) !== null;
+  const piece = currentPiece(ctx);
+  const blocked = piece !== undefined && piece.blocker !== null;
   if (blocked && run.state === 'working') {
     store.transition(run.id, ['working'], 'needs_attention', {
       attentionCode: 'PIECES_BLOCKED',
-      attentionNote: null,
+      attentionNote: questionNote,
     });
   } else if (!blocked && parked(run)) {
     store.transition(run.id, ['needs_attention'], 'working', cleared);
@@ -1032,6 +1101,6 @@ export async function factoryPieces(
     ctx.store.transition(run.id, ['needs_attention'], 'working', cleared);
   }
 
-  await advance(ctx, piece, pull);
-  settle(ctx);
+  const questionNote = await advance(ctx, piece, pull);
+  settle(ctx, questionNote);
 }

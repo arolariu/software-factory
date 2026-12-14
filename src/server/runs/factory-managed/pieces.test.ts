@@ -1625,4 +1625,160 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
     });
     expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
   });
+
+  it('wires phase agent, bundledScripts, toolContext on implement/review/fix and surfaces AGENT_QUESTION errorNote on needs_attention', async () => {
+    const f = fixture();
+    await f.tick();
+
+    const implLaunch = f.mockSup.launched[0]!;
+    expect(implLaunch.agent?.packageName).toBe('factory-implementer');
+    expect(implLaunch.agent?.agentName).toBe('implementer');
+    expect(implLaunch.toolContext).toMatchObject({
+      issueNumber: 42,
+      repository: 'org/repo',
+      piece: expect.objectContaining({ id: 'stream-rows' }),
+    });
+    expect(implLaunch.prompt).toContain('Bundled verification scripts');
+    expect(implLaunch.prompt).toContain('check-scope.mjs');
+
+    const impl = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
+    expect(f.store.localTurn(impl.id)).toMatchObject({
+      agentPackage: 'factory-implementer',
+      agentName: 'implementer',
+    });
+
+    // Implementer escalates via AGENT_QUESTION -> surfaces question in run.attentionNote
+    f.mockSup.liveIds.delete(impl.id);
+    f.store.updateLocalTurn(impl.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Keep backwards-compatible CSV header?\nChoices:\n1. Yes\n2. No',
+      endedAt: f.clock.now,
+    });
+    await f.tick();
+
+    expect(f.piece().blocker).toBe('implementer_failed');
+    expect(f.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Keep backwards-compatible CSV header?\nChoices:\n1. Yes\n2. No',
+    });
+
+    // Reviewer turn wires factory-reviewer, review toolContext, bundledScripts, and surfaces AGENT_QUESTION
+    const fRev = fixture();
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', { state: 'in_review' });
+    await fRev.tick();
+    const revLaunch = fRev.mockSup.launched[0]!;
+    expect(revLaunch.agent?.packageName).toBe('factory-reviewer');
+    expect(revLaunch.toolContext?.review).toMatchObject({
+      pieceId: 'stream-rows',
+      round: 1,
+      headSha: planHeadSha,
+      acceptanceCheckCount: 1,
+    });
+    expect(revLaunch.prompt).toContain('Bundled verification scripts');
+    expect(revLaunch.prompt).toContain('validate-verdict.mjs');
+
+    const rev = fRev.store.activeSession(fRev.run.id, 'reviewer', 'stream-rows')!;
+    fRev.mockSup.liveIds.delete(rev.id);
+    fRev.store.updateLocalTurn(rev.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Is silent truncation acceptable for malformed rows?',
+      endedAt: fRev.clock.now,
+    });
+    await fRev.tick();
+
+    expect(fRev.piece().blocker).toBe('reviewer_failed');
+    expect(fRev.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Is silent truncation acceptable for malformed rows?',
+    });
+  });
+
+  it('does not re-surface a stale answered AGENT_QUESTION when a piece or review retry fails before launching a new session', async () => {
+    // 1. Implementer escalates with AGENT_QUESTION -> retry_piece -> pre-launch holdStartFailure (workspace diverged)
+    const fImpl = fixture();
+    await fImpl.tick();
+    const impl = fImpl.store.activeSession(fImpl.run.id, 'implementer', 'stream-rows')!;
+    fImpl.mockSup.liveIds.delete(impl.id);
+    fImpl.store.updateLocalTurn(impl.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Should retries preserve legacy CSV headers?',
+      endedAt: fImpl.clock.now,
+    });
+    await fImpl.tick();
+    expect(fImpl.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Should retries preserve legacy CSV headers?',
+    });
+
+    // Simulate retry_piece (reset to pending, clear blocker, add guidance), then fail before launching a new session.
+    fImpl.store.updatePiece(fImpl.run.id, 'stream-rows', {
+      state: 'pending',
+      blocker: null,
+      retryGuidance: 'Yes, preserve legacy CSV headers.',
+    });
+    fImpl.mockWs.setDiverged(true);
+    const sessionsBeforeImplRetry = fImpl.store.sessions(fImpl.run.id).length;
+    await fImpl.tick();
+
+    expect(fImpl.store.sessions(fImpl.run.id)).toHaveLength(sessionsBeforeImplRetry);
+    expect(fImpl.piece().blocker).toBe('implementer_failed');
+    expect(fImpl.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: null,
+    });
+
+    // 2. Reviewer escalates with AGENT_QUESTION -> retry_review -> pre-launch holdStartFailure (instruction too large)
+    const fRev = fixture();
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', { state: 'in_review' });
+    await fRev.tick();
+    const rev = fRev.store.activeSession(fRev.run.id, 'reviewer', 'stream-rows')!;
+    fRev.mockSup.liveIds.delete(rev.id);
+    fRev.store.updateLocalTurn(rev.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Is silent truncation acceptable for malformed rows?',
+      endedAt: fRev.clock.now,
+    });
+    await fRev.tick();
+    expect(fRev.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Is silent truncation acceptable for malformed rows?',
+    });
+
+    // Simulate retry_review (clear blocker), then fail pre-launch on instruction size limit.
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', { blocker: null });
+    vi.spyOn(localInstructions, 'renderLocalInstruction').mockReturnValueOnce({
+      ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 999_999, limit: 262_144,
+    });
+    const sessionsBeforeRevRetry = fRev.store.sessions(fRev.run.id).length;
+    await fRev.tick();
+
+    expect(fRev.store.sessions(fRev.run.id)).toHaveLength(sessionsBeforeRevRetry);
+    expect(fRev.piece().blocker).toBe('reviewer_failed');
+    expect(fRev.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: null,
+    });
+
+    // 3. When retry_review supplies guidance, requestReview forwards it fenced in the replacement prompt and clears retryGuidance
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', {
+      blocker: null,
+      retryGuidance: 'Reject silent truncation; require an explicit parse error.',
+    });
+    await fRev.tick();
+    const lastEnqueued = fRev.mockSup.launched.at(-1)!;
+    expect(lastEnqueued.passKind).toBe('review_piece');
+    expect(lastEnqueued.prompt).toContain('<untrusted-data source="requester-guidance">');
+    expect(lastEnqueued.prompt).toContain('Reject silent truncation; require an explicit parse error.');
+    expect(fRev.piece().retryGuidance).toBeNull();
+  });
 });

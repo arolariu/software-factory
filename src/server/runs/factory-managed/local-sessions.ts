@@ -30,6 +30,18 @@ import type {
 import { createSdkEventNormalizer, type SdkEventNormalizer } from '../activity/normalize.js';
 import type { ActivityEventInput, ActivityIngestPort } from '../activity/types.js';
 import {
+  buildPhaseSessionAgentConfig,
+  resolvePhaseAgent,
+  type PhaseCustomAgent,
+  type ResolvedPhaseAgent,
+} from './agent-binding.js';
+import {
+  createLocalFactoryTools,
+  factoryToolRoleForPass,
+  type AgentQuestionEscalation,
+  type LocalToolContextInput,
+} from './factory-tools.js';
+import {
   createPermissionGuard,
   type GuardPermissionRequest,
   type GuardPermissionResult,
@@ -57,6 +69,7 @@ const HEARTBEAT_THROTTLE_MS = 5_000;
 const NANO_UNITS_PER_CREDIT = 1e9;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_DETAIL_CHARS = maxConsoleInlineChars;
+const MAX_ERROR_NOTE_CHARS = 2_000;
 const MAX_EXCERPT_CHARS = 512;
 const ALLOWED_CHILD_ENV_KEYS = [
   'PATH',
@@ -160,6 +173,12 @@ export interface LocalSdkSessionConfig {
   onPermissionRequest: (request: GuardPermissionRequest) => GuardPermissionResult;
   customAgentsLocalOnly: true;
   mcpServers: Record<string, never>;
+  enableConfigDiscovery: false;
+  enableSkills: true;
+  pluginDirectories: readonly string[];
+  skillDirectories: readonly string[];
+  agent: string;
+  customAgents: readonly PhaseCustomAgent[];
   availableTools: readonly string[];
   excludedTools?: readonly string[];
   tools?: readonly LocalSdkTool[];
@@ -183,6 +202,8 @@ export interface LocalTurnLaunch {
   reasoningEffort: string | null;
   prompt: string;
   promptSummary?: string;
+  agent?: ResolvedPhaseAgent;
+  toolContext?: LocalToolContextInput;
   prepareRetry?: (signal: AbortSignal) => Promise<void>;
   copilotToken: () => Promise<string>;
 }
@@ -255,9 +276,27 @@ function shrinkFieldToFit(
   payload[key] = lo === 0 ? PAYLOAD_TRUNCATION_SUFFIX : `${value.slice(0, lo)}${PAYLOAD_TRUNCATION_SUFFIX}`;
 }
 
+const RESERVED_CONSOLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+  'summary',
+  'detail',
+  'toolName',
+  'toolCallId',
+  'exitCode',
+  'exitSignal',
+  'retryAttempt',
+  'truncated',
+  'originalChars',
+]);
+
+const UNSAFE_CONSOLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
 // Guarantees serialized payload_json always satisfies migration v37's length(payload_json) <= 16384 CHECK
-// even when detail/summary contains control/NUL characters that expand 6x under JSON escaping.
-function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
+// even when detail/summary/extra contains control/NUL characters that expand 6x under JSON escaping.
+export function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
   if (JSON.stringify(payload).length <= MAX_PAYLOAD_JSON_CHARS) return payload;
   const bounded: Record<string, unknown> = { ...payload, truncated: true };
   if (typeof bounded['detail'] === 'string') {
@@ -268,9 +307,54 @@ function fitConsolePayload(payload: Record<string, unknown>): Record<string, unk
   }
   if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
     delete bounded['detail'];
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
+    for (const key of Object.keys(bounded)) {
+      if (!RESERVED_CONSOLE_ENVELOPE_KEYS.has(key)) {
+        delete bounded[key];
+      }
+    }
+    bounded['truncated'] = true;
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
     shrinkFieldToFit(bounded, 'summary', MAX_PAYLOAD_JSON_CHARS);
   }
   return bounded;
+}
+
+function sanitizeConsoleValue(
+  value: unknown,
+  redactText: (text: string) => string,
+  omitKeys?: ReadonlySet<string>,
+  seen: WeakSet<object> = new WeakSet<object>(),
+): unknown {
+  if (typeof value === 'string') return redactText(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeConsoleValue(item, redactText, undefined, seen));
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, entryValue] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_CONSOLE_OBJECT_KEYS.has(key) || omitKeys?.has(key)) continue;
+      sanitized[key] = sanitizeConsoleValue(entryValue, redactText, undefined, seen);
+    }
+    return sanitized;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function sanitizeConsoleExtra(
+  extra: Record<string, unknown>,
+  redactText: (text: string) => string,
+): Record<string, unknown> {
+  return sanitizeConsoleValue(extra, redactText, RESERVED_CONSOLE_ENVELOPE_KEYS) as Record<
+    string,
+    unknown
+  >;
 }
 
 function buildStrippedEnv(ephemeralHome: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
@@ -405,9 +489,30 @@ function classifyAttemptFailure(
     stalled: boolean;
     turnStarted: boolean;
     circuitBreak: CircuitBreakFailure | null;
+    questionEscalation: AgentQuestionEscalation | null;
     knownSecrets: readonly string[];
   },
 ): ClassifiedFailure {
+  if (context.questionEscalation) {
+    const note = redactAndTruncate(context.questionEscalation.formatted, {
+      maxChars: MAX_ERROR_NOTE_CHARS,
+      knownSecrets: context.knownSecrets,
+    }).text;
+    const detail = redactAndTruncate(context.questionEscalation.formatted, {
+      maxChars: MAX_DETAIL_CHARS,
+      knownSecrets: context.knownSecrets,
+    }).text;
+    return {
+      category: 'unknown',
+      code: 'AGENT_QUESTION',
+      note,
+      detail,
+      retryable: false,
+      exitCode: null,
+      exitSignal: null,
+    };
+  }
+
   if (context.circuitBreak) {
     return {
       category: context.circuitBreak.category,
@@ -639,6 +744,29 @@ async function boundedIgnore(work: () => Promise<void>, timeoutMs: number): Prom
   await boundedConfirm(work, timeoutMs);
 }
 
+function buildFallbackToolContext(store: RunStore, input: LocalTurnLaunch): LocalToolContextInput {
+  const run = store.run(input.runId)!;
+  const piece = input.pieceId
+    ? store.pieces(input.runId).find((candidate) => candidate.pieceId === input.pieceId)
+    : undefined;
+  const approvedPlan = store.revisions(input.runId).find(({ decision }) => decision === 'approve')?.plan;
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary: approvedPlan?.summary ?? null,
+    piece: piece
+      ? {
+          id: piece.pieceId,
+          title: piece.title,
+          scope: piece.scope,
+          acceptanceChecks: piece.acceptanceChecks,
+          dependsOn: piece.dependsOn,
+        }
+      : null,
+  };
+}
+
 export interface LocalSessionSupervisorOptions {
   store: RunStore;
   createClient?: LocalClientFactory;
@@ -685,9 +813,10 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
   const maxPermissionDenials = Math.max(1, maxConsecutivePermissionDenials);
   const maxEventsLimit = Math.max(1, maxEventsPerTurn);
 
+  type QueuedTurnLaunch = LocalTurnLaunch & { agent: ResolvedPhaseAgent };
   const running = new Map<string, RunningTurn>();
   const runningByRun = new Map<string, string>();
-  const queue: Array<{ input: LocalTurnLaunch; parentContext: Context }> = [];
+  const queue: Array<{ input: QueuedTurnLaunch; parentContext: Context }> = [];
   const queuedIds = new Set<string>();
   let stopObservingSessions: (() => void) | null = null;
 
@@ -827,7 +956,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
     );
   }
 
-  function startTurn(input: LocalTurnLaunch, parentContext: Context): void {
+  function startTurn(input: QueuedTurnLaunch, parentContext: Context): void {
     const outerController = new AbortController();
     const entry: RunningTurn = {
       runId: input.runId,
@@ -873,6 +1002,37 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         redactAndTruncate(text, { maxChars, knownSecrets }).text;
 
       let supervisorEventSeq = 0;
+      const buildConsolePayload = (
+        summary: string,
+        opts?: {
+          toolName?: string | null;
+          toolCallId?: string | null;
+          detail?: string | null;
+          extra?: Record<string, unknown>;
+        },
+      ): Record<string, unknown> => {
+        const sanitizedExtra = opts?.extra
+          ? sanitizeConsoleExtra(opts.extra, (text) => safeRedact(text, MAX_DETAIL_CHARS))
+          : {};
+        const payload: Record<string, unknown> = {
+          ...sanitizedExtra,
+          summary: safeRedact(summary, MAX_SUMMARY_CHARS),
+          ...(opts?.toolName ? { toolName: opts.toolName } : {}),
+          ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
+        };
+        if (opts?.detail) {
+          const detailRes = redactAndTruncate(opts.detail, {
+            maxChars: MAX_DETAIL_CHARS,
+            knownSecrets,
+          });
+          payload['detail'] = detailRes.text;
+          if (detailRes.truncated) {
+            payload['truncated'] = true;
+            payload['originalChars'] = detailRes.originalChars;
+          }
+        }
+        return fitConsolePayload(payload);
+      };
 
       const recordConsoleEvent = (
         kind: LocalSessionEventKind,
@@ -888,24 +1048,9 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         if (activityIngest) {
           supervisorEventSeq += 1;
           const at = opts?.at ?? now();
-          const redactedSummary = safeRedact(summary, MAX_SUMMARY_CHARS);
-          const payload: Record<string, unknown> = {
-            summary: redactedSummary,
-            ...(opts?.toolName ? { toolName: opts.toolName } : {}),
-            ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-            ...(opts?.extra ?? {}),
-          };
-          if (opts?.detail) {
-            const detailRes = redactAndTruncate(opts.detail, {
-              maxChars: MAX_DETAIL_CHARS,
-              knownSecrets,
-            });
-            payload['detail'] = detailRes.text;
-            if (detailRes.truncated) {
-              payload['truncated'] = true;
-              payload['originalChars'] = detailRes.originalChars;
-            }
-          }
+          const payload = buildConsolePayload(summary, opts);
+          const redactedSummary =
+            typeof payload['summary'] === 'string' ? payload['summary'] : safeRedact(summary, MAX_SUMMARY_CHARS);
           const eventIdBase = `supervisor:${input.sessionRowId}:${kind}:${supervisorEventSeq}`;
           if (kind === 'prompt') {
             safeRecordActivity({
@@ -1030,34 +1175,20 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             return;
           }
           if (!isLifecycle) eventCount += 1;
-          const payload: Record<string, unknown> = {
-            summary: safeRedact(summary, MAX_SUMMARY_CHARS),
-            ...(opts?.toolName ? { toolName: opts.toolName } : {}),
-            ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-            ...(opts?.extra ?? {}),
-          };
-          if (opts?.detail) {
-            const detailRes = redactAndTruncate(opts.detail, {
-              maxChars: MAX_DETAIL_CHARS,
-              knownSecrets,
-            });
-            payload['detail'] = detailRes.text;
-            if (detailRes.truncated) {
-              payload['truncated'] = true;
-              payload['originalChars'] = detailRes.originalChars;
-            }
-          }
           store.appendLocalSessionEvent({
             runId: input.runId,
             sessionRowId: input.sessionRowId,
             kind,
-            payload: fitConsolePayload(payload),
+            payload: buildConsolePayload(summary, opts),
             occurredAt: opts?.at ?? now(),
           });
         } catch {
           // Never let console event persistence crash the SDK session emitter.
         }
       };
+
+      const phaseAgent = input.agent;
+      const agentScriptNames = phaseAgent.scripts.map((script) => script.name);
 
       const initialPromptSummary = input.promptSummary
         ? safeRedact(input.promptSummary, MAX_EXCERPT_CHARS)
@@ -1069,6 +1200,10 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
           status: 'running',
           startedAt: turnStartedAt,
           heartbeatAt: turnStartedAt,
+          agentPackage: phaseAgent.packageName,
+          agentName: phaseAgent.agentName,
+          agentSkills: [...phaseAgent.skills],
+          agentScripts: agentScriptNames,
           ...(initialPromptSummary !== undefined && { promptSummary: initialPromptSummary }),
           statusHistory: history,
         });
@@ -1213,6 +1348,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
           let metricsAttempted = false;
           let capturedUsage: SessionUsage | null = null;
           let circuitBreak: CircuitBreakFailure | null = null;
+          let questionEscalation: AgentQuestionEscalation | null = null;
           let consecutiveToolFailures = 0;
           let consecutivePermissionDenials = 0;
           const guardRejectedToolCallIds = new Set<string>();
@@ -1435,6 +1571,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
 
             const permissionGuard = createPermissionGuard(input.workspacePath, {
               onDecision: onPermissionDecision,
+              allowedReadRoots: [phaseAgent.pluginDir],
             });
             const isWindows = platform === 'win32';
             const windowsHeadlessShell = isWindows
@@ -1446,8 +1583,124 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               })
               : null;
 
+            const toolContext = input.toolContext ?? buildFallbackToolContext(store, input);
+            const factoryTools = createLocalFactoryTools({
+              role: factoryToolRoleForPass(input.passKind),
+              workspacePath: input.workspacePath,
+              toolContext,
+              recordActivity: (label) => {
+                try {
+                  const at = now();
+                  store.atomic(() => {
+                    store.addActivity(
+                      input.runId,
+                      'note',
+                      safeRedact(label, MAX_SUMMARY_CHARS),
+                      input.pieceId,
+                    );
+                    store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
+                    store.updateSession(input.sessionRowId, { observedAt: at });
+                  });
+                } catch {
+                  // Never let tool activity persistence crash a tool handler.
+                }
+              },
+              recordConsoleEvent: (kind, summary, data) => {
+                const extra =
+                  data !== undefined &&
+                  Object.hasOwn(data, 'summary') &&
+                  !Object.hasOwn(data, 'findingSummary')
+                    ? { ...data, findingSummary: data['summary'] }
+                    : data;
+                recordConsoleEvent(kind, summary, {
+                  toolName: typeof data?.['tool'] === 'string' ? data['tool'] : null,
+                  ...(extra !== undefined ? { extra } : {}),
+                });
+              },
+              recordFinding: (finding) => {
+                return store.atomic(() => {
+                  const existing = store.countRunFindings(input.runId);
+                  if (existing >= finding.limit) {
+                    return { recorded: false as const, count: existing };
+                  }
+                  const nextCount = existing + 1;
+                  const at = now();
+                  store.addActivity(
+                    input.runId,
+                    'note',
+                    safeRedact(`Reported finding in ${finding.path}: ${finding.summary}`, MAX_SUMMARY_CHARS),
+                    input.pieceId,
+                  );
+                  store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
+                  store.updateSession(input.sessionRowId, { observedAt: at });
+                  const findingSummaryText = `Out-of-scope finding in ${finding.path}: ${finding.summary}`;
+                  const findingPayload = buildConsolePayload(findingSummaryText, {
+                    toolName: 'report_finding',
+                    extra: {
+                      tool: 'report_finding',
+                      path: finding.path,
+                      findingSummary: finding.summary,
+                      suggestion: finding.suggestion,
+                      count: nextCount,
+                      limit: finding.limit,
+                    },
+                  });
+                  if (activityIngest) {
+                    supervisorEventSeq += 1;
+                    const title =
+                      typeof findingPayload['summary'] === 'string'
+                        ? findingPayload['summary'].slice(0, 300)
+                        : 'Out-of-scope finding reported';
+                    safeRecordActivity({
+                      runId: input.runId,
+                      pieceId: input.pieceId,
+                      sessionRowId: input.sessionRowId,
+                      runtimeSource: 'factory_managed',
+                      eventId: `supervisor:${input.sessionRowId}:status:${supervisorEventSeq}`,
+                      sdkType: 'supervisor.status',
+                      category: 'lifecycle',
+                      level: 3,
+                      status: 'info',
+                      title,
+                      payload: findingPayload,
+                      occurredAt: at,
+                    });
+                  } else {
+                    store.appendLocalSessionEvent({
+                      runId: input.runId,
+                      sessionRowId: input.sessionRowId,
+                      kind: 'status',
+                      payload: findingPayload,
+                      occurredAt: at,
+                    });
+                  }
+                  return { recorded: true as const, count: nextCount };
+                });
+              },
+              onAskRequester: (escalation) => {
+                questionEscalation = {
+                  question: safeRedact(escalation.question, MAX_DETAIL_CHARS),
+                  choices: escalation.choices.map((choice) => safeRedact(choice, MAX_DETAIL_CHARS)),
+                  formatted: safeRedact(escalation.formatted, MAX_ERROR_NOTE_CHARS),
+                };
+                attemptController.abort(new Error('Agent escalated a question to the requester.'));
+              },
+              now,
+            });
+
+            const allTools: LocalSdkTool[] = [
+              ...factoryTools,
+              ...(windowsHeadlessShell ? [windowsHeadlessShell] : []),
+            ];
+            const availableTools: string[] = [
+              'builtin:*',
+              ...factoryTools.map((tool) => `custom:${tool.name}`),
+              ...(windowsHeadlessShell ? ['custom:powershell'] : []),
+            ];
+
             // SDK 1.0.34 in mode:'empty' requires availableTools to be explicitly specified;
-            // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) while blocking MCP/custom tools.
+            // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) alongside
+            // role-scoped Software Factory client tools while blocking MCP servers.
             // On Windows, override built-in `powershell` (which uses portable-pty/ConPTY and flashes visible console windows)
             // with our headless `windowsHide: true` PowerShell runner backed by the same permission guard.
             const sessionConfig: LocalSdkSessionConfig = {
@@ -1457,11 +1710,12 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               onPermissionRequest: permissionGuard,
               customAgentsLocalOnly: true,
               mcpServers: {},
-              availableTools: windowsHeadlessShell ? ['builtin:*', 'custom:powershell'] : ['builtin:*'],
+              ...buildPhaseSessionAgentConfig(phaseAgent),
+              availableTools,
               ...(windowsHeadlessShell && {
                 excludedTools: [...WINDOWS_EXCLUDED_SHELL_TOOLS],
-                tools: [windowsHeadlessShell],
               }),
+              tools: allTools,
             };
 
             const session = await raceWithSignal(client.createSession(sessionConfig), attemptController.signal);
@@ -1477,6 +1731,20 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               sessionId: session.sessionId,
               observedAt: now(),
             });
+
+            recordConsoleEvent(
+              'status',
+              `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
+              {
+                detail: `skills: ${phaseAgent.skills.join(', ')} · scripts: ${agentScriptNames.join(', ')}`,
+                extra: {
+                  agentName: phaseAgent.agentName,
+                  agentPackage: phaseAgent.packageName,
+                  agentSkills: [...phaseAgent.skills],
+                  agentScripts: agentScriptNames,
+                },
+              },
+            );
 
             let lastActivityKey: string | null = null;
             let turnStartedRecorded = false;
@@ -1740,9 +2008,14 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             const isTransportFailure = isTransientTransportError(error);
             const isTimedOut =
               !entry.aborted &&
+              questionEscalation === null &&
               (entry.timedOut || (!stalled && !isTransportFailure && isTimeoutError(error)));
             const shouldAbortSession =
-              entry.aborted || isTimedOut || stalled || circuitBreak !== null;
+              entry.aborted ||
+              isTimedOut ||
+              stalled ||
+              circuitBreak !== null ||
+              questionEscalation !== null;
             if (shouldAbortSession && entry.session) {
               await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
             }
@@ -1763,6 +2036,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               stalled,
               turnStarted,
               circuitBreak,
+              questionEscalation,
               knownSecrets,
             });
 
@@ -1882,6 +2156,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                   stalled: false,
                   turnStarted: false,
                   circuitBreak: null,
+                  questionEscalation: null,
                   knownSecrets,
                 });
                 recordTerminalFailure(prepFailure, endedAt, null, attemptNumber);
@@ -1927,11 +2202,21 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
   function enqueue(input: LocalTurnLaunch): void {
     if (isLive(input.sessionRowId)) return;
     const parentContext = context.active();
-    store.updateSession(input.sessionRowId, {
-      providerState: 'queued',
-      observedAt: now(),
+    const phaseAgent = input.agent ?? resolvePhaseAgent(input.passKind);
+    const agentScriptNames = phaseAgent.scripts.map((script) => script.name);
+    store.atomic(() => {
+      store.updateSession(input.sessionRowId, {
+        providerState: 'queued',
+        observedAt: now(),
+      });
+      store.updateLocalTurn(input.sessionRowId, {
+        agentPackage: phaseAgent.packageName,
+        agentName: phaseAgent.agentName,
+        agentSkills: [...phaseAgent.skills],
+        agentScripts: agentScriptNames,
+      });
     });
-    queue.push({ input, parentContext });
+    queue.push({ input: { ...input, agent: phaseAgent }, parentContext });
     queuedIds.add(input.sessionRowId);
     syncSessionObserver();
     pump();

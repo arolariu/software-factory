@@ -1467,6 +1467,10 @@ it('renders unified Activity tab without Console tab, expandable local Sessions 
         failedToolCount: 5,
         promptSummary: 'Create implementation plan for issue #43',
         lastOutputExcerpt: 'Attempted to write docs/plans/issue-43/plan.md',
+        agentPackage: null,
+        agentName: null,
+        agentSkills: [],
+        agentScripts: [],
         statusHistory: [
           { status: 'running', at: '2026-12-12T10:00:00.000Z' },
           { status: 'failed', at: '2026-12-12T10:05:00.000Z', note: 'LOCAL_TOOL_ERROR_LOOP' },
@@ -1534,4 +1538,282 @@ it('renders unified Activity tab without Console tab, expandable local Sessions 
   await expect.element(page.getByText('Tool view failed 5 times')).toBeVisible();
   await expect.element(page.getByLabelText('Filter activity by session')).toHaveValue('sess-local-1');
   expect(activityUrls.some((u) => u.includes('sessionId=sess-local-1'))).toBe(true);
+});
+
+it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scripts) and omits them cleanly for legacy sessions', async () => {
+  const baseLocal = {
+    status: 'completed' as const,
+    startedAt: '2026-12-13T10:00:00.000Z',
+    endedAt: '2026-12-13T10:02:00.000Z',
+    durationMs: 120_000,
+    failureCategory: null,
+    errorCode: null,
+    errorNote: null,
+    errorDetail: null,
+    exitCode: 0,
+    exitSignal: null,
+    retryCount: 0,
+    toolCallCount: 4,
+    failedToolCount: 0,
+    promptSummary: null,
+    lastOutputExcerpt: null,
+    statusHistory: [{ status: 'completed', at: '2026-12-13T10:02:00.000Z' }],
+  };
+  const attributedDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'working', workMode: 'factory_managed' },
+    pull: null,
+    sessions: [
+      {
+        id: 'sess-attributed',
+        sessionId: 'sdk-1',
+        role: 'planner',
+        pieceId: null,
+        model: 'gpt-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:02:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'planner_initial',
+          agentName: 'planner',
+          agentPackage: 'factory-planner',
+          agentSkills: ['factory-planner'],
+          agentScripts: ['validate-plan.mjs'],
+        },
+      },
+      {
+        id: 'sess-agent-only',
+        sessionId: 'sdk-2',
+        role: 'implementer',
+        pieceId: 'p1',
+        model: 'gpt-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:05:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'implement_piece',
+          agentName: 'implementer',
+          agentPackage: null,
+          agentSkills: [],
+          agentScripts: [],
+        },
+      },
+      {
+        id: 'sess-legacy',
+        sessionId: 'sdk-3',
+        role: 'reviewer',
+        pieceId: 'p1',
+        model: 'claude-sonnet-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:08:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'review_piece',
+          agentName: null,
+          agentPackage: null,
+          agentSkills: [],
+          agentScripts: [],
+        },
+      },
+    ],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(attributedDetail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+
+  // Attributed session shows loaded-agent mono chip and full Agent/Skills/Scripts rows in Details
+  const attributedRow = target.querySelector('#session-sess-attributed')!;
+  expect(attributedRow.querySelector('.chip.mono')?.textContent).toBe('planner');
+  (attributedRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv');
+    expect(kv).not.toBeNull();
+    const pairs = [...kv!.querySelectorAll(':scope > div')].map((div) => [
+      div.querySelector('dt')?.textContent?.trim(),
+      div.querySelector('dd')?.textContent?.trim(),
+    ]);
+    expect(pairs).toContainEqual(['Agent', 'planner (factory-planner)']);
+    expect(pairs).toContainEqual(['Skills', 'factory-planner']);
+    expect(pairs).toContainEqual(['Scripts', 'validate-plan.mjs']);
+  });
+
+  // Session with agentName only (null package, empty skills/scripts) renders Agent without "(null)" and omits Skills/Scripts
+  const agentOnlyRow = target.querySelector('#session-sess-agent-only')!;
+  expect(agentOnlyRow.querySelector('.chip.mono')?.textContent).toBe('implementer');
+  (agentOnlyRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv')!;
+    const pairs = [...kv.querySelectorAll(':scope > div')].map((div) => [
+      div.querySelector('dt')?.textContent?.trim(),
+      div.querySelector('dd')?.textContent?.trim(),
+    ]);
+    expect(pairs).toContainEqual(['Agent', 'implementer']);
+    expect(pairs.map(([k]) => k)).not.toContain('Skills');
+    expect(pairs.map(([k]) => k)).not.toContain('Scripts');
+    expect(kv.textContent).not.toContain('null');
+  });
+
+  // Legacy session with null agentName renders cleanly without agent chip, attribution rows, or "null" text
+  const legacyRow = target.querySelector('#session-sess-legacy')!;
+  expect(legacyRow.querySelector('.chip.mono')).toBeNull();
+  expect(legacyRow.textContent).not.toContain('null');
+  (legacyRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv')!;
+    const labels = [...kv.querySelectorAll('dt')].map((dt) => dt.textContent?.trim());
+    expect(labels).not.toContain('Agent');
+    expect(labels).not.toContain('Skills');
+    expect(labels).not.toContain('Scripts');
+    expect(kv.textContent).not.toContain('null');
+  });
+});
+
+it('submits optional owner guidance on retry_planning, retry_review, and retry_visual_evidence for factory_managed runs and omits those inputs for github_managed runs', async () => {
+  const sentBodies: Array<Record<string, unknown>> = [];
+  const currentDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
+    pull: null,
+    attention: { code: 'PLANNING_FAILED', note: 'Keep SQLite?' },
+    actions: {
+      ...sampleDetail.actions,
+      retryPlanning: { available: true },
+      retryVisualEvidence: { available: true },
+      recheck: { available: true },
+    },
+    pieces: [
+      {
+        ...sampleDetail.pieces[0]!,
+        id: 'p1',
+        state: 'in_review',
+        blocker: 'reviewer_failed',
+        blockerNote: 'Allow empty CSV?',
+        actions: { retryPiece: off, retryReview: { available: true } },
+      },
+    ],
+    pendingItems: [
+      {
+        id: 'planning-retry',
+        kind: 'action',
+        type: 'retry_planning',
+        label: 'Planning',
+        detail: 'Planning needs your answer.',
+        since: '2026-12-13T10:00:00.000Z',
+        pieceId: null,
+        pieceOrdinal: null,
+        externalUrl: null,
+        actionLabel: 'Retry planning',
+      },
+      {
+        id: 'visual-evidence',
+        kind: 'action',
+        type: 'recheck',
+        label: 'Visual evidence',
+        detail: 'Screenshots need attention.',
+        since: '2026-12-13T10:01:00.000Z',
+        pieceId: null,
+        pieceOrdinal: null,
+        externalUrl: null,
+        actionLabel: 'Recheck',
+      },
+      {
+        id: 'review-p1',
+        kind: 'action',
+        type: 'retry_review',
+        label: 'Piece 1 review',
+        detail: 'Review needs your answer.',
+        since: '2026-12-13T10:02:00.000Z',
+        pieceId: 'p1',
+        pieceOrdinal: 1,
+        externalUrl: null,
+        actionLabel: 'Retry review',
+      },
+    ],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      sentBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(currentDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance' }, context: shellContext({}) });
+
+  await vi.waitFor(() => {
+    expect(target.querySelector('#pending-planning-retry textarea')).not.toBeNull();
+  });
+
+  // 1. retry_planning with guidance
+  const planArea = target.querySelector('#pending-planning-retry textarea') as HTMLTextAreaElement;
+  planArea.value = 'Yes, keep SQLite.';
+  planArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-planning-retry button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_planning',
+      guidance: 'Yes, keep SQLite.',
+    }));
+  });
+
+  // 2. retry_visual_evidence with guidance
+  const visualArea = target.querySelector('#pending-visual-evidence textarea') as HTMLTextAreaElement;
+  visualArea.value = 'Capture /settings/agents in light mode.';
+  visualArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-visual-evidence button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_visual_evidence',
+      guidance: 'Capture /settings/agents in light mode.',
+    }));
+  });
+
+  // 3. retry_review with guidance
+  const reviewArea = target.querySelector('#pending-review-p1 textarea') as HTMLTextAreaElement;
+  reviewArea.value = 'Reject empty CSV with 400.';
+  reviewArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-review-p1 button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_review',
+      pieceId: 'p1',
+      guidance: 'Reject empty CSV with 400.',
+    }));
+  });
+
+  // GitHub-managed runs must NOT render unsupported guidance textareas for retry_planning/retry_visual_evidence/retry_review
+  await unmount(instance);
+  const ghDetail: RunDetail = {
+    ...currentDetail,
+    run: { ...currentDetail.run, workMode: 'github_managed' },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    return Response.json(ghDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance-gh' }, context: shellContext({}) });
+  await vi.waitFor(() => {
+    expect(target.querySelector('#pending-planning-retry button')).not.toBeNull();
+  });
+  expect(target.querySelector('#pending-planning-retry textarea')).toBeNull();
+  expect(target.querySelector('#pending-visual-evidence textarea')).toBeNull();
+  expect(target.querySelector('#pending-review-p1 textarea')).toBeNull();
 });

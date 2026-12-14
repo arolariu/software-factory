@@ -744,10 +744,23 @@ it('validates unified runActivity schemas (levels, categories, statuses, query, 
       pieceId: null,
       model: 'claude-opus-4.6',
       passKind: 'planner_initial',
+      agentName: 'planner',
       state: 'in_progress',
       failureCategory: null,
       startedAt: '2026-12-13T10:00:00.000Z',
       endedAt: null,
+    }, {
+      id: 'sess-2',
+      sessionId: 'sdk-2',
+      role: 'planner',
+      pieceId: null,
+      model: 'claude-opus-4.6',
+      passKind: 'planner_fix',
+      agentName: null,
+      state: 'completed',
+      failureCategory: null,
+      startedAt: '2026-12-12T10:05:00.000Z',
+      endedAt: '2026-12-12T10:06:00.000Z',
     }],
     levelCounts: { error: 0, warn: 1, info: 3, debug: 5, trace: 2 },
     events: [event],
@@ -758,4 +771,41 @@ it('validates unified runActivity schemas (levels, categories, statuses, query, 
   };
   expect(Value.Check(s.runActivity, activityDto)).toBe(true);
   expect(Value.Check(s.runActivity, { ...activityDto, extra: true })).toBe(false);
+
+  const localDetail = {
+    passKind: 'planner_initial',
+    status: 'completed',
+    startedAt: '2026-12-12T10:00:00.000Z',
+    endedAt: '2026-12-12T10:01:00.000Z',
+    durationMs: 60_000,
+    failureCategory: null,
+    errorCode: null,
+    errorNote: null,
+    errorDetail: null,
+    exitCode: 0,
+    exitSignal: null,
+    retryCount: 0,
+    toolCallCount: 4,
+    failedToolCount: 0,
+    promptSummary: 'Plan issue #1',
+    lastOutputExcerpt: 'Plan written',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
+    statusHistory: [{ status: 'completed', at: '2026-12-12T10:01:00.000Z' }],
+  };
+  const sessionLocalSchema = s.runDetail.properties.sessions.items.properties.local;
+  expect(Value.Check(sessionLocalSchema, localDetail)).toBe(true);
+  expect(Value.Check(sessionLocalSchema, {
+    ...localDetail,
+    agentPackage: null,
+    agentName: null,
+    agentSkills: [],
+    agentScripts: [],
+  })).toBe(true);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentPackage: '' })).toBe(false);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentName: '' })).toBe(false);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentSkills: [''] })).toBe(false);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentScripts: [''] })).toBe(false);
 });

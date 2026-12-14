@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::{
     factory_tools::{FactoryTool, tools_for},
     gate::PinnedTool,
-    policy::{Role, builtin_tools},
+    policy::{Role, builtin_tools, is_within_loadout},
 };
 
 /// Where the session's checkout is mounted, read-write, in its container.
@@ -30,11 +30,14 @@ pub struct SessionSpec {
     pub loadout: LoadoutSpec,
 }
 
-/// The MCP servers that a session's loadout chose, and the pins of their tools.
-#[derive(Debug, Clone)]
+/// The MCP servers, Open Plugin directories, and active agent that a session's loadout chose,
+/// plus the pins of its MCP tools.
+#[derive(Debug, Clone, Default)]
 pub struct LoadoutSpec {
     pub mcp_servers: Vec<McpServerSpec>,
     pub pinned: Vec<PinnedTool>,
+    pub plugin_directories: Vec<String>,
+    pub selected_agent: Option<String>,
 }
 
 /// An MCP server, and the tools that the loadout chose from it.
@@ -65,12 +68,14 @@ pub enum McpTransport {
     },
 }
 
-/// What a session gets: its tools, skills, MCP servers and settings.
+/// What a session gets: its tools, skills, plugins, agent, MCP servers and settings.
 #[derive(Debug, Clone)]
 pub struct SessionPlan {
     pub session_id: String,
     pub working_directory: &'static str,
     pub skill_directories: Vec<&'static str>,
+    pub plugin_directories: Vec<String>,
+    pub selected_agent: Option<String>,
     /// The tools the runtime may offer: the role's built-in tools, then its client tools, both by
     /// name, then `mcp:<server key>-<tool>` for each MCP tool that the loadout chose.
     pub available_tools: Vec<String>,
@@ -100,10 +105,27 @@ pub fn plan_session(spec: &SessionSpec) -> SessionPlan {
             .iter()
             .map(move |tool| format!("mcp:{key}-{tool}"))
     });
+    let plugin_directories = spec
+        .loadout
+        .plugin_directories
+        .iter()
+        .map(|dir| dir.trim())
+        .filter(|dir| is_within_loadout(dir))
+        .map(str::to_owned)
+        .collect();
+    let selected_agent = spec
+        .loadout
+        .selected_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
     SessionPlan {
         session_id: spec.session_id.clone(),
         working_directory: WORKING_DIRECTORY,
         skill_directories: vec![SKILLS_DIRECTORY],
+        plugin_directories,
+        selected_agent,
         available_tools: builtins.chain(factory_tools).chain(mcp_tools).collect(),
         client_tools,
         mcp_servers: spec.loadout.mcp_servers.clone(),

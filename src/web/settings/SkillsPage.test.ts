@@ -69,7 +69,7 @@ const skill = (name: string, extra: Partial<SkillRow> = {}): SkillRow => ({
 const planner = skill('factory-planner', {
   origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0', description: 'Plans one piece of work',
 });
-const otherBuiltIns = ['factory-implementer', 'factory-reviewer', 'factory-merger'].map((name) =>
+const otherBuiltIns = ['factory-implementer', 'factory-visual-evidence', 'factory-reviewer', 'factory-merger'].map((name) =>
   skill(name, { origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0' }));
 const conventions = skill('repo-conventions', {
   latestVersion: 2, hiddenCharacters: 1, description: 'Coding conventions for acme services',
@@ -968,13 +968,24 @@ it('says when two versions differ only in line endings', async () => {
 it('keeps built-ins read-only and explains why a skill in use cannot be deleted', async () => {
   const copy = skill('my-planner');
   const plannerMd = '---\nname: factory-planner\ndescription: Plans one piece of work\n---\nPlan.\n';
+  const plannerScript = '#!/usr/bin/env node\nconsole.log(JSON.stringify({ ok: true }));\n';
   const duplicates: unknown[] = [];
-  const plannerVersion = versionOf(2, [{ path: 'SKILL.md', text: plannerMd }], 'Plan.\n',
+  const plannerVersion = versionOf(2, [
+    { path: 'SKILL.md', text: plannerMd },
+    { path: 'scripts/validate-plan.mjs', text: plannerScript },
+  ], 'Plan.\n',
     { name: 'factory-planner', description: 'Plans one piece of work' });
   serve({
     'GET /api/settings/skills?archived=false': () => listing(planner, conventions),
     'GET /api/settings/skills/factory-planner-id': () => json(detailOf(planner, [
-      summary(2, { author: 'release', sourceRelease: '0.3.0' }), summary(1, { author: 'release', sourceRelease: '0.2.0' }),
+      summary(2, {
+        author: 'release', sourceRelease: '0.3.0',
+        files: [
+          { path: 'SKILL.md', encoding: 'text', bytes: plannerMd.length },
+          { path: 'scripts/validate-plan.mjs', encoding: 'text', bytes: plannerScript.length },
+        ],
+      }),
+      summary(1, { author: 'release', sourceRelease: '0.2.0' }),
     ])),
     'GET /api/settings/skills/factory-planner-id/versions/2': () => json(plannerVersion),
     'POST /api/settings/skills/factory-planner-id/duplicate': (body) => {
@@ -990,6 +1001,7 @@ it('keeps built-ins read-only and explains why a skill in use cannot be deleted'
   const root = mountSkills();
   await open(root, 'factory-planner');
   await expect.element(page.getByText('Built-in skills are read-only. Duplicate one to change it.')).toBeVisible();
+  expect(texts(root, '.files li')).toEqual(['SKILL.md', 'scripts/validate-plan.mjs']);
   expect(chips(root.querySelector('.skill-head')!)).toContain('built-in');
   const buttons = () => [...root.querySelectorAll('main button')].map((button) => button.textContent);
   for (const action of ['Edit', 'Archive', 'Restore', 'Delete']) expect(buttons()).not.toContain(action);

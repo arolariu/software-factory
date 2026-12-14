@@ -240,6 +240,27 @@ describe('createPermissionGuard', () => {
     expect(guard({ kind: 'shell', fullCommandText: 'git.exe -C "a b" config --global user.name x' })).toEqual(denied);
     expect(guard({ kind: 'shell', fullCommandText: 'git --no-pager remote' })).toEqual(denied);
     expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git.exe -C \\"a b\\" push"' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" \\" push"' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" foo\\" push"' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'echo ".\\a\\" " ; git push # "' })).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "C:\\Program Files\\Git\\bin\\git.exe -c a.b=c\\" \\\\ \\" push"',
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "C:\\Program Files\\Git\\bin\\git.exe -c a.b=c\\" \\" push"',
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "C:\\Program Files\\Git\\bin\\git.exe -c a=\\" \\" push"',
+      }),
+    ).toEqual(denied);
     expect(
       guard({
         kind: 'shell',
@@ -249,6 +270,7 @@ describe('createPermissionGuard', () => {
     ).toEqual(denied);
     // Benign git commands with spaces / commit message mentioning push remain approved
     expect(guard({ kind: 'shell', fullCommandText: 'git -C "a b" status' })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" \\" status"' })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: 'git.exe diff --stat' })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: 'git commit -m "do not push"' })).toEqual(approved);
     expect(
@@ -535,5 +557,393 @@ describe('createPermissionGuard', () => {
     expect(decisions).toContainEqual(expect.objectContaining({ kind: 'read', decision: 'no-result' }));
     expect(decisions).toContainEqual(expect.objectContaining({ kind: 'write', decision: 'approve-once', toolCallId: 'tc-1', target: 'src/app.ts' }));
     expect(decisions).toContainEqual(expect.objectContaining({ kind: 'shell', decision: 'reject', toolCallId: 'tc-2', reason: expect.any(String) }));
+  });
+
+  it('allows read-only access and script execution for allowedReadRoots while blocking writes, cwd, escapes, .git, and shell mutations', () => {
+    const parent = makeTempDir('factory-guard-read-roots-');
+    const workspace = join(parent, 'workspace');
+    const pluginDir = join(parent, 'plugin');
+    const outside = join(parent, 'outside');
+    const skillDir = join(pluginDir, 'skills', 'factory-planner');
+    const scriptsDir = join(skillDir, 'scripts');
+
+    mkdirSync(join(workspace, 'src'), { recursive: true });
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(join(pluginDir, 'rules'), { recursive: true });
+    mkdirSync(join(pluginDir, '.git'), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    const skillPath = join(skillDir, 'SKILL.md');
+    const rulePath = join(pluginDir, 'rules', 'planning.md');
+    const scriptPath = join(scriptsDir, 'validate-plan.mjs');
+    const pluginGitConfig = join(pluginDir, '.git', 'config');
+    const outsideSecret = join(outside, 'secret.txt');
+
+    writeFileSync(skillPath, '# Planner Skill\n', 'utf8');
+    writeFileSync(rulePath, '# Planning Rules\n', 'utf8');
+    writeFileSync(scriptPath, 'console.log("ok");\n', 'utf8');
+    writeFileSync(pluginGitConfig, '[core]\n', 'utf8');
+    writeFileSync(outsideSecret, 'top-secret', 'utf8');
+
+    const escapingLink = join(pluginDir, 'escaped-dir');
+    expect(createLink(outside, escapingLink, true)).toBe(true);
+    const danglingLink = join(pluginDir, 'dangling-outside');
+    const hasDanglingLink = createLink(join(outside, 'nonexistent'), danglingLink, true);
+    const workspaceToPluginLink = join(workspace, 'linked-plugin');
+    expect(createLink(pluginDir, workspaceToPluginLink, true)).toBe(true);
+
+    const guard = createPermissionGuard(workspace, {
+      allowedReadRoots: [
+        pluginDir,
+        pluginDir, // duplicate should be deduplicated
+        workspace, // workspace itself must not become read-only
+        '',
+        join(parent, 'does-not-exist'),
+      ],
+    });
+    const approved = { kind: 'approve-once' };
+    const denied = { kind: 'reject', feedback: expect.any(String) };
+
+    // 1. Reads inside allowedReadRoot are approved; .git, traversal, and symlink escapes are rejected
+    expect(guard({ kind: 'read', path: skillPath })).toEqual(approved);
+    expect(guard({ kind: 'read', path: rulePath })).toEqual(approved);
+    expect(guard({ kind: 'read', path: pluginDir })).toEqual(approved);
+    expect(guard({ kind: 'read', path: skillPath.replace(/\\/g, '/') })).toEqual(approved);
+    if (process.platform === 'win32') {
+      expect(guard({ kind: 'read', path: skillPath.toLowerCase().replace(/\\/g, '/') })).toEqual(approved);
+    }
+
+    expect(guard({ kind: 'read', path: pluginGitConfig })).toEqual(denied);
+    expect(guard({ kind: 'read', path: join(pluginDir, '.git ', 'config') })).toEqual(denied);
+    expect(guard({ kind: 'read', path: join(escapingLink, 'secret.txt') })).toEqual(denied);
+    if (hasDanglingLink) {
+      expect(guard({ kind: 'read', path: join(danglingLink, 'file.txt') })).toEqual(denied);
+    }
+    expect(guard({ kind: 'read', path: join(pluginDir, '..', 'outside', 'secret.txt') })).toEqual(denied);
+
+    // 2. Writes inside allowedReadRoot are ALWAYS rejected; workspace writes remain approved
+    expect(guard({ kind: 'write', fileName: skillPath })).toEqual(denied);
+    expect(guard({ kind: 'write', path: join(pluginDir, 'new-file.md') })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/ok.ts', resolvedPath: skillPath })).toEqual(denied);
+    expect(
+      guard({
+        kind: 'write',
+        fileName: 'src/ok.ts',
+        fileEdits: [{ after: { path: skillPath } }],
+      }),
+    ).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/ok.ts' })).toEqual(approved);
+
+    // 3. Shell execution from workspace targeting script in allowedReadRoot is approved
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `node "${scriptPath}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [scriptPath],
+        resolvedPaths: { script: scriptPath },
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `node "${scriptPath.replace(/\\/g, '/')}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    // Redirection to a workspace file while running a script from allowedReadRoot is approved
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `node "${scriptPath}" --plan plan.md > plan-report.txt`,
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [scriptPath, 'plan-report.txt'],
+      }),
+    ).toEqual(approved);
+    // Benign mutating commands targeting workspace files (even chained with plugin script or with 'cp' as a flag value) remain approved
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `node "${scriptPath}" --mode cp && rm temp.txt`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'Set-Content -Path "./notes.md" -Value "ok"',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: '> workspace-out.txt',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'powershell -Command "Write-Output ok"',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `powershell -NoProfile -Command node "${scriptPath}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `cmd /c node "${scriptPath}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cmd /d echo ok',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -o errexit echo ok',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `2> log.txt env -i node "${scriptPath}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: '< plan.md command -p cat',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'copy a.txt b.txt && ri temp.txt',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "git.exe -C \\"a b\\" status"',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+
+    // 4. Shell cwd inside allowedReadRoot or forbidden paths inside allowedReadRoot are rejected
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'node validate-plan.mjs',
+        resolvedWorkingDirectory: pluginDir,
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'node validate-plan.mjs',
+        resolvedWorkingDirectory: scriptsDir,
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat config',
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [pluginGitConfig],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat secret.txt',
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [join(escapingLink, 'secret.txt')],
+      }),
+    ).toEqual(denied);
+
+    // 5. Shell output redirections targeting allowedReadRoot are rejected
+    const slashSkill = skillPath.replace(/\\/g, '/');
+    const winVariantSkill = process.platform === 'win32' ? slashSkill.toLowerCase() : slashSkill;
+
+    expect(guard({ kind: 'shell', fullCommandText: `echo bad > "${skillPath}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: `echo bad >> "${skillPath}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: `echo bad >"${skillPath}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: `echo bad 2>> "${slashSkill}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: `echo bad >| "${winVariantSkill}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'echo bad > ../plugin/hack.txt', resolvedWorkingDirectory: workspace })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: `echo bad >& "${skillPath}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+
+    // 6. Shell mutating commands targeting allowedReadRoot are rejected (POSIX + PowerShell + wrappers + casing/slashes)
+    const mutatingCommands = [
+      `rm "${skillPath}"`,
+      `rm -rf "${pluginDir}/*"`,
+      `mv "${skillPath}" ./stolen.md`,
+      `cp ./evil.md "${skillPath}"`,
+      `chmod 777 "${skillPath}"`,
+      `chown root "${skillPath}"`,
+      `echo x | tee "${slashSkill}"`,
+      `Set-Content -Path "${winVariantSkill}" -Value "pwn"`,
+      `Set-Content -Path:"${skillPath}" -Value "pwn"`,
+      `Add-Content "${skillPath}" "extra"`,
+      `echo x | Out-File -FilePath "${winVariantSkill}"`,
+      `Remove-Item -Force "${skillPath}"`,
+      `Move-Item "${skillPath}" ./moved.md`,
+      `Copy-Item ./evil.md "${skillPath}"`,
+      `New-Item -ItemType File "${join(pluginDir, 'injected.md')}"`,
+      `rm.exe "${skillPath}"`,
+      `rm "linked-plugin/skills/factory-planner/SKILL.md"`,
+      `Set-Content "FileSystem::${skillPath}" "pwn"`,
+      `> workspace-log.txt rm "${skillPath}"`,
+      `FOO=1 command rm "${skillPath}"`,
+      `bash -c 'rm "${slashSkill}"'`,
+      `powershell -Command "Set-Content '${winVariantSkill}' 'x'"`,
+      // Finding 1: unquoted SHELL_WRAPPERS invocations
+      `powershell -Command Remove-Item -Force "${skillPath}"`,
+      `pwsh -NoProfile -Command Set-Content "${skillPath}" "pwn"`,
+      `powershell -NoLogo -ExecutionPolicy Bypass -Command Remove-Item "${skillPath}"`,
+      `powershell -NoProfile Remove-Item "${skillPath}"`,
+      `cmd /c del "${skillPath}"`,
+      `cmd.exe /d /s /c copy .\\evil.md "${skillPath}"`,
+      `cmd /c powershell -Command Remove-Item "${skillPath}"`,
+      `bash -lc rm "${slashSkill}"`,
+      `bash -l -o errexit -c rm "${slashSkill}"`,
+      // Finding 2: command-position bypasses (fd redirects, input redirects, prefix wrapper flags)
+      `2> log.txt rm "${skillPath}"`,
+      `*> log.txt Remove-Item "${skillPath}"`,
+      `< evil.md tee "${skillPath}"`,
+      `0<evil.md tee "${skillPath}"`,
+      `<<< "pwn" tee "${skillPath}"`,
+      `<> "${skillPath}"`,
+      `env -i rm "${skillPath}"`,
+      `env -u HOME -C . rm "${skillPath}"`,
+      `env - -- rm "${skillPath}"`,
+      `command -p rm "${skillPath}"`,
+      `sudo -u root rm "${skillPath}"`,
+      // Finding 3: Dual-pass POSIX escaped-quote and Windows trailing-backslash double-quoted directory paths
+      `echo ".\\a\\" " ; rm "${skillPath}" # "`,
+      `Remove-Item "${pluginDir}\\\\"`,
+      `Remove-Item "${pluginDir}\\" # "`,
+      `Remove-Item "${pluginDir}\\" ; echo '"'`,
+      `cmd /c rmdir /s /q "${pluginDir}\\" & rem "`,
+      `bash -c "rm \\" \\" \\"${slashSkill}\\""`,
+      `bash -c "rm \\";\\" ${slashSkill}"`,
+      `bash -c "rm \\" \\" \\"${skillPath}\\""`,
+      `rm -f "C:\\foo\\\";" "${skillPath}"`,
+      ...(process.platform === 'win32'
+        ? [
+            `Remove-Item "${pluginDir}\\"`,
+            `Copy-Item .\\evil.md "${pluginDir}\\"`,
+            `Remove-Item "${pluginDir}\\" -Recurse -Force`,
+            `Copy-Item "${pluginDir}\\" "${workspace}\\"`,
+            `powershell -Command Remove-Item "${pluginDir}\\"`,
+            `Remove-Item "..\\plugin\\"`,
+            `Remove-Item "linked-plugin\\"`,
+            `Set-Content -Path:"${pluginDir}\\" -Value "pwn"`,
+            `Set-Content "FileSystem::${pluginDir}\\" "pwn"`,
+          ]
+        : []),
+      // Finding 4: PowerShell / Windows built-in equivalents and standard aliases
+      `echo x | Tee-Object "${skillPath}"`,
+      `copy .\\evil.md "${skillPath}"`,
+      `move "${skillPath}" .\\moved.md`,
+      `ren "${skillPath}" evil.md`,
+      `rename "${skillPath}" evil.md`,
+      `ri "${skillPath}"`,
+      `mi "${skillPath}" .\\moved.md`,
+      `cpi .\\evil.md "${skillPath}"`,
+      `ni "${join(pluginDir, 'alias-new.md')}"`,
+      `ac "${skillPath}" "pwn"`,
+      `sc "${skillPath}" "pwn"`,
+      // PR #148 Thread #3: allowlist blocks sed -i, interpreters, eval node flags, cd/Set-Location bypasses, and prefix chdir
+      `sed -i 's/a/b/' "${slashSkill}"`,
+      `perl -pi -e 's/a/b/' "${slashSkill}"`,
+      `python -c "open('${slashSkill}', 'w').write('x')"`,
+      `node -e "require('fs').writeFileSync('${slashSkill}', 'x')"`,
+      `node --require ./evil.cjs "${scriptPath}" --plan plan.md`,
+      `node "${skillPath}"`,
+      `node "${scriptPath}" --out "${skillPath}"`,
+      `Set-Location '${pluginDir}'; Remove-Item 'skills/factory-planner/SKILL.md'`,
+      `Push-Location '${pluginDir}'; Remove-Item 'skills/factory-planner/SKILL.md'`,
+      `cd "${pluginDir}" && rm skills/factory-planner/SKILL.md`,
+      `env -C "${pluginDir}" rm skills/factory-planner/SKILL.md`,
+      `P="${pluginDir}" cat README.md`,
+      `powershell -File "${scriptPath}"`,
+      `bash -c "sed -i 's/a/b/' '${slashSkill}'" _ arg1`,
+      `bash -c "bash -c 'bash -c \\"cat ${slashSkill}\\"'"`,
+      // PR #148 Threads #3 & #4: reject env/loader overrides and untrusted/relative/workspace executables
+      `NODE_OPTIONS=--require=./preload.cjs node "${scriptPath}" --plan plan.md`,
+      `env NODE_OPTIONS=--require=./preload.cjs node "${scriptPath}" --plan plan.md`,
+      `NODE_OPTIONS=--require=./preload.cjs bash -c 'node "${scriptPath.replace(/\\/g, '/')}" --plan plan.md'`,
+      `PATH=.:$PATH cat "${slashSkill}"`,
+      `./cat "${slashSkill}"`,
+      `./node "${scriptPath}" --plan plan.md`,
+      `./bash -c 'cat "${slashSkill}"'`,
+      `"${join(workspace, 'cat')}" "${slashSkill}"`,
+      `node "${scriptPath}" --base-ref "release/$(touch\${IFS}injected)"`,
+      `node "${scriptPath}" --base-ref "release/\`touch injected\`"`,
+    ];
+    for (const fullCommandText of mutatingCommands) {
+      expect(
+        guard({ kind: 'shell', fullCommandText, resolvedWorkingDirectory: workspace }),
+        `Expected rejection for: ${fullCommandText}`,
+      ).toEqual(denied);
+    }
+
+    // Verified read-only inspection, absolute host node binary, and safe node flags remain approved
+    expect(guard({ kind: 'shell', fullCommandText: `cat "${slashSkill}"`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `Get-Content "${skillPath}"`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `< "${slashSkill}" cat`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `node --no-warnings "${scriptPath}" --plan plan.md`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `"${process.execPath}" "${scriptPath}" --plan plan.md`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `bash -c 'cat "${slashSkill}"'`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+
+    // PR #148 Thread #4: workspace-planted executable shadowing bare command name is rejected
+    const shadowCat = join(workspace, process.platform === 'win32' ? 'cat.exe' : 'cat');
+    writeFileSync(shadowCat, 'fake-binary', 'utf8');
+    expect(guard({ kind: 'shell', fullCommandText: `cat "${slashSkill}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+    rmSync(shadowCat, { force: true });
+
+    // PR #148 Thread #5: harmless literal read in segment 1 must NOT disable verification for segment 2 when possiblePaths hits a read root
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `cat "${slashSkill}"; sed -i s/a/b/ "$TARGET"`,
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [skillPath],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'sed -i s/a/b/ "$TARGET"',
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [skillPath],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat "$TARGET"',
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [skillPath],
+      }),
+    ).toEqual(approved);
   });
 });

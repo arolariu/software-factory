@@ -20,7 +20,7 @@ fn spec(role: Role, mcp_servers: Vec<McpServerSpec>) -> SessionSpec {
         instructions: "Follow the approved plan.".to_owned(),
         loadout: LoadoutSpec {
             mcp_servers,
-            pinned: vec![],
+            ..LoadoutSpec::default()
         },
     }
 }
@@ -43,34 +43,131 @@ fn offers(plan: &SessionPlan, name: &str) -> bool {
 }
 
 #[test]
-fn implementer_plan_has_write_tools_and_its_factory_tools() {
-    let plan = plan_session(&spec(Role::Implementer, vec![]));
-    for name in ["edit", "bash", "report_progress"] {
-        assert!(offers(&plan, name), "{name} is missing");
+fn all_four_roles_get_full_workspace_and_shell_tools_with_role_factory_tools() {
+    for (role, included, excluded) in [
+        (
+            Role::Planner,
+            &[
+                "submit_plan",
+                "get_run_context",
+                "ask_requester",
+                "report_finding",
+            ][..],
+            &["submit_review", "report_progress"][..],
+        ),
+        (
+            Role::Implementer,
+            &[
+                "report_progress",
+                "get_run_context",
+                "ask_requester",
+                "report_finding",
+            ][..],
+            &["submit_plan", "submit_review"][..],
+        ),
+        (
+            Role::Reviewer,
+            &[
+                "submit_review",
+                "get_run_context",
+                "ask_requester",
+                "report_finding",
+            ][..],
+            &["submit_plan", "report_progress"][..],
+        ),
+        (
+            Role::Merger,
+            &[
+                "report_progress",
+                "get_run_context",
+                "ask_requester",
+                "report_finding",
+            ][..],
+            &["submit_plan", "submit_review"][..],
+        ),
+    ] {
+        let plan = plan_session(&spec(role, vec![]));
+        for name in SHELL_TOOLS.iter().chain(WRITE_TOOLS) {
+            assert!(offers(&plan, name), "{role:?} missing {name}");
+        }
+        for name in included {
+            assert!(offers(&plan, name), "{role:?} missing {name}");
+        }
+        for name in excluded {
+            assert!(!offers(&plan, name), "{role:?} unexpectedly offers {name}");
+        }
+        assert_eq!(plan.client_tools, tools_for(role), "{role:?}");
     }
-    assert!(!offers(&plan, "submit_plan"));
-    assert_eq!(plan.client_tools, tools_for(Role::Implementer));
 }
 
 #[test]
-fn planner_plan_is_read_only() {
-    let plan = plan_session(&spec(Role::Planner, vec![]));
-    for name in SHELL_TOOLS.iter().chain(WRITE_TOOLS) {
-        assert!(!offers(&plan, name), "{name} is offered");
+fn plan_forwards_plugin_directories_and_selected_agent() {
+    for role in [
+        Role::Planner,
+        Role::Implementer,
+        Role::Reviewer,
+        Role::Merger,
+    ] {
+        let mut session = spec(role, vec![]);
+        session.loadout.plugin_directories = vec![
+            format!("  {}  ", role.default_plugin_directory()),
+            "   ".to_owned(),
+            "/loadout/plugins/owner-custom".to_owned(),
+        ];
+        session.loadout.selected_agent = Some(format!(" {} ", role.default_agent_name()));
+
+        let plan = plan_session(&session);
+        assert_eq!(
+            plan.plugin_directories,
+            vec![
+                role.default_plugin_directory().to_owned(),
+                "/loadout/plugins/owner-custom".to_owned(),
+            ]
+        );
+        assert_eq!(
+            plan.selected_agent.as_deref(),
+            Some(role.default_agent_name())
+        );
     }
-    assert!(offers(&plan, "submit_plan"));
+
+    let mut blank = spec(Role::Merger, vec![]);
+    blank.loadout.plugin_directories = vec!["".to_owned(), "  \t ".to_owned()];
+    blank.loadout.selected_agent = Some("   ".to_owned());
+    let plan = plan_session(&blank);
+    assert!(plan.plugin_directories.is_empty());
+    assert_eq!(plan.selected_agent, None);
 }
 
 #[test]
-fn reviewer_plan_has_a_shell_but_no_writes() {
-    let plan = plan_session(&spec(Role::Reviewer, vec![]));
-    for name in SHELL_TOOLS {
-        assert!(offers(&plan, name), "{name} is missing");
-    }
-    for name in WRITE_TOOLS {
-        assert!(!offers(&plan, name), "{name} is offered");
-    }
-    assert!(offers(&plan, "submit_review"));
+fn plan_rejects_plugin_directories_outside_loadout() {
+    let mut mixed = spec(Role::Planner, vec![]);
+    mixed.loadout.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/copilot-home/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+        "/loadout/plugins/foo\0bar".to_owned(),
+        "/loadout\\..\\workspace\\plugin".to_owned(),
+        "  /loadout/plugins/factory-planner  ".to_owned(),
+    ];
+    let plan = plan_session(&mixed);
+    assert_eq!(
+        plan.plugin_directories,
+        vec!["/loadout/plugins/factory-planner".to_owned()]
+    );
+
+    let mut all_rejected = spec(Role::Planner, vec![]);
+    all_rejected.loadout.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+    ];
+    let plan = plan_session(&all_rejected);
+    assert!(plan.plugin_directories.is_empty());
 }
 
 #[test]

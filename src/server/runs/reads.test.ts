@@ -1148,6 +1148,47 @@ it('preserves partially checkpointed cumulative totals through reconstruction an
   }
 });
 
+it('projects the full unclipped AGENT_QUESTION errorNote into piece.blockerNote unless superseded by a newer retry failure', () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'factory_managed' });
+  working(store, runId);
+
+  const fullQuestion =
+    `How should we handle malformed CSV rows with ${'extra context '.repeat(20)}?\nChoices:\n1. Reject with 400\n2. Skip and log`;
+  expect(fullQuestion.length).toBeGreaterThan(250);
+
+  clock.now = 2_000;
+  const implSession = store.addSession({
+    runId, pieceId: 'p1', role: 'implementer', workMode: 'factory_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: 'implement_piece',
+  });
+  store.addLocalTurn({
+    sessionRowId: implSession.id, runId, passKind: 'implement_piece', baseSha: 'a'.repeat(40),
+  });
+  clock.now = 2_500;
+  store.updateLocalTurn(implSession.id, {
+    status: 'failed',
+    errorCode: 'AGENT_QUESTION',
+    errorNote: fullQuestion,
+    endedAt: 2_500,
+  });
+  store.updateSession(implSession.id, { active: false });
+  store.updatePiece(runId, 'p1', { blocker: 'implementer_failed' });
+  // Even though run_activity stores a clipped 200-char label, piece.blockerNote surfaces the FULL question + choices.
+  store.addActivity(runId, 'note', `${fullQuestion.slice(0, 199)}…`, 'p1');
+
+  const detail = reads.detail(alice, runId);
+  expect(detail.pieces.find((p) => p.id === 'p1')?.blockerNote).toBe(fullQuestion);
+
+  // If a subsequent pre-launch retry failure records a newer non-question note, blockerNote surfaces the real failure.
+  clock.now = 4_000;
+  store.addActivity(runId, 'note', 'The run branch diverged from the local workspace; reconcile or retry.', 'p1');
+  const detailAfterFailure = reads.detail(alice, runId);
+  expect(detailAfterFailure.pieces.find((p) => p.id === 'p1')?.blockerNote).toBe(
+    'The run branch diverged from the local workspace; reconcile or retry.',
+  );
+});
+
 it('populates sessions[].local telemetry on detail() for factory_managed runs, omits it for github_managed, and serves filtered paginated runActivity snapshots', () => {
   const { store, reads, create } = fixture();
   const localRunId = create(42, 1_000, { workMode: 'factory_managed' });
@@ -1169,6 +1210,10 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     passKind: 'planner_initial',
     baseSha: 'a'.repeat(40),
     promptSummary: 'Plan issue #42',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
   });
   store.updateLocalTurn(localSess.id, {
     status: 'failed',
@@ -1189,6 +1234,18 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
       { status: 'running', at: 1_100 },
       { status: 'failed', at: 1_600, note: 'LOCAL_TOOL_ERROR_LOOP' },
     ],
+  });
+  // Legacy / unattributed local turn (null agentPackage/agentName, empty skills/scripts)
+  store.updateSession(localSess.id, { active: false });
+  const legacySess = store.addSession({
+    ...session(localRunId, null, 'planner', 'sdk-local-legacy'),
+    workMode: 'factory_managed',
+  });
+  store.addLocalTurn({
+    sessionRowId: legacySess.id,
+    runId: localRunId,
+    passKind: 'planner_fix',
+    baseSha: 'b'.repeat(40),
   });
   const evInfo = store.appendActivityEvent({
     runId: localRunId,
@@ -1264,8 +1321,19 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     failedToolCount: 5,
     promptSummary: 'Plan issue #42',
     lastOutputExcerpt: 'Tried running tests',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
   });
-  expect(detail.sessions[0]?.local?.statusHistory).toHaveLength(3);
+  expect(detail.sessions.find((s) => s.id === localSess.id)?.local?.statusHistory).toHaveLength(3);
+  expect(detail.sessions.find((s) => s.id === legacySess.id)?.local).toMatchObject({
+    passKind: 'planner_fix',
+    agentPackage: null,
+    agentName: null,
+    agentSkills: [],
+    agentScripts: [],
+  });
 
   // github_managed session leaves `local` undefined and serves unified runActivity too
   const ghRunId = create(43, 2_000, { workMode: 'github_managed' });

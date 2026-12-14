@@ -1093,6 +1093,7 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
     failureCategory: null, errorDetail: null, exitCode: null, exitSignal: null,
     retryCount: 0, toolCallCount: 0, failedToolCount: 0,
     promptSummary: null, lastOutputExcerpt: null,
+    agentPackage: null, agentName: null, agentSkills: [], agentScripts: [],
     statusHistory: [{ status: 'queued', at: 1_000 }],
     startedAt: null, endedAt: null, heartbeatAt: null, createdAt: 1_000, updatedAt: 1_000,
   });
@@ -1148,8 +1149,16 @@ it('persists local turn telemetry and ordered local session console events with 
     passKind: 'planner_initial',
     baseSha: sha,
     promptSummary: 'Plan issue #81',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['C:\\repo\\dist\\agents\\factory-planner\\skills\\factory-planner\\scripts\\validate-plan.mjs'],
   });
   expect(turn.promptSummary).toBe('Plan issue #81');
+  expect(turn.agentPackage).toBe('factory-planner');
+  expect(turn.agentName).toBe('planner');
+  expect(turn.agentSkills).toEqual(['factory-planner']);
+  expect(turn.agentScripts).toEqual(['validate-plan.mjs']);
   expect(turn.statusHistory).toEqual([{ status: 'queued', at: 1_000 }]);
 
   clock.now = 2_000;
@@ -1165,6 +1174,8 @@ it('persists local turn telemetry and ordered local session console events with 
     toolCallCount: 6,
     failedToolCount: 5,
     lastOutputExcerpt: 'Could not create directory',
+    agentSkills: ['factory-planner', '  ', 'extra-skill'],
+    agentScripts: ['/opt/factory/dist/agents/factory-planner/scripts/validate-plan.mjs', ''],
     statusHistory: [
       { status: 'queued', at: 1_000 },
       { status: 'running', at: 1_200 },
@@ -1173,7 +1184,15 @@ it('persists local turn telemetry and ordered local session console events with 
     endedAt: 2_000,
   });
 
-  store.addLocalTurn({ sessionRowId: s2.id, runId, passKind: 'planner_fix', baseSha: sha });
+  store.addLocalTurn({
+    sessionRowId: s2.id,
+    runId,
+    passKind: 'planner_fix',
+    baseSha: sha,
+    agentPackage: '   ',
+    agentName: '',
+    agentSkills: Array.from({ length: 120 }, (_, i) => `skill-${String(i).padStart(3, '0')}-${'x'.repeat(35)}`),
+  });
   const turns = store.localTurnsForRun(runId);
   expect(turns.map((t) => t.sessionRowId)).toEqual([s1.id, s2.id]);
   expect(turns[0]).toMatchObject({
@@ -1186,12 +1205,22 @@ it('persists local turn telemetry and ordered local session console events with 
     failedToolCount: 5,
     promptSummary: 'Plan issue #81',
     lastOutputExcerpt: 'Could not create directory',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner', 'extra-skill'],
+    agentScripts: ['validate-plan.mjs'],
     statusHistory: [
       { status: 'queued', at: 1_000 },
       { status: 'running', at: 1_200 },
       { status: 'failed', at: 2_000, note: 'tool_error' },
     ],
   });
+  expect(turns[1]?.agentPackage).toBeNull();
+  expect(turns[1]?.agentName).toBeNull();
+  expect(turns[1]?.agentScripts).toEqual([]);
+  expect(JSON.stringify(turns[1]?.agentSkills).length).toBeLessThanOrEqual(4096);
+  expect(turns[1]?.agentSkills.length).toBeGreaterThan(0);
+  expect(turns[1]?.agentSkills.length).toBeLessThan(120);
   expect(store.localTurnsForRun(otherRunId)).toEqual([]);
 
   const e1 = store.appendLocalSessionEvent({

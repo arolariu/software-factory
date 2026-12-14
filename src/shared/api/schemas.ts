@@ -387,6 +387,10 @@ const localSessionDetail = object({
   failedToolCount: count,
   promptSummary: nullable(text),
   lastOutputExcerpt: nullable(text),
+  agentPackage: nullable(nonempty),
+  agentName: nullable(nonempty),
+  agentSkills: Type.Array(nonempty),
+  agentScripts: Type.Array(nonempty),
   statusHistory: Type.Array(localTurnStatusTransition, { maxItems: 64 }),
 });
 const activityLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
@@ -440,6 +444,7 @@ const runActivity = object({
     pieceId: nullable(id),
     model: modelName,
     passKind: nullable(localPassKind),
+    agentName: nullable(nonempty),
     state: nullable(agentState),
     failureCategory: nullable(localFailureCategory),
     startedAt: nullable(at),
@@ -840,14 +845,13 @@ export const ApiSchemas = {
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('reject') }),
   ]),
   runAction: Type.Union([
-    object({ requestId: id, action: names('retry_planning', 'recheck', 'retry_visual_evidence') }),
+    object({ requestId: id, action: Type.Literal('recheck') }),
     object({
-      requestId: id, action: Type.Literal('retry_conflicts'),
+      requestId: id, action: names('retry_planning', 'retry_visual_evidence', 'retry_conflicts'),
       guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
     }),
-    object({ requestId: id, action: Type.Literal('retry_review'), pieceId: id }),
     object({
-      requestId: id, action: Type.Literal('retry_piece'), pieceId: id,
+      requestId: id, action: names('retry_review', 'retry_piece'), pieceId: id,
       guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
     }),
     object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),

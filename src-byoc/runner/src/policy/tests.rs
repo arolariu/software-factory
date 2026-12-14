@@ -1,23 +1,45 @@
 use super::{
     Decision, Permission, READ_TOOLS, Role, SHARED_TOOLS, SHELL_TOOLS, WRITE_TOOLS, builtin_tools,
-    decide,
+    decide, is_within_loadout,
 };
 use crate::gate::{ObservedTool, PinnedTool, ToolGate};
 
 #[test]
+fn role_metadata_and_serde_cover_all_four_roles() {
+    for (role, expected_name, expected_plugin_dir) in [
+        (Role::Planner, "planner", "/loadout/plugins/factory-planner"),
+        (
+            Role::Implementer,
+            "implementer",
+            "/loadout/plugins/factory-implementer",
+        ),
+        (
+            Role::Reviewer,
+            "reviewer",
+            "/loadout/plugins/factory-reviewer",
+        ),
+        (Role::Merger, "merger", "/loadout/plugins/factory-merger"),
+    ] {
+        assert_eq!(role.default_agent_name(), expected_name);
+        assert_eq!(role.default_plugin_directory(), expected_plugin_dir);
+        let serialized = serde_json::to_string(&role).unwrap();
+        assert_eq!(serialized, format!("\"{expected_name}\""));
+        let deserialized: Role = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized, role);
+    }
+}
+
+#[test]
 fn role_tool_lists() {
-    assert_eq!(
-        builtin_tools(Role::Planner),
-        [READ_TOOLS, SHARED_TOOLS].concat()
-    );
-    assert_eq!(
-        builtin_tools(Role::Reviewer),
-        [READ_TOOLS, SHELL_TOOLS, SHARED_TOOLS].concat()
-    );
-    assert_eq!(
-        builtin_tools(Role::Implementer),
-        [READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat()
-    );
+    let expected = [READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat();
+    for role in [
+        Role::Planner,
+        Role::Implementer,
+        Role::Reviewer,
+        Role::Merger,
+    ] {
+        assert_eq!(builtin_tools(role), expected, "{role:?}");
+    }
 }
 
 /// A gate for `role` with the client tool `get_run_context` and the declared MCP tool
@@ -57,48 +79,79 @@ fn role_decisions() {
     let client_tool = |name: &str| Permission::ClientTool {
         name: name.to_owned(),
     };
-    for (role, permission, allowed) in [
-        (Role::Planner, Permission::Shell, false),
-        (Role::Reviewer, Permission::Shell, true),
-        (Role::Implementer, Permission::Shell, true),
-        (Role::Implementer, write("/workspace/src/a.rs"), true),
-        (Role::Implementer, write("/workspace"), true),
-        (
-            Role::Implementer,
-            write("/workspace/./src//b/../a.rs"),
-            true,
-        ),
-        (Role::Reviewer, write("/workspace/a"), false),
-        (Role::Planner, write("/workspace/a"), false),
-        (Role::Implementer, write("/workspace/../etc/passwd"), false),
-        (Role::Implementer, write("/workspace/../workspace/a"), false),
-        (Role::Implementer, write("/x/../workspace/a"), false),
-        (Role::Implementer, write("/workspacex/a"), false),
-        (Role::Implementer, write("/loadout/a"), false),
-        (Role::Implementer, write("src/a.rs"), false),
-        (Role::Planner, read("/loadout/skills/x/SKILL.md"), true),
-        (Role::Planner, read("/workspace/README.md"), true),
-        (
-            Role::Planner,
-            read("/copilot-home/.copilot/config.json"),
-            false,
-        ),
-        (Role::Planner, read("/loadout/../copilot-home/x"), false),
-        (Role::Reviewer, client_tool("get_run_context"), true),
-        (Role::Reviewer, client_tool("submit_plan"), false),
-        (Role::Reviewer, mcp("docs-search"), true),
-        (Role::Reviewer, mcp("planted-x"), false),
-        (Role::Implementer, Permission::Url, false),
-        (Role::Implementer, Permission::Other, false),
-    ] {
-        let decision = decide(role, &permission, &gate(role));
-        if allowed {
-            assert_eq!(decision, Decision::Allow, "{role:?} {permission:?}");
-        } else {
-            assert!(
-                matches!(&decision, Decision::Deny(reason) if !reason.is_empty()),
-                "{role:?} {permission:?} gave {decision:?}"
-            );
+    let all_roles = [
+        Role::Planner,
+        Role::Implementer,
+        Role::Reviewer,
+        Role::Merger,
+    ];
+    for role in all_roles {
+        for (permission, allowed) in [
+            (Permission::Shell, true),
+            (write("/workspace/src/a.rs"), true),
+            (write("/workspace"), true),
+            (write("/workspace/./src//b/../a.rs"), true),
+            (write("/workspace/../etc/passwd"), false),
+            (write("/workspace/../workspace/a"), false),
+            (write("/x/../workspace/a"), false),
+            (write("/workspacex/a"), false),
+            (write("/loadout/a"), false),
+            (write("/loadout/plugins/factory-merger/plugin.json"), false),
+            (write("src/a.rs"), false),
+            (read("/loadout/skills/x/SKILL.md"), true),
+            (
+                read("/loadout/plugins/factory-merger/com.github.copilot/agents/merger.agent.md"),
+                true,
+            ),
+            (read("/workspace/README.md"), true),
+            (read("/copilot-home/.copilot/config.json"), false),
+            (read("/loadout/../copilot-home/x"), false),
+            (client_tool("get_run_context"), true),
+            (client_tool("submit_plan"), false),
+            (mcp("docs-search"), true),
+            (mcp("planted-x"), false),
+            (Permission::Url, false),
+            (Permission::Other, false),
+        ] {
+            let decision = decide(role, &permission, &gate(role));
+            if allowed {
+                assert_eq!(decision, Decision::Allow, "{role:?} {permission:?}");
+            } else {
+                assert!(
+                    matches!(&decision, Decision::Deny(reason) if !reason.is_empty()),
+                    "{role:?} {permission:?} gave {decision:?}"
+                );
+            }
         }
+    }
+}
+
+#[test]
+fn is_within_loadout_enforces_loadout_containment() {
+    for valid in [
+        "/loadout",
+        "/loadout/",
+        "/loadout/plugins/factory-planner",
+        "/loadout/plugins/a/../factory-planner",
+    ] {
+        assert!(is_within_loadout(valid), "expected valid: {valid:?}");
+    }
+    for invalid in [
+        "",
+        ".",
+        "plugins/foo",
+        "loadout/plugins/foo",
+        "/workspace/.copilot/plugin",
+        "/copilot-home/.copilot/plugin",
+        "/loadoutx/plugin",
+        "/loadout/../workspace/plugin",
+        "/loadout/plugins/../../workspace/plugin",
+        "/loadout/..",
+        "/loadout/plugins/foo\0bar",
+        "/loadout\\..\\workspace\\plugin",
+        "/loadout/plugins\\..\\..\\workspace",
+        "//loadout/plugins/factory-planner",
+    ] {
+        assert!(!is_within_loadout(invalid), "expected invalid: {invalid:?}");
     }
 }

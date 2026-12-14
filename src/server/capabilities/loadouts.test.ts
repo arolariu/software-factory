@@ -93,7 +93,7 @@ it('starts each role with its built-in skill and its software-factory tools', ()
   expect(new Set([roles.planner, roles.implementer, roles.reviewer].flatMap((role) => role.tools.map((tool) => tool.serverId))))
     .toEqual(new Set([factory]));
   expect(skillNames(roles.planner.skills)).toEqual(['factory-planner']);
-  expect(skillNames(roles.implementer.skills)).toEqual(['factory-implementer']);
+  expect(skillNames(roles.implementer.skills)).toEqual(['factory-implementer', 'factory-visual-evidence']);
   expect(skillNames(roles.reviewer.skills)).toEqual(['factory-reviewer']);
   expect(count('default_loadout_settings')).toBe(0);
 });
@@ -104,7 +104,7 @@ it('allows the merger skill in an existing loadout role without adding a role', 
   const saved = loadouts.update(owner, adding(defaults, 'implementer', { skills: [mergerId] }));
 
   expect(Object.keys(saved.roles)).toEqual(['planner', 'implementer', 'reviewer']);
-  expect(skillNames(saved.roles.implementer.skills)).toEqual(['factory-implementer', 'factory-merger']);
+  expect(skillNames(saved.roles.implementer.skills)).toEqual(['factory-implementer', 'factory-merger', 'factory-visual-evidence']);
 });
 
 it('starts a role only with the built-ins it finds, and saves nothing without the required tools', () => {
@@ -116,7 +116,7 @@ it('starts a role only with the built-ins it finds, and saves nothing without th
       VALUES ('mine', 1, '${'a'.repeat(64)}', 'Mine.', 0, 'owner', 1);`);
   const current = loadouts.read(owner);
   expect(current.roles.planner).toEqual({ skills: [], tools: [] });
-  expect(skillNames(current.roles.implementer.skills)).toEqual(['factory-implementer']);
+  expect(skillNames(current.roles.implementer.skills)).toEqual(['factory-implementer', 'factory-visual-evidence']);
   expect(current.roles.reviewer.tools).toEqual([]);
   expect(() => loadouts.update(owner, current)).toThrow(expect.objectContaining({ code: 'REQUIRED_TOOL', fields: [
     { field: 'roles.planner.tools', code: 'GET_RUN_CONTEXT' }, { field: 'roles.planner.tools', code: 'SUBMIT_PLAN' },
@@ -154,7 +154,7 @@ it('saves with a version check and refuses a loadout without its required tools'
   expect(names(lean.roles.implementer.tools)).toEqual(['ask_requester', 'get_run_context', 'report_finding']);
   expect(loadouts.update(owner, adding(lean, 'implementer', { tools: [{ serverId: factory, name: 'report_progress' }] })))
     .toEqual({ ...saved, version: 3 });
-  expect([count('default_loadout_skills'), count('default_loadout_tools')]).toEqual([3, 12]);
+  expect([count('default_loadout_skills'), count('default_loadout_tools')]).toEqual([4, 12]);
   expect(audit()).toEqual([1, 2, 3].map((version) => ({
     actor: 'owner', action: 'DEFAULT_LOADOUTS_UPDATED', object_type: 'default_loadouts', object_id: 'owner', object_version: version,
     occurred_at: 1_000,
@@ -219,7 +219,7 @@ it('checks only the entries a save adds to a role, and keeps the ones it already
     skills: [conventions], tools: ['get_issue', 'resolve', 'search'].map((name) => ({ serverId: sentry, name })),
   });
   expect(() => loadouts.update(owner, added)).toThrow(expect.objectContaining({ code: 'INVALID_LOADOUT', fields: [
-    { field: 'roles.implementer.skills[2]', code: 'SKILL_ARCHIVED' },
+    { field: 'roles.implementer.skills[3]', code: 'SKILL_ARCHIVED' },
     { field: 'roles.reviewer.skills[1]', code: 'SKILL_ARCHIVED' },
     { field: 'roles.reviewer.tools[4]', code: 'TOOL_REVIEW_PENDING' },
     { field: 'roles.reviewer.tools[5]', code: 'TOOL_UNKNOWN' },
@@ -301,6 +301,8 @@ it('resolves listed tools by hash, declared tools by name, and names every block
   expect(implementer).toMatchObject({ ready: true, toolCount: 6, warnings: [], problems: [] });
   expect(implementer.skills).toEqual([
     { skillId: current.roles.implementer.skills[0], name: 'factory-implementer', version: 1, contentHash: expect.stringMatching(sha256),
+      hiddenCharacters: 0 },
+    { skillId: current.roles.implementer.skills[1], name: 'factory-visual-evidence', version: 1, contentHash: expect.stringMatching(sha256),
       hiddenCharacters: 0 },
     { skillId: conventions, name: 'repo-conventions', version: 2, contentHash: expect.stringMatching(sha256), hiddenCharacters: 0 },
   ]);

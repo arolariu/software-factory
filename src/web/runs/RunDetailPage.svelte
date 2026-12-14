@@ -56,6 +56,9 @@
   let requestingChanges = $state(false);
   let feedback = $state('');
   let retryGuidanceByPiece = $state<Record<string, string>>({});
+  let retryReviewGuidanceByPiece = $state<Record<string, string>>({});
+  let retryPlanningGuidance = $state('');
+  let retryVisualGuidance = $state('');
   let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
@@ -159,11 +162,27 @@
     retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
   } as const;
 
-  function runCommand(action: keyof typeof runCommandNotice) {
+  function runCommand(action: keyof typeof runCommandNotice, rawGuidance?: string) {
+    const attrs = { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action };
+    if (action === 'retry_planning' || action === 'retry_visual_evidence') {
+      const fallback = action === 'retry_planning' ? retryPlanningGuidance : retryVisualGuidance;
+      const guidance = (rawGuidance ?? fallback).trim();
+      const body = guidance
+        ? { requestId: crypto.randomUUID(), action, guidance }
+        : { requestId: crypto.randomUUID(), action };
+      void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
+        if (action === 'retry_planning') retryPlanningGuidance = '';
+        else retryVisualGuidance = '';
+        return guidance
+          ? (action === 'retry_planning'
+            ? 'Retrying planning with your guidance.'
+            : 'Requesting Copilot to add visual evidence with your guidance.')
+          : runCommandNotice[action];
+      });
+      return;
+    }
     void send(
-      () => trackAction('ui.action.run.action', {
-        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action,
-      }, () => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal)),
+      () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal)),
       runCommandNotice[action],
     );
   }
@@ -216,10 +235,16 @@
       );
       return;
     }
-    void send(
-      () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal)),
-      `Retrying review of piece ${piece.ordinal}.`,
-    );
+    const guidance = (rawGuidance ?? retryReviewGuidanceByPiece[piece.id] ?? '').trim();
+    const body = guidance
+      ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
+      : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
+    void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
+      retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [piece.id]: '' };
+      return guidance
+        ? `Retrying review of piece ${piece.ordinal} with your guidance.`
+        : `Retrying review of piece ${piece.ordinal}.`;
+    });
   }
 
   function confirmStop() {
@@ -643,16 +668,80 @@
                     <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                   </a>
                 {:else if !mirrored && item.type === 'retry_planning' && detail.actions.retryPlanning.available}
-                  <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
+                  {#if detail.run.workMode === 'factory_managed'}
+                    <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_planning'); }}>
+                      <label class="guidance-label" for={`${uid}-planning-guidance`}>
+                        Answer or additional context for Copilot <span class="muted">(optional)</span>
+                      </label>
+                      <textarea
+                        id={`${uid}-planning-guidance`}
+                        rows="2"
+                        maxlength="4000"
+                        bind:value={retryPlanningGuidance}
+                        placeholder="Answer the planner's question or add guidance for this retry…"
+                        disabled={busy}
+                      ></textarea>
+                      <div class="inline-actions">
+                        <button type="submit" disabled={busy}>Retry planning</button>
+                      </div>
+                    </form>
+                  {:else}
+                    <button type="button" onclick={() => runCommand('retry_planning', '')} disabled={busy}>Retry planning</button>
+                  {/if}
                 {:else if !mirrored && item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
                   {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
-                    <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence')} disabled={busy}>Retry with Copilot</button>
+                    {#if detail.run.workMode === 'factory_managed'}
+                      <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_visual_evidence'); }}>
+                        <label class="guidance-label" for={`${uid}-visual-guidance`}>
+                          Answer or additional context for Copilot <span class="muted">(optional)</span>
+                        </label>
+                        <textarea
+                          id={`${uid}-visual-guidance`}
+                          rows="2"
+                          maxlength="4000"
+                          bind:value={retryVisualGuidance}
+                          placeholder="Answer Copilot's question or describe how to capture the screenshots…"
+                          disabled={busy}
+                        ></textarea>
+                        <div class="inline-actions">
+                          <button type="submit" class="primary" disabled={busy}>Retry with Copilot</button>
+                          <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                        </div>
+                      </form>
+                    {:else}
+                      <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence', '')} disabled={busy}>Retry with Copilot</button>
+                      <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                    {/if}
+                  {:else}
+                    <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                   {/if}
-                  <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                 {:else if !mirrored && item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
                   {#if targetPiece?.actions.retryReview.available}
-                    <button type="button" onclick={() => pieceCommand('retry_review', targetPiece)} disabled={busy}>Retry review</button>
+                    {#if detail.run.workMode === 'factory_managed'}
+                      <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); pieceCommand('retry_review', targetPiece); }}>
+                        {#if targetPiece.blockerNote}
+                          <p class="recovery-reason">{targetPiece.blockerNote}</p>
+                        {/if}
+                        <label class="guidance-label" for={`${uid}-review-guidance-${targetPiece.id}`}>
+                          Answer or additional context for Copilot <span class="muted">(optional)</span>
+                        </label>
+                        <textarea
+                          id={`${uid}-review-guidance-${targetPiece.id}`}
+                          rows="2"
+                          maxlength="4000"
+                          value={retryReviewGuidanceByPiece[targetPiece.id] ?? ''}
+                          oninput={(e) => { retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [targetPiece.id]: e.currentTarget.value }; }}
+                          placeholder="Answer the reviewer's question or add guidance for this retry…"
+                          disabled={busy}
+                        ></textarea>
+                        <div class="inline-actions">
+                          <button type="submit" disabled={busy}>Retry review</button>
+                        </div>
+                      </form>
+                    {:else}
+                      <button type="button" onclick={() => pieceCommand('retry_review', targetPiece, '')} disabled={busy}>Retry review</button>
+                    {/if}
                   {/if}
                 {:else if item.type === 'runs_disabled'}
                   <a class="control-link" href="/settings/factory">Open Settings</a>
@@ -986,10 +1075,15 @@
                       {@const local = s.local}
                       {@const isExpanded = expandedSessionId === s.id}
                       <tr id={`session-${s.id}`}>
-                        <td class="cap">
-                          <span>{s.role}</span>
+                        <td>
+                          <span class="cap">{s.role}</span>
                           {#if local}
-                            <div class="muted session-sub">{passKindText(local.passKind)}</div>
+                            <div class="muted session-sub session-sub-row">
+                              <span>{passKindText(local.passKind)}</span>
+                              {#if local.agentName}
+                                <span class="chip mono">{local.agentName}</span>
+                              {/if}
+                            </div>
                           {/if}
                         </td>
                         <td class="mono">{s.pieceId ?? '—'}</td>
@@ -1065,6 +1159,24 @@
                             <div class="session-detail-card">
                               <dl class="session-kv">
                                 <div><dt>Pass</dt><dd>{passKindText(local.passKind)}</dd></div>
+                                {#if local.agentName}
+                                  <div>
+                                    <dt>Agent</dt>
+                                    <dd class="mono">{local.agentPackage ? `${local.agentName} (${local.agentPackage})` : local.agentName}</dd>
+                                  </div>
+                                {/if}
+                                {#if local.agentSkills.length > 0}
+                                  <div>
+                                    <dt>Skills</dt>
+                                    <dd class="mono">{local.agentSkills.join(', ')}</dd>
+                                  </div>
+                                {/if}
+                                {#if local.agentScripts.length > 0}
+                                  <div>
+                                    <dt>Scripts</dt>
+                                    <dd class="mono">{local.agentScripts.join(', ')}</dd>
+                                  </div>
+                                {/if}
                                 <div><dt>Duration</dt><dd class="mono">{formatDurationMs(local.durationMs)}</dd></div>
                                 <div>
                                   <dt>Tools</dt>
@@ -1286,7 +1398,7 @@
   .pending-card[data-kind='action'] { border-color: var(--stroke); }
   .recovery-card { background: color-mix(in srgb, var(--red-fill) 32%, var(--surface)); border-color: color-mix(in srgb, var(--red-ink) 45%, var(--line)); }
   .recovery-title { color: var(--ink); font-weight: 650; }
-  .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; }
+  .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; white-space: pre-line; }
   .guidance-label { font-size: var(--text-label); font-weight: 650; color: var(--ink); }
   .check-repeat { margin-inline-start: 6px; font-weight: 500; font-size: var(--text-label); }
   .pending-card.roomy { display: grid; justify-content: stretch; }
@@ -1385,6 +1497,7 @@
   .kind-col { font-size: var(--text-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .session-sub { font-size: var(--text-label); margin-block-start: 2px; }
+  .session-sub-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
   .session-fail-tag { font-size: var(--text-label); color: var(--red-ink); font-weight: 600; margin-block-start: 2px; }
   .session-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
   .text-btn { padding: 2px 6px; font-size: var(--text-label); border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); cursor: pointer; }

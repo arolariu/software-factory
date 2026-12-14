@@ -38,7 +38,7 @@ use super::{McpServerSpec, McpTransport, SessionPlan};
 use crate::{
     factory_tools::{FactoryTool, Question, QuestionSink, QuestionSource, ToolForwarder, validate},
     gate::{Blocked, LoadoutHooks, ObservedTool, ToolGate},
-    policy::{Decision, Permission, Role, decide},
+    policy::{Decision, Permission, Role, decide, is_within_loadout},
     token::{SecretToken, TokenReason, TokenSource},
 };
 
@@ -201,6 +201,28 @@ macro_rules! configure {
                     tokens: Arc::clone(&handlers.tokens),
                 }))
             });
+        let plugin_directories: Vec<&str> = plan
+            .plugin_directories
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|dir| is_within_loadout(dir))
+            .collect();
+        if !plugin_directories.is_empty() {
+            options = options.with_plugins(|plugins| plugins.with_directories(plugin_directories));
+        }
+        if let Some(selected_agent) = plan
+            .selected_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            options = options.with_agents(|agents| {
+                agents
+                    .with_selected(selected_agent)
+                    .with_local_discovery_only(true)
+            });
+        }
         options.model = plan.model.clone();
         options.inference.reasoning_effort = plan.reasoning_effort.clone();
         options

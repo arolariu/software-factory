@@ -1178,4 +1178,53 @@ describe('factoryPlanning', () => {
       rmSync(tempRoot, { recursive: true, force: true });
     }
   });
+
+  it('wires factory-planner agent, bundledScripts, toolContext, and surfaces AGENT_QUESTION errorNote in needs_attention', async () => {
+    const f = fixture();
+    await f.tick();
+
+    const launch = f.mockSup.launched[0]!;
+    expect(launch.agent?.packageName).toBe('factory-planner');
+    expect(launch.agent?.agentName).toBe('planner');
+    expect(launch.toolContext).toMatchObject({
+      issueNumber: 42,
+      repository: 'org/repo',
+    });
+    expect(launch.prompt).toContain('Bundled verification scripts');
+    expect(launch.prompt).toContain('validate-plan.mjs');
+
+    const plannerSession = f.planner()!;
+    const turn = f.store.localTurn(plannerSession.id)!;
+    expect(turn.agentPackage).toBe('factory-planner');
+    expect(turn.agentName).toBe('planner');
+    expect(turn.agentScripts).toContain('validate-plan.mjs');
+
+    // AGENT_QUESTION escalation transitions to needs_attention surfacing formatted question
+    f.mockSup.liveIds.delete(plannerSession.id);
+    f.store.updateLocalTurn(plannerSession.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Which auth provider?\nChoices:\n1. OAuth\n2. PAT',
+      endedAt: f.clock.now,
+    });
+    await f.tick();
+
+    expect(f.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLANNING_FAILED',
+      attentionNote: 'Which auth provider?\nChoices:\n1. OAuth\n2. PAT',
+    });
+
+    // Retry planning with owner answer persisted in pendingFeedback -> replacement planner_initial turn includes fenced answer
+    f.store.transition(f.run.id, ['needs_attention'], 'planning', {
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: 'Use OAuth (option 1).',
+    });
+    await f.tick();
+    const retryLaunch = f.mockSup.launched.at(-1)!;
+    expect(retryLaunch.passKind).toBe('planner_initial');
+    expect(retryLaunch.prompt).toContain('<untrusted-data source="requester-guidance">');
+    expect(retryLaunch.prompt).toContain('Use OAuth (option 1).');
+  });
 });

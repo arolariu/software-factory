@@ -11,11 +11,14 @@ import { createRunStore, type NewRun, type RunStore } from '../../persistence/ru
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
 import { createActivityIngest } from '../activity/ingest.js';
 import { startBackendTelemetry } from '../../telemetry/sdk.js';
+import { resolvePhaseAgent } from './agent-binding.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
   defaultLocalTurnTimeoutMs,
   defaultMaxConcurrentLocalSessions,
+  fitConsolePayload,
+  sanitizeConsoleExtra,
   type LocalClientFactory,
   type LocalSdkClient,
   type LocalSdkClientOptions,
@@ -331,14 +334,25 @@ describe('createLocalSessionSupervisor', () => {
       expect(handle.sessionConfig.workingDirectory).toBe(workspace);
       expect(handle.sessionConfig.customAgentsLocalOnly).toBe(true);
       expect(handle.sessionConfig.mcpServers).toEqual({});
+      const plannerTools = [
+        'custom:get_run_context',
+        'custom:submit_plan',
+        'custom:ask_requester',
+        'custom:report_finding',
+      ];
       if (process.platform === 'win32') {
-        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', 'custom:powershell']);
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', ...plannerTools, 'custom:powershell']);
         expect(handle.sessionConfig.excludedTools).toContain('builtin:write_powershell');
-        expect(handle.sessionConfig.tools?.[0]?.name).toBe('powershell');
-        expect(handle.sessionConfig.tools?.[0]?.overridesBuiltInTool).toBe(true);
+        const psTool = handle.sessionConfig.tools?.find((t) => t.name === 'powershell');
+        expect(psTool?.overridesBuiltInTool).toBe(true);
       } else {
-        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
-        expect(handle.sessionConfig.tools).toBeUndefined();
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', ...plannerTools]);
+        expect(handle.sessionConfig.tools?.map((t) => t.name)).toEqual([
+          'get_run_context',
+          'submit_plan',
+          'ask_requester',
+          'report_finding',
+        ]);
       }
       expect('onUserInputRequest' in handle.sessionConfig).toBe(false);
       // Permission guard wired to workspacePath
@@ -1755,8 +1769,19 @@ describe('createLocalSessionSupervisor', () => {
     const tLinux = seedTurn(store, 989);
     supLinux.enqueue(tLinux);
     await waitFor(() => hLinux.length === 1 && hLinux[0]!.sendPrompt !== null);
-    expect(hLinux[0]!.sessionConfig.availableTools).toEqual(['builtin:*']);
-    expect(hLinux[0]!.sessionConfig.tools).toBeUndefined();
+    expect(hLinux[0]!.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_plan',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    expect(hLinux[0]!.sessionConfig.tools?.map((t) => t.name)).toEqual([
+      'get_run_context',
+      'submit_plan',
+      'ask_requester',
+      'report_finding',
+    ]);
     expect(hLinux[0]!.sessionConfig.excludedTools).toBeUndefined();
     hLinux[0]!.finish();
     await waitFor(() => !supLinux.isLive(tLinux.sessionRowId));
@@ -2155,5 +2180,577 @@ describe('createLocalSessionSupervisor', () => {
       propagation.disable();
       context.disable();
     }
+  });
+
+  it('wires Open Plugin config, read-only plugin permission root, role-scoped factory tools, turn provenance, Loaded agent status event, and non-retryable AGENT_QUESTION escalation', async () => {
+    const { store, clock } = createTestStore();
+    const activityBus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+      platform: 'linux',
+      maxTransientRetries: 2,
+      retryBackoffMs: [1, 1],
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Planner turn wires factory-planner Open Plugin, read-only pluginDir, planner tools, DB provenance, and activity status event
+    const phaseAgent = resolvePhaseAgent('planner_initial');
+    const workspace = makeTempDir('factory-local-plugin-');
+    const launch = seedTurn(store, 990, {
+      workspacePath: workspace,
+      passKind: 'planner_initial',
+      role: 'planner',
+    });
+    const streamMessages: ActivityStreamMessage[] = [];
+    const unsub = activityBus.subscribe(launch.runId, (msg) => streamMessages.push(msg));
+
+    supervisor.enqueue({
+      ...launch,
+      agent: phaseAgent,
+      toolContext: {
+        issueNumber: 990,
+        issueTitle: 'Wire Open Plugins',
+        repository: 'org/repo',
+        planSummary: null,
+      },
+    });
+
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const hPlanner = handles[0]!;
+
+    expect(hPlanner.sessionConfig.enableConfigDiscovery).toBe(false);
+    expect(hPlanner.sessionConfig.enableSkills).toBe(true);
+    expect(hPlanner.sessionConfig.pluginDirectories).toEqual([phaseAgent.pluginDir]);
+    expect(hPlanner.sessionConfig.skillDirectories).toEqual([phaseAgent.skillDir]);
+    expect(hPlanner.sessionConfig.agent).toBe(phaseAgent.sdkAgentId);
+    expect(hPlanner.sessionConfig.customAgents).toEqual([phaseAgent.customAgent]);
+    expect(hPlanner.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_plan',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    expect(hPlanner.sessionConfig.tools?.map((t) => t.name)).toEqual([
+      'get_run_context',
+      'submit_plan',
+      'ask_requester',
+      'report_finding',
+    ]);
+
+    // Permission guard allows read inside pluginDir, rejects write inside pluginDir
+    const pluginFile = join(phaseAgent.pluginDir, 'plugin.json');
+    expect(hPlanner.sessionConfig.onPermissionRequest({ kind: 'read', path: pluginFile })).toEqual({
+      kind: 'approve-once',
+    });
+    expect(hPlanner.sessionConfig.onPermissionRequest({ kind: 'write', path: pluginFile })).toMatchObject({
+      kind: 'reject',
+    });
+
+    // Verify run_local_turns persists agent provenance with script basenames only (no host paths)
+    const turnRow = store.localTurn(launch.sessionRowId)!;
+    const expectedScriptNames = phaseAgent.scripts.map((s) => s.name);
+    expect(turnRow.agentPackage).toBe(phaseAgent.packageName);
+    expect(turnRow.agentName).toBe(phaseAgent.agentName);
+    expect(turnRow.agentSkills).toEqual([...phaseAgent.skills]);
+    expect(turnRow.agentScripts).toEqual(expectedScriptNames);
+    for (const name of turnRow.agentScripts) {
+      expect(name).not.toContain('/');
+      expect(name).not.toContain('\\');
+    }
+
+    // Verify Loaded agent status event in unified activity stream has exact summary, detail, and basename-only payload
+    const loadedEvent = store
+      .activityEvents(launch.runId)
+      .find((e) => e.sdkType === 'supervisor.status' && e.payload['agentName'] === phaseAgent.agentName);
+    expect(loadedEvent).toBeDefined();
+    expect(loadedEvent!.payload['summary']).toBe(
+      `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
+    );
+    expect(loadedEvent!.payload['detail']).toBe(
+      `skills: ${phaseAgent.skills.join(', ')} · scripts: ${expectedScriptNames.join(', ')}`,
+    );
+    expect(loadedEvent!.payload['agentPackage']).toBe(phaseAgent.packageName);
+    expect(loadedEvent!.payload['agentSkills']).toEqual([...phaseAgent.skills]);
+    expect(loadedEvent!.payload['agentScripts']).toEqual(expectedScriptNames);
+    expect(JSON.stringify(loadedEvent!.payload)).not.toContain(phaseAgent.pluginDir);
+    expect(streamMessages.some((m) => m.type === 'event' && m.event.seq === loadedEvent!.seq)).toBe(true);
+
+    // Verify get_run_context tool returns provided context
+    const ctxTool = hPlanner.sessionConfig.tools!.find((t) => t.name === 'get_run_context')!;
+    const ctxResult = await ctxTool.handler({});
+    expect(ctxResult.resultType).toBe('success');
+    expect(ctxResult.textResultForLlm).toContain('Wire Open Plugins');
+
+    hPlanner.finish();
+    await waitFor(() => !supervisor.isLive(launch.sessionRowId));
+    unsub();
+
+    // 2. Role-scoped tool sets for reviewer (submit_review) and implementer/merger (report_progress)
+    const tReview = seedTurn(store, 991, {
+      passKind: 'review_piece',
+      role: 'reviewer',
+      pieceId: 'p1',
+    });
+    supervisor.enqueue(tReview);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    expect(handles[1]!.sessionConfig.agent).toBe('reviewer');
+    expect(handles[1]!.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_review',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    handles[1]!.finish();
+    await waitFor(() => !supervisor.isLive(tReview.sessionRowId));
+
+    // 3. Invoking ask_requester aborts turn cleanly with errorCode: 'AGENT_QUESTION', formatted question in errorNote, and retryCount === 0 (never calls prepareRetry)
+    const prepareRetry = vi.fn(async () => {});
+    const tAsk = seedTurn(store, 992, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+    });
+    store.appendRevision(tAsk.runId, {
+      summary: 'Approved summary for fallback toolContext',
+      pieces: [
+        { id: 'p1', title: 'Piece', scope: 'scope', acceptanceChecks: ['passes'], dependsOn: [] },
+      ],
+    });
+    store.decideRevision(tAsk.runId, 1, 'approve', null);
+    supervisor.enqueue({ ...tAsk, prepareRetry });
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    const hAsk = handles[2]!;
+    expect(hAsk.sessionConfig.agent).toBe('implementer');
+    expect(hAsk.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:report_progress',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+
+    const progressTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'report_progress')!;
+    const progressRes = await progressTool.handler({ status: 'Running parser unit tests' });
+    expect(progressRes.resultType).toBe('success');
+    expect(store.activity(tAsk.runId, 20).map((a) => a.label)).toContain('Running parser unit tests');
+
+    const askTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: 'Should we keep the legacy endpoint?',
+      choices: ['Keep with deprecation header', 'Remove immediately'],
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tAsk.sessionRowId));
+
+    expect(prepareRetry).not.toHaveBeenCalled();
+    expect(handles).toHaveLength(3);
+    expect(hAsk.aborted).toBe(true);
+    const askTurn = store.localTurn(tAsk.sessionRowId)!;
+    expect(askTurn.status).toBe('failed');
+    expect(askTurn.errorCode).toBe('AGENT_QUESTION');
+    expect(askTurn.retryCount).toBe(0);
+    expect(askTurn.errorNote).toContain('Should we keep the legacy endpoint?');
+    expect(askTurn.errorNote).toContain('1. Keep with deprecation header');
+    expect(askTurn.errorNote).toContain('2. Remove immediately');
+  });
+
+  it('redacts active copilotToken from factory-tools activity events, activity summary, and error_note while preserving report_finding envelope summary', async () => {
+    const { store, clock } = createTestStore();
+    const activityBus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+      platform: 'linux',
+      maxTransientRetries: 0,
+      now: () => (clock.now += 10),
+    });
+
+    // Use an opaque token (no ghu_/ghp_ prefix) so static regex redaction cannot catch it;
+    // only knownSecrets redaction in local-sessions.ts can strip it.
+    const opaqueCopilotToken = 'tid=live-copilot-secret-999888777;sig=deadbeef123456';
+
+    // 1. report_finding: redacts copilotToken from payload_json, activityBus, and run_activity,
+    //    AND preserves formatted envelope payload.summary ('Out-of-scope finding in ...', <= 240 chars)
+    const tFinding = seedTurn(store, 993, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+      copilotToken: async () => opaqueCopilotToken,
+    });
+    const findingBusMessages: ActivityStreamMessage[] = [];
+    const unsubFinding = activityBus.subscribe(tFinding.runId, (msg) => findingBusMessages.push(msg));
+    supervisor.enqueue(tFinding);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const hFinding = handles[0]!;
+
+    const findingTool = hFinding.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    const longFindingSummary = `Leaked token ${opaqueCopilotToken} in legacy auth helper ${'details '.repeat(35)}`.trim();
+    const findingRes = await findingTool.handler({
+      path: 'src/legacy/auth.ts',
+      summary: longFindingSummary,
+      suggestion: `Strip ${opaqueCopilotToken} from headers before logging.`,
+    });
+    expect(findingRes.resultType).toBe('success');
+
+    // Also test an opaque token straddling the 200-char activity cutoff AND 240-char MAX_SUMMARY_CHARS boundary:
+    // redaction MUST happen before truncation so no token prefix ever leaks into run_activity or activity events.
+    const prefixPad = 'x'.repeat(150);
+    const cutoffStraddlingSummary = `${prefixPad} ${opaqueCopilotToken} tail`;
+    const straddleRes = await findingTool.handler({
+      path: 'src/legacy/auth.ts',
+      summary: cutoffStraddlingSummary,
+      suggestion: 'Remove token from error context.',
+    });
+    expect(straddleRes.resultType).toBe('success');
+
+    hFinding.finish();
+    await waitFor(() => !supervisor.isLive(tFinding.sessionRowId));
+    unsubFinding();
+
+    const findingEvents = store.activityEvents(tFinding.runId);
+    const activityJson = JSON.stringify(store.activity(tFinding.runId, 20));
+    expect(JSON.stringify(findingEvents)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(findingEvents)).not.toContain('live-copilot-secret');
+    expect(JSON.stringify(findingBusMessages)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(findingBusMessages)).not.toContain('live-copilot-secret');
+    expect(activityJson).not.toContain(opaqueCopilotToken);
+    expect(activityJson).not.toContain('live-copilot-secret');
+
+    const findingEvent = findingEvents.find(
+      (e) => e.sdkType === 'supervisor.status' && e.payload['toolName'] === 'report_finding',
+    );
+    expect(findingEvent).toBeDefined();
+    const envelopeSummary = String(findingEvent!.payload['summary']);
+    expect(envelopeSummary).toMatch(/^Out-of-scope finding in src\/legacy\/auth\.ts: /);
+    expect(envelopeSummary.length).toBeLessThanOrEqual(240);
+    expect(envelopeSummary).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['findingSummary'])).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['findingSummary'])).not.toContain(opaqueCopilotToken);
+    expect(String(findingEvent!.payload['suggestion'])).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['suggestion'])).not.toContain(opaqueCopilotToken);
+
+    // 2. ask_requester: redacts copilotToken from question & choices in run_activity_events,
+    //    activityBus, and run_local_turns.error_note / error_detail
+    const tAsk = seedTurn(store, 994, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+      copilotToken: async () => opaqueCopilotToken,
+    });
+    const askBusMessages: ActivityStreamMessage[] = [];
+    const unsubAsk = activityBus.subscribe(tAsk.runId, (msg) => askBusMessages.push(msg));
+    supervisor.enqueue(tAsk);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const hAsk = handles[1]!;
+
+    const askTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: `Should we rotate ${opaqueCopilotToken} now?`,
+      choices: [`Rotate ${opaqueCopilotToken} immediately`, 'Defer rotation'],
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tAsk.sessionRowId));
+    unsubAsk();
+
+    const askEvents = store.activityEvents(tAsk.runId);
+    expect(JSON.stringify(askEvents)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(askBusMessages)).not.toContain(opaqueCopilotToken);
+
+    const askStatusEvent = askEvents.find(
+      (e) => e.sdkType === 'supervisor.status' && e.payload['toolName'] === 'ask_requester',
+    );
+    expect(askStatusEvent).toBeDefined();
+    expect(String(askStatusEvent!.payload['summary'])).toContain('[REDACTED]');
+    expect(String(askStatusEvent!.payload['question'])).toContain('[REDACTED]');
+    expect(askStatusEvent!.payload['choices']).toEqual([
+      'Rotate [REDACTED] immediately',
+      'Defer rotation',
+    ]);
+
+    const askTurn = store.localTurn(tAsk.sessionRowId)!;
+    expect(askTurn.status).toBe('failed');
+    expect(askTurn.errorCode).toBe('AGENT_QUESTION');
+    expect(askTurn.errorNote).toContain('[REDACTED]');
+    expect(askTurn.errorNote).not.toContain(opaqueCopilotToken);
+    expect(askTurn.errorDetail).not.toContain(opaqueCopilotToken);
+  });
+
+  it('bounds oversized or control-char-heavy factory-tools extras in fitConsolePayload while preserving envelope summary, and guards sanitizeConsoleExtra against unsafe keys and circular references', async () => {
+    const { db, store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      platform: 'linux',
+      maxTransientRetries: 0,
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Direct factory-tools payloads (ask_requester & report_finding) whose control-char-heavy extra
+    //    exceeds 16KB in JSON still persist to run_local_session_events <= 16_000 bytes with summary intact and truncated: true
+    const tPersist = seedTurn(store, 995, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+    });
+
+    const askSummary = 'Asked requester: Should we keep the legacy endpoint?';
+    const rawAskPayload: Record<string, unknown> = {
+      ...sanitizeConsoleExtra(
+        {
+          tool: 'ask_requester',
+          question: `Q${'\u0000'.repeat(2_000)}`,
+          choices: Array.from({ length: 4 }, (_, i) => `C${i}${'\u0000'.repeat(1_000)}`),
+          escalated: true,
+        },
+        (text) => text,
+      ),
+      summary: askSummary,
+      toolName: 'ask_requester',
+    };
+    expect(Buffer.byteLength(JSON.stringify(rawAskPayload), 'utf8')).toBeGreaterThan(16_384);
+
+    const boundedAsk = fitConsolePayload(rawAskPayload);
+    const persistedAsk = store.appendLocalSessionEvent({
+      runId: tPersist.runId,
+      sessionRowId: tPersist.sessionRowId,
+      kind: 'status',
+      payload: boundedAsk,
+      occurredAt: (clock.now += 10),
+    });
+    const askRow = db
+      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
+      .get(persistedAsk.seq) as { payload_json: string };
+    expect(Buffer.byteLength(askRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    expect(persistedAsk.payload['summary']).toBe(askSummary);
+    expect(persistedAsk.payload['toolName']).toBe('ask_requester');
+    expect(persistedAsk.payload['truncated']).toBe(true);
+    expect(persistedAsk.payload['question']).toBeUndefined();
+    expect(persistedAsk.payload['choices']).toBeUndefined();
+
+    const findingSummary = 'Out-of-scope finding in src/legacy/auth.ts: Legacy header parser issue';
+    const rawFindingPayload: Record<string, unknown> = {
+      ...sanitizeConsoleExtra(
+        {
+          tool: 'report_finding',
+          path: 'src/legacy/auth.ts',
+          findingSummary: `F${'\u0000'.repeat(2_000)}`,
+          suggestion: `S${'\u0000'.repeat(2_000)}`,
+          count: 1,
+          limit: 20,
+        },
+        (text) => text,
+      ),
+      summary: findingSummary,
+      toolName: 'report_finding',
+    };
+    expect(Buffer.byteLength(JSON.stringify(rawFindingPayload), 'utf8')).toBeGreaterThan(16_384);
+
+    const boundedFinding = fitConsolePayload(rawFindingPayload);
+    const persistedFinding = store.appendLocalSessionEvent({
+      runId: tPersist.runId,
+      sessionRowId: tPersist.sessionRowId,
+      kind: 'status',
+      payload: boundedFinding,
+      occurredAt: (clock.now += 10),
+    });
+    const findingRow = db
+      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
+      .get(persistedFinding.seq) as { payload_json: string };
+    expect(Buffer.byteLength(findingRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    expect(persistedFinding.payload['summary']).toBe(findingSummary);
+    expect(persistedFinding.payload['toolName']).toBe('report_finding');
+    expect(persistedFinding.payload['truncated']).toBe(true);
+    expect(persistedFinding.payload['findingSummary']).toBeUndefined();
+    expect(persistedFinding.payload['suggestion']).toBeUndefined();
+
+    // Fallback: if summary itself exceeds 16_000 chars even after dropping extras, fitConsolePayload still bounds it
+    const hugeSummary = fitConsolePayload({ summary: '\u0000'.repeat(4_000) });
+    expect(JSON.stringify(hugeSummary).length).toBeLessThanOrEqual(16_000);
+    expect(hugeSummary['truncated']).toBe(true);
+
+    // 2. End-to-end supervisor flow: oversized control-char extra on Loaded agent + max-size control-char ask_requester
+    const baseAgent = resolvePhaseAgent('implement_piece');
+    const oversizedAgent = {
+      ...baseAgent,
+      skills: Array.from({ length: 6 }, (_, i) => `skill-${i}-${'\u0000'.repeat(600)}`),
+    };
+    supervisor.enqueue({ ...tPersist, agent: oversizedAgent });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const h = handles[0]!;
+
+    const askTool = h.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: `Need decision:${'\u0000'.repeat(980)}`,
+      choices: Array.from({ length: 6 }, (_, i) => `Opt ${i}:${'\u0000'.repeat(190)}`),
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tPersist.sessionRowId));
+
+    const storedRows = db
+      .prepare('SELECT seq, kind, payload_json FROM run_local_session_events WHERE run_id = ? ORDER BY seq ASC')
+      .all(tPersist.runId) as Array<{ seq: number; kind: string; payload_json: string }>;
+    for (const row of storedRows) {
+      expect(Buffer.byteLength(row.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    }
+
+    const events = store.localSessionEvents(tPersist.runId);
+    const loadedEvent = events.find(
+      (e) =>
+        e.kind === 'status' &&
+        String(e.payload['summary']).startsWith(`Loaded agent ${baseAgent.agentName}`),
+    );
+    expect(loadedEvent).toBeDefined();
+    expect(loadedEvent!.payload['summary']).toBe(
+      `Loaded agent ${baseAgent.agentName} (${baseAgent.packageName})`,
+    );
+    expect(loadedEvent!.payload['truncated']).toBe(true);
+    expect(loadedEvent!.payload['agentSkills']).toBeUndefined();
+
+    const liveAskEvent = events.find(
+      (e) =>
+        e.kind === 'status' &&
+        e.payload['toolName'] === 'ask_requester' &&
+        String(e.payload['summary']).startsWith('Asked requester: Need decision:'),
+    );
+    expect(liveAskEvent).toBeDefined();
+
+    // 3. sanitizeConsoleExtra strips prototype-polluting keys and breaks circular references while keeping shared DAGs
+    const sharedLeaf = { note: 'keep-me' };
+    const circular: Record<string, unknown> = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"nested":{"__proto__":{"deepPolluted":true},"constructor":"skip","prototype":"skip","safe":"ok"}}',
+    ) as Record<string, unknown>;
+    circular['summary'] = 'must-not-overwrite-envelope';
+    circular['first'] = sharedLeaf;
+    circular['second'] = sharedLeaf;
+    circular['self'] = circular;
+
+    const sanitized = sanitizeConsoleExtra(circular, (text) => text);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(({} as Record<string, unknown>)['deepPolluted']).toBeUndefined();
+    expect(Object.hasOwn(sanitized, '__proto__')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'constructor')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'prototype')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'summary')).toBe(false);
+    expect(sanitized['nested']).toEqual({ safe: 'ok' });
+    expect(sanitized['first']).toEqual({ note: 'keep-me' });
+    expect(sanitized['second']).toEqual({ note: 'keep-me' });
+    expect(sanitized['self']).toBe('[Circular]');
+    expect(() => JSON.stringify(sanitized)).not.toThrow();
+  });
+
+  it('enforces the 20-finding cap atomically at run scope across phases, turns, and transient retries', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      platform: 'linux',
+      maxTransientRetries: 1,
+      retryBackoffMs: [1],
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Planner turn records 12 findings
+    const tPlan = seedTurn(store, 996, {
+      passKind: 'planner_initial',
+      role: 'planner',
+    });
+    supervisor.enqueue(tPlan);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const planFindingTool = handles[0]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 1; i <= 12; i += 1) {
+      const res = await planFindingTool.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Planner finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+    handles[0]!.finish();
+    await waitFor(() => !supervisor.isLive(tPlan.sessionRowId));
+    expect(store.countRunFindings(tPlan.runId)).toBe(12);
+
+    // 2. Implementer turn on the SAME run records 5 findings, hits a transient retry, then records 3 more -> 20 total;
+    //    the 21st finding is capped atomically at run scope!
+    store.createPieces(tPlan.runId, {
+      summary: 'Test plan',
+      pieces: [{ id: 'p1', title: 'P1', scope: 'scope', acceptanceChecks: ['ok'], dependsOn: [] }],
+    });
+    const implSession = store.addSession({
+      runId: tPlan.runId,
+      pieceId: 'p1',
+      role: 'implementer',
+      workMode: 'factory_managed',
+      model: 'gpt-5',
+      reasoningEffort: null,
+      sessionId: null,
+      headSha: 'a'.repeat(40),
+      pendingTurnId: 'implement_piece',
+    });
+    store.addLocalTurn({
+      sessionRowId: implSession.id,
+      runId: tPlan.runId,
+      passKind: 'implement_piece',
+      baseSha: 'a'.repeat(40),
+    });
+    supervisor.enqueue({
+      ...tPlan,
+      sessionRowId: implSession.id,
+      pieceId: 'p1',
+      passKind: 'implement_piece',
+      agent: resolvePhaseAgent('implement_piece'),
+      prepareRetry: async () => {},
+    });
+
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const implFindingTool1 = handles[1]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 13; i <= 17; i += 1) {
+      const res = await implFindingTool1.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Impl attempt 1 finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+
+    // Trigger transient retry so a brand-new factory-tools instance is constructed on the same turn
+    handles[1]!.fail(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    const implFindingTool2 = handles[2]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 18; i <= 20; i += 1) {
+      const res = await implFindingTool2.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Impl retry finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+
+    // 21st finding must be capped!
+    const capped = await implFindingTool2.handler({
+      path: 'src/f-21.ts',
+      summary: 'Over-cap finding 21',
+      suggestion: 'Should not persist',
+    });
+    expect(JSON.parse(capped.textResultForLlm)).toEqual({
+      recorded: false,
+      capped: true,
+      count: 20,
+      limit: 20,
+    });
+    expect(store.countRunFindings(tPlan.runId)).toBe(20);
+
+    handles[2]!.finish();
+    await waitFor(() => !supervisor.isLive(implSession.id));
   });
 });
