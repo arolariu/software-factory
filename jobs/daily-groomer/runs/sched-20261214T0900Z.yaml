@@ -9,17 +9,123 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-14T09:45:03.676Z
 startedAt: 2026-12-14T09:00:03.676Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-14T09:00:53.250Z
+durationSec: 50
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 13.2262
+outcome: needs_decision
+summary: "The Desktop workflow failed on 11 distinct commits, including the reported main head. Two drafts for
+  @​arolariu cover Desktop CI recovery and a focused typography guard for Agents and Plugins. This was snapshot triage:
+  main was not pulled, and source files and workflow logs were not inspected."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (5f87ae0): 18 open PRs, 19 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: a290981ec5aa56e98bf8f1c16331513e99a5cdc3831462f59d1807212f5a0d67
+output:
+  reportMarkdown: >-
+    # Daily grooming — 2026-12-14
+
+
+    **Restore Desktop CI first.** The snapshot lists 11 Desktop failures across distinct commits from December 10–13,
+    including [the run at the reported `main`
+    head](https://github.com/arolariu/software-factory/actions/runs/49151810688). Failures predate the latest UI change.
+    The snapshot contains only failed runs, so it establishes neither a continuous outage nor a common root cause.
+
+
+    **Review scope:** No checkout or workflow logs were available. `main` was not pulled; the findings below use
+    repository metadata at `5f87ae0e782e`, not a project-by-project source audit.
+
+
+    | Area | Bucket | Disposition |
+
+    |---|---|---|
+
+    | Desktop CI | Build reliability | Draft 1 compares the failing steps before proposing a fix. The two Cargo `glib`
+    update failures are not assumed to be related. |
+
+    | Svelte portal | UI consistency | Commit `5f87ae0e782e` corrected type-scale usage in Agents and Plugins. Draft 2
+    uses that change to scope a regression check without proposing a portal-wide rewrite. |
+
+    | Fastify backend and plugin store | Ownership boundaries | `9b2867818898` introduced plugin-owned MCP
+    synchronization; `57beccbbccf4` hardened it. Neither commit title establishes duplicate logic. Inspect the store and
+    its callers before proposing an extraction. |
+
+    | Managed and BYOC runtimes | Shared behavior | PR #148 is already wiring default plugins into both runtimes. Review
+    the two paths there before opening a separate refactor. The two BYOC Runner failures have no confirmed link to that
+    work or to Desktop. |
+
+
+    Neither draft duplicates a matching title in the supplied open issue or PR lists. Both name the intended assignee;
+    no live issue or assignment was created.
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Identify and fix the failing Desktop CI step at the main head
+    summary: Desktop failed on 11 distinct commits in the snapshot. Compare the head run with earlier failures, isolate the
+      cause affecting main, and verify the repair on the affected job.
+    body: >-
+      Intended assignee: @​arolariu
+
+
+      The [Desktop run at `5f87ae0e782e`](https://github.com/arolariu/software-factory/actions/runs/49151810688) failed,
+      as did [the preceding merge run](https://github.com/arolariu/software-factory/actions/runs/49150741069) and [an
+      earlier December 10 run](https://github.com/arolariu/software-factory/actions/runs/48522750783). The run list does
+      not identify which step failed.
+
+
+      ### Acceptance criteria
+
+      - Record the affected job, platform, first failing step, and diagnostic for the head run. Compare those with the
+      two earlier runs and distinguish matching failures from unrelated ones.
+
+      - Fix the verified cause affecting `main`, without skipping or weakening the failing check. If the cause was
+      external and no code change is needed, document the evidence instead.
+
+      - Link a successful Desktop run on the repaired revision, or a successful rerun on the same revision if the
+      failure was external.
+    labels:
+      - bug
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-2
+    kind: issue
+    title: Guard type-scale usage in the Agents and Plugins settings views
+    summary: Use the typography correction in `5f87ae0e782e` as a regression case for the two affected views. Reuse an
+      existing style check rather than introducing a new lint stack.
+    body: >-
+      Intended assignee: @​arolariu
+
+
+      Commit `5f87ae0e782e` changed the Agents and Plugins settings views to use type-scale tokens. Use its diff to
+      identify the exact declarations that bypassed the scale; there is no evidence here for a portal-wide cleanup.
+
+
+      ### Acceptance criteria
+
+      - Identify the corrected declarations, their intended tokens, and any existing style rule that covers them. If
+      coverage already exists, determine why it missed the old form before adding a rule.
+
+      - Use the narrowest existing lint or test mechanism that catches the prior declarations in these views. Leave
+      unrelated CSS values and views alone.
+
+      - Demonstrate that restoring a corrected declaration makes the check fail and restoring the token makes it pass,
+      with no change to the current rendering.
+    labels:
+      - frontend
+      - ui
+      - automation
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
