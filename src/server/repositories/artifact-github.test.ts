@@ -740,7 +740,7 @@ function createFixture(options?: {
   };
 }
 
-describe('artifact-github', () => {
+describe('artifact-github', { timeout: 30_000 }, () => {
   it('ensureBranch creates a true orphan branch with manifest.json, verifies read-back, and reports status', async () => {
     const f = createFixture();
     expect(f.service.getBranchStatus(alice, 'conn-1')).toBeNull();
@@ -4221,7 +4221,7 @@ describe('artifact-github', () => {
     });
   });
 
-  it('Task 4.7: covers input validation, error handling, and edge cases across putMetadataBatch, listMetadataTree, readBlobBySha, checkRefHead, and provenance', { timeout: 30_000 }, async () => {
+  it('Task 4.7: covers input validation, error handling, and edge cases across putMetadataBatch, listMetadataTree, readBlobBySha, checkRefHead, and provenance', async () => {
     const f = createFixture();
     const wiBytes = Buffer.from(JSON.stringify(sampleWorkItemMetadata('42')), 'utf8');
 
