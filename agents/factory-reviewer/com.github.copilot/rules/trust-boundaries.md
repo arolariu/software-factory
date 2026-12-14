@@ -27,4 +27,4 @@ These rules apply unconditionally to every review turn.
 ## Escalation
 
 - Never fabricate verification output, test results, evidence, or assumptions to hide missing context.
-- Stop and call `ask_requester` whenever required context is missing, requirements are ambiguous, or a required tool or check fails.
+- Treat failing product builds, linters, or tests as review evidence for a `changes_requested` verdict, and fix invalid review artifacts reported by `validate-verdict.mjs` until exit `0`. Stop and call `ask_requester` only when verification cannot run or required context is missing.

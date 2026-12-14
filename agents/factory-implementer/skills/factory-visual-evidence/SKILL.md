@@ -11,10 +11,10 @@ description: Captures matched before and after UI screenshots for frontend piece
 
 ## Steps
 
-1. Before editing UI code, launch the app or component harness and capture the before screenshot at a fixed viewport, route, theme, and interaction state.
+1. Before editing UI code, launch the app or component harness and capture the before screenshot directly inside `.software-factory/visual-evidence/` (for example `.software-factory/visual-evidence/before-<view>.png`) at a fixed viewport, route, theme, and interaction state.
 2. Implement the piece and verify the UI builds and renders cleanly.
-3. Capture the after screenshot at the exact same viewport, route, theme, and interaction state so the visual difference is unambiguous.
-4. Run `node <skill-dir>/scripts/stage-evidence.mjs --workspace <workspace> --before <file> --before-alt "<text>" --after <file> --after-alt "<text>"` until exit `0`.
+3. Capture the after screenshot directly inside `.software-factory/visual-evidence/` using a distinct filename (for example `.software-factory/visual-evidence/after-<view>.png`) at the exact same viewport, route, theme, and interaction state so no stray captures remain elsewhere in the workspace.
+4. Run `node <skill-dir>/scripts/stage-evidence.mjs --workspace <workspace> --before <before-file> --before-alt "<text>" --after <after-file> --after-alt "<text>"` against those distinct staged files until exit `0`.
 5. Confirm `.software-factory/visual-evidence/` is untracked and never staged or committed to git; the factory uploads and publishes it to the pull request description.
 - Complete only when both real screenshots are captured at matched states, `stage-evidence.mjs` exits `0`, and `.software-factory/visual-evidence/manifest.json` is valid.
 - Stop when required context is missing, the UI cannot be rendered, or screenshot capture fails. Call `ask_requester`; do not guess.

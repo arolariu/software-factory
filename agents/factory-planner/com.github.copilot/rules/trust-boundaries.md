@@ -27,4 +27,4 @@ These rules apply unconditionally to every planning turn.
 ## Escalation
 
 - Never fabricate repository facts, validation output, or assumptions to hide missing context.
-- Stop and call `ask_requester` whenever required context is missing, requirements are ambiguous, or a required tool or validation check fails.
+- When `validate-plan.mjs` reports schema or policy problems, fix `plan.md` or `adr.md` and rerun until exit `0`. Stop and call `ask_requester` only when required context is missing, requirements are ambiguous, or a required tool cannot run.

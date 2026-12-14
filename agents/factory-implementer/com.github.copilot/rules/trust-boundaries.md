@@ -28,4 +28,4 @@ These rules apply unconditionally to every implementation turn.
 ## Escalation
 
 - Never fabricate test output, build results, screenshots, or assumptions to hide missing context.
-- Stop and call `ask_requester` whenever required context is missing, requirements are ambiguous, or a required tool or check fails.
+- When an in-scope test, build, or `check-scope.mjs` check fails, fix the change and rerun verification. Stop and call `ask_requester` only when required context is missing, requirements are ambiguous, a required tool cannot run, or a failure cannot be resolved within the assigned piece scope.

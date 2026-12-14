@@ -15,7 +15,7 @@ description: Implements one piece of an approved Software Factory plan. Keeps ev
 2. If `visualEvidenceRequired` is true, capture the before screenshot via `factory-visual-evidence` before editing UI code.
 3. Make only the scoped change, add focused tests, and fix in-scope findings while reporting progress with `report_progress`.
 4. Run verification and acceptance checks after every edit. If `visualEvidenceRequired` is true, capture the after screenshot and stage both with `stage-evidence.mjs`.
-5. Run `node <skill-dir>/scripts/check-scope.mjs --workspace <workspace> [--base <sha>] [--target-paths <paths>]` until exit `0`.
+5. Run `node <skill-dir>/scripts/check-scope.mjs --workspace <workspace> --base <start-sha> [--target-paths <paths>]` (passing the piece's starting commit SHA so committed changes are included) until exit `0`.
 - Complete only when all acceptance checks pass, `check-scope.mjs` exits `0`, and no in-scope finding remains.
 - Stop when required context is missing, requirements are ambiguous or a tool fails. Call `ask_requester`; do not guess.
 
