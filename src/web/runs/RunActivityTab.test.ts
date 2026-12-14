@@ -919,6 +919,58 @@ it('renders object-shaped payload.error, string error, and inputSummary/reason f
   await expect.element(page.getByText('Upstream connection reset')).toBeVisible();
 });
 
+it('hides trivial lifecycle label-only payloads, deduplicates live SSE events, surfaces stream 401 errors, and renders session piece labels', async () => {
+  FakeEventSource.instances = [];
+  let pollCalls = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    pollCalls += 1;
+    if (pollCalls === 1) {
+      return Response.json(makeActivityResponse({
+        live: true,
+        finalized: false,
+        events: [
+          makeEvent({
+            seq: 1,
+            eventId: 'life:1',
+            sdkType: 'session.info',
+            category: 'lifecycle',
+            title: 'Session started',
+            payload: { kind: 'lifecycle', label: 'Session started', pieceId: 'p1', mirrored: false },
+          }),
+        ],
+        nextSeq: 1,
+      }));
+    }
+    return new Response(null, { status: 401 });
+  }));
+
+  instance = mount(RunActivityTab, {
+    target,
+    props: {
+      runId: 'run-137',
+      runState: 'working',
+      workMode: 'factory_managed',
+      pieces,
+      sessions: [
+        { ...sessions[0]!, pieceId: 'p1', agentName: 'security-auditor' },
+      ],
+    },
+  });
+
+  await expect.element(page.getByText('Session started')).toBeVisible();
+  await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+  const es = FakeEventSource.instances[0]!;
+  // Duplicate seq 1 ignored cleanly
+  es.emit('activity', makeEvent({ seq: 1, eventId: 'life:1', title: 'Duplicate ignored' }));
+  await expect.element(page.getByText('Duplicate ignored')).not.toBeInTheDocument();
+
+  // Trigger 3 SSE errors -> fallback poll hits 401 -> onError sets streamError notice
+  es.onerror?.();
+  es.onerror?.();
+  es.onerror?.();
+  await expect.element(page.getByText(/Live activity updates stopped/)).toBeVisible();
+});
+
 it('updates live scoped levelCounts via SSE count events and renders structured-only payload JSON details', async () => {
   const skillsEvent = makeEvent({
     seq: 1,

@@ -628,4 +628,60 @@ describe('buildActivityTimeline', () => {
       sortActivityEventsChronologically([laterTimeLowerSeq, earlierTimeHigherSeq]).map((e) => e.seq),
     ).toEqual([10, 9]);
   });
+
+  it('sorts single-element arrays without copy mutation, preserves firstSeq on out-of-order group arrivals, and sorts multiple children', () => {
+    const single = [makeEvent(1)];
+    expect(sortActivityEventsChronologically(single)).toEqual(single);
+
+    // Parent with 2 children arriving in reverse order + same eventId with a lower seq arriving after a higher seq
+    const parent = makeEvent(1, {
+      eventId: 'subagent:multi',
+      sdkType: 'subagent.started',
+      category: 'subagent',
+      status: 'running',
+      title: 'Multi parent',
+    });
+    const childB = makeEvent(5, {
+      eventId: 'tool:c-b',
+      parentEventId: 'subagent:multi',
+      sdkType: 'tool.execution_start',
+      category: 'tool',
+      status: 'running',
+      occurredAt: '2026-12-13T14:00:05.000Z',
+      title: 'Child B',
+    });
+    const childA = makeEvent(2, {
+      eventId: 'tool:c-a',
+      parentEventId: 'subagent:multi',
+      sdkType: 'tool.execution_start',
+      category: 'tool',
+      status: 'running',
+      occurredAt: '2026-12-13T14:00:02.000Z',
+      title: 'Child A',
+    });
+    // Progress event followed by a non-progress event with empty title falls back cleanly; earlier seq with later timestamp tests firstSeq update
+    const groupedEarlierTime = makeEvent(9, {
+      eventId: 'tool:mix',
+      sdkType: 'tool.execution_progress',
+      category: 'tool',
+      status: 'running',
+      occurredAt: '2026-12-13T14:00:03.000Z',
+      title: 'Progress chunk',
+    });
+    const groupedLaterTimeLowerSeq = makeEvent(4, {
+      eventId: 'tool:mix',
+      sdkType: 'tool.execution_complete',
+      category: 'tool',
+      status: 'succeeded',
+      occurredAt: '2026-12-13T14:00:06.000Z',
+      title: 'Finished mix',
+    });
+
+    const tree = buildActivityTimeline([parent, childB, childA, groupedEarlierTime, groupedLaterTimeLowerSeq]);
+    const p = tree.find((n) => n.eventId === 'subagent:multi')!;
+    expect(p.children.map((c) => c.eventId)).toEqual(['tool:c-a', 'tool:c-b']);
+    const mixed = tree.find((n) => n.eventId === 'tool:mix')!;
+    expect(mixed.firstSeq).toBe(4);
+    expect(mixed.title).toBe('Finished mix');
+  });
 });

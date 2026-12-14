@@ -713,6 +713,44 @@ describe('openRunActivityStream', () => {
     expect(states.at(-1)).toBe('closed');
   });
 
+  it('resets consecutive errors after stableOpenMs timer and ignores malformed counts/activity frames and post-close callbacks', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    const states: ActivityConnectionState[] = [];
+    const counts: unknown[] = [];
+    const handle = openRunActivityStream('run-stable', {
+      onEvent: () => {},
+      onLevelCounts: (c) => counts.push(c),
+      onStateChange: (s) => states.push(s),
+    });
+
+    const es = FakeEventSource.instances[0]!;
+    // 2 errors, then open and stay open past 3s stableOpenTimer -> error counter resets
+    es.onerror?.();
+    es.onerror?.();
+    es.onopen?.();
+    await vi.advanceTimersByTimeAsync(10_500);
+    // 2 more errors still stay in reconnecting (proving counter was reset by stableOpenTimer!)
+    es.onerror?.();
+    es.onerror?.();
+    expect(es.closed).toBe(false);
+    expect(states.at(-1)).toBe('reconnecting');
+
+    // Malformed counts & activity frames are ignored safely
+    es.emit('counts', '{bad-json');
+    es.emit('counts', { seq: 'nope', levelCounts: null });
+    es.emit('activity', { seq: 10 }); // missing level
+    expect(counts).toEqual([]);
+
+    // Close, then emit late counts/activity/done frames -> all ignored
+    handle.close();
+    es.emit('counts', { seq: 11, levelCounts: { error: 0, warn: 0, info: 1, debug: 0, trace: 0 } });
+    es.emit('activity', makeEvent(12));
+    expect(counts).toEqual([]);
+  });
+
   it('records ui.sse.activity spans (OK on done/close, ERROR on non-retryable poll failure), reconnects, duration histogram, and malformed frame warnings', async () => {
     vi.useFakeTimers();
     FakeEventSource.instances = [];
