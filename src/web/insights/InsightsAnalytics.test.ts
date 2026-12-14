@@ -483,3 +483,153 @@ it('renders timeline trend line, interactive KPI sparkline tooltips, encapsulate
     expect(dialog.open).toBe(false);
   }
 });
+
+it('covers sessions/usd/runs metrics, multi-segment timelines, sankey overflow, distribution failed dots, empty states, and expanded interactions', async () => {
+  const longTimeline = Array.from({ length: 16 }, (_, idx) => ({
+    id: `2026-12-${String(idx + 1).padStart(2, '0')}T00:00:00.000Z`,
+    label: `Dec ${idx + 1}`,
+    shortLabel: idx === 0 ? 'Dec 1' : `D${idx + 1}`,
+    startAt: `2026-12-${String(idx + 1).padStart(2, '0')}T00:00:00.000Z`,
+    endAt: `2026-12-${String(idx + 1).padStart(2, '0')}T23:59:59.999Z`,
+    partial: idx === 15,
+    runs: 2,
+    measuredRuns: 2,
+    sessions: 3,
+    credits: idx === 15 ? null : 10 + idx,
+    unmeasuredSessions: idx === 15 ? 1 : 0,
+    byStage: [
+      { stage: 'implementation' as const, credits: idx === 15 ? null : 6, sessions: 2, runs: 1, unmeasuredSessions: idx === 15 ? 1 : 0 },
+      { stage: 'custom_stage' as never, credits: idx === 15 ? null : 4 + idx, sessions: 1, runs: 1, unmeasuredSessions: 0 },
+    ],
+    byModel: [
+      { model: 'very-long-model-name-that-truncates-in-sankey-labels', credits: 6, sessions: 2, runs: 1, unmeasuredSessions: 0 },
+      { model: 'Unknown', credits: null, sessions: 1, runs: 1, unmeasuredSessions: 1 },
+    ],
+    byRuntime: [
+      { workMode: 'github_managed' as const, credits: 6, sessions: 2, runs: 1, unmeasuredSessions: 0 },
+      { workMode: 'byoc' as const, credits: 4, sessions: 1, runs: 1, unmeasuredSessions: 0 },
+    ],
+  }));
+
+  const richSummary: InsightsSummary = {
+    ...summary,
+    models: [
+      ...summary.models,
+      { model: 'very-long-model-name-that-truncates-in-sankey-labels', ...aggregate, runs: 1, sessions: 2, credits: 12 },
+      { model: 'model-b', ...aggregate, runs: 1, sessions: 1, credits: 4 },
+      { model: 'model-c', ...aggregate, runs: 1, sessions: 1, credits: 3 },
+      { model: 'model-d', ...aggregate, runs: 1, sessions: 1, credits: 2 },
+      { model: 'model-e', ...aggregate, runs: 1, sessions: 1, credits: 1 },
+    ],
+    stages: [
+      ...summary.stages,
+      { stage: 'custom_stage' as never, ...aggregate, runs: 1, sessions: 1, credits: 4 },
+    ],
+    modelStages: [
+      { model: 'very-long-model-name-that-truncates-in-sankey-labels', stage: 'implementation', ...aggregate, runs: 1, sessions: 2, credits: 12 },
+      { model: 'model-a', stage: 'custom_stage' as never, ...aggregate, runs: 1, sessions: 1, credits: 5.5 },
+      { model: 'model-b', stage: 'review', ...aggregate, runs: 1, sessions: 1, credits: 4 },
+      { model: 'model-c', stage: 'planning', ...aggregate, runs: 1, sessions: 1, credits: 3 },
+      { model: 'model-d', stage: 'conflict_resolution', ...aggregate, runs: 1, sessions: 1, credits: 2 },
+      { model: 'model-e', stage: 'review', ...aggregate, runs: 1, sessions: 1, credits: 1 },
+      { model: 'Unknown', stage: 'review', ...aggregate, runs: 1, sessions: 1, credits: 1 },
+    ],
+    timeline: longTimeline,
+    priorTotals: { ...aggregate, credits: 40, runs: 8, sessions: 12, timelineCredits: longTimeline.map((_, i) => i + 2) },
+    distribution: {
+      medianCredits: 10,
+      p90Credits: 25,
+      runPoints: [
+        {
+          runId: 'run-fail', workItemKey: '99', title: '', repoId: 'r1', repoName: 'standalone-repo',
+          state: 'failed', workMode: 'github_managed', credits: 12, sessions: 2, unmeasuredSessions: 0,
+          bucketId: '0-100', updatedAt: '2026-12-11T12:00:00.000Z',
+        },
+        ...summary.distribution!.runPoints,
+      ],
+    },
+    topRuns: [
+      {
+        runId: 'run-fail', repoId: 'r1', repoName: 'standalone-repo', workItemKey: '99', title: '',
+        issueUrl: 'https://github.com/org/standalone-repo/issues/99', state: 'failed', workMode: 'github_managed',
+        credits: null, sessions: 2, unmeasuredSessions: 2, updatedAt: '2026-12-11T12:00:00.000Z',
+        stageCredits: [],
+      },
+      {
+        runId: 'run-custom', repoId: 'r1', repoName: 'org/catalog', workItemKey: '100', title: 'Custom stage run',
+        issueUrl: 'https://github.com/org/catalog/issues/100', state: 'completed', workMode: 'byoc',
+        credits: 10, sessions: 2, unmeasuredSessions: 0, updatedAt: '2026-12-11T12:00:00.000Z',
+        stageCredits: [{ stage: 'custom_stage' as never, credits: 10, sessions: 2, unmeasuredSessions: 0 }],
+      },
+    ],
+    repoBreakdown: [
+      { repoId: 'r1', repoName: 'standalone-repo', runs: 2, measuredRuns: 0, sessions: 2, credits: null, unmeasuredSessions: 2 },
+    ],
+  };
+
+  const onInspectRun = vi.fn();
+  const onSelect = render(richSummary, vi.fn(), { bucket: '0-100' }, { metric: 'usd', onInspectRun });
+
+  // Timeline: toggle By model -> click bar -> By runtime -> click bar -> By stage -> keyboard scroll Left/Right
+  const tl = page.getByRole('region', { name: 'Spend & activity over time' });
+  await tl.getByRole('button', { name: 'Prior period' }).click();
+  await tl.getByRole('button', { name: 'By model' }).click();
+  const modelBar = tl.element().querySelector<SVGRectElement>('rect.bar-seg')!;
+  modelBar.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 80, clientY: 80 }));
+  modelBar.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await tl.getByRole('button', { name: 'By runtime' }).click();
+  const runtimeBar = tl.element().querySelector<SVGRectElement>('rect.bar-seg')!;
+  runtimeBar.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await tl.getByRole('button', { name: 'By stage' }).click();
+  const tlScroll = tl.element().querySelector<HTMLElement>('[tabindex="0"]');
+  tlScroll?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  tlScroll?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+
+  // Sankey keyboard scroll Left/Right
+  const sankeyScroll = page.getByRole('region', { name: 'Pipeline flow: Stage to Model' }).element().querySelector<HTMLElement>('[tabindex="0"]');
+  sankeyScroll?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  sankeyScroll?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+
+  // Sparkline partial bucket & Space key
+  const partialHit = page.getByRole('button', { name: /AI credits on Dec 16/ });
+  partialHit.element().dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 60, clientY: 60 }));
+  partialHit.element().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  expect(onSelect).toHaveBeenCalled();
+
+  // Distribution failed red dot hover & Space activation
+  const failedDot = page.getByRole('button', { name: /Inspect run 99/ });
+  failedDot.element().dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 90, clientY: 90 }));
+  failedDot.element().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  expect(onInspectRun).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-fail' }));
+
+  // Expand Timeline & Sankey & Distribution -> trigger hover inside expanded panes, inspect run inside expanded Distribution, and backdrop-click close
+  await page.getByRole('button', { name: 'Expand Spend & activity over time' }).click();
+  const dialog = target.querySelector<HTMLDialogElement>('dialog.expand-dialog')!;
+  dialog.querySelector<SVGRectElement>('rect.bar-seg')?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 50, clientY: 50 }));
+  dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await vi.waitFor(() => expect(dialog.open).toBe(false));
+
+  await page.getByRole('button', { name: 'Expand Pipeline flow: Stage to Model' }).click();
+  dialog.querySelector<SVGPathElement>('path.sankey-link')?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 50, clientY: 50 }));
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Expand AI credits per run' }).click();
+  dialog.querySelector<HTMLButtonElement>('button[aria-label*="Inspect run"]')?.click();
+  await vi.waitFor(() => expect(dialog.open).toBe(false));
+
+  // Re-render in sessions metric + excludeUnknown with empty timeline/models to cover empty states & sessions share
+  await unmount(instance!);
+  instance = undefined;
+  render(richSummary, vi.fn(), null, { metric: 'sessions' });
+  await expect.element(page.getByText('Sessions share')).toBeVisible();
+
+  await unmount(instance!);
+  instance = undefined;
+  render(
+    { ...summary, models: [{ ...summary.models[0]! }], timeline: [], modelStages: [] },
+    vi.fn(),
+    null,
+    { metric: 'runs', excludeUnknown: true },
+  );
+  await expect.element(page.getByText('No attributed model sessions recorded in this period.')).toBeVisible();
+});

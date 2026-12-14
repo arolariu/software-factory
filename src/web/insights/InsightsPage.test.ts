@@ -376,6 +376,74 @@ it('retries a failed drill and marks a failed refresh stale', async () => {
   failSummary = true;
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+  failSummary = false;
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByText(/Showing stale insights/)).not.toBeInTheDocument();
+});
+
+it('toggles, removes, and clears multi-dimension filter chips across the page bar and runs drawer', async () => {
+  const richSummary = {
+    ...summary,
+    timeline: [
+      {
+        id: '2026-12-11T00:00:00.000Z', label: 'Dec 11', shortLabel: 'Fri',
+        startAt: '2026-12-11T00:00:00.000Z', endAt: '2026-12-11T23:59:59.999Z', partial: false,
+        runs: 1, measuredRuns: 1, sessions: 1, credits: 5.5, unmeasuredSessions: 0,
+        byStage: [{ stage: 'implementation' as const, credits: 5.5, sessions: 1, runs: 1, unmeasuredSessions: 0 }],
+        byModel: [{ model: 'model-a', credits: 5.5, sessions: 1, runs: 1, unmeasuredSessions: 0 }],
+        byRuntime: [{ workMode: 'github_managed' as const, credits: 5.5, sessions: 1, runs: 1, unmeasuredSessions: 0 }],
+      },
+      {
+        id: '2026-12-12T00:00:00.000Z', label: 'Dec 12', shortLabel: 'Sat',
+        startAt: '2026-12-12T00:00:00.000Z', endAt: '2026-12-12T23:59:59.999Z', partial: false,
+        runs: 1, measuredRuns: 1, sessions: 1, credits: 8, unmeasuredSessions: 0,
+        byStage: [{ stage: 'implementation' as const, credits: 8, sessions: 1, runs: 1, unmeasuredSessions: 0 }],
+        byModel: [{ model: 'model-a', credits: 8, sessions: 1, runs: 1, unmeasuredSessions: 0 }],
+        byRuntime: [{ workMode: 'github_managed' as const, credits: 8, sessions: 1, runs: 1, unmeasuredSessions: 0 }],
+      },
+    ],
+    runtimes: [{ workMode: 'github_managed' as const, runs: 1, measuredRuns: 1, sessions: 1, credits: 5.5, unmeasuredSessions: 0 }],
+    outcomes: [{ state: 'completed', runs: 1, credits: 5.5, unmeasuredSessions: 0 }],
+  };
+  const richRun = {
+    ...run,
+    unmeasuredSessions: 1,
+    stageCredits: [
+      { stage: 'implementation', credits: 5.5, sessions: 1, unmeasuredSessions: 0 },
+      { stage: 'custom_stage', credits: null, sessions: 1, unmeasuredSessions: 1 },
+    ],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [richRun], nextCursor: 'next-1' })
+    : Response.json(richSummary)));
+
+  render();
+  // Select time bucket via sparkline, model via contribution bar, runtime and outcome -> accumulates chips on bar and drawer
+  await page.getByRole('button', { name: /AI credits on Dec 11/ }).click();
+  await expect.element(page.getByRole('region', { name: 'Active cross-filters' })).toBeVisible();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  // Keyboard scroll Left/Right on drawer breakdown table while model filter is active without cost bucket
+  const drawerTable = page.getByRole('region', { name: 'Selected model and stage breakdown table' }).element() as HTMLElement;
+  drawerTable.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  drawerTable.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+
+  await page.getByRole('button', { name: /Filter runtime GitHub-managed/i }).click();
+  await page.getByRole('button', { name: /Filter outcome Completed/i }).click();
+  await page.getByLabelText('Filter cost bucket').selectOptions('0-100');
+
+  // Remove model filter from the sticky filter bar, and remove time, runtime, outcome from the drawer
+  const pageBar = page.getByRole('region', { name: 'Active cross-filters' });
+  await pageBar.getByRole('button', { name: /Model: model-a/ }).click();
+  await page.getByRole('button', { name: 'Remove time filter Dec 11' }).click();
+  await page.getByRole('button', { name: /Remove runtime filter GitHub-managed/ }).click();
+  await page.getByRole('button', { name: /Remove outcome filter Completed/ }).click();
+
+  // Close drawer, re-open via Open matching runs, then Clear all
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Open matching runs' }).click();
+  await expect.element(page.getByRole('heading', { name: /Matching runs\s*\(1\+\)/ })).toBeVisible();
+  await pageBar.getByRole('button', { name: 'Clear all' }).click();
 });
 
 it('clears the old scope and ignores its pending drill when repository scope changes', async () => {
