@@ -1,0 +1,10 @@
+{
+  "before": {
+    "path": "before-runs-runtime.png",
+    "alt": "Runs page before runtime controls: the matched fixture shows both active runs without a Runtime column or Runtime filter."
+  },
+  "after": {
+    "path": "after-runs-runtime.png",
+    "alt": "Runs page after runtime controls: the matched fixture shows the Runtime column, GitHub badge, and the GitHub runtime filter selected."
+  }
+}
