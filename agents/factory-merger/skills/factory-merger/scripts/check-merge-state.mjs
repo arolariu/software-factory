@@ -468,6 +468,7 @@ function parseCli(argv) {
         'expected-head': { type: 'string' },
         'expected-base': { type: 'string' },
         'base-ref': { type: 'string' },
+        'pre-sync-head': { type: 'string' },
         'git-config-sha256': { type: 'string' },
       },
     }));
@@ -513,6 +514,15 @@ function parseCli(argv) {
     baseRef = trimmed;
   }
 
+  let preSyncHead = null;
+  if (values['pre-sync-head'] !== undefined) {
+    const trimmed = values['pre-sync-head'].trim();
+    if (!SHA_PATTERN.test(trimmed)) {
+      failUsage('Invalid --pre-sync-head SHA. Expected a full 40- or 64-character hex commit OID.', mode);
+    }
+    preSyncHead = trimmed.toLowerCase();
+  }
+
   let expectedConfigSha256 = null;
   if (values['git-config-sha256'] !== undefined) {
     const trimmedHash = values['git-config-sha256'].trim();
@@ -528,12 +538,13 @@ function parseCli(argv) {
     expectedHead,
     expectedBase,
     baseRef,
+    preSyncHead,
     expectedConfigSha256,
   };
 }
 
 function main() {
-  const { workspacePath, mode, expectedHead, expectedBase, baseRef, expectedConfigSha256 } = parseCli(process.argv.slice(2));
+  const { workspacePath, mode, expectedHead, expectedBase, baseRef, preSyncHead, expectedConfigSha256 } = parseCli(process.argv.slice(2));
   const diagnostics = [];
 
   let workspaceCanonical;
@@ -677,22 +688,39 @@ function main() {
     }
     candidateSet.add(relPath);
   }
+  const committedDiffSet = new Set();
+  const hasSecondParent = mode === 'clean' && headSha !== null && readGitObjectOid(workspaceCanonical, 'HEAD^2') !== null;
   if (mode === 'clean' && headSha !== null) {
     if (baseSha !== null && baseSha !== headSha) {
       try {
         const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', baseSha, headSha]);
         for (const p of parseNullPathList(diffOut)) {
           candidateSet.add(p);
+          committedDiffSet.add(p);
         }
       } catch {
         inspectionFailed = true;
         diagnostics.push('Could not diff committed synchronization changes for conflict marker scan.');
       }
-    } else if (baseSha === null && readGitObjectOid(workspaceCanonical, 'HEAD^2') !== null) {
+    }
+    if (preSyncHead !== null && preSyncHead !== headSha) {
+      try {
+        const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', preSyncHead, headSha]);
+        for (const p of parseNullPathList(diffOut)) {
+          candidateSet.add(p);
+          committedDiffSet.add(p);
+        }
+      } catch {
+        inspectionFailed = true;
+        diagnostics.push('Could not diff committed changes against --pre-sync-head.');
+      }
+    }
+    if (hasSecondParent) {
       try {
         const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', 'HEAD^1', 'HEAD']);
         for (const p of parseNullPathList(diffOut)) {
           candidateSet.add(p);
+          committedDiffSet.add(p);
         }
       } catch {
         inspectionFailed = true;
@@ -718,6 +746,27 @@ function main() {
         isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet);
       if (!allowed) {
         forbiddenSet.add(relPath);
+      }
+    }
+  }
+  if (mode === 'clean' && headSha !== null) {
+    for (const relPath of committedDiffSet) {
+      if (isGitMetadataPath(relPath)) {
+        forbiddenSet.add(relPath);
+      } else if (isWorkflowPath(relPath)) {
+        const headOid = readGitObjectOid(workspaceCanonical, `HEAD:${relPath}`);
+        const trustedRefs = [];
+        if (baseSha !== null) trustedRefs.push(baseSha);
+        if (preSyncHead !== null) trustedRefs.push(preSyncHead);
+        if (hasSecondParent) {
+          trustedRefs.push('HEAD^1', 'HEAD^2');
+        }
+        const matchesTrustedBaseline = trustedRefs.some(
+          (ref) => readGitObjectOid(workspaceCanonical, `${ref}:${relPath}`) === headOid,
+        );
+        if (!matchesTrustedBaseline) {
+          forbiddenSet.add(relPath);
+        }
       }
     }
   }

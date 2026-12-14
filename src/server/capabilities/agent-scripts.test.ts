@@ -2223,6 +2223,60 @@ describe('check-merge-state.mjs', () => {
     });
     expect(baseV1).toBeTruthy();
   });
+
+  it('clean mode allows committed inherited base workflows while rejecting agent-authored committed workflow edits', { timeout: 30_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(dir, 'app.txt'), 'v1\n', 'utf8');
+    writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: push\n', 'utf8');
+    git(dir, ['add', '.']);
+    gitCommit(dir, 'initial');
+
+    git(dir, ['checkout', '-b', 'feature']);
+    writeFileSync(join(dir, 'app.txt'), 'v1-feature\n', 'utf8');
+    git(dir, ['add', '.']);
+    const preSyncHead = gitCommit(dir, 'feature change');
+
+    git(dir, ['checkout', 'main']);
+    writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push, pull_request]\n', 'utf8');
+    git(dir, ['add', '.']);
+    const baseSha = gitCommit(dir, 'base workflow update');
+
+    // 1. Clean committed merge that inherits base workflow unchanged -> passes clean mode!
+    git(dir, ['checkout', 'feature']);
+    git(dir, ['-c', 'user.email=test@example.com', '-c', 'user.name=Test User', 'merge', '--no-ff', 'main', '-m', 'merge main']);
+    const cleanMergeHead = git(dir, ['rev-parse', 'HEAD']);
+    const inheritedOk = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--base-ref', 'main',
+      '--expected-head', cleanMergeHead,
+      '--expected-base', baseSha,
+      '--pre-sync-head', preSyncHead,
+    ]);
+    expect(inheritedOk.exitCode).toBe(0);
+    expect(inheritedOk.json).toMatchObject({ ok: true, forbiddenPaths: [] });
+
+    // 2. Agent commits an unauthorized workflow edit during sync -> clean mode MUST reject it in forbiddenPaths!
+    writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\n# agent tamper\n', 'utf8');
+    git(dir, ['add', '.github/workflows/ci.yml']);
+    const tamperedHead = gitCommit(dir, 'tamper workflow');
+    const tamperedFail = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--base-ref', 'main',
+      '--expected-head', tamperedHead,
+      '--expected-base', baseSha,
+      '--pre-sync-head', preSyncHead,
+    ]);
+    expect(tamperedFail.exitCode).toBe(1);
+    expect(tamperedFail.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.github/workflows/ci.yml'],
+    });
+  });
 });
 
 describe('factory-merger Open Plugin package', () => {
