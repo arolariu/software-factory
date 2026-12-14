@@ -11,9 +11,16 @@ const SHA_PATTERN = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const CONFLICT_MARKER_RE = /^(?:<{7,}|\|{7,}|>{7,})(?:[ \t]|$)/;
 const CONFLICT_SEPARATOR_RE = /^={7,}$/;
 
+class CliExit extends Error {
+  constructor(payload, exitCode) {
+    super('');
+    this.payload = payload;
+    this.exitCode = exitCode;
+  }
+}
+
 function emit(payload, exitCode) {
-  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-  process.exit(exitCode);
+  throw new CliExit(payload, exitCode);
 }
 
 function emptyPayload(mode, diagnostics) {
@@ -544,4 +551,14 @@ function main() {
   );
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  if (error instanceof CliExit) {
+    process.stdout.write(`${JSON.stringify(error.payload, null, 2)}\n`, () => {
+      process.exit(error.exitCode);
+    });
+  } else {
+    throw error;
+  }
+}

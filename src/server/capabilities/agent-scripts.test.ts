@@ -382,6 +382,28 @@ describe('validate-plan.mjs', () => {
       problems: expect.arrayContaining([expect.objectContaining({ code: 'PLAN_DEPENDENCY_INVALID' })]),
     });
   });
+
+  it('flushes complete piped JSON diagnostics larger than 64 KiB before exiting', () => {
+    const dir = makeDir();
+    const planFile = join(dir, 'plan.md');
+    const adrFile = join(dir, 'adr.md');
+    writeFileSync(adrFile, renderAdrMd(), 'utf8');
+
+    const manyNullPieces = { ...makePlanJson(), pieces: Array.from({ length: 1_800 }, () => null) };
+    const compactJson = JSON.stringify(manyNullPieces);
+    expect(Buffer.byteLength(compactJson, 'utf8')).toBeLessThanOrEqual(32_768);
+    writeFileSync(
+      planFile,
+      renderPlanMd(makePlanJson()).replace(/```json[\s\S]*```/, `\`\`\`json\n${compactJson}\n\`\`\``),
+      'utf8',
+    );
+
+    const res = runScript(VALIDATE_PLAN, ['--plan', planFile, '--adr', adrFile, '--issue', '7']);
+    expect(res.exitCode).toBe(1);
+    expect(Buffer.byteLength(res.stdout, 'utf8')).toBeGreaterThan(65_536);
+    expect(res.json).toMatchObject({ ok: false });
+    expect((res.json as { problems: unknown[] }).problems.length).toBeGreaterThanOrEqual(1_800);
+  });
 });
 
 describe('factory-planner Open Plugin package', () => {

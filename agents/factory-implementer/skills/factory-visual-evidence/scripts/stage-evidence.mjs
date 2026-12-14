@@ -20,9 +20,16 @@ const EXTENSION_MIME_MAP = {
   '.gif': 'image/gif',
 };
 
+class CliExit extends Error {
+  constructor(payload, exitCode) {
+    super('');
+    this.payload = payload;
+    this.exitCode = exitCode;
+  }
+}
+
 function emit(payload, exitCode) {
-  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-  process.exit(exitCode);
+  throw new CliExit(payload, exitCode);
 }
 
 function fail(diagnostics, exitCode = 1) {
@@ -379,4 +386,14 @@ function main() {
   );
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  if (error instanceof CliExit) {
+    process.stdout.write(`${JSON.stringify(error.payload, null, 2)}\n`, () => {
+      process.exit(error.exitCode);
+    });
+  } else {
+    throw error;
+  }
+}

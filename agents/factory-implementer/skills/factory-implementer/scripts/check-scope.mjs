@@ -8,9 +8,16 @@ import { parseArgs } from 'node:util';
 const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const VISUAL_EVIDENCE_PREFIX = '.software-factory/visual-evidence';
 
+class CliExit extends Error {
+  constructor(payload, exitCode) {
+    super('');
+    this.payload = payload;
+    this.exitCode = exitCode;
+  }
+}
+
 function emit(payload, exitCode) {
-  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-  process.exit(exitCode);
+  throw new CliExit(payload, exitCode);
 }
 
 function failUsage(message) {
@@ -397,4 +404,14 @@ function main() {
   );
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  if (error instanceof CliExit) {
+    process.stdout.write(`${JSON.stringify(error.payload, null, 2)}\n`, () => {
+      process.exit(error.exitCode);
+    });
+  } else {
+    throw error;
+  }
+}

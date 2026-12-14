@@ -102,9 +102,16 @@ const htmlType6Open =
 const htmlType7Open =
   /^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)[ \t]*$/;
 
+class CliExit extends Error {
+  constructor(payload, exitCode) {
+    super('');
+    this.payload = payload;
+    this.exitCode = exitCode;
+  }
+}
+
 function emit(result, exitCode) {
-  process.stdout.write(`${JSON.stringify(result)}\n`);
-  process.exit(exitCode);
+  throw new CliExit(result, exitCode);
 }
 
 function usageError(message) {
@@ -922,4 +929,14 @@ function main() {
   emit({ ok: true, problems: [], pieceCount: pieceIds.length, pieceIds }, 0);
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  if (error instanceof CliExit) {
+    process.stdout.write(`${JSON.stringify(error.payload)}\n`, () => {
+      process.exit(error.exitCode);
+    });
+  } else {
+    throw error;
+  }
+}
