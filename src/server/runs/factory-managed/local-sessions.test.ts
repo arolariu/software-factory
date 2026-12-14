@@ -2360,14 +2360,15 @@ describe('createLocalSessionSupervisor', () => {
     expect(askTurn.errorNote).toContain('2. Remove immediately');
   });
 
-  it('redacts active copilotToken from factory-tools console events, activity, and error_note while preserving report_finding envelope summary', async () => {
+  it('redacts active copilotToken from factory-tools activity events, activity summary, and error_note while preserving report_finding envelope summary', async () => {
     const { store, clock } = createTestStore();
-    const consoleBus = createConsoleEventBus();
+    const activityBus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
       createClient: factory,
-      consoleBus,
+      activityIngest,
       platform: 'linux',
       maxTransientRetries: 0,
       now: () => (clock.now += 10),
@@ -2377,7 +2378,7 @@ describe('createLocalSessionSupervisor', () => {
     // only knownSecrets redaction in local-sessions.ts can strip it.
     const opaqueCopilotToken = 'tid=live-copilot-secret-999888777;sig=deadbeef123456';
 
-    // 1. report_finding: redacts copilotToken from payload_json, consoleBus, and run_activity,
+    // 1. report_finding: redacts copilotToken from payload_json, activityBus, and run_activity,
     //    AND preserves formatted envelope payload.summary ('Out-of-scope finding in ...', <= 240 chars)
     const tFinding = seedTurn(store, 993, {
       passKind: 'implement_piece',
@@ -2385,8 +2386,8 @@ describe('createLocalSessionSupervisor', () => {
       pieceId: 'p1',
       copilotToken: async () => opaqueCopilotToken,
     });
-    const findingBusMessages: ConsoleStreamMessage[] = [];
-    const unsubFinding = consoleBus.subscribe(tFinding.runId, (msg) => findingBusMessages.push(msg));
+    const findingBusMessages: ActivityStreamMessage[] = [];
+    const unsubFinding = activityBus.subscribe(tFinding.runId, (msg) => findingBusMessages.push(msg));
     supervisor.enqueue(tFinding);
     await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
     const hFinding = handles[0]!;
@@ -2401,7 +2402,7 @@ describe('createLocalSessionSupervisor', () => {
     expect(findingRes.resultType).toBe('success');
 
     // Also test an opaque token straddling the 200-char activity cutoff AND 240-char MAX_SUMMARY_CHARS boundary:
-    // redaction MUST happen before truncation so no token prefix ever leaks into run_activity or console events.
+    // redaction MUST happen before truncation so no token prefix ever leaks into run_activity or activity events.
     const prefixPad = 'x'.repeat(150);
     const cutoffStraddlingSummary = `${prefixPad} ${opaqueCopilotToken} tail`;
     const straddleRes = await findingTool.handler({
@@ -2415,7 +2416,7 @@ describe('createLocalSessionSupervisor', () => {
     await waitFor(() => !supervisor.isLive(tFinding.sessionRowId));
     unsubFinding();
 
-    const findingEvents = store.localSessionEvents(tFinding.runId);
+    const findingEvents = store.activityEvents(tFinding.runId);
     const activityJson = JSON.stringify(store.activity(tFinding.runId, 20));
     expect(JSON.stringify(findingEvents)).not.toContain(opaqueCopilotToken);
     expect(JSON.stringify(findingEvents)).not.toContain('live-copilot-secret');
@@ -2425,7 +2426,7 @@ describe('createLocalSessionSupervisor', () => {
     expect(activityJson).not.toContain('live-copilot-secret');
 
     const findingEvent = findingEvents.find(
-      (e) => e.kind === 'status' && e.payload['toolName'] === 'report_finding',
+      (e) => e.sdkType === 'supervisor.status' && e.payload['toolName'] === 'report_finding',
     );
     expect(findingEvent).toBeDefined();
     const envelopeSummary = String(findingEvent!.payload['summary']);
@@ -2437,16 +2438,16 @@ describe('createLocalSessionSupervisor', () => {
     expect(String(findingEvent!.payload['suggestion'])).toContain('[REDACTED]');
     expect(String(findingEvent!.payload['suggestion'])).not.toContain(opaqueCopilotToken);
 
-    // 2. ask_requester: redacts copilotToken from question & choices in run_local_session_events,
-    //    consoleBus, and run_local_turns.error_note / error_detail
+    // 2. ask_requester: redacts copilotToken from question & choices in run_activity_events,
+    //    activityBus, and run_local_turns.error_note / error_detail
     const tAsk = seedTurn(store, 994, {
       passKind: 'implement_piece',
       role: 'implementer',
       pieceId: 'p1',
       copilotToken: async () => opaqueCopilotToken,
     });
-    const askBusMessages: ConsoleStreamMessage[] = [];
-    const unsubAsk = consoleBus.subscribe(tAsk.runId, (msg) => askBusMessages.push(msg));
+    const askBusMessages: ActivityStreamMessage[] = [];
+    const unsubAsk = activityBus.subscribe(tAsk.runId, (msg) => askBusMessages.push(msg));
     supervisor.enqueue(tAsk);
     await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
     const hAsk = handles[1]!;
@@ -2460,12 +2461,12 @@ describe('createLocalSessionSupervisor', () => {
     await waitFor(() => !supervisor.isLive(tAsk.sessionRowId));
     unsubAsk();
 
-    const askEvents = store.localSessionEvents(tAsk.runId);
+    const askEvents = store.activityEvents(tAsk.runId);
     expect(JSON.stringify(askEvents)).not.toContain(opaqueCopilotToken);
     expect(JSON.stringify(askBusMessages)).not.toContain(opaqueCopilotToken);
 
     const askStatusEvent = askEvents.find(
-      (e) => e.kind === 'status' && e.payload['toolName'] === 'ask_requester',
+      (e) => e.sdkType === 'supervisor.status' && e.payload['toolName'] === 'ask_requester',
     );
     expect(askStatusEvent).toBeDefined();
     expect(String(askStatusEvent!.payload['summary'])).toContain('[REDACTED]');

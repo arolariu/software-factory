@@ -179,7 +179,7 @@ and slot tracking find active local passes in O(1), and the three new `run_effec
 `push_branch` (`subject = 'push:<branchName>:<commitSha>'`) against the remote branch head/ancestry,
 `create_pull` (`subject = 'pull:<branchName>'`) against `findPullByHead`, and
 `update_pull_body` (`subject = 'pull-body:<pullNumber>:<contentHash>'`) against the deterministic run marker in `pull.body`.
-Migration v41 (`20261213230000-runs-local-turn-agent.sql`) adds nullable `agent_package` and `agent_name` (1–64 chars) plus default-`'[]'` `agent_skills_json` and `agent_scripts_json` (valid JSON ≤ 4,096 bytes) on `run_local_turns` to record each turn's bundled phase Open Plugin package, active agent, preloaded skills, and helper script basenames without breaking pre-v41 rows.
+Migration v42 (`20261213230000-runs-local-turn-agent.sql`) adds nullable `agent_package` and `agent_name` (1–64 chars) plus default-`'[]'` `agent_skills_json` and `agent_scripts_json` (valid JSON ≤ 4,096 bytes) on `run_local_turns` to record each turn's bundled phase Open Plugin package, active agent, preloaded skills, and helper script basenames without breaking pre-v42 rows.
 
 ### `runtimes.github-managed` and `runtimes.factory-managed`
 

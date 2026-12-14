@@ -1326,8 +1326,8 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     agentSkills: ['factory-planner'],
     agentScripts: ['validate-plan.mjs'],
   });
-  expect(detail.sessions[0]?.local?.statusHistory).toHaveLength(3);
-  expect(detail.sessions[1]?.local).toMatchObject({
+  expect(detail.sessions.find((s) => s.id === localSess.id)?.local?.statusHistory).toHaveLength(3);
+  expect(detail.sessions.find((s) => s.id === legacySess.id)?.local).toMatchObject({
     passKind: 'planner_fix',
     agentPackage: null,
     agentName: null,
