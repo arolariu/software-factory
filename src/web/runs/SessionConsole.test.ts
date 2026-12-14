@@ -352,3 +352,33 @@ it('exercises all event kinds, session selector, filter chips, scroll pause/jump
   await expect.element(page.getByText('Session 2 only')).toBeVisible();
   await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
 });
+
+it('streams live console events and SSE updates for BYOC runs', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    runId: 'run-byoc',
+    live: true,
+    sessions: [],
+    events: [{ seq: 1, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-14T10:00:00.000Z', payload: { summary: 'BYOC lease active' } }],
+    nextSeq: 1,
+    hasMore: false,
+  })));
+
+  instance = mount(SessionConsole, {
+    target,
+    props: { runId: 'run-byoc', runState: 'working', workMode: 'byoc', sessions },
+  });
+
+  await expect.element(page.getByText('BYOC lease active')).toBeVisible();
+  await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+  const es = FakeEventSource.instances[0]!;
+  es.onopen?.();
+  await expect.element(page.getByText('Live', { exact: true })).toBeVisible();
+  es.emit('console', {
+    seq: 2,
+    sessionRowId: 'sess-1',
+    kind: 'assistant_message',
+    occurredAt: '2026-12-14T10:00:05.000Z',
+    payload: { summary: 'Running tests on paired runner' },
+  });
+  await expect.element(page.getByText('Running tests on paired runner')).toBeVisible();
+});

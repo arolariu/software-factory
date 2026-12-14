@@ -74,6 +74,12 @@
     return { family: 'waiting', label: 'Offline' };
   }
 
+  function engineChip(runner: RunnerSummaryDto): Status {
+    return runner.engineAvailable
+      ? { family: 'ready', label: 'Engine ready' }
+      : { family: 'action', label: 'Engine unavailable' };
+  }
+
   function messageFor(error: unknown, fallback: string): string {
     if (error instanceof RunnerApiError) {
       return problemMessages[error.code] ?? error.title;
@@ -537,6 +543,13 @@
           </label>
         </fieldset>
 
+        {#if relayMode === 'none'}
+          <p class="precondition" role="status">
+            Direct-only mode binds the gateway to loopback (<code>127.0.0.1</code>) for same-machine runners.
+            Switch to <strong>n0 public relay</strong> (development) or a <strong>Custom iroh-relay URL</strong> (self-hosted <code>iroh-relay</code>) before pairing a remote machine.
+          </p>
+        {/if}
+
         <div class="settings-fields">
           {#if relayMode === 'url'}
             <label class="field">
@@ -633,11 +646,14 @@
                 <strong>{runner.name}</strong>
                 {#if runner.isDefault}<span class="chip">Default</span>{/if}
                 <StatusChip status={runnerChip(runner)} />
+                {#if runner.engineAvailable !== undefined}
+                  <StatusChip status={engineChip(runner)} />
+                {/if}
               </div>
 
               <div class="row-meta muted">
                 <span>{`${platformLabels[runner.platform]} ${runner.arch} · ${runner.version}`}</span>
-                <span data-numeric>{`${runner.runningSessions} of ${runner.capacity} running · ${runner.parkedSessions} parked`}</span>
+                <span data-numeric>{`${runner.runningSessions} / ${runner.capacity} running · ${runner.parkedSessions} parked`}</span>
                 {#if runner.lastHeartbeatAt !== null}
                   <span>Last seen <When at={new Date(runner.lastHeartbeatAt).toISOString()} ago /></span>
                 {/if}

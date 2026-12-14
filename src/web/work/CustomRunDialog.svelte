@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { workModeLabel } from '../runs/labels.js';
-  import { customRunLaunch, readRunOptions, type RunLaunch } from '../runs/run-api.js';
+  import { reasonText, workModeLabel } from '../runs/labels.js';
+  import { byocRunnerOptionLabel, customRunLaunch, defaultByocRunnerId, readRunOptions, type RunLaunch } from '../runs/run-api.js';
 
   type WorkMode = keyof ApiDto<'runOptions'>['workModes'];
 
@@ -13,11 +13,13 @@
   const modes = [
     ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
     ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
+    ['byoc', `${workModeLabel.byoc} (paired runner)`],
   ] as const;
   let dialog: HTMLDialogElement;
   let modelSelect = $state<HTMLSelectElement>();
   let options = $state<ApiDto<'runOptions'>>();
   let workMode = $state<WorkMode>('github_managed');
+  let runnerId = $state('');
   let model = $state('');
   let instructions = $state('');
   let loading = $state(false);
@@ -26,12 +28,20 @@
   let loadSerial = 0;
 
   const availableModes = $derived(
-    options ? modes.filter(([mode]) => options!.workModes[mode].available) : [],
+    options ? modes.filter(([mode]) => options!.workModes[mode]?.available === true) : [],
+  );
+  const byocRunners = $derived(options?.byocRunners ?? []);
+  const byocUnavailableReason = $derived(
+    options?.workModes.byoc && !options.workModes.byoc.available
+      ? reasonText(options.workModes.byoc.reasonCode)
+      : '',
   );
   const models = $derived.by(() =>
     options?.defaults ? options.models.items.filter((item) => item.workModes.includes(workMode)) : [],
   );
-  const launch = $derived(options ? customRunLaunch(options, model, instructions, workMode) : undefined);
+  const launch = $derived(options
+    ? customRunLaunch(options, model, instructions, workMode, workMode === 'byoc' ? runnerId : undefined)
+    : undefined);
 
   function pickModel(loaded: ApiDto<'runOptions'>, mode: WorkMode): string {
     const defaultModel = loaded.defaults?.planner.model;
@@ -63,7 +73,8 @@
   });
 
   const availableMode = (loaded: ApiDto<'runOptions'>, mode: string | undefined): mode is WorkMode =>
-    (mode === 'github_managed' || mode === 'factory_managed') && loaded.workModes[mode].available === true;
+    (mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc')
+    && loaded.workModes[mode]?.available === true;
 
   async function load() {
     const serial = ++loadSerial;
@@ -79,6 +90,7 @@
         ? defaultMode
         : modes.find(([mode]) => availableMode(loaded, mode))?.[0] ?? 'github_managed';
       workMode = initialMode;
+      runnerId = defaultByocRunnerId(loaded.byocRunners) ?? '';
       model = pickModel(loaded, initialMode);
     } catch {
       if (serial === loadSerial && open) error = 'Could not load run options. Try again.';
@@ -131,6 +143,19 @@
         {:else if availableModes.length === 1}
           <p class="runtime-active"><span class="runtime-label">Runtime</span> <span>{availableModes[0]![1]}</span></p>
         {/if}
+        {#if byocUnavailableReason}
+          <p class="runtime-note muted">{`BYOC unavailable: ${byocUnavailableReason}`}</p>
+        {/if}
+        {#if workMode === 'byoc'}
+          <label for={`${fieldId}-runner`}>BYOC runner</label>
+          <select id={`${fieldId}-runner`} bind:value={runnerId}>
+            {#each byocRunners as runner (runner.id)}
+              <option value={runner.id} disabled={!runner.online || !runner.engineAvailable}>
+                {byocRunnerOptionLabel(runner)}
+              </option>
+            {/each}
+          </select>
+        {/if}
         {#if models.length === 0}
           <p class="notice" role="alert">No models are available for this run.</p>
         {:else}
@@ -167,6 +192,7 @@
   .mode { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink); font-weight: 500; }
   .mode input { min-height: 0; margin: 0; padding: 0; accent-color: var(--action); }
   .runtime-active { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); font-size: var(--text-label); }
+  .runtime-note { font-size: var(--text-label); }
   textarea { resize: vertical; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); color: var(--ink); font: inherit; }
   .actions { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-4); }
 </style>

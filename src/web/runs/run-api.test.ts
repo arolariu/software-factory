@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode } from '../portal-read.js';
 import {
-  confirmedRunId, customRunLaunch, defaultRunLaunch, decidePlan, readRun, readRunOptions, readRuns, runAction, startRun, stopRun,
+  answerRunQuestion, byocRunnerOptionLabel, confirmedRunId, customRunLaunch, defaultByocRunnerId, defaultRunLaunch, decidePlan,
+  readRun, readRunOptions, readRuns, runAction, startRun, stopRun,
 } from './run-api.js';
 
 type Call = { url: string; init: RequestInit | undefined };
@@ -224,4 +225,104 @@ it('confirms only a planning receipt with a safe run id', () => {
   expect(() => confirmedRunId({ runId: 'not/a/run', state: 'planning' })).toThrow('Unconfirmed receipt');
   expect(() => confirmedRunId({ runId: 'run:1', state: 'queued' } as unknown as ApiDto<'runAccepted'>))
     .toThrow('Unconfirmed receipt');
+});
+
+it('builds BYOC default and custom run launches with runnerId and answers BYOC questions with CSRF', async () => {
+  const r1 = '11111111-1111-4111-8111-111111111111';
+  const r2 = '22222222-2222-4222-8222-222222222222';
+  const rOffline = '33333333-3333-4333-8333-333333333333';
+  const rNoEngine = '44444444-4444-4444-8444-444444444444';
+  const runners: NonNullable<ApiDto<'runOptions'>['byocRunners']> = [
+    { id: rOffline, name: 'off', online: false, linkPath: null, capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true },
+    { id: rNoEngine, name: 'no-eng', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0, engineAvailable: false, isDefault: false },
+    { id: r1, name: 'box-1', online: true, linkPath: 'direct', capacity: 4, runningSessions: 1, engineAvailable: true, isDefault: false },
+    { id: r2, name: 'box-2', online: true, linkPath: 'relay', capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true },
+  ];
+  expect(defaultByocRunnerId(runners)).toBe(r2);
+  expect(defaultByocRunnerId(runners.slice(0, 3))).toBe(r1);
+  expect(defaultByocRunnerId(runners.slice(0, 2))).toBeUndefined();
+  expect(defaultByocRunnerId(undefined)).toBeUndefined();
+  expect(byocRunnerOptionLabel(runners[3]!)).toBe('box-2 (default · relay · 0/2)');
+  expect(byocRunnerOptionLabel(runners[2]!)).toBe('box-1 (direct · 1/4)');
+  expect(byocRunnerOptionLabel(runners[0]!)).toBe('off (default · offline · 0/2)');
+  expect(byocRunnerOptionLabel(runners[1]!)).toBe('no-eng (direct · 0/2 · engine unavailable)');
+  expect(byocRunnerOptionLabel({ ...runners[2]!, linkPath: null })).toBe('box-1 (direct · 1/4)');
+
+  const byocOptions: ApiDto<'runOptions'> = {
+    copilotAccountId: 'copilot-1',
+    start: { available: true },
+    workModes: {
+      github_managed: { available: true },
+      factory_managed: { available: true },
+      byoc: { available: true },
+    },
+    byocRunners: runners,
+    models: {
+      availability: { available: true },
+      items: [
+        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['high'], workModes: ['github_managed', 'factory_managed', 'byoc'] },
+        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: [], workModes: ['byoc'] },
+      ],
+    },
+    defaults: {
+      workMode: 'byoc',
+      planner: { model: 'gpt-5', reasoningEffort: 'high' },
+      implementer: { model: 'gpt-5' },
+      reviewer: { model: 'claude-sonnet-4' },
+      merger: { model: 'gpt-5' },
+    },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
+  };
+
+  expect(defaultRunLaunch(byocOptions)).toEqual({
+    copilotAccountId: 'copilot-1',
+    workMode: 'byoc',
+    runnerId: r2,
+    planner: { model: 'gpt-5', reasoningEffort: 'high' },
+    implementer: { model: 'gpt-5' },
+    reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'gpt-5' },
+  });
+  expect(defaultRunLaunch({ ...byocOptions, byocRunners: [] })).toBeUndefined();
+  expect(customRunLaunch(byocOptions, 'claude-sonnet-4', 'Use plugin', 'byoc', r1)).toEqual({
+    copilotAccountId: 'copilot-1',
+    workMode: 'byoc',
+    runnerId: r1,
+    planner: { model: 'claude-sonnet-4' },
+    implementer: { model: 'gpt-5' },
+    reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'gpt-5' },
+    customInstructions: 'Use plugin',
+  });
+  expect(customRunLaunch(byocOptions, 'gpt-5', '', 'byoc', rOffline)).toBeUndefined();
+  expect(customRunLaunch(byocOptions, 'gpt-5', '', 'byoc', rNoEngine)).toBeUndefined();
+  expect(customRunLaunch({ ...byocOptions, byocRunners: [] }, 'gpt-5', '', 'byoc')).toBeUndefined();
+
+  const answered: ApiDto<'byocQuestion'> = {
+    id: 'q:1',
+    leaseId: 'lease-1',
+    sessionRowId: 'sess-1',
+    question: 'Proceed with migration?',
+    choices: ['Yes', 'No'],
+    state: 'answered',
+    answer: 'Yes',
+    createdAt: '2026-12-14T10:00:00.000Z',
+    answeredAt: '2026-12-14T10:01:00.000Z',
+  };
+  const calls = serve((url) => url === '/api/auth/csrf'
+    ? Response.json({ csrfToken: 'tok-q' })
+    : Response.json(answered));
+  await expect(answerRunQuestion('run:1', 'q:1', 'Yes', signal)).resolves.toEqual(answered);
+  expect(calls.map(({ url, init }) => [url, init?.method, init?.headers, init?.body])).toEqual([
+    ['/api/auth/csrf', undefined, undefined, undefined],
+    [
+      '/api/runs/run%3A1/questions/q%3A1/answer',
+      'POST',
+      { 'X-CSRF-Token': 'tok-q', 'Content-Type': 'application/json' },
+      JSON.stringify({ answer: 'Yes' }),
+    ],
+  ]);
 });

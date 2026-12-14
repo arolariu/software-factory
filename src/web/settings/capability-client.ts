@@ -18,10 +18,11 @@ interface FieldProblem {
   code: string;
 }
 
-// The names of the entries a save of default loadouts sent, by role and in the order it sent them: each skill's name, and each tool
-// as server.tool. An entry the page couldn't name is undefined.
+// The names of the entries a save of default loadouts sent, by role and in the order it sent them: each skill's name, each
+// plugin's name, and each tool as server.tool. An entry the page couldn't name is undefined.
 export type LoadoutNames = Readonly<Record<string, {
   skills: readonly (string | undefined)[];
+  plugins?: readonly (string | undefined)[];
   tools: readonly (string | undefined)[];
 }>>;
 
@@ -139,16 +140,16 @@ export function toSkillFiles(selection: readonly SelectedFile[]): SkillFile[] {
 // problem names its role and entry the same way. An import checks every server at once, so its fields start with the server:
 // servers.sentry.url reads "servers.sentry · url".
 function subject(field: string, sent: Sent): string {
-  const entry = /^roles\.([a-z]+)\.(skills|tools)\[(\d+)\]$/.exec(field);
-  if (entry !== null) return entrySubject(entry[1]!, entry[2] as 'skills' | 'tools', Number(entry[3]), sent.roles);
+  const entry = /^roles\.([a-z]+)\.(skills|plugins|tools)\[(\d+)\]$/.exec(field);
+  if (entry !== null) return entrySubject(entry[1]!, entry[2] as 'skills' | 'plugins' | 'tools', Number(entry[3]), sent.roles);
   const index = /^files\[(\d+)\]$/.exec(field)?.[1];
   if (index === undefined) return field.replace(/^(servers\.[^.]+)\./, '$1 · ');
   return sent[Number(index)]?.path ?? `File ${Number(index) + 1}`;
 }
 
 // roles.reviewer.tools[2] reads "Reviewer · sentry.get_issue", or "Reviewer · tool 3" when the entry's name isn't known.
-function entrySubject(role: string, kind: 'skills' | 'tools', index: number, names: LoadoutNames | undefined): string {
-  const name = names?.[role]?.[kind][index] ?? `${kind.slice(0, -1)} ${index + 1}`;
+function entrySubject(role: string, kind: 'skills' | 'plugins' | 'tools', index: number, names: LoadoutNames | undefined): string {
+  const name = names?.[role]?.[kind]?.[index] ?? `${kind.slice(0, -1)} ${index + 1}`;
   return `${role.charAt(0).toUpperCase()}${role.slice(1)} · ${name}`;
 }
 
@@ -201,6 +202,8 @@ const fieldMessages: Record<string, (subject: string) => string> = {
   LISTING_UNSUPPORTED: () => 'Only http servers can be listed. Declare this server\'s tools instead.',
   SKILL_UNKNOWN: () => 'This skill no longer exists.',
   SKILL_ARCHIVED: () => 'This skill is archived. Restore it in Skills, or untick it.',
+  PLUGIN_MISSING: () => 'This plugin no longer exists.',
+  PLUGIN_ARCHIVED: () => 'This plugin is archived. Restore it in Plugins, or untick it.',
   SERVER_UNKNOWN: () => 'Its server no longer exists.',
   SERVER_ARCHIVED: () => 'Its server is archived. Restore the server in MCP servers, or untick the tool.',
   TOOL_UNKNOWN: () => 'Its server no longer lists or declares this tool.',

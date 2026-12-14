@@ -55,7 +55,7 @@
   let earlierController: AbortController | null = null;
 
   // Primitive $derived flags isolate $effect from parent 8-second poll object refreshes.
-  const isFactoryManaged = $derived(workMode === 'factory_managed');
+  const supportsConsole = $derived(workMode === 'factory_managed' || workMode === 'byoc');
   const activeSessionFilter = $derived(selectedSessionId ?? localSessionFilter);
   const isTerminalRun = $derived(TERMINAL_STATES.has(runState));
 
@@ -90,7 +90,7 @@
   );
 
   const badgeText = $derived.by(() => {
-    if (!isFactoryManaged) return 'Cloud-hosted';
+    if (!supportsConsole) return 'Cloud-hosted';
     if (!isLiveRun || isTerminalRun) return 'Persisted transcript';
     if (streamState === 'live') return 'Live';
     if (streamState === 'reconnecting') return 'Reconnecting…';
@@ -266,7 +266,7 @@
   }
 
   $effect(() => {
-    const enabled = isFactoryManaged;
+    const enabled = supportsConsole;
     const terminal = isTerminalRun;
     const targetRunId = runId;
     const filterId = activeSessionFilter;
@@ -364,7 +364,7 @@
         <span class="conn-dot" aria-hidden="true"></span>
         {badgeText}
       </span>
-      {#if workMode === 'factory_managed'}
+      {#if supportsConsole}
         <select
           aria-label="Filter console by session"
           value={activeSessionFilter ?? ''}
@@ -379,7 +379,7 @@
         </select>
       {/if}
     </div>
-    {#if workMode === 'factory_managed'}
+    {#if supportsConsole}
       <div class="filter-chips" role="group" aria-label="Filter console events">
         {#each [
           ['all', 'All'],
@@ -400,11 +400,11 @@
     {/if}
   </div>
 
-  {#if workMode !== 'factory_managed'}
+  {#if !supportsConsole}
     <div class="state-panel">
       <p class="state-heading">Live console unavailable</p>
       <p class="muted">
-        Live console streaming is available for Factory-managed local Copilot SDK runs. For GitHub-managed runs, open the task link from the Sessions tab.
+        Live console streaming is available for Factory-managed and BYOC runs. For GitHub-managed runs, open the task link from the Sessions tab.
       </p>
     </div>
   {:else if loadError}

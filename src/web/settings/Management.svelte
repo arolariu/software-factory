@@ -967,6 +967,7 @@
                           <option value="">No default</option>
                           <option value="github_managed">{workModeLabel.github_managed}</option>
                           <option value="factory_managed">{workModeLabel.factory_managed}</option>
+                          <option value="byoc">{workModeLabel.byoc}</option>
                         </select>
                       </label>
                       {#if runDefaultsDirty}<span class="status" data-family="action">Unsaved changes</span>{/if}

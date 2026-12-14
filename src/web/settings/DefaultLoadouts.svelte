@@ -24,6 +24,7 @@
   import type {
     LoadoutPreview, McpServerDetail, McpServerRow, RoleLoadout, RolePreview, SkillRow,
   } from '../../shared/api/capability-schemas.js';
+  import type { PluginRow } from '../../shared/api/plugin-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
@@ -48,6 +49,7 @@
   // changes or removes.
   interface Server { id: string; name: string; reason: string | undefined; underReview: readonly string[]; offers: Offer[] }
   interface SkillChoice { id: string; name: string; version: number | null; builtIn: boolean; hidden: number; note: string }
+  interface PluginChoice { id: string; name: string; version: number | null; hidden: number; note: string }
   interface ToolChoice { name: string; source: Source; hidden: number; required: boolean; disabled: boolean; note: string }
   interface ToolGroup { id: string; name: string; choices: ToolChoice[] }
 
@@ -88,6 +90,7 @@
   let chosen = $state<DefaultLoadouts['roles']>();
   let preview = $state<LoadoutPreview>();
   let skills = $state<SkillRow[]>([]);
+  let plugins = $state<PluginRow[]>([]);
   let servers = $state<Server[]>([]);
   let failed = $state(false);
   let previewing = $state(false);
@@ -161,6 +164,20 @@
     return [...active, ...kept];
   }
 
+  // Every active plugin, then each plugin the role holds that isn't active anymore, as the preview resolved it.
+  function pluginChoices(resolved: RolePreview): PluginChoice[] {
+    const active = plugins.map((plugin): PluginChoice => ({
+      id: plugin.id, name: plugin.name, version: plugin.latestVersion, hidden: plugin.hiddenCharacters, note: '',
+    }));
+    const kept = (resolved.plugins ?? [])
+      .filter((plugin) => !plugins.some((entry) => entry.id === plugin.pluginId))
+      .map((plugin): PluginChoice => ({
+        id: plugin.pluginId, name: plugin.name, version: plugin.version, hidden: plugin.hiddenCharacters,
+        note: problemsWith(resolved, { plugin: plugin.name }),
+      }));
+    return [...active, ...kept];
+  }
+
   // The tools each active server offers the role, then each tool the role holds that no server offers it anymore, as the preview
   // resolved it. A tool the role doesn't hold yet can't be added while its server or its pending listing holds it back.
   function toolGroups(role: Role, held: readonly Tool[], resolved: RolePreview): ToolGroup[] {
@@ -170,10 +187,12 @@
         const tool = { serverId: server.id, name: offer.name };
         const reason = server.reason ?? (server.underReview.includes(offer.name) ? 'Changed: accept the new listing first' : '');
         const required = resolved.tools.some((entry) => entry.required && sameTool(entry, tool));
-        const blocked = reason !== '' && !held.some((entry) => sameTool(entry, tool));
+        const isHeld = held.some((entry) => sameTool(entry, tool));
+        const blocked = reason !== '' && !isHeld;
+        const heldProblem = isHeld ? problemsWith(resolved, { server: server.name, tool: `${server.name}.${offer.name}` }) : '';
         return {
           name: offer.name, source: offer.source, hidden: offer.hiddenCharacters, required, disabled: required || blocked,
-          note: blocked ? reason : '',
+          note: blocked ? reason : heldProblem,
         };
       }),
     }));
@@ -195,13 +214,23 @@
     return Object.fromEntries(roles.map(({ role }) => {
       const resolved = resolution.roles[role];
       const skillNames = new Map(skillChoices(resolved).map((choice): [string, string] => [choice.id, choice.name]));
+      const pluginNames = new Map(pluginChoices(resolved).map((choice): [string, string] => [choice.id, choice.name]));
       const toolNames = new Map(toolGroups(role, held[role].tools, resolved).flatMap((group) => group.choices.map(
         (choice): [string, string] => [toolKey({ serverId: group.id, name: choice.name }), `${group.name}.${choice.name}`])));
       return [role, {
         skills: saving[role].skills.map((id) => skillNames.get(id)),
+        plugins: (saving[role].plugins ?? []).map((id) => pluginNames.get(id)),
         tools: saving[role].tools.map((tool) => toolNames.get(toolKey(tool))),
       }];
     }));
+  }
+
+  function normalizeRoles(raw: DefaultLoadouts['roles']): DefaultLoadouts['roles'] {
+    return {
+      planner: { skills: [...raw.planner.skills], plugins: [...(raw.planner.plugins ?? [])], tools: structuredClone(raw.planner.tools) },
+      implementer: { skills: [...raw.implementer.skills], plugins: [...(raw.implementer.plugins ?? [])], tools: structuredClone(raw.implementer.tools) },
+      reviewer: { skills: [...raw.reviewer.skills], plugins: [...(raw.reviewer.plugins ?? [])], tools: structuredClone(raw.reviewer.tools) },
+    };
   }
 
   // Reads every page of a store's list.
@@ -216,12 +245,13 @@
     return items;
   }
 
-  // The stored defaults, what they resolve to, and the skills and servers to choose from. Only active ones are listed.
+  // The stored defaults, what they resolve to, and the skills, plugins, and servers to choose from. Only active ones are listed.
   async function load() {
-    const [loadouts, resolution, skillRows, details] = await Promise.all([
+    const [loadouts, resolution, skillRows, pluginRows, details] = await Promise.all([
       readStore<DefaultLoadouts>(loadoutsUrl, lifetime.signal),
       readStore<LoadoutPreview>(previewUrl, lifetime.signal),
       readAll<SkillRow>('/api/settings/skills'),
+      readAll<PluginRow>('/api/settings/plugins'),
       readAll<McpServerRow>('/api/settings/mcp-servers').then((rows) => Promise.all(rows.map((row) =>
         readStore<McpServerDetail>(`/api/settings/mcp-servers/${encodeURIComponent(row.id)}`, lifetime.signal)))),
     ]);
@@ -229,10 +259,11 @@
       throw new Error('Invalid default loadouts response.');
     }
     skills = skillRows;
+    plugins = pluginRows;
     servers = details.map(serverOf);
     preview = resolution;
     stored = loadouts;
-    chosen = structuredClone(loadouts.roles);
+    chosen = normalizeRoles(loadouts.roles);
   }
 
   // A failed read stays inside this section, so the rest of the settings keep working.
@@ -280,6 +311,11 @@
     chosen![role].skills = on ? [...others, id] : others;
   }
 
+  function setPlugin(role: Role, id: string, on: boolean) {
+    const others = (chosen![role].plugins ?? []).filter((entry) => entry !== id);
+    chosen![role].plugins = on ? [...others, id] : others;
+  }
+
   function setTool(role: Role, tool: Tool, on: boolean) {
     const others = chosen![role].tools.filter((entry) => !sameTool(entry, tool));
     chosen![role].tools = on ? [...others, tool] : others;
@@ -302,7 +338,7 @@
         throw error;
       }
       stored = saved;
-      chosen = structuredClone(saved.roles);
+      chosen = normalizeRoles(saved.roles);
       status = 'Saved your default loadouts.';
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
       try {
@@ -325,7 +361,7 @@
   <div class="section-head">
     <div>
       <h2 id={`${uid}-heading`}>Default loadouts</h2>
-      <p class="muted intro">The skills and tools each role starts with in a BYOC run.</p>
+      <p class="muted intro">The skills, plugins, and tools each role starts with in a BYOC run.</p>
     </div>
     {#if showRoleSwitcher && stored && preview && chosen}
       <div class="role-tabs" role="group" aria-label="BYOC role loadouts">
@@ -371,6 +407,7 @@
         {@const count = selection[role].tools.length}
         {@const overBudget = count > toolWarningThreshold}
         {@const skillOptions = skillChoices(resolved)}
+        {@const pluginOptions = pluginChoices(resolved)}
         <fieldset class="role" disabled={busy} hidden={activeRole !== role}>
           <legend>{label}</legend>
 
@@ -409,6 +446,28 @@
                   </div>
                 {:else}
                   <p class="muted empty">No skills to choose from.</p>
+                {/each}
+              </div>
+            </fieldset>
+
+            <fieldset class="part matrix-row">
+              <legend>Plugins</legend>
+              <div class="rack">
+                {#each pluginOptions as choice, index (choice.id)}
+                  {@const noteId = `${uid}-${role}-plugin-${index}`}
+                  {@const checked = (selection[role].plugins ?? []).includes(choice.id)}
+                  <div class="choice">
+                    <label class="cartridge" class:checked class:flagged={choice.hidden > 0 || !!choice.note}>
+                      <input type="checkbox" {checked} aria-describedby={choice.note ? noteId : undefined}
+                        onchange={(event) => setPlugin(role, choice.id, event.currentTarget.checked)} />
+                      <span class="name">{choice.name}</span>
+                      {#if choice.version !== null}<span class="chip">{`v${choice.version}`}</span>{/if}
+                      {#if choice.hidden > 0}<span class="chip flag">{hiddenCharactersLabel(choice.hidden)}</span>{/if}
+                    </label>
+                    {#if choice.note}<span class="note" id={noteId}>{choice.note}</span>{/if}
+                  </div>
+                {:else}
+                  <p class="muted empty">No plugins to choose from.</p>
                 {/each}
               </div>
             </fieldset>
@@ -502,6 +561,16 @@
                       <code>{skill.name}</code>
                       {#if skill.version !== null}{`v${skill.version}`}{/if}
                       {#if skill.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(skill.hiddenCharacters)}</span>{/if}
+                    </span>
+                  {:else}None{/each}
+                </dd>
+                <dt>Plugins</dt>
+                <dd>
+                  {#each resolved.plugins ?? [] as plugin (plugin.pluginId)}
+                    <span>
+                      <code>{plugin.name}</code>
+                      {#if plugin.version !== null}{`v${plugin.version}`}{/if}
+                      {#if plugin.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(plugin.hiddenCharacters)}</span>{/if}
                     </span>
                   {:else}None{/each}
                 </dd>

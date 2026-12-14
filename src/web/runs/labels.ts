@@ -1,6 +1,6 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
 
-export const workModeLabel = { github_managed: 'GitHub-managed', factory_managed: 'Factory-managed' } as const;
+export const workModeLabel = { github_managed: 'GitHub-managed', factory_managed: 'Factory-managed', byoc: 'BYOC' } as const;
 
 const reasons = new Map(Object.entries({
   RUNS_DISABLED: 'Team runs are turned off for this Factory.',
@@ -56,6 +56,13 @@ const reasons = new Map(Object.entries({
   WORKSPACE_ERROR: 'The local run workspace could not be prepared.',
   WORKSPACE_DIVERGED: 'The run branch diverged from the local workspace.',
   FORBIDDEN_PATH_MODIFIED: 'The session modified a protected path (.git or .github/workflows).',
+  BYOC_NO_RUNNER: 'No BYOC runner is paired. Pair a runner in Settings → Runners.',
+  BYOC_RUNNER_OFFLINE: 'No paired BYOC runner is online right now.',
+  BYOC_RUNNER_NEEDS_COPILOT: 'Approve Copilot on a paired BYOC runner in Settings → Runners.',
+  BYOC_ENGINE_UNAVAILABLE: 'The Copilot engine is unavailable on online BYOC runners.',
+  BYOC_LOADOUT_INVALID: 'Fix default loadout problems in Settings before starting a BYOC run.',
+  BYOC_LOCAL_MCP_UNSUPPORTED: 'Local MCP servers in default loadouts are not supported on BYOC.',
+  BYOC_SESSION_INTERRUPTED: 'The BYOC runner session was interrupted.',
 }));
 
 const failureCategories = new Map(Object.entries({
@@ -100,7 +107,7 @@ export function mergeReasonText(code: string): string {
 }
 
 export function workModeText(mode: string): string {
-  return mode === 'github_managed' || mode === 'factory_managed' ? workModeLabel[mode] : 'Unknown work mode';
+  return mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc' ? workModeLabel[mode] : 'Unknown work mode';
 }
 
 export function failureCategoryText(category: string): string {

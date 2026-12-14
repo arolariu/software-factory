@@ -1129,7 +1129,7 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
     if (url === '/api/settings/instance') return Response.json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
     if (url === '/api/copilot/default-loadouts') return Response.json({ version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } } });
     if (url === '/api/copilot/default-loadouts/preview') return Response.json({ roles: { planner: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, implementer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, reviewer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] } } });
-    if (url === '/api/settings/skills' || url === '/api/settings/mcp-servers') return Response.json({ items: [], nextCursor: null });
+    if (url === '/api/settings/skills' || url === '/api/settings/plugins' || url === '/api/settings/mcp-servers') return Response.json({ items: [], nextCursor: null });
     if (url.startsWith('/api/runs')) return new Response(null, { status: 404 });
     if (url === '/api/access-checks') return Response.json({ items: [catalog] });
     return new Response(null, { status: 404 });

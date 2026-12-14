@@ -239,3 +239,70 @@ it('allows switching between GitHub-managed and Factory-managed when both runtim
     implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'claude-sonnet-4' },
   });
 });
+
+it('supports selecting BYOC runtime with runner picker and displays BYOC precondition reason when unavailable', async () => {
+  const runnerDefault = '11111111-1111-4111-8111-111111111111';
+  const runnerRelay = '22222222-2222-4222-8222-222222222222';
+  const byocAvailable = {
+    ...options,
+    workModes: { github_managed: { available: true }, factory_managed: { available: true }, byoc: { available: true } },
+    byocRunners: [
+      { id: runnerRelay, name: 'remote-mac', online: true, linkPath: 'relay', capacity: 4, runningSessions: 1, engineAvailable: true, isDefault: false },
+      { id: runnerDefault, name: 'local-box', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true },
+    ],
+    models: {
+      availability: { available: true },
+      items: [
+        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low'], workModes: ['github_managed', 'factory_managed', 'byoc'] },
+        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed', 'byoc'] },
+      ],
+    },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+      reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'gpt-5' },
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(byocAvailable)));
+  const onConfirm = vi.fn();
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
+  const byocRadio = dialog.getByRole('radio', { name: 'BYOC (paired runner)' });
+  await byocRadio.click();
+  await expect.element(byocRadio).toBeChecked();
+
+  const runnerSelect = dialog.getByLabelText('BYOC runner');
+  await expect.element(runnerSelect).toHaveValue(runnerDefault);
+  const optTexts = [...runnerSelect.element().querySelectorAll('option')].map((o) => o.textContent);
+  expect(optTexts.some((t) => t?.includes('local-box') && t.includes('direct') && t.includes('0/2'))).toBe(true);
+  expect(optTexts.some((t) => t?.includes('remote-mac') && t.includes('relay') && t.includes('1/4'))).toBe(true);
+
+  await runnerSelect.selectOptions(runnerRelay);
+  await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
+  expect(onConfirm).toHaveBeenCalledWith({
+    copilotAccountId: 'copilot-1',
+    workMode: 'byoc',
+    runnerId: runnerRelay,
+    planner: { model: 'gpt-5' },
+    implementer: { model: 'gpt-5' },
+    reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'gpt-5' },
+  });
+  await unmount(app);
+  app = undefined;
+
+  // When BYOC is unavailable, show the exact precondition reason text
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...byocAvailable,
+    workModes: {
+      github_managed: { available: true },
+      factory_managed: { available: false, reasonCode: 'MODE_DISABLED' },
+      byoc: { available: false, reasonCode: 'BYOC_RUNNER_OFFLINE' },
+    },
+  })));
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  await expect.element(page.getByText(/No paired BYOC runner is online right now\./)).toBeVisible();
+});

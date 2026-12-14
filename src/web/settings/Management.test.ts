@@ -45,6 +45,7 @@ const loadoutReads: Record<string, unknown> = {
   '/api/copilot/default-loadouts': { version: 0, roles: { planner: emptyRole, implementer: emptyRole, reviewer: emptyRole } },
   '/api/copilot/default-loadouts/preview': { roles: { planner: readyRole, implementer: readyRole, reviewer: readyRole } },
   '/api/settings/skills': { items: [], nextCursor: null },
+  '/api/settings/plugins': { items: [], nextCursor: null },
   '/api/settings/mcp-servers': { items: [], nextCursor: null },
   '/api/runners': emptyRunners,
 };

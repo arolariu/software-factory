@@ -35,18 +35,40 @@ export function confirmedRunId(receipt: ApiDto<'runAccepted'>): string {
 
 type WorkMode = keyof ApiDto<'runOptions'>['workModes'];
 const isWorkMode = (mode: string | undefined): mode is WorkMode =>
-  mode === 'github_managed' || mode === 'factory_managed';
+  mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc';
+
+export function defaultByocRunnerId(runners: ApiDto<'runOptions'>['byocRunners']): string | undefined {
+  const ready = (runners ?? []).filter((runner) => runner.online && runner.engineAvailable);
+  return (ready.find((runner) => runner.isDefault) ?? ready[0])?.id;
+}
+
+export function byocRunnerOptionLabel(runner: NonNullable<ApiDto<'runOptions'>['byocRunners']>[number]): string {
+  const link = runner.linkPath ?? (runner.online ? 'direct' : 'offline');
+  const tags = [
+    runner.isDefault ? 'default' : null,
+    link,
+    `${runner.runningSessions}/${runner.capacity}`,
+    runner.online && !runner.engineAvailable ? 'engine unavailable' : null,
+  ].filter(Boolean);
+  return `${runner.name} (${tags.join(' · ')})`;
+}
 
 export function defaultRunLaunch(options: ApiDto<'runOptions'>): RunLaunch | undefined {
   if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
   const defaults = options.defaults;
   if (!isWorkMode(defaults.workMode) || !options.workModes[defaults.workMode]?.available) return undefined;
-  return defaults.workMode === 'github_managed'
-    ? {
+  if (defaults.workMode === 'github_managed') {
+    return {
       copilotAccountId: options.copilotAccountId, workMode: defaults.workMode, planner: { model: defaults.planner.model },
       ...(defaults.merger && { merger: defaults.merger }),
-    }
-    : { copilotAccountId: options.copilotAccountId, ...defaults };
+    };
+  }
+  if (defaults.workMode === 'byoc') {
+    const runnerId = defaultByocRunnerId(options.byocRunners);
+    if (!runnerId) return undefined;
+    return { copilotAccountId: options.copilotAccountId, ...defaults, runnerId };
+  }
+  return { copilotAccountId: options.copilotAccountId, ...defaults };
 }
 
 export function customRunLaunch(
@@ -54,6 +76,7 @@ export function customRunLaunch(
   plannerModel: string,
   customInstructions: string,
   workModeOverride?: WorkMode,
+  runnerIdOverride?: string,
 ): RunLaunch | undefined {
   if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
   const defaults = options.defaults;
@@ -72,6 +95,13 @@ export function customRunLaunch(
       ...(instructions && { customInstructions: instructions }),
     };
   }
+  let runnerId: string | undefined;
+  if (workMode === 'byoc') {
+    const candidateId = runnerIdOverride ?? defaultByocRunnerId(options.byocRunners);
+    const runner = (options.byocRunners ?? []).find((entry) => entry.id === candidateId && entry.online && entry.engineAvailable);
+    if (!runner) return undefined;
+    runnerId = runner.id;
+  }
   const effort = defaults.planner.reasoningEffort;
   const planner = effort && selected.supportedEfforts.includes(effort)
     ? { model: selected.id, reasoningEffort: effort } : { model: selected.id };
@@ -81,7 +111,9 @@ export function customRunLaunch(
     ? (supports(defaults.merger.model) ? defaults.merger : { model: selected.id })
     : undefined;
   return {
-    copilotAccountId: options.copilotAccountId, workMode, planner, implementer, reviewer,
+    copilotAccountId: options.copilotAccountId, workMode,
+    ...(runnerId && { runnerId }),
+    planner, implementer, reviewer,
     ...(merger && { merger }),
     ...(instructions && { customInstructions: instructions }),
   };
@@ -119,6 +151,15 @@ export function runAction(runId: string, input: ApiDto<'runAction'>, signal: Abo
 
 export function stopRun(runId: string, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
   return post(`${runPath(runId)}/stop`, { confirmed: true }, signal);
+}
+
+export function answerRunQuestion(
+  runId: string,
+  questionId: string,
+  answer: string,
+  signal: AbortSignal,
+): Promise<ApiDto<'byocQuestion'>> {
+  return post(`${runPath(runId)}/questions/${encodeURIComponent(questionId)}/answer`, { answer }, signal);
 }
 
 export function readCopilotAccounts(signal: AbortSignal): Promise<ApiDto<'copilotAccounts'>> {

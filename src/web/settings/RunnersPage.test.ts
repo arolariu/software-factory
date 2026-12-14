@@ -462,7 +462,7 @@ describe('RunnersPage', () => {
     await expect.element(page.getByText('Online · relay', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Needs Copilot', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Offline', { exact: true })).toBeVisible();
-    await expect.element(page.getByText('2 of 4 running · 1 parked')).toBeVisible();
+    await expect.element(page.getByText('2 / 4 running · 1 parked')).toBeVisible();
     await expect.element(page.getByText(/Windows x64 · 0\.1\.0/)).toBeVisible();
     await expect.element(page.getByText(/macOS arm64 · 0\.1\.0/)).toBeVisible();
     await expect.element(page.getByText(/Linux arm64 · 0\.1\.0/)).toBeVisible();
@@ -1296,5 +1296,38 @@ describe('RunnersPage', () => {
 
     await vi.advanceTimersByTimeAsync(6_000);
     expect(pairing2Polls).toBe(1);
+  });
+
+  it('displays runningSessions / capacity, Engine ready / Engine unavailable indicators, and loopback guidance banner when relayMode is none', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
+          runners: [
+            makeRunner({ id: RUNNER_1, name: 'ready-box', runningSessions: 2, capacity: 5, parkedSessions: 0, engineAvailable: true }),
+            makeRunner({ id: RUNNER_2, name: 'missing-cli-box', isDefault: false, runningSessions: 0, capacity: 3, parkedSessions: 1, engineAvailable: false }),
+          ],
+        }));
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    // Capacity ratio and engine status indicators
+    await expect.element(page.getByText('2 / 5 running · 0 parked')).toBeVisible();
+    await expect.element(page.getByText('0 / 3 running · 1 parked')).toBeVisible();
+    await expect.element(page.getByText('Engine ready', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Engine unavailable', { exact: true })).toBeVisible();
+
+    // Loopback-only remote-runner guidance banner appears when relayMode is 'none'
+    const guidance = page.getByText(/Direct-only mode binds the gateway to loopback/);
+    await expect.element(guidance).toBeVisible();
+    expect(guidance.element().textContent).toContain('127.0.0.1');
+    expect(guidance.element().textContent).toContain('iroh-relay');
+
+    // Switching relayMode to 'n0' hides the loopback-only banner
+    await page.getByLabelText(/n0 public relay/i).click();
+    await expect.element(guidance).not.toBeInTheDocument();
   });
 });
