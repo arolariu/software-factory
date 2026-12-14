@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -656,6 +657,56 @@ describe('check-scope.mjs', () => {
       forbiddenPaths: ['.github/workflows/ci.yml'],
       changedFiles: expect.arrayContaining(['.github/workflows/ci.yml', 'moved.yml']),
     });
+  }, 15_000);
+
+  it('detects .git/hooks and .git/config tampering alongside a source edit', () => {
+    const dir = makeDir();
+    initGitRepo(dir);
+    const configPath = join(dir, '.git', 'config');
+    const baselineSha256 = createHash('sha256').update(readFileSync(configPath)).digest('hex');
+
+    // Legitimate source edit passes with matching baseline SHA-256.
+    writeFileSync(join(dir, 'src', 'app.ts'), 'export const value = 42;\n', 'utf8');
+    const cleanWithBaseline = runScript(CHECK_SCOPE, [
+      '--workspace', dir,
+      '--git-config-sha256', baselineSha256,
+    ]);
+    expect(cleanWithBaseline.exitCode).toBe(0);
+    expect(cleanWithBaseline.json).toMatchObject({ ok: true, forbiddenPaths: [] });
+
+    // Adding a non-.sample hook in .git/hooks fails even though git status ignores it.
+    const hookPath = join(dir, '.git', 'hooks', 'pre-commit');
+    writeFileSync(hookPath, '#!/bin/sh\necho pwned\n', 'utf8');
+    const hookTamper = runScript(CHECK_SCOPE, ['--workspace', dir]);
+    expect(hookTamper.exitCode).toBe(1);
+    expect(hookTamper.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.git/hooks/pre-commit'],
+    });
+    rmSync(hookPath, { force: true });
+
+    // Tampering with .git/config (e.g., core.hooksPath) fails both with and without baseline.
+    git(dir, ['config', '--local', 'core.hooksPath', '.evil-hooks']);
+    const configTamperNoBaseline = runScript(CHECK_SCOPE, ['--workspace', dir]);
+    expect(configTamperNoBaseline.exitCode).toBe(1);
+    expect(configTamperNoBaseline.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.git/config'],
+    });
+
+    const configTamperBaseline = runScript(CHECK_SCOPE, [
+      '--workspace', dir,
+      '--git-config-sha256', baselineSha256,
+    ]);
+    expect(configTamperBaseline.exitCode).toBe(1);
+    expect(configTamperBaseline.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.git/config'],
+    });
+
+    // Invalid --git-config-sha256 exits 2.
+    const badHash = runScript(CHECK_SCOPE, ['--workspace', dir, '--git-config-sha256', 'not-a-sha']);
+    expect(badHash.exitCode).toBe(2);
   }, 15_000);
 });
 
@@ -1812,6 +1863,62 @@ describe('check-merge-state.mjs', () => {
     expect(standaloneDiff3.json).toMatchObject({
       ok: false,
       conflictMarkers: [{ path: 'conflict.txt', line: 2, marker: '|||||||' }],
+    });
+  });
+
+  it('detects .git/hooks and .git/config tampering in check-merge-state.mjs', { timeout: 30_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    writeFileSync(join(dir, 'file.txt'), 'clean\n', 'utf8');
+    git(dir, ['add', '.']);
+    const headSha = gitCommit(dir, 'initial');
+    const baselineSha256 = createHash('sha256').update(readFileSync(join(dir, '.git', 'config'))).digest('hex');
+
+    const okBaseline = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+      '--git-config-sha256', baselineSha256,
+    ]);
+    expect(okBaseline.exitCode).toBe(0);
+
+    const hookPath = join(dir, '.git', 'hooks', 'post-merge');
+    writeFileSync(hookPath, '#!/bin/sh\necho tampered\n', 'utf8');
+    const hookFail = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+    ]);
+    expect(hookFail.exitCode).toBe(1);
+    expect(hookFail.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.git/hooks/post-merge'],
+    });
+    rmSync(hookPath, { force: true });
+
+    git(dir, ['config', '--local', 'submodule.recurse', 'true']);
+    const configFail = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+    ]);
+    expect(configFail.exitCode).toBe(1);
+    expect(configFail.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.git/config'],
+    });
+
+    const configBaselineFail = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+      '--git-config-sha256', baselineSha256,
+    ]);
+    expect(configBaselineFail.exitCode).toBe(1);
+    expect(configBaselineFail.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.git/config'],
     });
   });
 });

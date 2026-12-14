@@ -1,12 +1,26 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 
 const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const VISUAL_EVIDENCE_PREFIX = '.software-factory/visual-evidence';
+const CONFIG_SHA256_PATTERN = /^[0-9a-fA-F]{64}$/;
+const DANGEROUS_LOCAL_CONFIG_KEYS = new Set([
+  'core.fsmonitor',
+  'core.sshcommand',
+  'core.pager',
+  'core.editor',
+  'core.askpass',
+  'credential.helper',
+  'diff.external',
+  'http.extraheader',
+  'include.path',
+]);
+const DANGEROUS_LOCAL_CONFIG_PREFIXES = ['alias.', 'filter.', 'includeif.', 'credential.'];
 
 class CliExit extends Error {
   constructor(payload, exitCode) {
@@ -215,6 +229,114 @@ function escapesWorkspace(workspaceCanonical, relPath) {
   }
 }
 
+function isSafeNullHooksPath(value) {
+  const trimmed = value.trim();
+  if (process.platform === 'win32') {
+    return trimmed.toLowerCase() === 'nul' || trimmed === '/dev/null';
+  }
+  return trimmed === '/dev/null';
+}
+
+function inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigSha256, diagnostics) {
+  const forbidden = new Set();
+  let inspectionFailed = false;
+
+  const configPath = join(gitDir, 'config');
+  let configBytes = null;
+  try {
+    configBytes = readFileSync(configPath);
+  } catch {
+    inspectionFailed = true;
+    forbidden.add('.git/config');
+    diagnostics.push('Could not read .git/config.');
+  }
+
+  if (configBytes !== null) {
+    if (expectedConfigSha256 !== null) {
+      const actualHash = createHash('sha256').update(configBytes).digest('hex');
+      if (actualHash !== expectedConfigSha256) {
+        forbidden.add('.git/config');
+        diagnostics.push('.git/config differs from pre-turn baseline SHA-256.');
+      }
+    } else {
+      let configList;
+      try {
+        configList = execFileSync('git', ['config', '--local', '--list', '-z'], {
+          cwd: workspaceCanonical,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          maxBuffer: 4 * 1024 * 1024,
+        });
+      } catch {
+        inspectionFailed = true;
+        forbidden.add('.git/config');
+        diagnostics.push('Could not inspect local git configuration.');
+        configList = null;
+      }
+
+      if (configList !== null) {
+        for (const entry of configList.split('\0')) {
+          if (!entry) continue;
+          const nlIdx = entry.indexOf('\n');
+          const key = (nlIdx === -1 ? entry : entry.slice(0, nlIdx)).toLowerCase();
+          const val = nlIdx === -1 ? '' : entry.slice(nlIdx + 1);
+          if (key === 'core.hookspath') {
+            if (!isSafeNullHooksPath(val)) {
+              forbidden.add('.git/config');
+              diagnostics.push('Protected git config core.hooksPath is set to an unsafe value.');
+            }
+          } else if (key === 'submodule.recurse') {
+            if (val.trim().toLowerCase() !== 'false') {
+              forbidden.add('.git/config');
+              diagnostics.push('Protected git config submodule.recurse must be false.');
+            }
+          } else if (
+            DANGEROUS_LOCAL_CONFIG_KEYS.has(key) ||
+            DANGEROUS_LOCAL_CONFIG_PREFIXES.some((prefix) => key.startsWith(prefix))
+          ) {
+            forbidden.add('.git/config');
+            diagnostics.push(`Protected local git config key is forbidden: ${key}.`);
+          }
+        }
+      }
+    }
+  }
+
+  const hooksDir = join(gitDir, 'hooks');
+  let hooksStat = null;
+  try {
+    hooksStat = lstatSync(hooksDir);
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') {
+      inspectionFailed = true;
+      forbidden.add('.git/hooks');
+      diagnostics.push('Could not inspect .git/hooks.');
+    }
+  }
+
+  if (hooksStat !== null) {
+    if (hooksStat.isSymbolicLink() || !hooksStat.isDirectory()) {
+      inspectionFailed = true;
+      forbidden.add('.git/hooks');
+      diagnostics.push('.git/hooks is not a regular directory.');
+    } else {
+      try {
+        for (const entry of readdirSync(hooksDir)) {
+          if (!entry.endsWith('.sample')) {
+            forbidden.add(`.git/hooks/${entry}`);
+          }
+        }
+      } catch {
+        inspectionFailed = true;
+        forbidden.add('.git/hooks');
+        diagnostics.push('Could not list .git/hooks.');
+      }
+    }
+  }
+
+  return { forbidden: [...forbidden].sort(), inspectionFailed };
+}
+
 function parseCli(argv) {
   let values;
   try {
@@ -226,6 +348,7 @@ function parseCli(argv) {
         workspace: { type: 'string' },
         base: { type: 'string' },
         'target-paths': { type: 'string' },
+        'git-config-sha256': { type: 'string' },
       },
     }));
   } catch (error) {
@@ -247,12 +370,21 @@ function parseCli(argv) {
     baseRef = trimmedBase;
   }
 
+  let expectedConfigSha256 = null;
+  if (values['git-config-sha256'] !== undefined) {
+    const trimmedHash = values['git-config-sha256'].trim();
+    if (!CONFIG_SHA256_PATTERN.test(trimmedHash)) {
+      failUsage('Invalid --git-config-sha256 value. Expected a 64-character hex SHA-256 digest.');
+    }
+    expectedConfigSha256 = trimmedHash.toLowerCase();
+  }
+
   const targetPaths = parseTargetPaths(values['target-paths']);
-  return { workspacePath: resolve(workspaceRaw), baseRef, targetPaths };
+  return { workspacePath: resolve(workspaceRaw), baseRef, targetPaths, expectedConfigSha256 };
 }
 
 function main() {
-  const { workspacePath, baseRef, targetPaths } = parseCli(process.argv.slice(2));
+  const { workspacePath, baseRef, targetPaths, expectedConfigSha256 } = parseCli(process.argv.slice(2));
   const diagnostics = [];
 
   let workspaceCanonical;
@@ -290,8 +422,11 @@ function main() {
     );
   }
 
+  let gitDir;
   let statusOutput;
   try {
+    const gitDirRaw = runGit(workspaceCanonical, ['rev-parse', '--git-dir']).trim();
+    gitDir = resolve(workspaceCanonical, gitDirRaw);
     statusOutput = runGit(workspaceCanonical, ['status', '--porcelain', '-z', '-uall']);
   } catch {
     emit(
@@ -367,7 +502,11 @@ function main() {
   const untrackedFiles = [...untracked].filter((p) => !isVisualEvidenceStagingPath(p)).sort();
   const evaluatedPaths = [...new Set([...changedFiles, ...untrackedFiles])].sort();
 
-  const forbiddenPaths = evaluatedPaths.filter((p) => isForbiddenPath(p));
+  const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigSha256, diagnostics);
+  const forbiddenPaths = [...new Set([
+    ...evaluatedPaths.filter((p) => isForbiddenPath(p)),
+    ...gitMetaCheck.forbidden,
+  ])].sort();
   for (const forbidden of forbiddenPaths) {
     diagnostics.push(`Forbidden path modified: ${forbidden}`);
   }
@@ -388,7 +527,7 @@ function main() {
     diagnostics.push('No changed or untracked files found in workspace.');
   }
 
-  const ok = !emptyDiff && forbiddenPaths.length === 0 && escapingSymlinks.length === 0;
+  const ok = !gitMetaCheck.inspectionFailed && !emptyDiff && forbiddenPaths.length === 0 && escapingSymlinks.length === 0;
   emit(
     {
       ok,
