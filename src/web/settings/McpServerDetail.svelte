@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type {
     McpServerDetail, McpServerRow, McpServerSaved, McpServerVersion, ToolDto, ToolListing,
@@ -110,21 +111,21 @@
     onsync?.(next.server);
   }
 
-  async function load() {
-    applyDetail(await readStore<McpServerDetail>(path, lifetime.signal));
+  async function load(traceContext?: Context) {
+    applyDetail(await readStore<McpServerDetail>(path, lifetime.signal, traceContext));
   }
 
   onMount(() => {
-    void perform(load);
+    void perform(() => load());
     return () => lifetime.abort();
   });
 
   // Reloads the server when the problem means the page shows an outdated one, then reports the problem.
-  async function reloadingOn<T>(code: string, request: () => Promise<T>): Promise<T> {
+  async function reloadingOn<T>(code: string, request: () => Promise<T>, traceContext?: Context): Promise<T> {
     try {
       return await request();
     } catch (error) {
-      if (problemCode(error) === code) await load();
+      if (problemCode(error) === code) await load(traceContext);
       throw error;
     }
   }
@@ -196,10 +197,10 @@
     secretValue = '';
     void perform(() => trackAction('ui.action.capability.mcp_save_secret', {
       'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'save_secret', 'mcp.id': id,
-    }, async () => {
-      await sendStore(`${path}/secrets/${encodeURIComponent(name)}`, 'PUT', { value }, lifetime.signal);
+    }, async (ctx) => {
+      await sendStore(`${path}/secrets/${encodeURIComponent(name)}`, 'PUT', { value }, lifetime.signal, ctx);
       settingSecret = undefined;
-      await load();
+      await load(ctx);
       status = `Saved ${name}. Its value won't be shown again.`;
     }), explainSecret);
   }
@@ -207,9 +208,9 @@
   function confirmSecret(name: string, target: string) {
     void perform(() => trackAction('ui.action.capability.mcp_confirm_secret', {
       'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'confirm_secret', 'mcp.id': id,
-    }, async () => {
-      await sendStore(`${path}/secrets/${encodeURIComponent(name)}/confirm`, 'POST', undefined, lifetime.signal);
-      await load();
+    }, async (ctx) => {
+      await sendStore(`${path}/secrets/${encodeURIComponent(name)}/confirm`, 'POST', undefined, lifetime.signal, ctx);
+      await load(ctx);
       status = `Confirmed ${name} for ${target}.`;
     }));
   }
@@ -217,9 +218,9 @@
   function removeSecret(name: string) {
     void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
       'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'delete_secret', 'mcp.id': id,
-    }, async () => {
-      await sendStore(`${path}/secrets/${encodeURIComponent(name)}`, 'DELETE', undefined, lifetime.signal);
-      await load();
+    }, async (ctx) => {
+      await sendStore(`${path}/secrets/${encodeURIComponent(name)}`, 'DELETE', undefined, lifetime.signal, ctx);
+      await load(ctx);
       status = `Removed ${name}.`;
     }));
   }
@@ -227,10 +228,10 @@
   function listTools() {
     void perform(() => trackAction('ui.action.capability.mcp_list_tools', {
       'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'list_tools', 'mcp.id': id,
-    }, async () => {
+    }, async (ctx) => {
       const listing = (await reloadingOn('SERVER_CHANGED',
-        () => sendStore<ToolListing>(`${path}/tool-listing`, 'POST', undefined, lifetime.signal)))!;
-      await load();
+        () => sendStore<ToolListing>(`${path}/tool-listing`, 'POST', undefined, lifetime.signal, ctx), ctx))!;
+      await load(ctx);
       status = listing.acceptedAt === null ? 'Review the listed tools, then accept them.' : 'The tools match the accepted listing.';
     }), explainListing);
   }
@@ -238,9 +239,9 @@
   function accept(listingId: string) {
     void perform(() => trackAction('ui.action.capability.mcp_accept_listing', {
       'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'accept_listing', 'mcp.id': id,
-    }, async () => {
+    }, async (ctx) => {
       const url = `${path}/tool-listings/${encodeURIComponent(listingId)}/accept`;
-      applyDetail((await reloadingOn('LISTING_SUPERSEDED', () => sendStore<McpServerDetail>(url, 'POST', undefined, lifetime.signal)))!);
+      applyDetail((await reloadingOn('LISTING_SUPERSEDED', () => sendStore<McpServerDetail>(url, 'POST', undefined, lifetime.signal, ctx), ctx))!);
       status = 'Accepted the listing. Loadouts can use these tools now.';
     }));
   }

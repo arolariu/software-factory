@@ -1,7 +1,6 @@
-import { SpanKind, SpanStatusCode, TraceFlags, trace } from '@opentelemetry/api';
+import { context, SpanKind, SpanStatusCode, TraceFlags, trace, type Context } from '@opentelemetry/api';
 import {
   BROWSER_TRACER_NAME,
-  getActiveBrowserContext,
   getBrowserTelemetry,
   normalizeBrowserError,
   setSpanSafeError,
@@ -76,7 +75,11 @@ function isAbortError(error: unknown, signal?: AbortSignal | null): boolean {
   );
 }
 
-export async function tracedFetch(input: string, init?: RequestInit): Promise<Response> {
+export async function tracedFetch(
+  input: string,
+  init?: RequestInit,
+  traceContext?: Context,
+): Promise<Response> {
   const telemetry = getBrowserTelemetry();
   if (!telemetry || !telemetry.enabled) {
     return fetch(input, init);
@@ -93,8 +96,10 @@ export async function tracedFetch(input: string, init?: RequestInit): Promise<Re
 
   const isSameOriginApi = isSameOrigin && parsed.pathname.startsWith('/api/');
   const method = (init?.method ?? 'GET').toUpperCase();
+  const isSameOriginCsrfGet =
+    isSameOrigin && method === 'GET' && parsed.pathname === telemetry.csrfPath;
   const route = normalizeApiRoute(input);
-  const parentCtx = getActiveBrowserContext();
+  const parentCtx = traceContext ?? context.active();
   const span = trace.getTracer(BROWSER_TRACER_NAME).startSpan(
     'ui.http.request',
     {
@@ -108,7 +113,7 @@ export async function tracedFetch(input: string, init?: RequestInit): Promise<Re
   );
 
   let nextInit: RequestInit | undefined = init;
-  if (isSameOriginApi) {
+  if (isSameOriginApi && telemetry.configResolved) {
     const sc = span.spanContext();
     const sampled = (sc.traceFlags & TraceFlags.SAMPLED) === TraceFlags.SAMPLED ? '01' : '00';
     const headers = new Headers(init?.headers);
@@ -120,7 +125,9 @@ export async function tracedFetch(input: string, init?: RequestInit): Promise<Re
 
   const startedAt = performance.now();
   try {
-    const response = await fetch(input, nextInit);
+    const response = isSameOriginCsrfGet
+      ? await telemetry.runSerializedCsrfFetch(() => fetch(input, nextInit), init?.signal)
+      : await fetch(input, nextInit);
     const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 1_000) / 1_000);
     const status = response.status;
     const statusClass = `${Math.floor(status / 100)}xx`;
@@ -130,15 +137,17 @@ export async function tracedFetch(input: string, init?: RequestInit): Promise<Re
     if (status >= 400) {
       span.setStatus({ code: SpanStatusCode.ERROR });
       setSpanSafeError(span, { type: 'HttpError', code: `HTTP_${status}` });
-      telemetry.recordMetric({
-        name: 'ui.http.request.errors',
-        kind: 'counter',
-        attrs: {
-          'http.request.method': method,
-          'http.route': route,
-          'http.response.status_class': statusClass,
-        },
-        value: 1,
+      context.with(parentCtx, () => {
+        telemetry.recordMetric({
+          name: 'ui.http.request.errors',
+          kind: 'counter',
+          attrs: {
+            'http.request.method': method,
+            'http.route': route,
+            'http.response.status_class': statusClass,
+          },
+          value: 1,
+        });
       });
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
@@ -147,20 +156,22 @@ export async function tracedFetch(input: string, init?: RequestInit): Promise<Re
       }
     }
 
-    telemetry.recordMetric({
-      name: 'ui.http.request.duration',
-      kind: 'histogram',
-      unit: 'ms',
-      attrs: {
-        'http.request.method': method,
-        'http.route': route,
-        'http.response.status_class': statusClass,
-      },
-      value: durationMs,
-      count: 1,
-      sum: durationMs,
-      min: durationMs,
-      max: durationMs,
+    context.with(parentCtx, () => {
+      telemetry.recordMetric({
+        name: 'ui.http.request.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: {
+          'http.request.method': method,
+          'http.route': route,
+          'http.response.status_class': statusClass,
+        },
+        value: durationMs,
+        count: 1,
+        sum: durationMs,
+        min: durationMs,
+        max: durationMs,
+      });
     });
     span.end();
     return response;
@@ -168,50 +179,54 @@ export async function tracedFetch(input: string, init?: RequestInit): Promise<Re
     const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 1_000) / 1_000);
     if (isAbortError(error, init?.signal)) {
       span.setAttribute('http.aborted', true);
-      telemetry.recordMetric({
-        name: 'ui.http.request.duration',
-        kind: 'histogram',
-        unit: 'ms',
-        attrs: {
-          'http.request.method': method,
-          'http.route': route,
-          'http.aborted': true,
-        },
-        value: durationMs,
-        count: 1,
-        sum: durationMs,
-        min: durationMs,
-        max: durationMs,
+      context.with(parentCtx, () => {
+        telemetry.recordMetric({
+          name: 'ui.http.request.duration',
+          kind: 'histogram',
+          unit: 'ms',
+          attrs: {
+            'http.request.method': method,
+            'http.route': route,
+            'http.aborted': true,
+          },
+          value: durationMs,
+          count: 1,
+          sum: durationMs,
+          min: durationMs,
+          max: durationMs,
+        });
       });
     } else {
       const safeError = normalizeBrowserError(error, 'FETCH_FAILED');
       span.setStatus({ code: SpanStatusCode.ERROR });
       span.setAttribute('error.code', safeError.code);
       setSpanSafeError(span, safeError);
-      telemetry.recordMetric({
-        name: 'ui.http.request.errors',
-        kind: 'counter',
-        attrs: {
-          'http.request.method': method,
-          'http.route': route,
-          'error.code': safeError.code,
-        },
-        value: 1,
-      });
-      telemetry.recordMetric({
-        name: 'ui.http.request.duration',
-        kind: 'histogram',
-        unit: 'ms',
-        attrs: {
-          'http.request.method': method,
-          'http.route': route,
-          'error.code': safeError.code,
-        },
-        value: durationMs,
-        count: 1,
-        sum: durationMs,
-        min: durationMs,
-        max: durationMs,
+      context.with(parentCtx, () => {
+        telemetry.recordMetric({
+          name: 'ui.http.request.errors',
+          kind: 'counter',
+          attrs: {
+            'http.request.method': method,
+            'http.route': route,
+            'error.code': safeError.code,
+          },
+          value: 1,
+        });
+        telemetry.recordMetric({
+          name: 'ui.http.request.duration',
+          kind: 'histogram',
+          unit: 'ms',
+          attrs: {
+            'http.request.method': method,
+            'http.route': route,
+            'error.code': safeError.code,
+          },
+          value: durationMs,
+          count: 1,
+          sum: durationMs,
+          min: durationMs,
+          max: durationMs,
+        });
       });
     }
     span.end();

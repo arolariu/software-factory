@@ -960,7 +960,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     try {
       await checkAccess(owner, null);
     } catch {
-      if (!worker.signal.aborted) recordSafeFailure('JOBS_BACKGROUND_ACCESS_CHECK_FAILED', 'warn');
+      if (!worker.signal.aborted) {
+        logEvent('warn', 'JOBS_BACKGROUND_ACCESS_CHECK_FAILED', {
+          'reason.code': 'JOBS_BACKGROUND_ACCESS_CHECK_FAILED',
+        });
+      }
     }
     if (worker.signal.aborted) return;
     await task(owner);

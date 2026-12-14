@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type {
     ByocSettingsDto,
@@ -210,9 +211,9 @@
     copilotFlows = nextFlows;
   }
 
-  async function refreshRunners(showErrors = false) {
+  async function refreshRunners(showErrors = false, traceContext?: Context) {
     await guarded(async () => {
-      const data = await readRunners(lifetime.signal);
+      const data = await readRunners(lifetime.signal, traceContext);
       applyResponse(data);
     }, (error) => {
       if (showErrors) loadError = messageFor(error, 'Runners could not be loaded.');
@@ -269,11 +270,11 @@
     clearCopilotTimer(runnerId);
     await withRunner(runnerId, () => trackAction('ui.action.runner.grant_cancel', {
       'ui.component': 'RunnersPage', 'runner.id': runnerId, 'flow.id': flowId,
-    }, async () => {
+    }, async (ctx) => {
       await cancelRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
       removeCopilotFlow(runnerId);
       clearCopilotError(runnerId);
-      await refreshRunners();
+      await refreshRunners(false, ctx);
     }), (error) => {
       setCopilotError(runnerId, messageFor(error, 'Could not cancel Copilot approval.'));
     });
@@ -384,7 +385,7 @@
     try {
       await guarded(() => trackAction('ui.action.settings.save_byoc', {
         'ui.component': 'RunnersPage',
-      }, async () => {
+      }, async (ctx) => {
         const updated = await updateByocSettings({
           version: draftSettingsVersion,
           relayMode,
@@ -398,7 +399,7 @@
         accountSessionLimit = updated.accountSessionLimit;
         settingsDirty = false;
         shell.showToast('BYOC settings saved.');
-        await refreshRunners();
+        await refreshRunners(false, ctx);
       }), (error) => {
         settingsError = messageFor(error, 'Could not save BYOC settings.');
       });
@@ -418,10 +419,10 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
       'ui.component': 'RunnersPage', 'runner.id': runnerId, 'operation.name': 'rename',
-    }, async () => {
+    }, async (ctx) => {
       await updateRunner(runnerId, { name: renameDraft.trim() }, lifetime.signal);
       renamingId = null;
-      await refreshRunners();
+      await refreshRunners(false, ctx);
     }), (error) => {
       runnerError = messageFor(error, 'Could not rename runner.');
     });
@@ -431,9 +432,9 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
       'ui.component': 'RunnersPage', 'runner.id': runnerId, 'operation.name': 'set_default',
-    }, async () => {
+    }, async (ctx) => {
       await updateRunner(runnerId, { isDefault: true }, lifetime.signal);
-      await refreshRunners();
+      await refreshRunners(false, ctx);
     }), (error) => {
       runnerError = messageFor(error, 'Could not set default runner.');
     });
@@ -443,11 +444,11 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.delete', {
       'ui.component': 'RunnersPage', 'runner.id': runnerId,
-    }, async () => {
+    }, async (ctx) => {
       await unpairRunner(runnerId, lifetime.signal);
       removeCopilotFlow(runnerId);
       confirmingUnpairId = null;
-      await refreshRunners();
+      await refreshRunners(false, ctx);
       shell.refreshSession?.();
       shell.showToast('Runner unpaired.');
     }), (error) => {

@@ -290,10 +290,10 @@
     sent = namesOf(body.roles, stored!.roles, preview!);
     void perform(() => trackAction('ui.action.capability.loadouts_save', {
       'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'save',
-    }, async () => {
+    }, async (ctx) => {
       let saved: DefaultLoadouts;
       try {
-        saved = (await sendStore<DefaultLoadouts>(loadoutsUrl, 'PUT', body, lifetime.signal))!;
+        saved = (await sendStore<DefaultLoadouts>(loadoutsUrl, 'PUT', body, lifetime.signal, ctx))!;
       } catch (error) {
         // Defaults saved elsewhere replace the ones on the page, for the requester to review before saving again.
         if (problemCode(error) === 'SETTINGS_CHANGED') {
@@ -307,7 +307,7 @@
       status = 'Saved your default loadouts.';
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
       try {
-        preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
+        preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal, ctx);
       } catch (error) {
         logUiEvent('error', 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
       }

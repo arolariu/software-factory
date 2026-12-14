@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type {
     PluginDetail, PluginFile, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
@@ -88,13 +89,14 @@
     ));
   }
 
-  async function loadPlugin(id: string, versionNumber?: number, preserveDraft = false) {
+  async function loadPlugin(id: string, versionNumber?: number, preserveDraft = false, traceContext?: Context) {
+    const parentCtx = traceContext ?? context.active();
     const ticket = ++loadTicket;
-    const det = await getPluginDetail(id, lifetime.signal);
+    const det = await getPluginDetail(id, lifetime.signal, parentCtx);
     const targetVersion = versionNumber ?? det.plugin.latestVersion;
-    const vf = await getPluginVersion(id, targetVersion, lifetime.signal);
+    const vf = await getPluginVersion(id, targetVersion, lifetime.signal, parentCtx);
     const prev = targetVersion > 1
-      ? await getPluginVersion(id, targetVersion - 1, lifetime.signal)
+      ? await getPluginVersion(id, targetVersion - 1, lifetime.signal, parentCtx)
       : null;
     if (ticket !== loadTicket) return;
     const keepingDraft = preserveDraft && selectedId === id;
@@ -110,8 +112,13 @@
     confirmingDelete = false;
   }
 
-  async function loadList(cursor?: string, preserveSelectionDraft = false) {
-    const page = await listPlugins({ archived: filterMode === 'archived', ...(cursor ? { cursor } : {}) }, lifetime.signal);
+  async function loadList(cursor?: string, preserveSelectionDraft = false, traceContext?: Context) {
+    const parentCtx = traceContext ?? context.active();
+    const page = await listPlugins(
+      { archived: filterMode === 'archived', ...(cursor ? { cursor } : {}) },
+      lifetime.signal,
+      parentCtx,
+    );
     plugins = cursor ? [...plugins, ...page.items] : page.items;
     nextCursor = page.nextCursor;
     loaded = true;
@@ -119,7 +126,7 @@
       const currentVisible = plugins.find((p) => p.id === selectedId);
       const nextTarget = currentVisible ?? plugins[0];
       if (nextTarget) {
-        await loadPlugin(nextTarget.id);
+        await loadPlugin(nextTarget.id, undefined, false, parentCtx);
       } else {
         selectedId = null;
         detail = null;
@@ -174,14 +181,15 @@
     const current = detail;
     return perform(() => trackAction('ui.action.capability.plugin_edit', {
       'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'edit', 'plugin.id': current.plugin.id,
-    }, async () => {
+    }, async (ctx) => {
       const saved = await addPluginVersion(
         current.plugin.id,
         { baseVersion: current.plugin.latestVersion, files: draftFiles, ...(note ? { note } : {}) },
         lifetime.signal,
+        ctx,
       );
-      await loadList();
-      await loadPlugin(saved.detail.plugin.id);
+      await loadList(undefined, false, ctx);
+      await loadPlugin(saved.detail.plugin.id, undefined, false, ctx);
       statusNotice = saved.created
         ? `Saved ${saved.detail.plugin.name} v${saved.version}.`
         : `Nothing changed: ${saved.detail.plugin.name} v${saved.version} already has these files.`;
@@ -201,12 +209,12 @@
     const action = current.archived ? 'restore' : 'archive';
     void perform(() => trackAction(`ui.action.capability.plugin_${action}`, {
       'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': action, 'plugin.id': current.id,
-    }, async () => {
+    }, async (ctx) => {
       const updated = current.archived
-        ? await restorePlugin(current.id, lifetime.signal)
-        : await archivePlugin(current.id, lifetime.signal);
+        ? await restorePlugin(current.id, lifetime.signal, ctx)
+        : await archivePlugin(current.id, lifetime.signal, ctx);
       statusNotice = updated.plugin.archived ? `Archived ${updated.plugin.name}.` : `Restored ${updated.plugin.name}.`;
-      await loadList();
+      await loadList(undefined, false, ctx);
     }));
   }
 
@@ -216,11 +224,11 @@
     confirmingDelete = false;
     void perform(() => trackAction('ui.action.capability.plugin_delete', {
       'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete', 'plugin.id': target.id,
-    }, async () => {
-      await deletePlugin(target.id, lifetime.signal);
+    }, async (ctx) => {
+      await deletePlugin(target.id, lifetime.signal, ctx);
       selectedId = null;
       statusNotice = `Deleted ${target.name}.`;
-      await loadList();
+      await loadList(undefined, false, ctx);
     }));
   }
 
@@ -236,18 +244,18 @@
     });
     void perform(() => trackAction('ui.action.capability.plugin_create', {
       'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'create',
-    }, async () => {
+    }, async (ctx) => {
       const saved = await createPlugin({
         name: cleaned,
         ...(newDescription.trim() ? { description: newDescription.trim() } : {}),
         files,
         note: 'Created in Software Factory',
-      }, lifetime.signal);
+      }, lifetime.signal, ctx);
       intakeMode = null;
       filterMode = 'all';
       selectedId = saved.detail.plugin.id;
-      await loadList();
-      await loadPlugin(saved.detail.plugin.id);
+      await loadList(undefined, false, ctx);
+      await loadPlugin(saved.detail.plugin.id, undefined, false, ctx);
       statusNotice = `Created ${saved.detail.plugin.name} v1.`;
     }));
   }
@@ -281,12 +289,12 @@
     void perform(() => trackAction('ui.action.capability.plugin_import', {
       'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'import',
       ...(targetId ? { 'plugin.id': targetId } : {}),
-    }, async () => {
+    }, async (ctx) => {
       const result = await importPluginZip({
         zipBase64: uploadZipBase64,
         dryRun: false,
         ...(targetId ? { pluginId: targetId } : uploadName.trim() ? { name: uploadName.trim() } : {}),
-      }, lifetime.signal) as PluginSaved;
+      }, lifetime.signal, ctx) as PluginSaved;
       intakeMode = null;
       uploadZipBase64 = '';
       uploadPreview = null;
@@ -294,20 +302,20 @@
       uploadTargetId = '';
       filterMode = 'all';
       selectedId = result.detail.plugin.id;
-      await loadList();
-      await loadPlugin(result.detail.plugin.id);
+      await loadList(undefined, false, ctx);
+      await loadPlugin(result.detail.plugin.id, undefined, false, ctx);
       statusNotice = result.created
         ? `Installed ${result.detail.plugin.name} v${result.version} from archive.`
         : `Nothing changed: ${result.detail.plugin.name} v${result.version} already matches this archive.`;
     }));
   }
 
-  function reloadCurrentAfterMcp(message: string) {
+  function reloadCurrentAfterMcp(message: string, traceContext?: Context) {
     return async () => {
       if (!detail) return;
       const id = detail.plugin.id;
-      await loadList(undefined, true);
-      await loadPlugin(id, inspectedVersionNumber ?? undefined, true);
+      await loadList(undefined, true, traceContext);
+      await loadPlugin(id, inspectedVersionNumber ?? undefined, true, traceContext);
       statusNotice = message;
     };
   }
@@ -611,33 +619,33 @@
           onDiscard={handleDiscard}
           onSaveSecret={(serverId, name, value) => void perform(() => trackAction('ui.action.capability.mcp_save_secret', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'save_secret', 'mcp.id': serverId,
-          }, async () => {
-            await setPluginServerSecret(serverId, name, value, lifetime.signal);
-            await reloadCurrentAfterMcp(`Stored secret ${name} in the factory vault.`)();
+          }, async (ctx) => {
+            await setPluginServerSecret(serverId, name, value, lifetime.signal, ctx);
+            await reloadCurrentAfterMcp(`Stored secret ${name} in the factory vault.`, ctx)();
           }))}
           onDeleteSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
-          }, async () => {
-            await deletePluginServerSecret(serverId, name, lifetime.signal);
-            await reloadCurrentAfterMcp(`Cleared secret ${name}.`)();
+          }, async (ctx) => {
+            await deletePluginServerSecret(serverId, name, lifetime.signal, ctx);
+            await reloadCurrentAfterMcp(`Cleared secret ${name}.`, ctx)();
           }))}
           onConfirmSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_confirm_secret', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'confirm_secret', 'mcp.id': serverId,
-          }, async () => {
-            await confirmPluginServerSecret(serverId, name, lifetime.signal);
-            await reloadCurrentAfterMcp(`Confirmed secret ${name} for the current server target.`)();
+          }, async (ctx) => {
+            await confirmPluginServerSecret(serverId, name, lifetime.signal, ctx);
+            await reloadCurrentAfterMcp(`Confirmed secret ${name} for the current server target.`, ctx)();
           }))}
           onListTools={(serverId) => void perform(() => trackAction('ui.action.capability.mcp_list_tools', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'list_tools', 'mcp.id': serverId,
-          }, async () => {
-            await listPluginServerTools(serverId, lifetime.signal);
-            await reloadCurrentAfterMcp('Listed tools from the MCP server. Review and accept the listing below.')();
+          }, async (ctx) => {
+            await listPluginServerTools(serverId, lifetime.signal, ctx);
+            await reloadCurrentAfterMcp('Listed tools from the MCP server. Review and accept the listing below.', ctx)();
           }))}
           onAcceptListing={(serverId, listingId) => void perform(() => trackAction('ui.action.capability.mcp_accept_listing', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'accept_listing', 'mcp.id': serverId,
-          }, async () => {
-            await acceptPluginServerListing(serverId, listingId, lifetime.signal);
-            await reloadCurrentAfterMcp('Accepted tool listing.')();
+          }, async (ctx) => {
+            await acceptPluginServerListing(serverId, listingId, lifetime.signal, ctx);
+            await reloadCurrentAfterMcp('Accepted tool listing.', ctx)();
           }))}
         />
       {:else if loaded}

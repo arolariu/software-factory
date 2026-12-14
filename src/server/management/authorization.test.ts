@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -125,11 +125,11 @@ function fixture(options: {
   return { db, vault, setup, registry, identity, device, transport, service, clock, setClock, pair };
 }
 
-it('records a redacted authorization polling failure in logs and spans', async () => {
-  const logs = new InMemoryLogRecordExporter();
+it('records a redacted correlated warning for authorization polling failure without marking the active span ERROR', async () => {
+  const logRecords = new InMemoryLogRecordExporter();
   const spans = new InMemorySpanExporter();
   const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
-    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logs })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logRecords })],
     spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
     instrumentations: [],
   });
@@ -142,13 +142,22 @@ it('records a redacted authorization polling failure in logs and spans', async (
       cookie: 'cookie-canary', authorization: 'authorization-canary',
     }); });
     f.db.prepare('UPDATE management_flows SET next_poll=0 WHERE id=?').run(flow.flowId);
-    await f.service.pollNext();
+    let pollSpanId = '';
+    await trace.getTracer('test').startActiveSpan('auth.device_flow', async (activeSpan) => {
+      pollSpanId = activeSpan.spanContext().spanId;
+      try {
+        await f.service.pollNext();
+      } finally {
+        activeSpan.end();
+      }
+    });
     expect(f.service.status('s1', flow.flowId)).toEqual({ state: 'failed' });
-    const span = spans.getFinishedSpans().find((s) => s.status.code === 2);
-    const log = logs.getFinishedLogRecords().find((r) => r.attributes['error.code'] === 'AUTHORIZATION_POLL_FAILED');
-    expect(span?.status.code).toBe(2);
-    expect(span?.events[0]?.attributes?.['exception.message']).toBe('AUTHORIZATION_POLL_FAILED');
-    expect(log?.attributes['error.code']).toBe('AUTHORIZATION_POLL_FAILED');
+    const span = spans.getFinishedSpans().find((s) => s.spanContext().spanId === pollSpanId);
+    const log = logRecords.getFinishedLogRecords().find((r) => r.body === 'AUTHORIZATION_POLL_FAILED');
+    expect(span?.status.code).not.toBe(SpanStatusCode.ERROR);
+    expect(log?.severityText).toBe('WARN');
+    expect(log?.attributes['reason.code']).toBe('AUTHORIZATION_POLL_FAILED');
+    expect(log?.attributes['flow.id']).toBe(flow.flowId);
     expect(log?.attributes['code']).toBe('UNEXPECTED');
     expect(log?.attributes['trace_id']).toBe(span?.spanContext().traceId);
     expect(log?.attributes['span_id']).toBe(span?.spanContext().spanId);
@@ -343,8 +352,8 @@ it('handles pollNext edge cases: disabled repository, missing vault secret, chec
     expect(f.service.status('s1', flow4.flowId)).toEqual({ state: 'failed' });
     expect(warnExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
       severityText: 'WARN',
-      body: 'OPERATION_FAILED',
-      attributes: expect.objectContaining({ 'error.code': 'AUTHORIZATION_POLL_FAILED' }),
+      body: 'AUTHORIZATION_POLL_FAILED',
+      attributes: expect.objectContaining({ 'reason.code': 'AUTHORIZATION_POLL_FAILED' }),
     }));
   } finally {
     logs.disable();

@@ -275,8 +275,8 @@ it('warns without failing when temporary directory removal throws', async () => 
     await expect(withCopilotRuntime('ghu_fixture', create, async () => 'done')).resolves.toBe('done');
     expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
       severityText: 'WARN',
-      body: 'OPERATION_FAILED',
-      attributes: expect.objectContaining({ 'error.code': 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED' }),
+      body: 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED',
+      attributes: expect.objectContaining({ 'reason.code': 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED' }),
     }));
   } finally { logs.disable(); }
 });

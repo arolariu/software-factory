@@ -1,5 +1,6 @@
-import { metrics, SpanStatusCode, trace, type Attributes } from '@opentelemetry/api';
+import { context, metrics, SpanStatusCode, trace, type Attributes, type Link, type Span } from '@opentelemetry/api';
 import { getRecordedErrorInfo, recordSafeFailure, recordSafeSpanException } from './errors.js';
+import { logEvent } from './logger.js';
 import { sanitizeAttributes } from './sanitize.js';
 
 export const domainScope = 'software-factory.domain';
@@ -17,6 +18,46 @@ export const domainOperations = [
 ] as const;
 export type DomainOperation = typeof domainOperations[number];
 const failedSpans = new WeakSet<object>();
+const activeGitHubJobExecuteSpans = new WeakSet<object>();
+const terminatedGitHubJobExecuteSpans = new WeakSet<object>();
+
+export function withGitHubJobExecuteSpan<T>(
+  attributes: Attributes,
+  options: { links?: Link[] },
+  work: (span: Span) => Promise<T>,
+): Promise<T> {
+  const safe = domainAttributes({
+    ...attributes,
+    'job.runtime': 'github_managed',
+  });
+  return trace.getTracer(domainScope).startActiveSpan(
+    'job.execute',
+    {
+      attributes: safe,
+      ...(options.links && options.links.length > 0 ? { links: options.links } : {}),
+    },
+    async (span) => {
+      activeGitHubJobExecuteSpans.add(span);
+      let threw = false;
+      try {
+        return await work(span);
+      } catch (error) {
+        threw = true;
+        recordSafeSpanException(span, error);
+        span.setAttribute('operation.outcome', 'failure');
+        throw error;
+      } finally {
+        if (!threw && !terminatedGitHubJobExecuteSpans.has(span)) {
+          const isFailed = failedSpans.has(span) || getRecordedErrorInfo(span) !== undefined;
+          span.setAttribute('operation.outcome', isFailed ? 'failure' : 'success');
+        }
+        activeGitHubJobExecuteSpans.delete(span);
+        terminatedGitHubJobExecuteSpans.delete(span);
+        span.end();
+      }
+    },
+  );
+}
 
 export function domainAttributes(
   attributes: Attributes,
@@ -69,18 +110,42 @@ export function recordJobFinished(
   meter.createCounter('factory.job.executions').add(1, metricAttributes);
   meter.createHistogram('factory.job.execution.duration', { unit: 's' }).record(durationSeconds, metricAttributes);
   if (runtime === 'github_managed') {
-    const end = Date.now();
     const spanAttributes = domainAttributes({
       ...extraAttributes,
       'job.outcome': outcome,
       'job.runtime': runtime,
       'operation.outcome': outcome === 'succeeded' ? 'success' : 'failure',
     });
+    const activeSpan = trace.getActiveSpan();
+    if (activeSpan && activeGitHubJobExecuteSpans.has(activeSpan)) {
+      terminatedGitHubJobExecuteSpans.add(activeSpan);
+      activeSpan.setAttributes(spanAttributes);
+      if (outcome !== 'succeeded') {
+        recordSafeSpanException(activeSpan, 'JOB_EXECUTION_FAILED');
+        logEvent('error', 'JOB_EXECUTION_FAILED', {
+          ...spanAttributes,
+          'error.code': 'JOB_EXECUTION_FAILED',
+          'reason.code': 'JOB_EXECUTION_FAILED',
+        });
+      }
+      return;
+    }
+
+    const end = Date.now();
     const span = trace.getTracer(domainScope).startSpan('job.execute', {
       startTime: end - durationSeconds * 1000,
       attributes: spanAttributes,
     });
-    if (outcome !== 'succeeded') span.setStatus({ code: SpanStatusCode.ERROR });
+    if (outcome !== 'succeeded') {
+      recordSafeSpanException(span, 'JOB_EXECUTION_FAILED');
+      context.with(trace.setSpan(context.active(), span), () => {
+        logEvent('error', 'JOB_EXECUTION_FAILED', {
+          ...spanAttributes,
+          'error.code': 'JOB_EXECUTION_FAILED',
+          'reason.code': 'JOB_EXECUTION_FAILED',
+        });
+      });
+    }
     span.end(end);
   }
 }

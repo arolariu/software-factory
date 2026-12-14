@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { RunnersResponseDto } from '../../shared/api/byoc-schemas.js';
   import type { ApiDto, ArtifactBranchStatus, AuthorizationIntent } from '../../shared/api/schemas.js';
@@ -254,12 +255,12 @@
     const actionName = action === 'acknowledge-drift'
       ? 'ui.action.artifact_branch.acknowledge_drift'
       : `ui.action.artifact_branch.${action}`;
-    void perform(() => trackAction(actionName, { 'ui.component': 'Management', 'connection.id': connectionId }, async () => {
+    void perform(() => trackAction(actionName, { 'ui.component': 'Management', 'connection.id': connectionId }, async (ctx) => {
       try {
-        await mutate(`/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`, 'POST');
+        await mutate(`/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`, 'POST', undefined, ctx);
       } finally {
         try {
-          connections = (await read<ApiDto<'connections'>>('/api/connections')).items;
+          connections = (await read<ApiDto<'connections'>>('/api/connections', undefined, ctx)).items;
         } catch {
           // Keep the original action error surfaced by perform().
         }
@@ -375,18 +376,19 @@
     !!plannerModel && (implementerModel !== plannerModel || reviewerModel !== plannerModel || mergerModel !== plannerModel),
   );
 
-  async function read<T>(url: string, init?: RequestInit): Promise<T> {
-    const response = await tracedFetch(url, { ...init, signal: lifetime.signal });
+  async function read<T>(url: string, init?: RequestInit, traceContext?: Context): Promise<T> {
+    const response = await tracedFetch(url, { ...init, signal: lifetime.signal }, traceContext ?? context.active());
     if (!response.ok) throw new Error(`Factory request failed (${response.status}).`);
     return response.status === 204 ? undefined as T : await response.json() as T;
   }
 
-  async function mutate<T>(path: string, method: string, payload?: object) {
-    const { csrfToken } = await read<{ csrfToken: string }>('/api/auth/csrf');
+  async function mutate<T>(path: string, method: string, payload?: object, traceContext?: Context) {
+    const parentCtx = traceContext ?? context.active();
+    const { csrfToken } = await read<{ csrfToken: string }>('/api/auth/csrf', undefined, parentCtx);
     return read<T>(path, {
       method, headers: { 'X-CSRF-Token': csrfToken, ...(payload && { 'Content-Type': 'application/json' }) },
       ...(payload && { body: JSON.stringify(payload) }),
-    });
+    }, parentCtx);
   }
 
   async function perform(action: () => Promise<void>, saving = false) {
@@ -405,15 +407,15 @@
     finally { busy = false; }
   }
 
-  async function loadSetup() {
-    setup = await read<SetupStatus>('/api/setup/status');
+  async function loadSetup(traceContext?: Context) {
+    setup = await read<SetupStatus>('/api/setup/status', undefined, traceContext);
     paired = setup.paired;
     return setup;
   }
 
-  async function loadRunnersSummary() {
+  async function loadRunnersSummary(traceContext?: Context) {
     try {
-      const response = await tracedFetch('/api/runners', { signal: lifetime.signal });
+      const response = await tracedFetch('/api/runners', { signal: lifetime.signal }, traceContext ?? context.active());
       if (!response.ok) return;
       const body: unknown = await response.json();
       if (typeof body === 'object' && body !== null && 'runners' in body && Array.isArray(body.runners)
@@ -425,29 +427,30 @@
     }
   }
 
-  async function load() {
+  async function load(traceContext?: Context) {
+    const parentCtx = traceContext ?? context.active();
     catalog = undefined;
     copilotAccounts = [];
     defaultCopilotAccount = null;
     runDefaultsStatus = 'hidden';
     runnersData = null;
-    if ((await loadSetup()).signInAvailable) {
-      const active = await read<{ flow: Flow | null }>('/api/authorization/flows');
+    if ((await loadSetup(parentCtx)).signInAvailable) {
+      const active = await read<{ flow: Flow | null }>('/api/authorization/flows', undefined, parentCtx);
       flow = active.flow ?? undefined;
     }
-    const identity = await tracedFetch('/api/me', { signal: lifetime.signal });
+    const identity = await tracedFetch('/api/me', { signal: lifetime.signal }, parentCtx);
     if (identity.status === 401) { me = undefined; return; }
     if (!identity.ok) throw new Error('Could not load identity.');
     me = await identity.json() as ApiDto<'me'>;
-    settings = await read<InstanceSettings>('/api/settings/instance');
+    settings = await read<InstanceSettings>('/api/settings/instance', undefined, parentCtx);
     showTeamRuns(settings);
-    connections = (await read<ApiDto<'connections'>>('/api/connections')).items;
-    void loadRunnersSummary();
+    connections = (await read<ApiDto<'connections'>>('/api/connections', undefined, parentCtx)).items;
+    void loadRunnersSummary(parentCtx);
     if (settings.copilotEnabled) {
-      const { items, defaultAccountId } = await read<ApiDto<'copilotAccounts'>>('/api/copilot/accounts');
+      const { items, defaultAccountId } = await read<ApiDto<'copilotAccounts'>>('/api/copilot/accounts', undefined, parentCtx);
       copilotAccounts = items;
       defaultCopilotAccount = defaultAccountId;
-      await loadRunDefaults();
+      await loadRunDefaults(parentCtx);
     }
   }
 
@@ -502,16 +505,16 @@
     void perform(() => trackAction('ui.action.auth.device_flow_complete', {
       'ui.component': 'Management',
       'flow.id': current.flowId,
-    }, async () => {
+    }, async (ctx) => {
       const path = `/api/authorization/flows/${current.flowId}`;
-      const { state } = await read<FlowStatus>(path);
+      const { state } = await read<FlowStatus>(path, undefined, ctx);
       flowState = state;
       if (state === 'ready') {
-        await mutate(`${path}/complete`, 'POST');
+        await mutate(`${path}/complete`, 'POST', undefined, ctx);
         flow = undefined;
         postConnectPoll = true;
         artifactPollAttempts = 0;
-        await load();
+        await load(ctx);
         shell.refreshSession?.();
       }
     }));
@@ -521,10 +524,10 @@
     void perform(() => trackAction('ui.action.auth.device_flow_cancel', {
       'ui.component': 'Management',
       'flow.id': current.flowId,
-    }, async () => {
-      await mutate(`/api/authorization/flows/${current.flowId}`, 'DELETE');
+    }, async (ctx) => {
+      await mutate(`/api/authorization/flows/${current.flowId}`, 'DELETE', undefined, ctx);
       flow = undefined;
-      if (!me) await loadSetup();
+      if (!me) await loadSetup(ctx);
     }));
   }
 
@@ -582,9 +585,9 @@
     }));
   }
 
-  async function loadRunDefaults() {
+  async function loadRunDefaults(traceContext?: Context) {
     try {
-      const response = await tracedFetch('/api/copilot/run-defaults', { signal: lifetime.signal });
+      const response = await tracedFetch('/api/copilot/run-defaults', { signal: lifetime.signal }, traceContext ?? context.active());
       // 409 means this Factory doesn't offer team runs, so there are no run defaults to set.
       if (response.status === 409) return;
       if (!response.ok) throw new Error(`Factory request failed (${response.status}).`);
@@ -753,9 +756,9 @@
               <div class="controls">
                 <button class="policy" type="button" disabled={busy}
                   onclick={() => toggle(currentSettings)}>{settings.repositoryEnabled ? 'Disable repository authorization' : 'Enable repository authorization'}</button>
-                <button type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.auth.logout', { 'ui.component': 'Management' }, async () => {
-                  await mutate('/api/auth/logout', 'POST');
-                  await load();
+                <button type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.auth.logout', { 'ui.component': 'Management' }, async (ctx) => {
+                  await mutate('/api/auth/logout', 'POST', undefined, ctx);
+                  await load(ctx);
                   shell.refreshSession?.();
                 }))}>Sign out</button>
               </div>
@@ -794,9 +797,9 @@
                       <div class="controls">
                         <button type="button" disabled={busy || !settings.repositoryEnabled}
                           onclick={() => start({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
-                        <button class="danger-action" type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.settings.disconnect_repo', { 'ui.component': 'Management', 'connection.id': connection.id }, async () => {
-                          await mutate(`/api/connections/${encodeURIComponent(connection.id)}/authorization`, 'DELETE');
-                          await load();
+                        <button class="danger-action" type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.settings.disconnect_repo', { 'ui.component': 'Management', 'connection.id': connection.id }, async (ctx) => {
+                          await mutate(`/api/connections/${encodeURIComponent(connection.id)}/authorization`, 'DELETE', undefined, ctx);
+                          await load(ctx);
                           shell.refreshSession?.();
                         }))}>{`Disconnect ${connection.name}`}</button>
                       </div>

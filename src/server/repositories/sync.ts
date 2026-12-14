@@ -217,10 +217,17 @@ export function createRepositoryService({
         if (!queued.created) return;
         automaticTriggers.set(id, now());
         automaticJobs.add(queued.operationId);
-        logEvent('info', 'AUTOMATIC_REPOSITORY_SYNC_QUEUED', { reasonCode: automaticReason });
+        logEvent('info', 'AUTOMATIC_REPOSITORY_SYNC_QUEUED', {
+          'connection.id': id,
+          'operation.id': queued.operationId,
+          'reason.code': automaticReason,
+          reasonCode: automaticReason,
+        });
       } catch {
         automaticTriggers.set(id, now());
-        recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED');
+        recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED', 'error', {
+          'connection.id': id,
+        });
       }
     });
   }
@@ -356,7 +363,7 @@ export function createRepositoryService({
       if (completed > 0) access.recordVerification(active.id, requester, active.generation);
       const state = completed === catalog.length ? 'completed' : completed > 0 ? 'partial' : 'failed';
       const problem = state === 'completed' ? null : 'PROVIDER_ERROR';
-      return { state, terminal: finish(job, state, problem, outcomes) };
+      return { state, problem, terminal: finish(job, state, problem, outcomes) };
     }).immediate();
   }
 
@@ -371,9 +378,13 @@ export function createRepositoryService({
     }).immediate();
   }
 
-  function reportAutomaticOutcome(job: Job, state: Job['state'], terminal: boolean) {
+  function reportAutomaticOutcome(job: Job, state: Job['state'], terminal: boolean, code?: string) {
     if (!terminal || !automaticJobs.delete(job.id) || state === 'completed') return;
-    recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_FAILED');
+    recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_FAILED', 'error', {
+      'connection.id': job.connection_id,
+      'operation.id': job.id,
+      ...(code ? { 'reason.code': code } : {}),
+    });
   }
 
   return {
@@ -519,13 +530,13 @@ export function createRepositoryService({
                 // Artifact branch checks are non-fatal to issue/PR sync snapshots.
               }
             }
-            reportAutomaticOutcome(job, outcome.state, outcome.terminal);
+            reportAutomaticOutcome(job, outcome.state, outcome.terminal, outcome.problem ?? undefined);
           } catch (error) {
             if (signal?.aborted) return true;
             const code = errorCode(error);
             const outcome = failJob(job, requester, original, code);
             markActiveDomainFailure();
-            reportAutomaticOutcome(job, outcome.state, outcome.terminal);
+            reportAutomaticOutcome(job, outcome.state, outcome.terminal, code);
           }
           return true;
         },

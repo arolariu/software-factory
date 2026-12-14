@@ -15,8 +15,13 @@ import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
 import { hasCurrentSchema, migrate, schemaVersion } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
-import { lockDataDirectory } from './persistence/instance-lock.js';
-import { openManagementRuntime, type ManagementOptions } from './management/runtime.js';
+import { InstanceLockError, lockDataDirectory } from './persistence/instance-lock.js';
+import {
+  ManagementVaultError,
+  openManagementRuntime,
+  OwnerAppError,
+  type ManagementOptions,
+} from './management/runtime.js';
 import { createFactoryInstanceStore } from './management/instance.js';
 import { issueOperatorCode } from './management/operator.js';
 import { rebindManagedOwner } from './management/owner-rebind.js';
@@ -26,6 +31,7 @@ import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admissi
 import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
 import { recordSafeFailure } from './telemetry/errors.js';
 import type { BackendTelemetry } from './telemetry/sdk.js';
+import type { TelemetryStdoutStream } from './telemetry/sink.js';
 
 await backendTelemetryReady;
 
@@ -46,16 +52,28 @@ interface StartupOptions {
 
 export interface CliRuntimeOptions {
   telemetry?: BackendTelemetry;
-  stdout?: Pick<NodeJS.WriteStream, 'write'>;
+  stdout?: TelemetryStdoutStream;
+  stderr?: Pick<NodeJS.WriteStream, 'write'>;
   attachTelemetryFile?: boolean;
 }
 
 const supportedDataFilesystems = new Set(['ext4', 'xfs', 'btrfs', 'zfs']);
+const dataDirErrorCodes = new Set(['ENOENT', 'EACCES', 'EPERM']);
 const invalidPort = 'PORT must be a valid TCP port.';
 const invalidGatewayPort = 'FACTORY_GATEWAY_PORT must be a valid UDP port.';
+const invalidDataDirectory = 'Factory data path must be a directory.';
+const invalidContainerDataMount = 'The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.';
+const invalidDatabaseSchema = 'The database is missing required schema objects.';
+const conflictingIdentityMode = 'Configure either management mode or legacy identity, not both.';
+const claimedLegacyIdentityUnsupported = 'A claimed management instance cannot use legacy identity.';
 const startupFailureCodes: Readonly<Record<string, string>> = {
   [invalidPort]: 'INVALID_PORT',
   [invalidGatewayPort]: 'INVALID_GATEWAY_PORT',
+  [invalidDataDirectory]: 'INVALID_DATA_DIRECTORY',
+  [invalidContainerDataMount]: 'INVALID_CONTAINER_DATA_MOUNT',
+  [invalidDatabaseSchema]: 'DATABASE_SCHEMA_INVALID',
+  [conflictingIdentityMode]: 'CONFLICTING_IDENTITY_MODE',
+  [claimedLegacyIdentityUnsupported]: 'CLAIMED_LEGACY_IDENTITY_UNSUPPORTED',
   'FACTORY_GATEWAY_ADVERTISE_ADDR must contain comma-separated IP:port or [IPv6]:port socket addresses.': 'INVALID_GATEWAY_ADVERTISE_ADDR',
   'Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.': 'LEGACY_IDENTITY_UNSUPPORTED',
   'Management mode requires a canonical HTTPS public origin.': 'INVALID_PUBLIC_ORIGIN',
@@ -67,6 +85,26 @@ export const desktopOrigin = 'https://factory.localhost';
 export const defaultGitHubClientId = 'Iv23liltv4OpmsNxSuQU';
 const channelPattern = /^[a-f0-9]{64}$/;
 export class StartupAssetsError extends Error {}
+export class DataDirectoryUnavailableError extends Error {}
+
+function isDataDirFsError(error: unknown): boolean {
+  return typeof error === 'object'
+    && error !== null
+    && typeof (error as { code?: unknown }).code === 'string'
+    && dataDirErrorCodes.has((error as { code: string }).code);
+}
+
+export function classifyStartupFailureCode(error: unknown): string | undefined {
+  if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
+  if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
+  if (error instanceof OwnerAppError) return 'OWNER_APP_INVALID';
+  if (error instanceof ManagementVaultError) return 'VAULT_ERROR';
+  if (error instanceof DataDirectoryUnavailableError) return 'DATA_DIRECTORY_UNAVAILABLE';
+  if (error instanceof Error && Object.hasOwn(startupFailureCodes, error.message)) {
+    return startupFailureCodes[error.message];
+  }
+  return undefined;
+}
 
 function readAssets(artifactDir: string) {
   try {
@@ -94,15 +132,30 @@ export function verifyContainerData(dataDir: string, mode: number, mountInfo: st
   const filesystem = mountInfo.split('\n')
     .findLast((line) => line.split(' ')[4] === '/data')?.split(' - ')[1]?.split(' ')[0];
   if (dataDir !== '/data' || !filesystem || !supportedDataFilesystems.has(filesystem) || (mode & 0o077) !== 0) {
-    throw new Error('The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.');
+    throw new Error(invalidContainerDataMount);
   }
 }
 
 function verifyDataDirectory(dataDir: string, container: boolean | undefined): void {
-  const info = statSync(dataDir);
-  if (!info.isDirectory()) throw new Error('Factory data path must be a directory.');
+  let info;
+  try {
+    info = statSync(dataDir);
+  } catch (error) {
+    if (isDataDirFsError(error)) {
+      throw new DataDirectoryUnavailableError('Factory data directory is missing or not writable.', { cause: error });
+    }
+    throw error;
+  }
+  if (!info.isDirectory()) throw new Error(invalidDataDirectory);
   if (container) verifyContainerData(dataDir, info.mode, readFileSync('/proc/self/mountinfo', 'utf8'));
-  accessSync(dataDir, constants.W_OK);
+  try {
+    accessSync(dataDir, constants.W_OK);
+  } catch (error) {
+    if (isDataDirFsError(error)) {
+      throw new DataDirectoryUnavailableError('Factory data directory is missing or not writable.', { cause: error });
+    }
+    throw error;
+  }
 }
 
 function parsePort(value: string): number {
@@ -204,10 +257,10 @@ export async function startServer(options: StartupOptions) {
       }, async () => {
         migrate(opened);
       });
-      if (!hasCurrentSchema(db)) throw new Error('The database is missing required schema objects.');
+      if (!hasCurrentSchema(db)) throw new Error(invalidDatabaseSchema);
       createFactoryInstanceStore(db).get();
-      if (options.management && options.identity) throw new Error('Configure either management mode or legacy identity, not both.');
-      if (options.identity && createSetupStore(db).owner()) throw new Error('A claimed management instance cannot use legacy identity.');
+      if (options.management && options.identity) throw new Error(conflictingIdentityMode);
+      if (options.identity && createSetupStore(db).owner()) throw new Error(claimedLegacyIdentityUnsupported);
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
         artifactDir: managed.artifactDir ?? artifactDir,
@@ -336,12 +389,23 @@ export async function runCli(
     process.once('SIGTERM', stop).once('SIGINT', stop);
     return { ...server, close: stop };
   } catch (error) {
-    const knownCode = error instanceof Error && Object.hasOwn(startupFailureCodes, error.message)
-      ? startupFailureCodes[error.message] : undefined;
+    const knownCode = classifyStartupFailureCode(error);
+    let failureCode: string;
     if (knownCode) {
+      failureCode = knownCode;
       recordSafeFailure(knownCode, 'error', { 'reason.code': knownCode });
     } else {
-      recordSafeFailure(error, 'error', { 'error.code': 'SERVER_START_FAILED', 'reason.code': 'SERVER_START_FAILED' });
+      const info = recordSafeFailure(error, 'error', {
+        'error.code': 'SERVER_START_FAILED',
+        'reason.code': 'SERVER_START_FAILED',
+      });
+      failureCode = info.code;
+    }
+    const stderrStream = runtimeOptions?.stderr ?? process.stderr;
+    try {
+      stderrStream.write(`Factory startup failed: ${failureCode}\n`);
+    } catch {
+      // Never fail CLI error reporting if stderr is closed or unwritable.
     }
     await shutdownTelemetry();
     process.exitCode = 1;

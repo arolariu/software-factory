@@ -1,3 +1,4 @@
+import { context, type Context } from '@opentelemetry/api';
 import type {
   ByocSettingsDto,
   FlowStart,
@@ -47,8 +48,9 @@ export class RunnerApiError extends Error {
   }
 }
 
-async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await tracedFetch(url, signal ? { signal } : undefined);
+async function readJson<T>(url: string, signal?: AbortSignal, traceContext?: Context): Promise<T> {
+  const parentCtx = traceContext ?? context.active();
+  const response = await tracedFetch(url, signal ? { signal } : undefined, parentCtx);
   if (!response.ok) throw await RunnerApiError.from(response);
   return await response.json() as T;
 }
@@ -58,21 +60,23 @@ async function sendJson<T>(
   method: 'POST' | 'PATCH' | 'DELETE',
   body: object | undefined,
   signal?: AbortSignal,
+  traceContext?: Context,
 ): Promise<T> {
-  const { csrfToken } = await readJson<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+  const parentCtx = traceContext ?? context.active();
+  const { csrfToken } = await readJson<ApiDto<'csrf'>>('/api/auth/csrf', signal, parentCtx);
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const init: RequestInit = { method, headers };
   if (body !== undefined) init.body = JSON.stringify(body);
   if (signal) init.signal = signal;
-  const response = await tracedFetch(url, init);
+  const response = await tracedFetch(url, init, parentCtx);
   if (!response.ok) throw await RunnerApiError.from(response);
   if (response.status === 204) return undefined as T;
   return await response.json() as T;
 }
 
-export function readRunners(signal?: AbortSignal): Promise<RunnersResponseDto> {
-  return readJson<RunnersResponseDto>('/api/runners', signal);
+export function readRunners(signal?: AbortSignal, traceContext?: Context): Promise<RunnersResponseDto> {
+  return readJson<RunnersResponseDto>('/api/runners', signal, traceContext);
 }
 
 export function createRunnerPairing(signal?: AbortSignal): Promise<PairingCreatedDto> {

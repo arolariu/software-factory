@@ -1,11 +1,8 @@
-import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { context, SpanKind, SpanStatusCode, trace, type Context } from '@opentelemetry/api';
 import {
   BROWSER_TRACER_NAME,
-  getActiveBrowserContext,
   getBrowserTelemetry,
   normalizeBrowserError,
-  popActiveActionContext,
-  pushActiveActionContext,
   sanitizeBrowserAttrs,
   setSpanSafeError,
 } from './bootstrap.js';
@@ -20,15 +17,15 @@ function toActionSpanName(action: string): string {
 export async function trackAction<T>(
   action: string,
   attrs: Record<string, string | number | boolean>,
-  work: () => Promise<T> | T,
+  work: (ctx: Context) => Promise<T> | T,
 ): Promise<T> {
   const telemetry = getBrowserTelemetry();
   if (!telemetry || !telemetry.enabled) {
-    return await work();
+    return await work(context.active());
   }
 
   const spanName = toActionSpanName(action);
-  const parentCtx = getActiveBrowserContext();
+  const parentCtx = context.active();
   const safeAttrs = sanitizeBrowserAttrs(attrs);
 
   return context.with(parentCtx, () =>
@@ -43,15 +40,16 @@ export async function trackAction<T>(
       },
       async (span) => {
         const actionCtx = trace.setSpan(context.active(), span);
-        const token = pushActiveActionContext(actionCtx);
         try {
-          const result = await work();
+          const result = await work(actionCtx);
           span.setStatus({ code: SpanStatusCode.OK });
-          telemetry.recordMetric({
-            name: 'ui.actions.count',
-            kind: 'counter',
-            attrs: { 'ui.action': action, outcome: 'ok' },
-            value: 1,
+          context.with(actionCtx, () => {
+            telemetry.recordMetric({
+              name: 'ui.actions.count',
+              kind: 'counter',
+              attrs: { 'ui.action': action, outcome: 'ok' },
+              value: 1,
+            });
           });
           return result;
         } catch (error) {
@@ -59,15 +57,16 @@ export async function trackAction<T>(
           span.setStatus({ code: SpanStatusCode.ERROR });
           span.setAttribute('error.code', safeError.code);
           setSpanSafeError(span, safeError);
-          telemetry.recordMetric({
-            name: 'ui.actions.count',
-            kind: 'counter',
-            attrs: { 'ui.action': action, outcome: 'error', 'error.code': safeError.code },
-            value: 1,
+          context.with(actionCtx, () => {
+            telemetry.recordMetric({
+              name: 'ui.actions.count',
+              kind: 'counter',
+              attrs: { 'ui.action': action, outcome: 'error', 'error.code': safeError.code },
+              value: 1,
+            });
           });
           throw error;
         } finally {
-          popActiveActionContext(token);
           span.end();
         }
       },

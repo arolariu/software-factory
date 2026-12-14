@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { agentNameRegex, type AgentPhase } from '../../shared/agent-format.js';
   import type { AgentDetail, AgentSaved, AgentVersionContent } from '../../shared/api/capability-schemas.js';
@@ -75,8 +76,8 @@
     }
   }
 
-  async function show(version: number) {
-    shown = await readStore<AgentVersionContent>(`${path}/versions/${version}`, lifetime.signal);
+  async function show(version: number, traceContext?: Context) {
+    shown = await readStore<AgentVersionContent>(`${path}/versions/${version}`, lifetime.signal, traceContext);
     comparison = undefined;
   }
 
@@ -117,18 +118,18 @@
     conflict = undefined;
     void perform(() => trackAction('ui.action.capability.agent_edit', {
       'ui.component': 'AgentDetail', 'capability.kind': 'agent', 'capability.action': 'edit', 'agent.id': id,
-    }, async () => {
+    }, async (ctx) => {
       let saved: AgentSaved;
       try {
         saved = (await sendStore<AgentSaved>(`${path}/versions`, 'POST', {
           baseVersion,
           agentMd,
           ...(note ? { note } : {}),
-        }, lifetime.signal))!;
+        }, lifetime.signal, ctx))!;
       } catch (error) {
         if (problemCode(error) !== 'AGENT_CHANGED') throw error;
-        const fresh = await readStore<AgentDetail>(path, lifetime.signal);
-        const latest = await readStore<AgentVersionContent>(`${path}/versions/${fresh.agent.latestVersion}`, lifetime.signal);
+        const fresh = await readStore<AgentDetail>(path, lifetime.signal, ctx);
+        const latest = await readStore<AgentVersionContent>(`${path}/versions/${fresh.agent.latestVersion}`, lifetime.signal, ctx);
         editing = { baseVersion: latest.version, agentMd, note };
         conflict = { latest, agentMd, note };
         alert = `A newer revision (v${latest.version}) was committed.`;
@@ -136,7 +137,7 @@
       }
       editing = undefined;
       detail = saved.detail;
-      await show(saved.version);
+      await show(saved.version, ctx);
       status = saved.created
         ? `Committed ${saved.detail.agent.name} v${saved.version} to ${saved.detail.agent.gitBranch}.`
         : `Nothing changed: ${saved.detail.agent.name} v${saved.version} already matches this definition.`;

@@ -316,11 +316,17 @@ function extractSafeCode(error: object, type: string, seen: Set<object>, depth: 
 
 function extractSafeType(error: object): string {
   const ctorName = typeof error.constructor === 'function' ? error.constructor.name : undefined;
-  if (typeof ctorName === 'string' && ctorName !== 'Object' && ctorName !== 'Error' && SAFE_ERROR_TYPE_PATTERN.test(ctorName)) {
+  if (
+    typeof ctorName === 'string'
+    && ctorName !== 'Object'
+    && ctorName !== 'Error'
+    && SAFE_ERROR_TYPE_PATTERN.test(ctorName)
+    && !matchesSecretPattern(ctorName)
+  ) {
     return ctorName;
   }
   const ownName = ownProperty(error, 'name');
-  if (typeof ownName === 'string' && SAFE_ERROR_TYPE_PATTERN.test(ownName)) {
+  if (typeof ownName === 'string' && SAFE_ERROR_TYPE_PATTERN.test(ownName) && !matchesSecretPattern(ownName)) {
     return ownName;
   }
   return 'Error';

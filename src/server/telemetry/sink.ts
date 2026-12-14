@@ -10,9 +10,15 @@ import type {
 const DEFAULT_RING_CAPACITY = 2_000;
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_MAX_PENDING_FILE_LINES = 1_000;
+const DEFAULT_MAX_PENDING_STDOUT_LINES = 1_000;
 const DEFAULT_FLUSH_TIMEOUT_MS = 1_000;
 const TELEMETRY_DIR_MODE = 0o700;
 const TELEMETRY_FILE_MODE = 0o600;
+
+export type TelemetryStdoutStream = Pick<NodeJS.WriteStream, 'write'> & {
+  once?(event: 'drain', listener: () => void): unknown;
+  off?(event: 'drain', listener: () => void): unknown;
+};
 
 export type TelemetryRecordInput =
   | Omit<TraceTelemetryRecord, 'seq'>
@@ -41,12 +47,13 @@ export interface TelemetrySinkOptions {
   ringCapacity?: number | undefined;
   maxFileBytes?: number | undefined;
   maxPendingFileLines?: number | undefined;
+  maxPendingStdoutLines?: number | undefined;
   fs?: TelemetrySinkFs | undefined;
 }
 
 export interface TelemetrySink {
   write(record: TelemetryRecordInput): TelemetryRecord;
-  attachStdout(stream?: Pick<NodeJS.WriteStream, 'write'>): void;
+  attachStdout(stream?: TelemetryStdoutStream): void;
   attachFileSink(dataDir: string): void;
   query(filter?: TelemetrySinkFilter): TelemetryRecord[];
   subscribe(filter: TelemetrySinkFilter, listener: (record: TelemetryRecord) => void): () => void;
@@ -101,6 +108,10 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
   const ringCapacity = Math.max(1, Math.floor(options.ringCapacity ?? DEFAULT_RING_CAPACITY));
   const maxFileBytes = Math.max(1, Math.floor(options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES));
   const maxPendingFileLines = Math.max(1, Math.floor(options.maxPendingFileLines ?? DEFAULT_MAX_PENDING_FILE_LINES));
+  const maxPendingStdoutLines = Math.max(
+    1,
+    Math.floor(options.maxPendingStdoutLines ?? DEFAULT_MAX_PENDING_STDOUT_LINES),
+  );
   const fsApi = options.fs ?? defaultFs;
 
   let seq = 0;
@@ -111,8 +122,11 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
   let ringStart = 0;
   let ringCount = 0;
 
-  let stdoutStream: Pick<NodeJS.WriteStream, 'write'> | null = null;
+  let stdoutStream: TelemetryStdoutStream | null = null;
   let lastStdoutSeq = 0;
+  let stdoutPaused = false;
+  let drainListenerAttached = false;
+  const pendingStdoutLines: string[] = [];
 
   let fileSink: FileSinkState | null = null;
   let lastEnqueuedFileSeq = 0;
@@ -140,13 +154,71 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
     }
   }
 
-  function writeToStdout(record: TelemetryRecord, serialized: string): void {
-    if (!stdoutStream || record.seq <= lastStdoutSeq) return;
-    lastStdoutSeq = record.seq;
+  function detachStdoutDrainListener(): void {
+    if (drainListenerAttached && stdoutStream?.off) {
+      try {
+        stdoutStream.off('drain', onStdoutDrain);
+      } catch {
+        // Best-effort listener cleanup.
+      }
+    }
+    drainListenerAttached = false;
+  }
+
+  function pauseStdout(): void {
+    stdoutPaused = true;
+    if (closed || drainListenerAttached || !stdoutStream?.once) return;
+    drainListenerAttached = true;
     try {
-      stdoutStream.write(serialized);
+      stdoutStream.once('drain', onStdoutDrain);
+    } catch {
+      drainListenerAttached = false;
+    }
+  }
+
+  function onStdoutDrain(): void {
+    drainListenerAttached = false;
+    if (closed || !stdoutStream) {
+      stdoutPaused = false;
+      pendingStdoutLines.length = 0;
+      return;
+    }
+    stdoutPaused = false;
+    while (pendingStdoutLines.length > 0 && stdoutStream && !closed) {
+      const next = pendingStdoutLines.shift()!;
+      let ok = true;
+      try {
+        ok = stdoutStream.write(next);
+      } catch {
+        // Never allow stdout failures to affect callers.
+      }
+      if (!ok) {
+        pauseStdout();
+        return;
+      }
+    }
+  }
+
+  function writeToStdout(record: TelemetryRecord, serialized: string): void {
+    if (!stdoutStream || record.seq <= lastStdoutSeq || closed) return;
+    lastStdoutSeq = record.seq;
+    if (stdoutPaused) {
+      while (pendingStdoutLines.length >= maxPendingStdoutLines) {
+        pendingStdoutLines.shift();
+        dropped += 1;
+      }
+      pendingStdoutLines.push(serialized);
+      return;
+    }
+    let ok = true;
+    try {
+      ok = stdoutStream.write(serialized);
     } catch {
       // Never allow stdout failures to affect callers.
+      return;
+    }
+    if (!ok) {
+      pauseStdout();
     }
   }
 
@@ -280,7 +352,10 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
       return record;
     },
 
-    attachStdout(stream: Pick<NodeJS.WriteStream, 'write'> = process.stdout): void {
+    attachStdout(stream: TelemetryStdoutStream = process.stdout): void {
+      detachStdoutDrainListener();
+      stdoutPaused = false;
+      pendingStdoutLines.length = 0;
       stdoutStream = stream;
       for (const record of ringRecords()) {
         if (record.seq <= lastStdoutSeq) continue;
@@ -340,6 +415,9 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
 
     async flushAndClose(timeoutMs: number = DEFAULT_FLUSH_TIMEOUT_MS): Promise<void> {
       closed = true;
+      detachStdoutDrainListener();
+      stdoutPaused = false;
+      pendingStdoutLines.length = 0;
       closeAllStreams();
       const activePump = pumpPromise;
       if (!activePump) return;

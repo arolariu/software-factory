@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { ApiProblem } from '../../shared/api/schemas.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 import { isTelemetryExcludedPath } from '../telemetry/fastify.js';
+import { logEvent } from '../telemetry/logger.js';
 
 const problems = {
   INVALID_REQUEST: [400, 'Invalid request'],
@@ -117,10 +118,18 @@ export function sendProblem(error: unknown, request: FastifyRequest, reply: Fast
   const code = failure?.code ?? (inputError ? 'INVALID_REQUEST' : 'INTERNAL_ERROR');
   const [status, title] = problems[code];
   if (!isTelemetryExcludedPath(request.url)) {
-    recordSafeFailure(failure ?? error, status >= 500 ? 'error' : 'warn', {
-      'http.response.status_code': status,
-      'error.code': code,
-    });
+    if (status >= 500) {
+      recordSafeFailure(failure ?? error, 'error', {
+        'http.response.status_code': status,
+        'error.code': code,
+      });
+    } else {
+      logEvent('warn', 'HTTP_CLIENT_PROBLEM', {
+        'http.response.status_code': status,
+        'error.code': code,
+        'reason.code': code,
+      }, failure);
+    }
   }
   if (failure?.code === 'RATE_LIMITED' && failure.retryAfter !== undefined &&
     Number.isSafeInteger(failure.retryAfter) && failure.retryAfter >= 0) {

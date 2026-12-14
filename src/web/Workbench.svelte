@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { ApiDto } from '../shared/api/schemas.js';
@@ -84,8 +85,8 @@
     failed: 'Sync failed. Try again or check repository access.', needs_recovery: 'Sync needs recovery. Try again later.',
   };
 
-  function read<T>(url: string, init?: RequestInit): Promise<T> {
-    return readPortal<T>(url, lifetime.signal, init);
+  function read<T>(url: string, init?: RequestInit, traceContext?: Context): Promise<T> {
+    return readPortal<T>(url, lifetime.signal, init, traceContext);
   }
 
   function message(error: unknown) {
@@ -268,13 +269,13 @@
       await trackAction('ui.action.work.repo_sync', {
         'ui.component': 'Workbench',
         'connection.id': repo.id,
-      }, async () => {
-        const { csrfToken } = await read<ApiDto<'csrf'>>('/api/auth/csrf');
+      }, async (ctx) => {
+        const { csrfToken } = await read<ApiDto<'csrf'>>('/api/auth/csrf', undefined, ctx);
         const { operationId } = await read<ApiDto<'operationAccepted'>>(`/api${repoPath(repo.id)}/sync`, {
           method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
-        });
+        }, ctx);
         for (let attempt = 0; attempt < 30; attempt++) {
-          const operation = await read<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`);
+          const operation = await read<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`, undefined, ctx);
           const note = syncStates[operation.state];
           if (note) {
             syncNotes.set(repo.id, note);

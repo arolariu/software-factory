@@ -1,7 +1,7 @@
-import { SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
+import { context, SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { readPortal } from '../portal-read.js';
-import { BROWSER_TRACER_NAME, getActiveBrowserContext, getBrowserTelemetry } from '../telemetry/bootstrap.js';
+import { BROWSER_TRACER_NAME, getBrowserTelemetry } from '../telemetry/bootstrap.js';
 import { logUiEvent } from '../telemetry/logger.js';
 
 export type ConsoleConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
@@ -74,7 +74,7 @@ export function openRunConsoleStream(
             'ui.sse.reconnects': 0,
           },
         },
-        getActiveBrowserContext(),
+        context.active(),
       )
     : null;
 

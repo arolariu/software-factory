@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { logs } from '@opentelemetry/api';
+import { context, logs, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { InMemorySpanExporter, SimpleSpanProcessor, StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_MANIFEST_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
 import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITEM_METADATA_MAX_BYTES, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
@@ -1635,30 +1636,59 @@ it('catches serialization failures per item in flushDueOutbox, deferring only th
   sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-ok-1', 1, { urgent: true });
   sync.enqueueRunSnapshot('conn-2', 'user-1', 'run-ok-2', 1, { urgent: true });
 
-  await sync.flushDueOutbox();
+  const spanExporter = new InMemorySpanExporter();
+  const tracerProvider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })] });
+  context.setGlobalContextManager(new StackContextManager().enable());
+  trace.setGlobalTracerProvider(tracerProvider);
 
-  // run-ok-1 (same connection) and run-ok-2 (other connection) both flushed cleanly!
-  expect(committedByConn.get('conn-1')).toEqual(['runs/run-ok-1.json']);
-  expect(committedByConn.get('conn-2')).toEqual(['runs/run-ok-2.json']);
-  expect(metadata.pendingCount('conn-2')).toBe(0);
-  expect(metadata.pendingCount('conn-1')).toBe(1);
+  let flushTraceId = '';
+  let flushSpanId = '';
+  try {
+    await trace.getTracer('test').startActiveSpan('metadata.sync', async (span) => {
+      flushTraceId = span.spanContext().traceId;
+      flushSpanId = span.spanContext().spanId;
+      try {
+        await sync.flushDueOutbox();
+      } finally {
+        span.end();
+      }
+    });
 
-  // Only run-throws remains deferred with METADATA_SERIALIZATION_FAILED and backoff.
-  const deferred = db.prepare<[string, string], { last_error_code: string | null; attempts: number; next_attempt_at: number }>(
-    "SELECT last_error_code, attempts, next_attempt_at FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_key = ?",
-  ).get('conn-1', 'run-throws');
-  expect(deferred).toEqual({
-    last_error_code: 'METADATA_SERIALIZATION_FAILED',
-    attempts: 1,
-    next_attempt_at: clock + 5_000,
-  });
-  expect(serLogExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
-    severityText: 'WARN',
-    body: 'OPERATION_FAILED',
-    attributes: expect.objectContaining({ 'error.code': 'ARTIFACT_METADATA_SERIALIZATION_FAILED' }),
-  }));
-  logs.disable();
-  warnSpy.mockRestore();
+    // run-ok-1 (same connection) and run-ok-2 (other connection) both flushed cleanly!
+    expect(committedByConn.get('conn-1')).toEqual(['runs/run-ok-1.json']);
+    expect(committedByConn.get('conn-2')).toEqual(['runs/run-ok-2.json']);
+    expect(metadata.pendingCount('conn-2')).toBe(0);
+    expect(metadata.pendingCount('conn-1')).toBe(1);
+
+    // Only run-throws remains deferred with METADATA_SERIALIZATION_FAILED and backoff.
+    const deferred = db.prepare<[string, string], { last_error_code: string | null; attempts: number; next_attempt_at: number }>(
+      "SELECT last_error_code, attempts, next_attempt_at FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_key = ?",
+    ).get('conn-1', 'run-throws');
+    expect(deferred).toEqual({
+      last_error_code: 'METADATA_SERIALIZATION_FAILED',
+      attempts: 1,
+      next_attempt_at: clock + 5_000,
+    });
+    expect(serLogExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'ARTIFACT_METADATA_SERIALIZATION_FAILED',
+      attributes: expect.objectContaining({
+        'connection.id': 'conn-1',
+        'run.id': 'run-throws',
+        'reason.code': 'ARTIFACT_METADATA_SERIALIZATION_FAILED',
+        trace_id: flushTraceId,
+        span_id: flushSpanId,
+      }),
+    }));
+    const flushSpan = spanExporter.getFinishedSpans().find((s) => s.spanContext().spanId === flushSpanId);
+    expect(flushSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+  } finally {
+    await tracerProvider.shutdown();
+    trace.disable();
+    context.disable();
+    logs.disable();
+    warnSpy.mockRestore();
+  }
 });
 
 it('covers work-item serialization defaults/errors, batch byte splitting, missing branch/ownerAlias deferral, onFastForward empty return, refreshConnection watermark catch-up, and wrapWork timers', async () => {

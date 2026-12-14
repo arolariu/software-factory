@@ -8662,5 +8662,44 @@ describe('artifact-github', () => {
         });
       });
     });
+
+    it('emits correlated warn log without ERROR span status on retryable ArtifactStaleHeadError', async () => {
+      await withOtelCapture(async ({ spans, logExporter }) => {
+        const f = createFixture();
+        await f.service.ensureBranch(alice, 'conn-1');
+        spans.reset();
+        logExporter.reset();
+
+        await expect(f.service.commitArtifacts(alice, 'conn-1', {
+          scopeId: 'job-stale',
+          namespace: 'jobs',
+          requestId: 'req-stale-cas',
+          primaryPath: 'jobs/job-stale/runs/run-1.yaml',
+          files: [{
+            repositoryPath: 'jobs/job-stale/runs/run-1.yaml',
+            displayName: 'run-1.yaml',
+            mimeType: 'application/x-yaml',
+            bytes: Buffer.from('schemaVersion: 1\n', 'utf8'),
+          }],
+          commitMessage: 'Stale head test',
+          expectedBaseSha: '0'.repeat(40),
+        })).rejects.toThrow();
+
+        const casSpan = spans.getFinishedSpans().find((span) => span.name === 'artifact_branch.cas');
+        expect(casSpan).toBeDefined();
+        expect(casSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+        expect(casSpan?.attributes['operation.outcome']).toBe('retry');
+        expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+          severityText: 'WARN',
+          body: 'ARTIFACT_BRANCH_CAS_STALE_HEAD',
+          attributes: expect.objectContaining({
+            'connection.id': 'conn-1',
+            'reason.code': 'ARTIFACT_BRANCH_CAS_STALE_HEAD',
+            trace_id: casSpan?.spanContext().traceId,
+            span_id: casSpan?.spanContext().spanId,
+          }),
+        }));
+      });
+    });
   });
 });

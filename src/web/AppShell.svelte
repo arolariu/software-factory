@@ -371,13 +371,13 @@
   async function signOut() {
     signOutError = false;
     try {
-      await trackAction('ui.action.auth.logout', { 'ui.component': 'AppShell' }, async () => {
-        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal);
+      await trackAction('ui.action.auth.logout', { 'ui.component': 'AppShell' }, async (ctx) => {
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal, undefined, ctx);
         const response = await tracedFetch('/api/auth/logout', {
           method: 'POST',
           headers: { 'X-CSRF-Token': csrfToken },
           signal: shellController.signal,
-        });
+        }, ctx);
         if (!response.ok) throw new Error('Sign out failed');
       });
       me = null;

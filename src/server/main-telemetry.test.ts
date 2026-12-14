@@ -6,7 +6,9 @@ import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { Value } from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TelemetryRecordSchema } from '../shared/api/telemetry-schemas.js';
-import { runCli, startServer } from './main.js';
+import { classifyStartupFailureCode, DataDirectoryUnavailableError, runCli, startServer, StartupAssetsError } from './main.js';
+import { InstanceLockError, lockDataDirectory } from './persistence/instance-lock.js';
+import { ManagementVaultError, OwnerAppError } from './management/runtime.js';
 import { openDatabase } from './persistence/open.js';
 import { startBackendTelemetry } from './telemetry/sdk.js';
 
@@ -48,16 +50,22 @@ async function unusedPort(): Promise<string> {
   return String(address.port);
 }
 
-it('records a safe startup failure in telemetry before shutting down', async () => {
+it('records a safe startup failure in telemetry and writes a sanitized failure code line to stderr before shutting down', async () => {
   const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
   const shutdownSpy = vi.spyOn(telemetry, 'shutdown');
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const stderrChunks: string[] = [];
+  const stdoutChunks: string[] = [];
+  const stderr = { write: (chunk: string | Uint8Array) => { stderrChunks.push(String(chunk)); return true; } };
+  const stdout = { write: (chunk: string | Uint8Array) => { stdoutChunks.push(String(chunk)); return true; } };
   const previous = process.exitCode;
   try {
-    await runCli({ PORT: 'invalid' }, [], artifactDir, { telemetry });
+    await runCli({ PORT: 'invalid' }, [], artifactDir, { telemetry, stderr, stdout });
     expect(shutdownSpy).toHaveBeenCalledOnce();
     expect(process.exitCode).toBe(1);
     expect(consoleError).not.toHaveBeenCalled();
+    expect(stdoutChunks).toEqual([]);
+    expect(stderrChunks.join('')).toBe('Factory startup failed: INVALID_PORT\n');
 
     const log = telemetry.sink.query({ signal: 'log' }).at(-1);
     expect(log?.signal).toBe('log');
@@ -74,6 +82,91 @@ it('records a safe startup failure in telemetry before shutting down', async () 
   } finally {
     process.exitCode = previous;
     await telemetry.shutdown();
+  }
+});
+
+it('assigns distinct bounded startup failure codes and writes stderr even when OTEL_SDK_DISABLED=true', async () => {
+  expect(classifyStartupFailureCode(new StartupAssetsError('missing'))).toBe('STARTUP_ASSETS_INVALID');
+  expect(classifyStartupFailureCode(new InstanceLockError('locked'))).toBe('INSTANCE_LOCKED');
+  expect(classifyStartupFailureCode(new OwnerAppError('bad app'))).toBe('OWNER_APP_INVALID');
+  expect(classifyStartupFailureCode(new ManagementVaultError('vault failed'))).toBe('VAULT_ERROR');
+  expect(classifyStartupFailureCode(new DataDirectoryUnavailableError('missing dir'))).toBe('DATA_DIRECTORY_UNAVAILABLE');
+  expect(classifyStartupFailureCode(new Error('Factory data path must be a directory.'))).toBe('INVALID_DATA_DIRECTORY');
+  expect(classifyStartupFailureCode(new Error('The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.')))
+    .toBe('INVALID_CONTAINER_DATA_MOUNT');
+  expect(classifyStartupFailureCode(new Error('The database is missing required schema objects.'))).toBe('DATABASE_SCHEMA_INVALID');
+  expect(classifyStartupFailureCode(new Error('Configure either management mode or legacy identity, not both.')))
+    .toBe('CONFLICTING_IDENTITY_MODE');
+  expect(classifyStartupFailureCode(new Error('A claimed management instance cannot use legacy identity.')))
+    .toBe('CLAIMED_LEGACY_IDENTITY_UNSUPPORTED');
+
+  const previous = process.exitCode;
+  const disabledTelemetry = startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' }, { instrumentations: [] });
+  try {
+    // Missing data directory -> DATA_DIRECTORY_UNAVAILABLE on stderr even with OTEL_SDK_DISABLED=true
+    const missingChunks: string[] = [];
+    await runCli(
+      { FACTORY_DATA_DIR: join(root, 'does-not-exist'), PORT: await unusedPort() },
+      ['node', 'factory'],
+      artifactDir,
+      {
+        telemetry: disabledTelemetry,
+        stderr: { write: (chunk) => { missingChunks.push(String(chunk)); return true; } },
+      },
+    );
+    expect(process.exitCode).toBe(1);
+    expect(missingChunks.join('')).toBe('Factory startup failed: DATA_DIRECTORY_UNAVAILABLE\n');
+
+    // Locked data directory -> INSTANCE_LOCKED
+    const release = lockDataDirectory(dataDir);
+    try {
+      const lockChunks: string[] = [];
+      const lockTelemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
+      try {
+        await runCli(
+          { FACTORY_DATA_DIR: dataDir, PORT: await unusedPort() },
+          ['node', 'factory'],
+          artifactDir,
+          {
+            telemetry: lockTelemetry,
+            stderr: { write: (chunk) => { lockChunks.push(String(chunk)); return true; } },
+            stdout: { write: () => true },
+          },
+        );
+        expect(lockChunks.join('')).toBe('Factory startup failed: INSTANCE_LOCKED\n');
+        const log = lockTelemetry.sink.query({ signal: 'log' }).at(-1);
+        expect(log?.signal === 'log' && log.attrs['reason.code']).toBe('INSTANCE_LOCKED');
+      } finally {
+        await lockTelemetry.shutdown();
+        trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+      }
+    } finally {
+      release();
+    }
+
+    // Missing compiled assets -> STARTUP_ASSETS_INVALID
+    const assetChunks: string[] = [];
+    const assetTelemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
+    try {
+      await runCli(
+        { FACTORY_DATA_DIR: dataDir, PORT: await unusedPort() },
+        ['node', 'factory'],
+        join(root, 'missing-dist'),
+        {
+          telemetry: assetTelemetry,
+          stderr: { write: (chunk) => { assetChunks.push(String(chunk)); return true; } },
+          stdout: { write: () => true },
+        },
+      );
+      expect(assetChunks.join('')).toBe('Factory startup failed: STARTUP_ASSETS_INVALID\n');
+      const log = assetTelemetry.sink.query({ signal: 'log' }).at(-1);
+      expect(log?.signal === 'log' && log.attrs['reason.code']).toBe('STARTUP_ASSETS_INVALID');
+    } finally {
+      await assetTelemetry.shutdown();
+    }
+  } finally {
+    process.exitCode = previous;
+    await disabledTelemetry.shutdown();
   }
 });
 

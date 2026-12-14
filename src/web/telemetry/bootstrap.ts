@@ -14,7 +14,6 @@ import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
   AlwaysOffSampler,
   AlwaysOnSampler,
-  SamplingDecision,
   StackContextManager,
   TraceIdRatioBasedSampler,
   TracerProvider,
@@ -138,16 +137,18 @@ export interface BrowserLogInput {
 
 export interface BrowserTelemetryHandle {
   readonly enabled: boolean;
+  readonly configResolved: boolean;
+  readonly csrfPath: string;
   readonly ready: Promise<void>;
   flush(options?: { keepalive?: boolean }): Promise<void>;
   recordMetric(input: BrowserMetricInput): void;
   recordLog(input: BrowserLogInput): void;
   notifyAuthReady(): void;
+  runSerializedCsrfFetch(doFetch: () => Promise<Response>, signal?: AbortSignal | null): Promise<Response>;
   shutdown(): Promise<void>;
 }
 
 const spanSafeErrors = new WeakMap<object, SafeErrorInfo>();
-const activeActionStack: { ctx: Context }[] = [];
 
 export function setSpanSafeError(span: Span, error: SafeErrorInfo): void {
   spanSafeErrors.set(span as object, error);
@@ -155,28 +156,6 @@ export function setSpanSafeError(span: Span, error: SafeErrorInfo): void {
 
 export function getSpanSafeError(span: object): SafeErrorInfo | undefined {
   return spanSafeErrors.get(span);
-}
-
-export function pushActiveActionContext(ctx: Context): { ctx: Context } {
-  const token = { ctx };
-  activeActionStack.push(token);
-  return token;
-}
-
-export function popActiveActionContext(token: { ctx: Context }): void {
-  const index = activeActionStack.lastIndexOf(token);
-  if (index >= 0) {
-    activeActionStack.splice(index, 1);
-  }
-}
-
-export function getActiveBrowserContext(): Context {
-  const active = context.active();
-  if (trace.getSpan(active)) {
-    return active;
-  }
-  const top = activeActionStack.at(-1);
-  return top ? top.ctx : active;
 }
 
 function matchesSecretPattern(value: string): boolean {
@@ -332,12 +311,18 @@ function currentRouteTemplate(): string {
   return routeTemplateOf(new URL(location.href));
 }
 
+function msToHrTime(ms: number): HrTime {
+  const seconds = Math.trunc(ms / 1_000);
+  const nanos = Math.trunc((ms - seconds * 1_000) * 1_000_000);
+  return [seconds, nanos];
+}
+
 function roundMs(value: number): number {
   return value > 0 ? Math.round(value * 1_000) / 1_000 : 0;
 }
 
 class DynamicRatioSampler implements Sampler {
-  #delegate: Sampler = new AlwaysOnSampler();
+  #delegate: Sampler = new AlwaysOffSampler();
 
   setRatio(ratio: number): void {
     if (!Number.isFinite(ratio) || ratio >= 1) {
@@ -366,41 +351,60 @@ class DynamicRatioSampler implements Sampler {
 }
 
 type BatcherState = 'buffering' | 'enabled' | 'disabled';
+type PauseReason = 'none' | 'auth' | 'rate_limit' | 'server_error';
 
 class BrowserIngestBatcher {
   readonly #configUrl: string;
   readonly #csrfUrl: string;
+  readonly #csrfPath: string;
   readonly #maxBatch: number;
   readonly #maxQueue: number;
   readonly #backoffBaseMs: number;
   readonly #fetchFn: () => typeof fetch;
   readonly #flushIntervalOverride: number | undefined;
   readonly #sampler: DynamicRatioSampler;
+  readonly #onEnabled: (() => void) | undefined;
 
   #state: BatcherState = 'buffering';
   #ingestPath = DEFAULT_INGEST_PATH;
   #flushIntervalMs = DEFAULT_FLUSH_INTERVAL_MS;
   #queue: BrowserIngestRecord[] = [];
   #cachedCsrfToken: string | null = null;
+  #csrfTail: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setInterval> | null = null;
   #inFlight: Promise<void> | null = null;
   #backoffMs = 0;
   #pausedUntil = 0;
+  #pauseReason: PauseReason = 'none';
   #closed = false;
 
-  constructor(options: BrowserTelemetryOptions, sampler: DynamicRatioSampler) {
+  constructor(
+    options: BrowserTelemetryOptions,
+    sampler: DynamicRatioSampler,
+    onEnabled?: () => void,
+  ) {
     this.#configUrl = options.configUrl ?? DEFAULT_CONFIG_URL;
     this.#csrfUrl = options.csrfUrl ?? DEFAULT_CSRF_URL;
+    this.#csrfPath = new URL(this.#csrfUrl, location.href).pathname;
     this.#maxBatch = Math.min(50, Math.max(1, options.maxBatch ?? DEFAULT_MAX_BATCH));
     this.#maxQueue = Math.max(this.#maxBatch, options.maxQueue ?? DEFAULT_MAX_QUEUE);
     this.#backoffBaseMs = Math.max(100, options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS);
     this.#flushIntervalOverride = options.flushIntervalMs;
     this.#fetchFn = () => options.fetchFn ?? globalThis.fetch;
     this.#sampler = sampler;
+    this.#onEnabled = onEnabled;
   }
 
   get enabled(): boolean {
     return !this.#closed && this.#state !== 'disabled';
+  }
+
+  get configResolved(): boolean {
+    return this.#state !== 'buffering';
+  }
+
+  get csrfPath(): string {
+    return this.#csrfPath;
   }
 
   async loadConfig(): Promise<void> {
@@ -416,27 +420,11 @@ class BrowserIngestBatcher {
         return;
       }
       this.#sampler.setRatio(config.samplingRatio);
-      if (config.samplingRatio <= 0) {
-        this.#queue = this.#queue.filter((record) => record.signal !== 'trace');
-      } else if (config.samplingRatio < 1) {
-        this.#queue = this.#queue.filter((record) => {
-          if (record.signal !== 'trace') return true;
-          const decision = this.#sampler.shouldSample(
-            context.active(),
-            record.traceId,
-            record.name,
-            SpanKind.INTERNAL,
-            {},
-            [],
-          ).decision;
-          return decision === SamplingDecision.RECORD_AND_SAMPLED;
-        });
-      }
       this.#ingestPath = config.ingestPath;
       this.#flushIntervalMs = this.#flushIntervalOverride ?? config.flushIntervalMs;
       this.#state = 'enabled';
+      this.#onEnabled?.();
       this.#startTimer();
-      await this.#refreshCsrfToken();
     } catch {
       this.#disable();
     }
@@ -452,9 +440,29 @@ class BrowserIngestBatcher {
   }
 
   notifyAuthReady(): void {
-    if (this.#state !== 'enabled') return;
+    if (this.#state !== 'enabled' || this.#pauseReason !== 'auth') return;
     this.#backoffMs = 0;
     this.#pausedUntil = 0;
+    this.#pauseReason = 'none';
+  }
+
+  async runSerializedCsrfFetch(
+    doFetch: () => Promise<Response>,
+    signal?: AbortSignal | null,
+  ): Promise<Response> {
+    const release = await this.#waitForCsrfTurn(signal);
+    try {
+      const response = await doFetch();
+      if (response.ok && this.enabled) {
+        const data = (await response.clone().json().catch(() => undefined)) as { csrfToken?: unknown } | undefined;
+        if (typeof data?.csrfToken === 'string' && data.csrfToken.length > 0) {
+          this.#cachedCsrfToken = data.csrfToken;
+        }
+      }
+      return response;
+    } finally {
+      release();
+    }
   }
 
   async flush(options?: { keepalive?: boolean }): Promise<void> {
@@ -477,6 +485,9 @@ class BrowserIngestBatcher {
     this.#state = 'disabled';
     this.#queue = [];
     this.#cachedCsrfToken = null;
+    this.#backoffMs = 0;
+    this.#pausedUntil = 0;
+    this.#pauseReason = 'none';
   }
 
   #disable(): void {
@@ -484,6 +495,9 @@ class BrowserIngestBatcher {
     this.#state = 'disabled';
     this.#queue = [];
     this.#cachedCsrfToken = null;
+    this.#backoffMs = 0;
+    this.#pausedUntil = 0;
+    this.#pauseReason = 'none';
   }
 
   #startTimer(): void {
@@ -531,7 +545,8 @@ class BrowserIngestBatcher {
     return batch.length > 0 ? { batch, body } : null;
   }
 
-  #applyBackoff(retryAfterSeconds?: number): void {
+  #applyBackoff(reason: Exclude<PauseReason, 'none'>, retryAfterSeconds?: number): void {
+    this.#pauseReason = reason;
     if (retryAfterSeconds !== undefined && retryAfterSeconds > 0) {
       this.#backoffMs = Math.min(retryAfterSeconds * 1_000, MAX_BACKOFF_MS);
     } else {
@@ -542,8 +557,40 @@ class BrowserIngestBatcher {
     this.#pausedUntil = Date.now() + this.#backoffMs;
   }
 
-  async #refreshCsrfToken(): Promise<string | null> {
+  async #waitForCsrfTurn(signal?: AbortSignal | null): Promise<() => void> {
+    signal?.throwIfAborted();
+    const previous = this.#csrfTail;
+    let release!: () => void;
+    this.#csrfTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    if (!signal) {
+      await previous;
+      return release;
+    }
     try {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          reject(signal.reason);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        void previous.then(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        });
+      });
+      return release;
+    } catch (error) {
+      void previous.finally(() => release());
+      throw error;
+    }
+  }
+
+  async #refreshCsrfToken(): Promise<string | null> {
+    const release = await this.#waitForCsrfTurn();
+    try {
+      if (!this.enabled) return null;
+      if (this.#cachedCsrfToken) return this.#cachedCsrfToken;
       const response = await this.#fetchFn()(this.#csrfUrl, { cache: 'no-store' });
       if (!response.ok) return null;
       const data = (await response.json()) as { csrfToken?: unknown };
@@ -554,6 +601,8 @@ class BrowserIngestBatcher {
       return null;
     } catch {
       return null;
+    } finally {
+      release();
     }
   }
 
@@ -586,7 +635,7 @@ class BrowserIngestBatcher {
   async #flushOneBatch(): Promise<void> {
     const token = this.#cachedCsrfToken ?? (await this.#refreshCsrfToken());
     if (!token) {
-      this.#applyBackoff();
+      this.#applyBackoff('auth');
       return;
     }
     const taken = this.#takeBatch();
@@ -604,7 +653,7 @@ class BrowserIngestBatcher {
             response = await this.#postBatch(taken.body, freshToken);
           } else {
             this.#requeueFront(taken.batch);
-            this.#applyBackoff();
+            this.#applyBackoff('auth');
             return;
           }
         }
@@ -613,31 +662,32 @@ class BrowserIngestBatcher {
       if (response.ok) {
         this.#backoffMs = 0;
         this.#pausedUntil = 0;
+        this.#pauseReason = 'none';
         return;
       }
 
       if (response.status === 401) {
         this.#cachedCsrfToken = null;
         this.#requeueFront(taken.batch);
-        this.#applyBackoff();
+        this.#applyBackoff('auth');
         return;
       }
 
       if (response.status === 429) {
         const retryAfter = Number(response.headers.get('Retry-After'));
         this.#requeueFront(taken.batch);
-        this.#applyBackoff(Number.isFinite(retryAfter) ? retryAfter : undefined);
+        this.#applyBackoff('rate_limit', Number.isFinite(retryAfter) ? retryAfter : undefined);
         return;
       }
 
       if (response.status >= 500) {
         this.#requeueFront(taken.batch);
-        this.#applyBackoff();
+        this.#applyBackoff('server_error');
       }
       // Other 4xx errors drop the invalid batch rather than looping forever.
     } catch {
       this.#requeueFront(taken.batch);
-      this.#applyBackoff();
+      this.#applyBackoff('server_error');
     }
   }
 }
@@ -707,13 +757,24 @@ export function getBrowserTelemetry(): BrowserTelemetryHandle | null {
   return activeTelemetry;
 }
 
+interface PendingDocumentLoad {
+  startTime: HrTime;
+  endTime: HrTime;
+  attrs: Record<string, string | number | boolean>;
+}
+
 export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): BrowserTelemetryHandle {
   if (activeTelemetry) {
     void activeTelemetry.shutdown();
   }
 
+  let docLoadEmitted = false;
+  let pendingDocLoad: PendingDocumentLoad | null = null;
+
   const sampler = new DynamicRatioSampler();
-  const batcher = new BrowserIngestBatcher(options, sampler);
+  const batcher = new BrowserIngestBatcher(options, sampler, () => {
+    emitPendingDocumentLoad();
+  });
   const contextManager = new StackContextManager().enable();
   context.disable();
   context.setGlobalContextManager(contextManager);
@@ -730,7 +791,7 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
   const recordMetric = (input: BrowserMetricInput): void => {
     if (!batcher.enabled) return;
     const { ts, timeUnixNano } = nowUnixNano();
-    const sc = trace.getSpanContext(getActiveBrowserContext());
+    const sc = trace.getSpanContext(context.active());
     batcher.enqueue({
       signal: 'metric',
       ts,
@@ -751,7 +812,7 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
   const recordLog = (input: BrowserLogInput): void => {
     if (!batcher.enabled) return;
     const { ts, timeUnixNano } = nowUnixNano();
-    const sc = trace.getSpanContext(getActiveBrowserContext());
+    const sc = trace.getSpanContext(context.active());
     const traceId = input.traceId ?? sc?.traceId;
     const spanId = input.spanId ?? sc?.spanId;
     batcher.enqueue({
@@ -767,17 +828,34 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
     });
   };
 
-  let docLoadEmitted = false;
-  const emitDocumentLoadSpan = (): void => {
-    if (docLoadEmitted || !batcher.enabled) return;
-    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-    if (!nav) return;
+  const emitPendingDocumentLoad = (): void => {
+    if (docLoadEmitted || !pendingDocLoad || !batcher.configResolved || !batcher.enabled) return;
     docLoadEmitted = true;
-
-    const totalEnd = nav.loadEventEnd > 0 ? nav.loadEventEnd : nav.domComplete;
+    const captured = pendingDocLoad;
+    pendingDocLoad = null;
     const span = trace.getTracer(BROWSER_TRACER_NAME).startSpan('ui.document.load', {
       kind: SpanKind.INTERNAL,
-      attributes: {
+      startTime: captured.startTime,
+      attributes: captured.attrs,
+    });
+    span.setStatus({ code: SpanStatusCode.OK });
+    span.end(captured.endTime);
+  };
+
+  const captureDocumentLoad = (): void => {
+    if (docLoadEmitted || pendingDocLoad || !batcher.enabled) return;
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    if (!nav) return;
+
+    const totalEnd = nav.loadEventEnd > 0 ? nav.loadEventEnd : nav.domComplete;
+    const originMs = Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : Date.now();
+    const navStart = Math.max(0, nav.startTime);
+    const navEnd = Math.max(navStart, totalEnd);
+
+    pendingDocLoad = {
+      startTime: msToHrTime(originMs + navStart),
+      endTime: msToHrTime(originMs + navEnd),
+      attrs: {
         'ui.route': currentRouteTemplate(),
         'ui.load.dns_ms': roundMs(nav.domainLookupEnd - nav.domainLookupStart),
         'ui.load.connect_ms': roundMs(nav.connectEnd - nav.connectStart),
@@ -785,9 +863,8 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
         'ui.load.dom_interactive_ms': roundMs(nav.domInteractive - nav.startTime),
         'ui.load.total_ms': roundMs(totalEnd - nav.startTime),
       },
-    });
-    span.setStatus({ code: SpanStatusCode.OK });
-    span.end();
+    };
+    emitPendingDocumentLoad();
   };
 
   const onWindowError = (event: ErrorEvent): void => {
@@ -835,9 +912,9 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
   };
 
   if (document.readyState === 'complete') {
-    emitDocumentLoadSpan();
+    captureDocumentLoad();
   } else {
-    window.addEventListener('load', emitDocumentLoadSpan, { once: true });
+    window.addEventListener('load', captureDocumentLoad, { once: true });
   }
   window.addEventListener('error', onWindowError);
   window.addEventListener('unhandledrejection', onUnhandledRejection);
@@ -850,19 +927,26 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
     get enabled() {
       return batcher.enabled;
     },
+    get configResolved() {
+      return batcher.configResolved;
+    },
+    get csrfPath() {
+      return batcher.csrfPath;
+    },
     ready,
     flush: (flushOptions) =>
       flushOptions?.keepalive ? batcher.flush(flushOptions) : provider.forceFlush(),
     recordMetric,
     recordLog,
     notifyAuthReady: () => batcher.notifyAuthReady(),
+    runSerializedCsrfFetch: (doFetch, signal) => batcher.runSerializedCsrfFetch(doFetch, signal),
     shutdown: async () => {
-      window.removeEventListener('load', emitDocumentLoadSpan);
+      window.removeEventListener('load', captureDocumentLoad);
       window.removeEventListener('error', onWindowError);
       window.removeEventListener('unhandledrejection', onUnhandledRejection);
       window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      activeActionStack.length = 0;
+      pendingDocLoad = null;
       await provider.shutdown();
       contextManager.disable();
       if (activeTelemetry === handle) {

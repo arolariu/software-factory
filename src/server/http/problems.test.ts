@@ -86,32 +86,60 @@ it('maps scheduled job problem codes to their expected HTTP statuses', async () 
   }
 });
 
-it('records real error type, code, status, and safe frames on spans and logs without leaking message secrets', async () => {
-  const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+it('emits correlated warn logs without erroring spans for 4xx problems while marking 5xx spans ERROR with safe frames', async () => {
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'test', OTEL_TRACES_SAMPLER: 'always_on' }, { instrumentations: [] });
   const app = Fastify();
   app.setErrorHandler(sendProblem);
   app.get('/conflict', () => { throw new ApiFailure('RUN_ALREADY_ACTIVE'); });
   app.get('/crash', () => { throw new TypeError('ghp_1234567890abcdefghij leaked secret'); });
   try {
-    const conflict = await app.inject('/conflict');
+    const tracer = trace.getTracer('test');
+    let conflictSpanId = '';
+    let conflictTraceId = '';
+    const conflict = await tracer.startActiveSpan('GET /conflict', async (span) => {
+      conflictSpanId = span.spanContext().spanId;
+      conflictTraceId = span.spanContext().traceId;
+      try {
+        return await app.inject('/conflict');
+      } finally {
+        span.end();
+      }
+    });
     expect(conflict.statusCode).toBe(409);
 
-    const crash = await app.inject('/crash');
+    let crashSpanId = '';
+    const crash = await tracer.startActiveSpan('GET /crash', async (span) => {
+      crashSpanId = span.spanContext().spanId;
+      try {
+        return await app.inject('/crash');
+      } finally {
+        span.end();
+      }
+    });
     expect(crash.statusCode).toBe(500);
 
     const logRecords = telemetry.sink.query({ signal: 'log' });
     const traceRecords = telemetry.sink.query({ signal: 'trace' });
 
-    const conflictLog = logRecords.find((r) => r.signal === 'log' && r.error?.code === 'RUN_ALREADY_ACTIVE');
+    const conflictLog = logRecords.find((r) => r.signal === 'log' && r.event === 'HTTP_CLIENT_PROBLEM');
     expect(conflictLog).toBeDefined();
     if (conflictLog?.signal !== 'log') throw new Error('expected log');
     expect(conflictLog.level).toBe('warn');
+    expect(conflictLog.traceId).toBe(conflictTraceId);
+    expect(conflictLog.spanId).toBe(conflictSpanId);
     expect(conflictLog.attrs['http.response.status_code']).toBe(409);
+    expect(conflictLog.attrs['reason.code']).toBe('RUN_ALREADY_ACTIVE');
     expect(conflictLog.error).toMatchObject({
       type: 'ApiFailure',
       code: 'RUN_ALREADY_ACTIVE',
     });
     expect(conflictLog.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
+
+    const conflictSpan = traceRecords.find((r) => r.signal === 'trace' && r.spanId === conflictSpanId);
+    expect(conflictSpan).toBeDefined();
+    if (conflictSpan?.signal !== 'trace') throw new Error('expected trace');
+    expect(conflictSpan.status).not.toBe('error');
+    expect(conflictSpan.error).toBeUndefined();
 
     const crashLog = logRecords.find((r) => r.signal === 'log' && r.error?.type === 'TypeError');
     expect(crashLog).toBeDefined();
@@ -124,9 +152,11 @@ it('records real error type, code, status, and safe frames on spans and logs wit
     });
     expect(crashLog.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
 
-    const crashSpan = traceRecords.find((r) => r.signal === 'trace' && r.error?.type === 'TypeError');
+    const crashSpan = traceRecords.find((r) => r.signal === 'trace' && r.spanId === crashSpanId);
     expect(crashSpan).toBeDefined();
     if (crashSpan?.signal !== 'trace') throw new Error('expected trace');
+    expect(crashSpan.status).toBe('error');
+    expect(crashSpan.error?.type).toBe('TypeError');
     expect(crashSpan.error?.code).toBe('INTERNAL_ERROR');
     expect(crashSpan.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
 

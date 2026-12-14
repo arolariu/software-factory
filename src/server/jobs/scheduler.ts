@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { SpanContext } from '@opentelemetry/api';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { JobExecutionDto, TriggerJobRunRequest } from '../../shared/api/job-schemas.js';
 import { dueSlotsInWindow, formatUtcSlotKey } from '../../shared/jobs-cron.js';
@@ -11,8 +12,13 @@ import {
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { logEvent } from '../telemetry/logger.js';
-import { recordSafeFailure } from '../telemetry/errors.js';
-import { domainOperation, observeScheduler, recordJobFinished, recordJobStarted } from '../telemetry/domain.js';
+import {
+  domainOperation,
+  observeScheduler,
+  recordJobFinished,
+  recordJobStarted,
+  withGitHubJobExecuteSpan,
+} from '../telemetry/domain.js';
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
@@ -78,6 +84,7 @@ const DEFAULT_LEASE_DURATION_MS = 45 * 60_000;
 const DEFAULT_MAX_CONCURRENT_LOCAL_RUNS = 2;
 const DEFAULT_IDLE_SYNC_INTERVAL_MS = 5 * 60_000;
 const MAX_IDEMPOTENCY_ENTRIES = 512;
+const MAX_GITHUB_RUN_SPAN_CONTEXTS = 1_000;
 const MAX_EXPIRED_POLL_FAILURES = 3;
 const YAML_MIME_TYPE = 'application/x-yaml';
 const RESTART_ERROR_DETAIL = 'Factory server restarted while job was running.';
@@ -247,6 +254,27 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const manualIdempotency = new Map<string, ManualIdempotencyEntry>();
   const lastSyncByConnection = new Map<string, number>();
   const expiredPollFailures = new Map<string, number>();
+  const githubRunSpanContexts = new Map<string, SpanContext>();
+
+  const githubRunSpanAttrs = (
+    run: Pick<HydratedJobRun, 'connectionId' | 'jobId' | 'runKey' | 'trigger' | 'model'>,
+  ) => ({
+    'connection.id': run.connectionId,
+    'job.id': run.jobId,
+    'execution.id': run.runKey,
+    'job.runtime': 'github_managed' as const,
+    'job.trigger': run.trigger,
+    'session.model': run.model,
+  });
+
+  function rememberGitHubRunSpanContext(key: string, spanContext: SpanContext): void {
+    if (githubRunSpanContexts.has(key)) return;
+    if (githubRunSpanContexts.size >= MAX_GITHUB_RUN_SPAN_CONTEXTS) {
+      const oldestKey = githubRunSpanContexts.keys().next().value;
+      if (oldestKey !== undefined) githubRunSpanContexts.delete(oldestKey);
+    }
+    githubRunSpanContexts.set(key, spanContext);
+  }
 
   async function checkJobRuntimeAvailability(
     requester: Requester,
@@ -404,12 +432,15 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           lastSyncedAt: now(),
           syncErrorCode: null,
         });
-        if (current.outcome === 'running' && nextDoc.outcome !== 'running' && current.runtime !== 'byoc') {
-          recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec, {
-            'job.id': jobId,
-            'execution.id': runKey,
-            'connection.id': connectionId,
-          });
+        if (current.outcome === 'running' && nextDoc.outcome !== 'running') {
+          if (current.runtime !== 'byoc') {
+            recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec, {
+              'job.id': jobId,
+              'execution.id': runKey,
+              'connection.id': connectionId,
+            });
+          }
+          githubRunSpanContexts.delete(runExecutionKey(connectionId, jobId, runKey));
         }
         return store.getJobRun(connectionId, jobId, runKey)!;
       } catch (error) {
@@ -627,56 +658,67 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     instructions: string;
   }): Promise<void> {
     const { requester, connectionId, job, run, instructions } = params;
-    let launched: { issueNumber: number; issueUrl: string };
-    try {
-      launched = await githubManaged.launch({
-        requester,
-        connectionId,
-        job,
-        runKey: run.runKey,
-        instructions,
-        startedAt: run.startedAt,
-      });
-    } catch (error) {
-      if (error instanceof ApiFailure && DEFINITE_GITHUB_LAUNCH_REFUSALS.has(error.code)) {
-        await failRunningRun({
-          requester,
-          connectionId,
-          jobId: job.jobId,
-          runKey: run.runKey,
-          baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
-          commitMessage: `Fail GitHub launch for job ${job.jobId} run ${run.runKey}`,
-          summary: 'Failed to launch GitHub Copilot job.',
-          errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
-        }).catch(ignoreError);
-      } else {
-        recordSafeFailure('GITHUB_JOB_LAUNCH_UNCERTAIN', 'warn', {
-          'connection.id': connectionId,
-          'job.id': job.jobId,
-          'execution.id': run.runKey,
-          reasonCode: 'GITHUB_JOB_LAUNCH_UNCERTAIN',
-        });
-      }
-      return;
-    }
+    const key = runExecutionKey(connectionId, job.jobId, run.runKey);
+    const existingCtx = githubRunSpanContexts.get(key);
+    await withGitHubJobExecuteSpan(
+      githubRunSpanAttrs(run),
+      { links: existingCtx ? [{ context: existingCtx }] : [] },
+      async (span) => {
+        rememberGitHubRunSpanContext(key, span.spanContext());
+        let launched: { issueNumber: number; issueUrl: string };
+        try {
+          launched = await githubManaged.launch({
+            requester,
+            connectionId,
+            job,
+            runKey: run.runKey,
+            instructions,
+            startedAt: run.startedAt,
+          });
+        } catch (error) {
+          if (error instanceof ApiFailure && DEFINITE_GITHUB_LAUNCH_REFUSALS.has(error.code)) {
+            await failRunningRun({
+              requester,
+              connectionId,
+              jobId: job.jobId,
+              runKey: run.runKey,
+              baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
+              commitMessage: `Fail GitHub launch for job ${job.jobId} run ${run.runKey}`,
+              summary: 'Failed to launch GitHub Copilot job.',
+              errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
+            }).catch(ignoreError);
+          } else {
+            logEvent('warn', 'GITHUB_JOB_LAUNCH_UNCERTAIN', {
+              'connection.id': connectionId,
+              'job.id': job.jobId,
+              'execution.id': run.runKey,
+              'reason.code': 'GITHUB_JOB_LAUNCH_UNCERTAIN',
+              reasonCode: 'GITHUB_JOB_LAUNCH_UNCERTAIN',
+            });
+          }
+          return;
+        }
 
-    try {
-      await recordGitHubLaunchRef(
-        requester,
-        connectionId,
-        job.jobId,
-        run.runKey,
-        launched,
-        `Record GitHub issue #${launched.issueNumber} for job ${job.jobId} run ${run.runKey}`,
-      );
-    } catch {
-      recordSafeFailure('GITHUB_JOB_TRACKING_FAILED', 'warn', {
-        'connection.id': connectionId,
-        'job.id': job.jobId,
-        'execution.id': run.runKey,
-        reasonCode: 'GITHUB_JOB_TRACKING_FAILED',
-      });
-    }
+        try {
+          await recordGitHubLaunchRef(
+            requester,
+            connectionId,
+            job.jobId,
+            run.runKey,
+            launched,
+            `Record GitHub issue #${launched.issueNumber} for job ${job.jobId} run ${run.runKey}`,
+          );
+        } catch {
+          logEvent('warn', 'GITHUB_JOB_TRACKING_FAILED', {
+            'connection.id': connectionId,
+            'job.id': job.jobId,
+            'execution.id': run.runKey,
+            'reason.code': 'GITHUB_JOB_TRACKING_FAILED',
+            reasonCode: 'GITHUB_JOB_TRACKING_FAILED',
+          });
+        }
+      },
+    );
   }
 
   function dispatchClaimedRun(
@@ -770,11 +812,21 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
               store.deletePendingCompletion(connectionId, job.jobId, run.runKey);
             } else {
               store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
-              recordSafeFailure('FACTORY_JOB_COMPLETION_COMMIT_FAILED', 'warn');
+              logEvent('warn', 'FACTORY_JOB_COMPLETION_COMMIT_FAILED', {
+                'connection.id': connectionId,
+                'job.id': job.jobId,
+                'execution.id': run.runKey,
+                'reason.code': 'FACTORY_JOB_COMPLETION_COMMIT_FAILED',
+              });
             }
           } catch {
             store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
-            recordSafeFailure('FACTORY_JOB_COMPLETION_COMMIT_FAILED', 'warn');
+            logEvent('warn', 'FACTORY_JOB_COMPLETION_COMMIT_FAILED', {
+              'connection.id': connectionId,
+              'job.id': job.jobId,
+              'execution.id': run.runKey,
+              'reason.code': 'FACTORY_JOB_COMPLETION_COMMIT_FAILED',
+            });
           }
         } finally {
           activeLocalControllers.delete(key);
@@ -826,11 +878,21 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           store.deletePendingCompletion(pending.connectionId, pending.jobId, pending.runKey);
         } else {
           store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
-          recordSafeFailure('FACTORY_JOB_COMPLETION_FLUSH_FAILED', 'warn');
+          logEvent('warn', 'FACTORY_JOB_COMPLETION_FLUSH_FAILED', {
+            'connection.id': pending.connectionId,
+            'job.id': pending.jobId,
+            'execution.id': pending.runKey,
+            'reason.code': 'FACTORY_JOB_COMPLETION_FLUSH_FAILED',
+          });
         }
       } catch {
         store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
-        recordSafeFailure('FACTORY_JOB_COMPLETION_FLUSH_FAILED', 'warn');
+        logEvent('warn', 'FACTORY_JOB_COMPLETION_FLUSH_FAILED', {
+          'connection.id': pending.connectionId,
+          'job.id': pending.jobId,
+          'execution.id': pending.runKey,
+          'reason.code': 'FACTORY_JOB_COMPLETION_FLUSH_FAILED',
+        });
       }
     }
   }
@@ -874,7 +936,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     }).catch(ignoreError);
   }
 
-  async function pollGitHubRun(
+  async function pollGitHubRunInSpan(
     requester: Requester,
     run: HydratedJobRun,
     key: string,
@@ -956,6 +1018,21 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     }
   }
 
+  async function pollGitHubRun(
+    requester: Requester,
+    run: HydratedJobRun,
+    key: string,
+    externalRef: JobRunExternalRef,
+    expired: boolean,
+  ): Promise<void> {
+    const launchCtx = githubRunSpanContexts.get(key);
+    await withGitHubJobExecuteSpan(
+      githubRunSpanAttrs(run),
+      { links: launchCtx ? [{ context: launchCtx }] : [] },
+      () => pollGitHubRunInSpan(requester, run, key, externalRef, expired),
+    );
+  }
+
   async function pollOrExpireRunningRuns(requester: Requester): Promise<void> {
     const runningRuns = store.listRunningRuns(requester.id);
     const activeRunKeys = new Set(
@@ -964,6 +1041,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     for (const trackedKey of expiredPollFailures.keys()) {
       if (!activeRunKeys.has(trackedKey)) {
         expiredPollFailures.delete(trackedKey);
+      }
+    }
+    for (const trackedKey of githubRunSpanContexts.keys()) {
+      if (!activeRunKeys.has(trackedKey) && !activeBackgroundRuns.has(trackedKey)) {
+        githubRunSpanContexts.delete(trackedKey);
       }
     }
 
@@ -987,39 +1069,46 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         if (run.externalRef?.issueNumber != null) {
           await pollGitHubRun(requester, run, key, run.externalRef, expired);
         } else if (expired) {
-          try {
-            const found = await githubManaged.reconcileMarkerIssue({
-              requester,
-              connectionId: run.connectionId,
-              jobId: run.jobId,
-              runKey: run.runKey,
-              startedAt: run.startedAt,
-            });
-            if (found !== null) {
-              await recordGitHubLaunchRef(
-                requester,
-                run.connectionId,
-                run.jobId,
-                run.runKey,
-                found,
-                `Reconcile GitHub issue #${found.issueNumber} for job ${run.jobId} run ${run.runKey}`,
-              );
-              const reconciledRef: JobRunExternalRef = {
-                issueNumber: found.issueNumber,
-                issueUrl: found.issueUrl,
-                taskId: null,
-                taskUrl: null,
-                pullNumber: null,
-                pullUrl: null,
-              };
-              await pollGitHubRun(requester, run, key, reconciledRef, expired);
-            } else {
-              expiredPollFailures.delete(key);
-              await expireRun(requester, run).catch(ignoreError);
-            }
-          } catch (error) {
-            await handlePollFailure(requester, run, key, expired, error);
-          }
+          const launchCtx = githubRunSpanContexts.get(key);
+          await withGitHubJobExecuteSpan(
+            githubRunSpanAttrs(run),
+            { links: launchCtx ? [{ context: launchCtx }] : [] },
+            async () => {
+              try {
+                const found = await githubManaged.reconcileMarkerIssue({
+                  requester,
+                  connectionId: run.connectionId,
+                  jobId: run.jobId,
+                  runKey: run.runKey,
+                  startedAt: run.startedAt,
+                });
+                if (found !== null) {
+                  await recordGitHubLaunchRef(
+                    requester,
+                    run.connectionId,
+                    run.jobId,
+                    run.runKey,
+                    found,
+                    `Reconcile GitHub issue #${found.issueNumber} for job ${run.jobId} run ${run.runKey}`,
+                  );
+                  const reconciledRef: JobRunExternalRef = {
+                    issueNumber: found.issueNumber,
+                    issueUrl: found.issueUrl,
+                    taskId: null,
+                    taskUrl: null,
+                    pullNumber: null,
+                    pullUrl: null,
+                  };
+                  await pollGitHubRunInSpan(requester, run, key, reconciledRef, expired);
+                } else {
+                  expiredPollFailures.delete(key);
+                  await expireRun(requester, run).catch(ignoreError);
+                }
+              } catch (error) {
+                await handlePollFailure(requester, run, key, expired, error);
+              }
+            },
+          );
         } else {
           const job = store.getJob(requester.id, run.connectionId, run.jobId);
           const versionDoc = job?.versions.find((item) => item.version === run.version);
@@ -1316,26 +1405,29 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           const versionDoc = job?.versions.find((item) => item.version === run.version);
           if (!job || !versionDoc) continue;
 
-          try {
-            const launched = await githubManaged.launch({
-              requester,
-              connectionId: run.connectionId,
-              job,
-              runKey: run.runKey,
-              instructions: versionDoc.instructions,
-              startedAt: run.startedAt,
-            });
-            await recordGitHubLaunchRef(
-              requester,
-              run.connectionId,
-              run.jobId,
-              run.runKey,
-              launched,
-              `Recover GitHub issue #${launched.issueNumber} for job ${run.jobId} run ${run.runKey}`,
-            );
-          } catch {
-            // Leave running so lease expiry or next startup can reconcile.
-          }
+          await withGitHubJobExecuteSpan(githubRunSpanAttrs(run), {}, async (span) => {
+            rememberGitHubRunSpanContext(key, span.spanContext());
+            try {
+              const launched = await githubManaged.launch({
+                requester,
+                connectionId: run.connectionId,
+                job,
+                runKey: run.runKey,
+                instructions: versionDoc.instructions,
+                startedAt: run.startedAt,
+              });
+              await recordGitHubLaunchRef(
+                requester,
+                run.connectionId,
+                run.jobId,
+                run.runKey,
+                launched,
+                `Recover GitHub issue #${launched.issueNumber} for job ${run.jobId} run ${run.runKey}`,
+              );
+            } catch {
+              // Leave running so lease expiry or next startup can reconcile.
+            }
+          });
         }
       }
     },
@@ -1347,6 +1439,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         controller.abort();
       }
       await Promise.allSettled([activeTick, ...inFlightTasks]);
+      githubRunSpanContexts.clear();
     },
   };
 }

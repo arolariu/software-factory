@@ -455,4 +455,65 @@ describe('TelemetrySink', () => {
     sink.write(logInput({ event: 'POST_CLOSE' }));
     expect(sink.droppedCount()).toBe(droppedBefore + 1);
   });
+
+  it('respects stdout backpressure by pausing until drain, resuming in order, bounding drops, and cleaning up on close', async () => {
+    const sink = createTelemetrySink({ maxPendingStdoutLines: 3 });
+    const writtenSeqs: number[] = [];
+    const drainListeners: Array<() => void> = [];
+    let allowWrite = false;
+
+    const backpressuredStdout = {
+      write: vi.fn((chunk: string | Uint8Array): boolean => {
+        const line = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+        writtenSeqs.push((JSON.parse(line) as TelemetryRecord).seq);
+        return allowWrite;
+      }),
+      once: vi.fn((_event: 'drain', listener: () => void) => {
+        drainListeners.push(listener);
+      }),
+      off: vi.fn((_event: 'drain', listener: () => void) => {
+        const idx = drainListeners.indexOf(listener);
+        if (idx >= 0) drainListeners.splice(idx, 1);
+      }),
+    };
+
+    sink.attachStdout(backpressuredStdout);
+
+    // First write returns false -> pauses stdout and attaches exactly one drain listener.
+    sink.write(logInput({ event: 'LINE_1' }));
+    expect(writtenSeqs).toEqual([1]);
+    expect(backpressuredStdout.once).toHaveBeenCalledTimes(1);
+
+    // Subsequent 5 writes while paused exceed maxPendingStdoutLines=3 -> drops oldest 2 (seq 2, 3), keeps seq 4, 5, 6.
+    for (let i = 2; i <= 6; i += 1) {
+      sink.write(logInput({ event: `LINE_${i}` }));
+    }
+    expect(writtenSeqs).toEqual([1]);
+    expect(sink.droppedCount()).toBe(2);
+    expect(backpressuredStdout.once).toHaveBeenCalledTimes(1);
+
+    // Emit drain while write() still returns false -> flushes seq 4, re-pauses and attaches a new drain listener.
+    const firstDrain = drainListeners.shift()!;
+    firstDrain();
+    expect(writtenSeqs).toEqual([1, 4]);
+    expect(backpressuredStdout.once).toHaveBeenCalledTimes(2);
+
+    // Allow writes and emit drain -> flushes remaining seq 5, 6 in order and resumes direct writes for seq 7.
+    allowWrite = true;
+    const secondDrain = drainListeners.shift()!;
+    secondDrain();
+    expect(writtenSeqs).toEqual([1, 4, 5, 6]);
+
+    sink.write(logInput({ event: 'LINE_7' }));
+    expect(writtenSeqs).toEqual([1, 4, 5, 6, 7]);
+
+    // Pause again and verify flushAndClose removes the pending drain listener and clears buffered lines.
+    allowWrite = false;
+    sink.write(logInput({ event: 'LINE_8' }));
+    sink.write(logInput({ event: 'LINE_9' }));
+    expect(drainListeners).toHaveLength(1);
+    await sink.flushAndClose();
+    expect(backpressuredStdout.off).toHaveBeenCalledTimes(1);
+    expect(drainListeners).toHaveLength(0);
+  });
 });

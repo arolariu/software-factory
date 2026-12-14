@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { SkillDetail, SkillFile, SkillSaved, SkillVersionFiles } from '../../shared/api/capability-schemas.js';
   import { skillNamePattern } from '../../shared/api/skill-name.js';
@@ -76,8 +77,8 @@
     }
   }
 
-  async function show(version: number) {
-    shown = await readStore<SkillVersionFiles>(`${path}/versions/${version}`, lifetime.signal);
+  async function show(version: number, traceContext?: Context) {
+    shown = await readStore<SkillVersionFiles>(`${path}/versions/${version}`, lifetime.signal, traceContext);
     comparison = undefined;
     inspectedFile = 'SKILL.md';
   }
@@ -143,16 +144,16 @@
     conflict = undefined;
     void perform(() => trackAction('ui.action.capability.skill_edit', {
       'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': id,
-    }, async () => {
+    }, async (ctx) => {
       sent = files;
       let saved: SkillSaved;
       try {
         saved = (await sendStore<SkillSaved>(`${path}/versions`, 'POST', { baseVersion, files, ...(note ? { note } : {}) },
-          lifetime.signal))!;
+          lifetime.signal, ctx))!;
       } catch (error) {
         if (problemCode(error) !== 'SKILL_CHANGED') throw error;
-        const { skill } = await readStore<SkillDetail>(path, lifetime.signal);
-        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal);
+        const { skill } = await readStore<SkillDetail>(path, lifetime.signal, ctx);
+        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal, ctx);
         editing = { baseVersion: latest.version, files, note };
         conflict = { latest, files, note };
         alert = `A newer version (v${latest.version}) was saved.`;
@@ -161,7 +162,7 @@
       editing = undefined;
       activeLayer = 'plate';
       detail = saved.detail;
-      await show(saved.version);
+      await show(saved.version, ctx);
       status = saved.created ? `Saved ${saved.detail.skill.name} v${saved.version}.`
         : `Nothing changed: ${saved.detail.skill.name} v${saved.version} already has these files.`;
     }));

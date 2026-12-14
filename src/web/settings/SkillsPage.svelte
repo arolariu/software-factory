@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../shared/api/capability-schemas.js';
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
@@ -81,10 +82,10 @@
     }
   }
 
-  async function load(cursor?: string) {
+  async function load(cursor?: string, traceContext?: Context) {
     const query = new URLSearchParams({ archived: String(archived) });
     if (cursor) query.set('cursor', cursor);
-    const result = await readStore<SkillPage>(`/api/settings/skills?${query}`, lifetime.signal);
+    const result = await readStore<SkillPage>(`/api/settings/skills?${query}`, lifetime.signal, traceContext);
     skills = cursor ? [...skills, ...result.items] : result.items;
     nextCursor = result.nextCursor;
     loaded = true;
@@ -95,11 +96,11 @@
     return () => lifetime.abort();
   });
 
-  async function finish({ detail, version, created }: SkillSaved) {
+  async function finish({ detail, version, created }: SkillSaved, traceContext?: Context) {
     creating = false;
     status = created ? `Saved ${detail.skill.name} v${version}.`
       : `Nothing changed: ${detail.skill.name} v${version} already has these files.`;
-    await load();
+    await load(undefined, traceContext);
   }
 
   // A taken name can take the files as its next version, but only when the instance owner's own skill holds it. A built-in is
@@ -130,11 +131,11 @@
     conflict = undefined;
     void perform(() => trackAction('ui.action.capability.skill_edit', {
       'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': skill.id,
-    }, async () => {
+    }, async (ctx) => {
       sent = files;
       const body = { baseVersion: skill.latestVersion, files, ...noted(note) };
       await finish((await sendStore<SkillSaved>(`/api/settings/skills/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
-        lifetime.signal))!);
+        lifetime.signal, ctx))!, ctx);
     }));
   }
 

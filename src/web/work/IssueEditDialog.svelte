@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { safeMarkdown } from '../markdown.js';
@@ -97,12 +98,13 @@
     if (changed || candidate) confirmation = 'reload';
     else void load();
   }
-  async function post<T>(url: string, payload: unknown, requestSignal: AbortSignal): Promise<T> {
-    const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', requestSignal);
+  async function post<T>(url: string, payload: unknown, requestSignal: AbortSignal, traceContext?: Context): Promise<T> {
+    const parentCtx = traceContext ?? context.active();
+    const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', requestSignal, undefined, parentCtx);
     return readPortal<T>(url, requestSignal, {
       method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    });
+    }, parentCtx);
   }
   async function save() {
     if (!detail?.edit.available || !changed || invalid || saving || conflict || aiBusy || anyBusy) return;
@@ -122,13 +124,13 @@
       const result = await trackAction('ui.action.work.issue_edit', {
         'ui.component': 'IssueEditDialog',
         'connection.id': connectionId,
-      }, async () => {
-        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+      }, async (ctx) => {
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, ctx);
         writeStarted = true;
         return readPortal<ApiDto<'issueUpdated'>>(path, signal, {
           method: 'PATCH', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
           body: JSON.stringify({ requestId: pending!.id, expectedRevision: detail!.edit.available ? detail!.edit.revision : '', changes }),
-        });
+        }, ctx);
       });
       onSaved(result.issue, detail.edit.revision);
     } catch (e) {

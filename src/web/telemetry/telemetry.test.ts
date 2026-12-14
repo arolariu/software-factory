@@ -78,7 +78,7 @@ function allIngestedRecords(
 }
 
 describe('browser telemetry bootstrap & lifecycle', () => {
-  it('registers TracerProvider with StackContextManager, emits ui.document.load, and buffers pre-config spans until config resolves', async () => {
+  it('registers TracerProvider with StackContextManager, defers ui.document.load until config resolves, and buffers pre-config metrics', async () => {
     const configDeferred = Promise.withResolvers<Response>();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -92,14 +92,19 @@ describe('browser telemetry bootstrap & lifecycle', () => {
     activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
     expect(getBrowserTelemetry()).toBe(activeHandle);
     expect(activeHandle.enabled).toBe(true);
+    expect(activeHandle.configResolved).toBe(false);
 
-    // Emit a span while config is still pending — should buffer, not post yet
+    // Run an action while config is still pending — metric buffers, nothing posts yet, and no sampled span is recorded before samplingRatio is known
     await trackAction('ui.boot.probe', { 'ui.component': 'AppShell' }, () => 'ok');
     expect(parseIngestedBatches(fetchMock.mock.calls)).toHaveLength(0);
 
     // Now resolve /api/telemetry/config and flush
     configDeferred.resolve(Response.json(ENABLED_CONFIG));
     await activeHandle.ready;
+    expect(activeHandle.configResolved).toBe(true);
+
+    // Post-config action is sampled with configured ratio
+    await trackAction('ui.boot.ready', { 'ui.component': 'AppShell' }, () => 'ok');
     await activeHandle.flush();
 
     const records = allIngestedRecords(fetchMock.mock.calls);
@@ -113,8 +118,89 @@ describe('browser telemetry bootstrap & lifecycle', () => {
       expect(typeof docLoad.attrs['ui.load.total_ms']).toBe('number');
     }
 
-    const preConfigAction = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.boot.probe');
-    expect(preConfigAction).toBeDefined();
+    const preConfigMetric = records.find(
+      (r) => r.signal === 'metric' && r.name === 'ui.actions.count' && r.attrs['ui.action'] === 'ui.boot.probe',
+    );
+    expect(preConfigMetric).toBeDefined();
+    expect(records.find((r) => r.signal === 'trace' && r.name === 'ui.action.boot.probe')).toBeUndefined();
+    expect(records.find((r) => r.signal === 'trace' && r.name === 'ui.action.boot.ready')).toBeDefined();
+  });
+
+  it('omits traceparent before /api/telemetry/config resolves and honors deferred ui.document.load for samplingRatio 1 and 0', async () => {
+    // Part 1: config resolves with samplingRatio: 1
+    const configDeferred1 = Promise.withResolvers<Response>();
+    const preConfigTraceparents: (string | null)[] = [];
+    const postConfigTraceparents: (string | null)[] = [];
+    const fetchMock1 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return configDeferred1.promise;
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-ratio-1' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/me') {
+        const tp = new Headers(init?.headers).get('traceparent');
+        if (activeHandle?.configResolved) postConfigTraceparents.push(tp);
+        else preConfigTraceparents.push(tp);
+        return Response.json({ user: { login: 'owner' } });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock1);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await tracedFetch('/api/me');
+    expect(preConfigTraceparents).toEqual([null]);
+
+    configDeferred1.resolve(Response.json({ ...ENABLED_CONFIG, samplingRatio: 1 }));
+    await activeHandle.ready;
+
+    await tracedFetch('/api/me');
+    expect(postConfigTraceparents).toHaveLength(1);
+    expect(postConfigTraceparents[0]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+
+    await activeHandle.flush();
+    const records1 = allIngestedRecords(fetchMock1.mock.calls);
+    const docLoad1 = records1.find((r) => r.signal === 'trace' && r.name === 'ui.document.load');
+    expect(docLoad1).toBeDefined();
+    if (docLoad1?.signal === 'trace') {
+      expect(typeof docLoad1.attrs['ui.load.total_ms']).toBe('number');
+    }
+    await activeHandle.shutdown();
+    activeHandle = null;
+
+    // Part 2: config resolves with samplingRatio: 0 -> no traceparent before config, no ui.document.load, no 01 traceparent after config
+    const configDeferred0 = Promise.withResolvers<Response>();
+    const preTp0: (string | null)[] = [];
+    const postTp0: (string | null)[] = [];
+    const fetchMock0 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return configDeferred0.promise;
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-ratio-0' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/me') {
+        const tp = new Headers(init?.headers).get('traceparent');
+        if (activeHandle?.configResolved) postTp0.push(tp);
+        else preTp0.push(tp);
+        return Response.json({ user: { login: 'owner' } });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock0);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await tracedFetch('/api/me');
+    expect(preTp0).toEqual([null]);
+
+    configDeferred0.resolve(Response.json({ ...ENABLED_CONFIG, samplingRatio: 0 }));
+    await activeHandle.ready;
+
+    await tracedFetch('/api/me');
+    expect(postTp0).toHaveLength(1);
+    expect(postTp0[0]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-00$/);
+
+    await activeHandle.flush();
+    const records0 = allIngestedRecords(fetchMock0.mock.calls);
+    expect(records0.filter((r) => r.signal === 'trace')).toHaveLength(0);
+    expect(records0.some((r) => r.signal === 'trace' && r.name === 'ui.document.load')).toBe(false);
   });
 
   it('enters no-op mode and discards buffered records when /api/telemetry/config returns enabled: false', async () => {
@@ -392,10 +478,10 @@ describe('trackAction context propagation', () => {
       tracedFetch('/api/connections/conn-1/runs', { method: 'POST' }),
     );
 
-    // Multi-step async callback (CSRF + POST after await)
-    await trackAction('ui.run.launch_async', { 'connection.id': 'conn-1' }, async () => {
-      await tracedFetch('/api/auth/csrf');
-      return tracedFetch('/api/connections/conn-1/runs', { method: 'POST' });
+    // Multi-step async callback (CSRF + POST after await) using explicit ctx propagation
+    await trackAction('ui.run.launch_async', { 'connection.id': 'conn-1' }, async (ctx) => {
+      await tracedFetch('/api/auth/csrf', undefined, ctx);
+      return tracedFetch('/api/connections/conn-1/runs', { method: 'POST' }, ctx);
     });
 
     // Failing action records safe error and rethrows
@@ -440,6 +526,80 @@ describe('trackAction context propagation', () => {
 
     const actionCounts = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
     expect(actionCounts.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('isolates overlapping concurrent async trackAction calls and keeps background polls unattributed', async () => {
+    const gateA = Promise.withResolvers<void>();
+    const gateB = Promise.withResolvers<void>();
+    const traceparentByUrl = new Map<string, string | null>();
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-concurrent' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      traceparentByUrl.set(url, new Headers(init?.headers).get('traceparent'));
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const actionAPromise = trackAction('ui.action.concurrent_a', { 'ui.component': 'Test' }, async (ctx) => {
+      await gateA.promise;
+      await tracedFetch('/api/connections/conn-a/runs', { method: 'POST' }, ctx);
+    });
+
+    const actionBPromise = trackAction('ui.action.concurrent_b', { 'ui.component': 'Test' }, async (ctx) => {
+      await gateB.promise;
+      await tracedFetch('/api/connections/conn-b/runs', { method: 'POST' }, ctx);
+    });
+
+    // Unrelated background poll while both Action A and Action B are awaiting
+    await tracedFetch('/api/runs');
+
+    // Resume in interleaved order: B first, then A
+    gateB.resolve();
+    await actionBPromise;
+    gateA.resolve();
+    await actionAPromise;
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const spanA = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.concurrent_a');
+    const spanB = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.concurrent_b');
+    expect(spanA?.signal === 'trace').toBe(true);
+    expect(spanB?.signal === 'trace').toBe(true);
+    if (spanA?.signal !== 'trace' || spanB?.signal !== 'trace') return;
+
+    expect(spanA.traceId).not.toBe(spanB.traceId);
+
+    const tpA = traceparentByUrl.get('/api/connections/conn-a/runs');
+    const tpB = traceparentByUrl.get('/api/connections/conn-b/runs');
+    const tpBg = traceparentByUrl.get('/api/runs');
+
+    expect(tpA).toMatch(new RegExp(`^00-${spanA.traceId}-[0-9a-f]{16}-01$`));
+    expect(tpB).toMatch(new RegExp(`^00-${spanB.traceId}-[0-9a-f]{16}-01$`));
+    expect(tpBg).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(tpBg).not.toContain(spanA.traceId);
+    expect(tpBg).not.toContain(spanB.traceId);
+
+    const httpA = records.find(
+      (r) => r.signal === 'trace' && r.name === 'ui.http.request' && r.traceId === spanA.traceId,
+    );
+    const httpB = records.find(
+      (r) => r.signal === 'trace' && r.name === 'ui.http.request' && r.traceId === spanB.traceId,
+    );
+    const httpBg = records.find(
+      (r) => r.signal === 'trace' && r.name === 'ui.http.request' && r.attrs['http.route'] === '/api/runs',
+    );
+    expect(httpA?.signal === 'trace' ? httpA.parentSpanId : undefined).toBe(spanA.spanId);
+    expect(httpB?.signal === 'trace' ? httpB.parentSpanId : undefined).toBe(spanB.spanId);
+    expect(httpBg?.signal === 'trace' ? httpBg.parentSpanId : undefined).toBeUndefined();
+    expect(httpBg?.signal === 'trace' ? httpBg.traceId : undefined).not.toBe(spanA.traceId);
+    expect(httpBg?.signal === 'trace' ? httpBg.traceId : undefined).not.toBe(spanB.traceId);
   });
 });
 
@@ -761,6 +921,8 @@ describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and 
     activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
     await activeHandle.ready;
 
+    // UI CSRF fetch passively warms telemetry's cached CSRF token
+    await tracedFetch('/api/auth/csrf');
     logUiEvent('info', 'UI_PAGEHIDE_EVENT', { 'ui.component': 'Shell' });
     window.dispatchEvent(new Event('pagehide'));
 
@@ -771,6 +933,174 @@ describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and 
     expect(keepaliveBatch?.headers.get('Content-Type')).toBe('application/json');
     expect(keepaliveBatch?.headers.get('X-CSRF-Token')).toBe('csrf-unload');
     expect(keepaliveBatch?.records.some((r) => r.signal === 'log' && r.event === 'UI_PAGEHIDE_EVENT')).toBe(true);
+  });
+
+  it('does not eagerly fetch /api/auth/csrf on boot, passively caches UI CSRF tokens, and serializes concurrent CSRF fetches', async () => {
+    let csrfCalls = 0;
+    let inFlightCsrf = 0;
+    let maxConcurrentCsrf = 0;
+    let csrfGate: PromiseWithResolvers<Response> | null = null;
+    const ingestTokens: (string | null)[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        csrfCalls += 1;
+        inFlightCsrf += 1;
+        maxConcurrentCsrf = Math.max(maxConcurrentCsrf, inFlightCsrf);
+        try {
+          if (csrfGate) {
+            const pending = csrfGate;
+            csrfGate = null;
+            return await pending.promise;
+          }
+          return Response.json({ csrfToken: `csrf-tok-${csrfCalls}` });
+        } finally {
+          inFlightCsrf -= 1;
+        }
+      }
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        ingestTokens.push(new Headers(init.headers).get('X-CSRF-Token'));
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // (a) Booting telemetry does NOT eagerly call /api/auth/csrf
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+    expect(csrfCalls).toBe(0);
+
+    // (b) A UI /api/auth/csrf fetch passively populates telemetry's CSRF token
+    const uiResp = await tracedFetch('/api/auth/csrf');
+    expect(await uiResp.json()).toEqual({ csrfToken: 'csrf-tok-1' });
+    expect(csrfCalls).toBe(1);
+
+    logUiEvent('info', 'UI_USES_PASSIVE_CSRF');
+    await activeHandle.flush();
+    expect(csrfCalls).toBe(1);
+    expect(ingestTokens).toEqual(['csrf-tok-1']);
+
+    // (c1) Concurrent telemetry flush (first) + UI /api/auth/csrf are serialized with zero overlap
+    await activeHandle.shutdown();
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const gate1 = Promise.withResolvers<Response>();
+    csrfGate = gate1;
+    logUiEvent('info', 'UI_CONCURRENT_FLUSH_FIRST');
+    const flushPromise = activeHandle.flush();
+    await vi.waitFor(() => expect(csrfCalls).toBe(2));
+    expect(inFlightCsrf).toBe(1);
+
+    // Start UI /api/auth/csrf while telemetry's CSRF fetch is still in flight
+    const uiConcurrentPromise = tracedFetch('/api/auth/csrf');
+    // Also verify an aborted UI caller waiting on the lock rejects cleanly without releasing early
+    const waitAbort = new AbortController();
+    const abortedWaitPromise = tracedFetch('/api/auth/csrf', { signal: waitAbort.signal });
+    await Promise.resolve();
+    expect(csrfCalls).toBe(2); // UI call must wait; no overlap!
+    waitAbort.abort();
+    await expect(abortedWaitPromise).rejects.toThrow();
+
+    gate1.resolve(Response.json({ csrfToken: 'csrf-tok-2' }));
+    const [uiConcurrentResp] = await Promise.all([uiConcurrentPromise, flushPromise]);
+    expect(await uiConcurrentResp.json()).toEqual({ csrfToken: 'csrf-tok-3' });
+    expect(maxConcurrentCsrf).toBe(1);
+    expect(ingestTokens).toContain('csrf-tok-2');
+
+    // (c2) Concurrent UI /api/auth/csrf (first) + telemetry flush reuses UI's token without a second /api/auth/csrf
+    await activeHandle.shutdown();
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const beforeUiFirst = csrfCalls;
+    const gate2 = Promise.withResolvers<Response>();
+    csrfGate = gate2;
+    const uiFirstPromise = tracedFetch('/api/auth/csrf');
+    await vi.waitFor(() => expect(csrfCalls).toBe(beforeUiFirst + 1));
+
+    logUiEvent('info', 'UI_CONCURRENT_UI_FIRST');
+    const flushSecondPromise = activeHandle.flush();
+    await Promise.resolve();
+    expect(csrfCalls).toBe(beforeUiFirst + 1);
+
+    gate2.resolve(Response.json({ csrfToken: 'csrf-shared-ui' }));
+    const [uiFirstResp] = await Promise.all([uiFirstPromise, flushSecondPromise]);
+    expect(await uiFirstResp.json()).toEqual({ csrfToken: 'csrf-shared-ui' });
+    expect(csrfCalls).toBe(beforeUiFirst + 1); // Telemetry reused the UI's token!
+    expect(maxConcurrentCsrf).toBe(1);
+    expect(ingestTokens.at(-1)).toBe('csrf-shared-ui');
+  });
+
+  it('notifyAuthReady clears 401 auth backoff, but preserves 429 Retry-After and 500 server-error backoff', async () => {
+    vi.useFakeTimers();
+    let ingestMode: '401' | '429' | '500' | '204' = '401';
+    let ingestAttempts = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-pause-reason' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        ingestAttempts += 1;
+        if (ingestMode === '401') return Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 });
+        if (ingestMode === '429') return new Response(null, { status: 429, headers: { 'Retry-After': '10' } });
+        if (ingestMode === '500') return new Response(null, { status: 500 });
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000, backoffBaseMs: 5_000 });
+    await activeHandle.ready;
+
+    // 1. 401 auth backoff IS cleared by notifyAuthReady()
+    logUiEvent('info', 'PAUSE_401');
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(1);
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(1); // still paused
+
+    ingestMode = '204';
+    activeHandle.notifyAuthReady();
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(2); // cleared immediately!
+
+    // 2. 429 Retry-After backoff is NOT cleared by notifyAuthReady() (even via successful /api/me)
+    ingestMode = '429';
+    logUiEvent('info', 'PAUSE_429');
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(3);
+
+    ingestMode = '204';
+    await tracedFetch('/api/me'); // triggers notifyAuthReady()
+    activeHandle.notifyAuthReady();
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(3); // MUST remain paused until Retry-After elapses!
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(4); // flushes after Retry-After expires
+
+    // 3. 500 server-error backoff is NOT cleared by notifyAuthReady()
+    ingestMode = '500';
+    logUiEvent('info', 'PAUSE_500');
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(5);
+
+    ingestMode = '204';
+    await tracedFetch('/api/me'); // triggers notifyAuthReady()
+    activeHandle.notifyAuthReady();
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(5); // MUST remain paused!
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(6); // flushes after backoff expires
   });
 
   it('handles visibilitychange:hidden, 429/500/400/network errors, 403 CSRF refresh failure, auto-flush, and re-init cleanly', async () => {
@@ -816,16 +1146,14 @@ describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and 
     await activeHandle.flush();
     mode = '500';
     await vi.advanceTimersByTimeAsync(1_500);
-    activeHandle.notifyAuthReady();
 
-    // Network failure requeues and backs off
+    // Advance past 500 backoff -> network failure requeues and backs off
     mode = 'net';
-    await activeHandle.flush();
-    activeHandle.notifyAuthReady();
+    await vi.advanceTimersByTimeAsync(2_500);
 
-    // 403 CSRF_INVALID where CSRF refresh fails requeues and backs off
+    // Advance past network backoff -> 403 CSRF_INVALID where CSRF refresh fails requeues and backs off with auth reason
     mode = '403-csrf-fail';
-    await activeHandle.flush();
+    await vi.advanceTimersByTimeAsync(5_000);
     activeHandle.notifyAuthReady();
 
     // Restore CSRF, test 403 non-CSRF drops batch, then 400 drops batch
@@ -1231,6 +1559,8 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     await vi.waitFor(() => {
       expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/operations/op-1')).toBe(true);
     });
+    // Wait for sync()'s trackAction finally block to finish ending the span
+    await expect.element(syncBtn).toBeEnabled();
 
     await activeHandle.flush();
     const records = allIngestedRecords(fetchMock.mock.calls);

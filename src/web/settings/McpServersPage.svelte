@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { CreateServer, ImportResult, McpServerPage, McpServerRow, McpServerSaved } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
@@ -74,10 +75,10 @@
     }
   }
 
-  async function load(cursor?: string) {
+  async function load(cursor?: string, traceContext?: Context) {
     const query = new URLSearchParams({ archived: String(archived) });
     if (cursor) query.set('cursor', cursor);
-    const result = await readStore<McpServerPage>(`/api/settings/mcp-servers?${query}`, lifetime.signal);
+    const result = await readStore<McpServerPage>(`/api/settings/mcp-servers?${query}`, lifetime.signal, traceContext);
     servers = cursor ? [...servers, ...result.items] : result.items;
     nextCursor = result.nextCursor;
     loaded = true;
@@ -94,11 +95,11 @@
   function create(body: object) {
     void perform(() => trackAction('ui.action.capability.mcp_create', {
       'ui.component': 'McpServersPage', 'capability.kind': 'mcp', 'capability.action': 'create',
-    }, async () => {
-      const { detail, version } = (await sendStore<McpServerSaved>('/api/settings/mcp-servers', 'POST', body, lifetime.signal))!;
+    }, async (ctx) => {
+      const { detail, version } = (await sendStore<McpServerSaved>('/api/settings/mcp-servers', 'POST', body, lifetime.signal, ctx))!;
       panel = undefined;
       status = `Saved ${detail.server.name} v${version}.`;
-      await load();
+      await load(undefined, ctx);
     }));
   }
 
@@ -115,8 +116,8 @@
     kept = [];
   }
 
-  async function dryRun(json: string) {
-    preview = (await sendStore<ImportResult>(importUrl, 'POST', { json, dryRun: true }, lifetime.signal))!.servers;
+  async function dryRun(json: string, traceContext?: Context) {
+    preview = (await sendStore<ImportResult>(importUrl, 'POST', { json, dryRun: true }, lifetime.signal, traceContext))!.servers;
   }
 
   function choose(input: HTMLInputElement) {
@@ -134,18 +135,18 @@
     const keepPlain = kept;
     void perform(() => trackAction('ui.action.capability.mcp_import', {
       'ui.component': 'McpServersPage', 'capability.kind': 'mcp', 'capability.action': 'import',
-    }, async () => {
+    }, async (ctx) => {
       let result: ImportResult;
       try {
-        result = (await sendStore<ImportResult>(importUrl, 'POST', { json, dryRun: false, keepPlain }, lifetime.signal))!;
+        result = (await sendStore<ImportResult>(importUrl, 'POST', { json, dryRun: false, keepPlain }, lifetime.signal, ctx))!;
       } catch (error) {
         // The server refuses the whole import when one name is taken. A new dry run marks each name that's taken now.
-        if (problemCode(error) === 'SERVER_NAME_TAKEN') await dryRun(json);
+        if (problemCode(error) === 'SERVER_NAME_TAKEN') await dryRun(json, ctx);
         throw error;
       }
       closePanel();
       status = `Imported ${result.servers.map(({ name }) => name).join(', ')}.`;
-      await load();
+      await load(undefined, ctx);
     }), importProblems);
   }
 

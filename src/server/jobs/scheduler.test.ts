@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import SQLite from 'better-sqlite3';
-import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import Value from 'typebox/value';
@@ -797,10 +797,13 @@ describe('createJobScheduler', () => {
       await scheduler.close();
     });
 
-    it('launches github_managed runs, persists externalRef, and polls to terminal outcome across ticks', async () => {
+    it('launches github_managed runs, persists externalRef, and polls to terminal outcome across ticks with linked job.execute spans', async () => {
       const spans = new InMemorySpanExporter();
+      const logExporter = new InMemoryLogRecordExporter();
       const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
-        spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        instrumentations: [],
       });
       onTestFinished(async () => {
         await telemetry.shutdown();
@@ -814,37 +817,45 @@ describe('createJobScheduler', () => {
       let pollCount = 0;
       const githubManaged: GitHubManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
-        launch: vi.fn(async () => ({
-          issueNumber: 88,
-          issueUrl: 'https://github.com/org/repo-one/issues/88',
-        })),
+        launch: vi.fn(async () => {
+          return trace.getTracer('test').startActiveSpan('provider.github.request', (child) => {
+            child.end();
+            return {
+              issueNumber: 88,
+              issueUrl: 'https://github.com/org/repo-one/issues/88',
+            };
+          });
+        }),
         reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => {
-          pollCount += 1;
-          if (pollCount === 1) {
+          return trace.getTracer('test').startActiveSpan('provider.github.request', (child) => {
+            child.end();
+            pollCount += 1;
+            if (pollCount === 1) {
+              return {
+                done: false as const,
+                externalRef: {
+                  ...externalRef,
+                  taskId: 'task-900',
+                  taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+                },
+              };
+            }
             return {
-              done: false as const,
+              done: true as const,
+              outcome: 'succeeded' as const,
+              summary: 'Copilot opened draft PR #99.',
+              credits: 3.5,
+              errorDetail: null,
               externalRef: {
                 ...externalRef,
                 taskId: 'task-900',
                 taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+                pullNumber: 99,
+                pullUrl: 'https://github.com/org/repo-one/pull/99',
               },
             };
-          }
-          return {
-            done: true as const,
-            outcome: 'succeeded' as const,
-            summary: 'Copilot opened draft PR #99.',
-            credits: 3.5,
-            errorDetail: null,
-            externalRef: {
-              ...externalRef,
-              taskId: 'task-900',
-              taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
-              pullNumber: 99,
-              pullUrl: 'https://github.com/org/repo-one/pull/99',
-            },
-          };
+          });
         }),
       };
 
@@ -882,14 +893,113 @@ describe('createJobScheduler', () => {
           pullUrl: 'https://github.com/org/repo-one/pull/99',
         },
       });
-      const executions = spans.getFinishedSpans().filter((span) => span.name === 'job.execute');
-      expect(executions).toHaveLength(1);
-      expect(executions[0]?.attributes).toMatchObject({
-        'job.runtime': 'github_managed', 'operation.outcome': 'success',
+      const finished = spans.getFinishedSpans();
+      const executions = finished.filter((span) => span.name === 'job.execute');
+      expect(executions).toHaveLength(3);
+      const [launchExec, pollExec1, pollExec2] = executions;
+      expect(launchExec?.attributes).toMatchObject({
+        'job.runtime': 'github_managed',
+        'job.id': 'gh-pr-job',
+        'execution.id': 'sched-20261210T0730Z',
+        'connection.id': 'c1',
+        'job.trigger': 'schedule',
+        'session.model': githubContract.model,
+        'operation.outcome': 'success',
       });
-      expect(executions[0]?.duration[0]).toBe(240);
+      // Launch and poll provider calls are real child spans of their respective job.execute spans.
+      const providerSpans = finished.filter((span) => span.name === 'provider.github.request');
+      expect(providerSpans).toHaveLength(3);
+      expect(providerSpans[0]?.parentSpanContext?.spanId).toBe(launchExec?.spanContext().spanId);
+      expect(providerSpans[1]?.parentSpanContext?.spanId).toBe(pollExec1?.spanContext().spanId);
+      expect(providerSpans[2]?.parentSpanContext?.spanId).toBe(pollExec2?.spanContext().spanId);
+      // Cross-tick span links connect poll spans back to the launch span.
+      expect(pollExec1?.links).toEqual([
+        expect.objectContaining({
+          context: expect.objectContaining({
+            traceId: launchExec?.spanContext().traceId,
+            spanId: launchExec?.spanContext().spanId,
+          }),
+        }),
+      ]);
+      expect(pollExec2?.links).toEqual([
+        expect.objectContaining({
+          context: expect.objectContaining({
+            traceId: launchExec?.spanContext().traceId,
+            spanId: launchExec?.spanContext().spanId,
+          }),
+        }),
+      ]);
+      expect(pollExec2?.attributes).toMatchObject({
+        'job.runtime': 'github_managed',
+        'job.outcome': 'succeeded',
+        'operation.outcome': 'success',
+      });
+      // Subsequent idle tick emits no extra job.execute span.
       await scheduler.tick(requester);
-      expect(spans.getFinishedSpans().filter((span) => span.name === 'job.execute')).toHaveLength(1);
+      expect(spans.getFinishedSpans().filter((span) => span.name === 'job.execute')).toHaveLength(3);
+      await scheduler.close();
+    });
+
+    it('records safe exception and correlated JOB_EXECUTION_FAILED log on failed github_managed poll span', async () => {
+      const spans = new InMemorySpanExporter();
+      const logExporter = new InMemoryLogRecordExporter();
+      const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        instrumentations: [],
+      });
+      onTestFinished(async () => {
+        await telemetry.shutdown();
+        trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+      });
+      let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('gh-fail-job', { contract: githubContract });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({
+          issueNumber: 91,
+          issueUrl: 'https://github.com/org/repo-one/issues/91',
+        })),
+        reconcileMarkerIssue: vi.fn(async () => null),
+        poll: vi.fn(async ({ externalRef }) => ({
+          done: true as const,
+          outcome: 'failed' as const,
+          summary: 'GitHub task failed.',
+          credits: null,
+          errorDetail: 'Task failed',
+          externalRef,
+        })),
+      };
+
+      const { scheduler } = createHarness({ branch, now: () => currentMs, githubManaged });
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('gh-fail-job', 'sched-20261210T0730Z')?.externalRef?.issueNumber).toBe(91);
+      });
+
+      currentMs = Date.parse('2026-12-10T07:32:00.000Z');
+      await scheduler.tick(requester);
+
+      const executions = spans.getFinishedSpans().filter((span) => span.name === 'job.execute');
+      expect(executions).toHaveLength(2);
+      const [launchExec, failPollExec] = executions;
+      expect(failPollExec?.links[0]?.context.spanId).toBe(launchExec?.spanContext().spanId);
+      expect(failPollExec?.status).toMatchObject({ code: SpanStatusCode.ERROR, message: 'JOB_EXECUTION_FAILED' });
+      expect(failPollExec?.events.some((e) => e.name === 'exception' && e.attributes?.['exception.message'] === 'JOB_EXECUTION_FAILED')).toBe(true);
+      expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'ERROR',
+        body: 'JOB_EXECUTION_FAILED',
+        attributes: expect.objectContaining({
+          'job.id': 'gh-fail-job',
+          'execution.id': 'sched-20261210T0730Z',
+          'connection.id': 'c1',
+          trace_id: failPollExec?.spanContext().traceId,
+          span_id: failPollExec?.spanContext().spanId,
+        }),
+      }));
       await scheduler.close();
     });
   });
@@ -1304,8 +1414,8 @@ describe('createJobScheduler', () => {
       await vi.waitFor(() => {
         expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
           severityText: 'WARN',
-          body: 'OPERATION_FAILED',
-          attributes: expect.objectContaining({ 'error.code': 'GITHUB_JOB_TRACKING_FAILED' }),
+          body: 'GITHUB_JOB_TRACKING_FAILED',
+          attributes: expect.objectContaining({ 'reason.code': 'GITHUB_JOB_TRACKING_FAILED' }),
         }));
       });
 
@@ -1338,7 +1448,16 @@ describe('createJobScheduler', () => {
       let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const logExporter = new InMemoryLogRecordExporter();
-      logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: logExporter })] }));
+      const spanExporter = new InMemorySpanExporter();
+      const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        instrumentations: [],
+      });
+      onTestFinished(async () => {
+        await telemetry.shutdown();
+        trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+      });
       const branch = new InMemoryArtifactBranch();
       const job = makeJobDoc('gh-uncertain-launch', { contract: githubContract });
       branch.seedJob(job, makeVersionDoc(job));
@@ -1363,16 +1482,25 @@ describe('createJobScheduler', () => {
         githubManaged,
       });
 
-      // Tick 1: launch throws transient PROVIDER_ERROR -> must stay running (not failed).
+      // Tick 1: launch throws transient PROVIDER_ERROR -> must stay running (not failed) and emit correlated warn without ERROR span.
       await scheduler.tick(requester);
       await vi.waitFor(() => {
         expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
           severityText: 'WARN',
-          body: 'OPERATION_FAILED',
-          attributes: expect.objectContaining({ 'error.code': 'GITHUB_JOB_LAUNCH_UNCERTAIN' }),
+          body: 'GITHUB_JOB_LAUNCH_UNCERTAIN',
+          attributes: expect.objectContaining({ 'reason.code': 'GITHUB_JOB_LAUNCH_UNCERTAIN' }),
         }));
       });
-      logs.disable();
+      const launchSpan = spanExporter.getFinishedSpans().find((s) => s.name === 'job.execute');
+      expect(launchSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+      expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'WARN',
+        body: 'GITHUB_JOB_LAUNCH_UNCERTAIN',
+        attributes: expect.objectContaining({
+          trace_id: launchSpan?.spanContext().traceId,
+          span_id: launchSpan?.spanContext().spanId,
+        }),
+      }));
       expect(branch.readRun('gh-uncertain-launch', 'sched-20261210T0730Z')).toMatchObject({
         outcome: 'running',
         externalRef: null,

@@ -149,8 +149,8 @@
       await trackAction('ui.action.run.launch_task', {
         'ui.component': 'IssueTaskLaunch',
         'connection.id': connectionId,
-      }, async () => {
-        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', panel.signal);
+      }, async (ctx) => {
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', panel.signal, undefined, ctx);
         if (panel.signal.aborted) {
           if (attempts.get(key) === pending) attempts.set(key, { input, state: 'retry' });
           return;
@@ -158,7 +158,7 @@
         const receipt = await readPortal<ApiDto<'taskAccepted'>>(url, lifetime, {
           method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
           body: JSON.stringify(input),
-        });
+        }, ctx);
         if (receipt.state !== 'queued' || typeof receipt.taskId !== 'string' || !cleanId.test(receipt.taskId)) throw new Error('Unconfirmed receipt');
         if (attempts.get(key) === pending) attempts.set(key, { input, state: 'queued', taskId: receipt.taskId });
       });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { lineDiff } from '../../shared/line-diff.js';
   import { safeMarkdown } from '../markdown.js';
@@ -372,8 +373,8 @@
     jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   }
 
-  async function refreshJobs(signal?: AbortSignal) {
-    const data = await listJobs(signal);
+  async function refreshJobs(signal?: AbortSignal, traceContext?: Context) {
+    const data = await listJobs(signal, traceContext);
     if (signal?.aborted) return;
     applySnapshot(data.items, data.repositories);
   }
@@ -653,13 +654,13 @@
       trackAction('ui.action.artifact_branch.initialize', {
         'ui.component': 'JobsPage',
         'connection.id': repo.connectionId,
-      }, async () => {
+      }, async (ctx) => {
         const branch = await initializeBranch(repo.connectionId);
         if (branch.state === 'ready') {
-          const result = await syncJobs(repo.connectionId);
+          const result = await syncJobs(repo.connectionId, undefined, ctx);
           applySnapshot(result.items, result.repositories);
         } else {
-          await refreshJobs();
+          await refreshJobs(undefined, ctx);
         }
         statusNotice = `Initialized artifact branch for ${repo.name}.`;
       }),
@@ -671,13 +672,13 @@
       trackAction('ui.action.artifact_branch.recheck', {
         'ui.component': 'JobsPage',
         'connection.id': repo.connectionId,
-      }, async () => {
+      }, async (ctx) => {
         const branch = await recheckBranch(repo.connectionId);
         if (branch.state === 'ready') {
-          const result = await syncJobs(repo.connectionId);
+          const result = await syncJobs(repo.connectionId, undefined, ctx);
           applySnapshot(result.items, result.repositories);
         } else {
-          await refreshJobs();
+          await refreshJobs(undefined, ctx);
         }
         statusNotice = `Rechecked artifact branch for ${repo.name}.`;
       }),
@@ -714,10 +715,10 @@
       trackAction('ui.action.artifact_branch.acknowledge_drift', {
         'ui.component': 'JobsPage',
         'connection.id': review.connectionId,
-      }, async () => {
+      }, async (ctx) => {
         await acknowledgeBranchDrift(review.connectionId);
         driftReview = null;
-        const result = await syncJobs(review.connectionId);
+        const result = await syncJobs(review.connectionId, undefined, ctx);
         applySnapshot(result.items, result.repositories);
         statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
       }),

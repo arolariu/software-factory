@@ -368,4 +368,23 @@ describe('normalizeError', () => {
       code: 'STACK_ERR',
     });
   });
+
+  it('rejects secret-shaped error.name and constructor names in extractSafeType', () => {
+    for (const token of ['ghp_abcdefghij1234', 'github_pat_abcdefghij1234']) {
+      const ownNameErr = new Error('msg');
+      ownNameErr.name = token;
+      const ownInfo = normalizeError(ownNameErr, 'AUTH_FAILED');
+      expect(ownInfo.type).toBe('Error');
+      expect(ownInfo.code).toBe('AUTH_FAILED');
+      expect(JSON.stringify(ownInfo)).not.toContain(token);
+
+      class SecretCtorError extends Error {}
+      Object.defineProperty(SecretCtorError, 'name', { value: token });
+      const ctorErr = new SecretCtorError('msg');
+      const ctorInfo = normalizeError(ctorErr, 'AUTH_FAILED');
+      expect(ctorInfo.type).toBe('Error');
+      expect(ctorInfo.code).toBe('AUTH_FAILED');
+      expect(JSON.stringify(ctorInfo)).not.toContain(token);
+    }
+  });
 });

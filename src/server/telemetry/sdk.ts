@@ -49,6 +49,7 @@ import {
 } from './config.js';
 import { getRecordedErrorInfo, recordSafeFailure } from './errors.js';
 import {
+  createBrowserMetricAggregator,
   forwardBrowserRecordsToOtlp,
   mapSeverityToLevel,
   NdjsonLogRecordExporter,
@@ -65,7 +66,12 @@ import {
 import { isTelemetryExcludedPath } from './fastify.js';
 import { logEvent } from './logger.js';
 import { matchesSecretPattern, redactString, sanitizeAttributes, sanitizeSpanName } from './sanitize.js';
-import { createTelemetrySink, type TelemetryRecordInput, type TelemetrySink } from './sink.js';
+import {
+  createTelemetrySink,
+  type TelemetryRecordInput,
+  type TelemetrySink,
+  type TelemetryStdoutStream,
+} from './sink.js';
 
 export { isTelemetryExcludedPath, isTelemetryExcludedPath as isIgnoredTelemetryPath } from './fastify.js';
 
@@ -89,7 +95,7 @@ export interface BackendTelemetryOverrides {
 export interface BackendTelemetry {
   config: BackendTelemetryConfig;
   sink: TelemetrySink;
-  attachStdout(stream?: Pick<NodeJS.WriteStream, 'write'>): void;
+  attachStdout(stream?: TelemetryStdoutStream): void;
   attachFileSink(dataDir: string): void;
   forwardBrowserRecords(records: readonly BrowserIngestRecord[]): void;
   shutdown(): Promise<void>;
@@ -506,6 +512,7 @@ export function startBackendTelemetry(
     cleanupUptimeGauge = () => uptimeGauge.removeCallback(observeUptime);
   }
 
+  const browserMetricAggregator = createBrowserMetricAggregator();
   let shutdownPromise: Promise<void> | undefined;
   return {
     config,
@@ -526,6 +533,7 @@ export function startBackendTelemetry(
           ...(otlpMetricExporter ? { metric: otlpMetricExporter } : {}),
           ...(otlpLogExporter ? { log: otlpLogExporter } : {}),
         },
+        browserMetricAggregator,
       );
     },
     shutdown: () => shutdownPromise ??= (async () => {

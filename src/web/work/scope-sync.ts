@@ -1,3 +1,4 @@
+import { context, type Context } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode, readPortal } from '../portal-read.js';
 import type { Freshness } from '../shell/freshness.js';
@@ -54,16 +55,27 @@ export interface SyncConnectionsResult {
   successful: boolean;
 }
 
-async function readPagesFrom<Item>(basePath: string, signal: AbortSignal, startCursor: string | null = null): Promise<SnapshotPage<Item>> {
+async function readPagesFrom<Item>(
+  basePath: string,
+  signal: AbortSignal,
+  startCursor: string | null = null,
+  traceContext?: Context,
+): Promise<SnapshotPage<Item>> {
+  const parentCtx = traceContext ?? context.active();
   const firstUrl = startCursor ? `${basePath}&cursor=${encodeURIComponent(startCursor)}` : basePath;
-  const first = await readPortal<WireSnapshotPage<Item>>(firstUrl, signal);
+  const first = await readPortal<WireSnapshotPage<Item>>(firstUrl, signal, undefined, parentCtx);
   if (first.freshness === 'not_synced' || first.freshness === 'unavailable' || first.freshness === 'syncing') {
     return { ...first, freshness: first.freshness };
   }
   const items = [...(first.items ?? [])];
   let cursor = first.nextCursor ?? null;
   for (let page = 1; cursor && page < maxSnapshotPages && !signal.aborted; page += 1) {
-    const next = await readPortal<WireSnapshotPage<Item>>(`${basePath}&cursor=${encodeURIComponent(cursor)}`, signal);
+    const next = await readPortal<WireSnapshotPage<Item>>(
+      `${basePath}&cursor=${encodeURIComponent(cursor)}`,
+      signal,
+      undefined,
+      parentCtx,
+    );
     items.push(...(next.items ?? []));
     cursor = next.nextCursor ?? null;
   }
@@ -83,8 +95,12 @@ export async function loadScopedSnapshots<Item>(
   truncated: TruncatedSnapshot[];
   freshness: Freshness | null;
 }> {
+  const parentCtx = context.active();
   const settled = await Promise.allSettled(
-    targets.map(async (connection) => ({ connection, snapshot: await readPagesFrom<Item>(pathFor(connection), signal) })),
+    targets.map(async (connection) => ({
+      connection,
+      snapshot: await readPagesFrom<Item>(pathFor(connection), signal, null, parentCtx),
+    })),
   );
   const entries: { connection: Connection; item: Item }[] = [];
   const unsynced: Connection[] = [];
@@ -143,17 +159,18 @@ export async function loadMoreSnapshotPages<Item>(
   truncated: TruncatedSnapshot[];
   reloadedIds: Set<string>;
 }> {
+  const parentCtx = context.active();
   const entries: { connection: Connection; item: Item }[] = [];
   const truncated: TruncatedSnapshot[] = [];
   const reloadedIds = new Set<string>();
   for (const { connection, nextCursor } of remaining) {
     let snapshot: SnapshotPage<Item>;
     try {
-      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, nextCursor);
+      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, nextCursor, parentCtx);
     } catch (error) {
       if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
       reloadedIds.add(connection.id);
-      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, null);
+      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, null, parentCtx);
     }
     for (const item of snapshot.items ?? []) entries.push({ connection, item });
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
@@ -161,14 +178,24 @@ export async function loadMoreSnapshotPages<Item>(
   return { entries, truncated, reloadedIds };
 }
 
-async function waitForSyncOperation(operationId: string, signal: AbortSignal): Promise<{
+async function waitForSyncOperation(
+  operationId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<{
   state: SyncConnectionsResult['outcomes'][number]['state'];
   problemCode: string | null;
 }> {
+  const parentCtx = traceContext ?? context.active();
   const deadline = Date.now() + syncMaxWaitMs;
   while (!signal.aborted && Date.now() < deadline) {
     try {
-      const op = await readPortal<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`, signal);
+      const op = await readPortal<ApiDto<'operation'>>(
+        `/api/operations/${encodeURIComponent(operationId)}`,
+        signal,
+        undefined,
+        parentCtx,
+      );
       if (op.state !== 'queued' && op.state !== 'running') {
         return { state: op.state, problemCode: op.problemCode };
       }
@@ -192,7 +219,8 @@ export async function syncConnections(
 export async function syncConnections(
   targets: readonly Connection[], signal: AbortSignal, detailed = false, options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<string | SyncConnectionsResult> {
-  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+  const parentCtx = context.active();
+  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, parentCtx);
   const operations: { connectionId: string; operationId: string }[] = [];
   const outcomes: SyncConnectionsResult['outcomes'] = [];
   const payload = JSON.stringify(options?.trigger === 'automatic' ? { trigger: 'automatic' } : {});
@@ -203,7 +231,7 @@ export async function syncConnections(
         method: 'POST',
         headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
         body: payload,
-      });
+      }, parentCtx);
       ok += 1;
       if (res.operationId) {
         operations.push({ connectionId: conn.id, operationId: res.operationId });
@@ -219,7 +247,7 @@ export async function syncConnections(
   }
   if (operations.length > 0) {
     const terminal = await Promise.all(operations.map(async ({ connectionId, operationId }) => ({
-      connectionId, started: true, ...await waitForSyncOperation(operationId, signal),
+      connectionId, started: true, ...await waitForSyncOperation(operationId, signal, parentCtx),
     })));
     outcomes.push(...terminal);
     for (const outcome of terminal) {

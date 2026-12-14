@@ -233,7 +233,9 @@ export function sanitizeSafeErrorInfo(raw: {
   frames?: unknown;
 }): SafeErrorInfo | undefined {
   if (raw.type === undefined && raw.code === undefined) return undefined;
-  const type = typeof raw.type === 'string' && SAFE_ERROR_TYPE_PATTERN.test(raw.type)
+  const type = typeof raw.type === 'string'
+    && SAFE_ERROR_TYPE_PATTERN.test(raw.type)
+    && !matchesSecretPattern(raw.type)
     ? raw.type
     : 'Error';
   const code = typeof raw.code === 'string'
@@ -555,10 +557,210 @@ export interface BrowserOtlpExporters {
   log?: LogRecordExporter | undefined;
 }
 
+type BrowserMetricIngestRecord = Extract<BrowserIngestRecord, { signal: 'metric' }>;
+
+interface BrowserMetricDescriptor {
+  name: string;
+  description: string;
+  unit: string;
+  valueType: ValueType;
+}
+
+type AggregatedBrowserSeries =
+  | {
+      kind: 'counter' | 'up_down_counter' | 'gauge';
+      descriptor: BrowserMetricDescriptor;
+      attributes: Record<string, string | number | boolean>;
+      startTime: HrTime;
+      endTime: HrTime;
+      value: number;
+    }
+  | {
+      kind: 'histogram';
+      descriptor: BrowserMetricDescriptor;
+      attributes: Record<string, string | number | boolean>;
+      startTime: HrTime;
+      endTime: HrTime;
+      count: number;
+      sum?: number | undefined;
+      min?: number | undefined;
+      max?: number | undefined;
+    };
+
+export interface BrowserMetricAggregator {
+  ingest(records: readonly BrowserMetricIngestRecord[]): MetricData[];
+  size(): number;
+}
+
+const DEFAULT_MAX_BROWSER_METRIC_SERIES = 2_000;
+
+function compareHrTime(a: HrTime, b: HrTime): number {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  return a[1] - b[1];
+}
+
+function maxHrTime(a: HrTime, b: HrTime): HrTime {
+  return compareHrTime(a, b) >= 0 ? a : b;
+}
+
+function browserSeriesKey(
+  kind: BrowserMetricIngestRecord['kind'],
+  name: string,
+  unit: string,
+  attributes: Record<string, string | number | boolean>,
+): string {
+  const sortedEntries = Object.keys(attributes)
+    .sort()
+    .map((key) => [key, attributes[key]] as const);
+  return `${kind}\0${name}\0${unit}\0${JSON.stringify(sortedEntries)}`;
+}
+
+function seriesToMetricData(series: AggregatedBrowserSeries): MetricData {
+  if (series.kind === 'histogram') {
+    return {
+      descriptor: series.descriptor,
+      aggregationTemporality: AggregationTemporality.CUMULATIVE,
+      dataPointType: DataPointType.HISTOGRAM,
+      dataPoints: [{
+        startTime: series.startTime,
+        endTime: series.endTime,
+        attributes: series.attributes,
+        value: {
+          buckets: { boundaries: [], counts: [series.count] },
+          count: series.count,
+          ...(series.sum !== undefined ? { sum: series.sum } : {}),
+          ...(series.min !== undefined ? { min: series.min } : {}),
+          ...(series.max !== undefined ? { max: series.max } : {}),
+        },
+      }],
+    };
+  }
+  if (series.kind === 'gauge') {
+    return {
+      descriptor: series.descriptor,
+      aggregationTemporality: AggregationTemporality.CUMULATIVE,
+      dataPointType: DataPointType.GAUGE,
+      dataPoints: [{
+        startTime: series.startTime,
+        endTime: series.endTime,
+        attributes: series.attributes,
+        value: series.value,
+      }],
+    };
+  }
+  return {
+    descriptor: series.descriptor,
+    aggregationTemporality: AggregationTemporality.CUMULATIVE,
+    dataPointType: DataPointType.SUM,
+    isMonotonic: series.kind === 'counter',
+    dataPoints: [{
+      startTime: series.startTime,
+      endTime: series.endTime,
+      attributes: series.attributes,
+      value: series.value,
+    }],
+  };
+}
+
+export function createBrowserMetricAggregator(
+  maxSeries = DEFAULT_MAX_BROWSER_METRIC_SERIES,
+): BrowserMetricAggregator {
+  const cap = Math.max(1, Math.floor(maxSeries));
+  const seriesMap = new Map<string, AggregatedBrowserSeries>();
+
+  return {
+    ingest(records: readonly BrowserMetricIngestRecord[]): MetricData[] {
+      const touched = new Map<string, AggregatedBrowserSeries>();
+      for (const record of records) {
+        const { hrTime: observedTime } = resolveBrowserTimestamp(record.ts, record.timeUnixNano);
+        const name = sanitizeMetricName(record.name);
+        const unit = sanitizeUnit(record.unit) ?? '';
+        const attributes = sanitizeAttributes(record.attrs, { forMetric: true });
+        const key = browserSeriesKey(record.kind, name, unit, attributes);
+
+        let entry = seriesMap.get(key);
+        if (entry) {
+          seriesMap.delete(key);
+          entry.endTime = maxHrTime(entry.endTime, observedTime);
+          if (entry.kind === 'histogram') {
+            const countDelta = Math.max(0, record.count ?? 0);
+            entry.count += countDelta;
+            if (record.sum !== undefined) {
+              entry.sum = (entry.sum ?? 0) + record.sum;
+            }
+            if (record.min !== undefined) {
+              entry.min = entry.min === undefined ? record.min : Math.min(entry.min, record.min);
+            }
+            if (record.max !== undefined) {
+              entry.max = entry.max === undefined ? record.max : Math.max(entry.max, record.max);
+            }
+          } else if (entry.kind === 'gauge') {
+            entry.value = record.value ?? 0;
+          } else {
+            const delta = entry.kind === 'counter' ? Math.max(0, record.value ?? 0) : (record.value ?? 0);
+            entry.value += delta;
+          }
+          seriesMap.set(key, entry);
+        } else {
+          if (seriesMap.size >= cap) {
+            const oldestKey = seriesMap.keys().next().value;
+            if (oldestKey !== undefined) seriesMap.delete(oldestKey);
+          }
+          const descriptor: BrowserMetricDescriptor = {
+            name,
+            description: '',
+            unit,
+            valueType: ValueType.DOUBLE,
+          };
+          if (record.kind === 'histogram') {
+            entry = {
+              kind: 'histogram',
+              descriptor,
+              attributes,
+              startTime: observedTime,
+              endTime: observedTime,
+              count: Math.max(0, record.count ?? 0),
+              ...(record.sum !== undefined ? { sum: record.sum } : {}),
+              ...(record.min !== undefined ? { min: record.min } : {}),
+              ...(record.max !== undefined ? { max: record.max } : {}),
+            };
+          } else if (record.kind === 'gauge') {
+            entry = {
+              kind: 'gauge',
+              descriptor,
+              attributes,
+              startTime: observedTime,
+              endTime: observedTime,
+              value: record.value ?? 0,
+            };
+          } else {
+            entry = {
+              kind: record.kind,
+              descriptor,
+              attributes,
+              startTime: observedTime,
+              endTime: observedTime,
+              value: record.kind === 'counter' ? Math.max(0, record.value ?? 0) : (record.value ?? 0),
+            };
+          }
+          seriesMap.set(key, entry);
+        }
+        touched.set(key, entry);
+      }
+      return [...touched.values()].map(seriesToMetricData);
+    },
+
+    size(): number {
+      return seriesMap.size;
+    },
+  };
+}
+
 export function forwardBrowserRecordsToOtlp(
   records: readonly BrowserIngestRecord[],
   serviceConfig: BrowserOtlpServiceConfig,
   exporters: BrowserOtlpExporters,
+  metricAggregator: BrowserMetricAggregator = createBrowserMetricAggregator(),
 ): void {
   const webServiceName = browserServiceName(serviceConfig.serviceName);
   const resource = resourceFromAttributes({
@@ -569,7 +771,7 @@ export function forwardBrowserRecordsToOtlp(
   const scope = { name: webServiceName, version: serviceConfig.serviceVersion };
 
   const spans: ReadableSpan[] = [];
-  const metricList: MetricData[] = [];
+  const rawMetricRecords: BrowserMetricIngestRecord[] = [];
   const logRecords: ReadableLogRecord[] = [];
 
   for (const record of records) {
@@ -619,50 +821,7 @@ export function forwardBrowserRecordsToOtlp(
         droppedLinksCount: 0,
       });
     } else if (record.signal === 'metric' && exporters.metric) {
-      const { hrTime: endTime } = resolveBrowserTimestamp(record.ts, record.timeUnixNano);
-      const descriptor = {
-        name: sanitizeMetricName(record.name),
-        description: '',
-        unit: sanitizeUnit(record.unit) ?? '',
-        valueType: ValueType.DOUBLE,
-      };
-      const attributes = sanitizeAttributes(record.attrs, { forMetric: true });
-
-      if (record.kind === 'histogram') {
-        const count = record.count ?? 0;
-        metricList.push({
-          descriptor,
-          aggregationTemporality: AggregationTemporality.CUMULATIVE,
-          dataPointType: DataPointType.HISTOGRAM,
-          dataPoints: [{
-            startTime: endTime,
-            endTime,
-            attributes,
-            value: {
-              buckets: { boundaries: [], counts: [count] },
-              count,
-              ...(record.sum !== undefined ? { sum: record.sum } : {}),
-              ...(record.min !== undefined ? { min: record.min } : {}),
-              ...(record.max !== undefined ? { max: record.max } : {}),
-            },
-          }],
-        });
-      } else if (record.kind === 'gauge') {
-        metricList.push({
-          descriptor,
-          aggregationTemporality: AggregationTemporality.CUMULATIVE,
-          dataPointType: DataPointType.GAUGE,
-          dataPoints: [{ startTime: endTime, endTime, attributes, value: record.value ?? 0 }],
-        });
-      } else {
-        metricList.push({
-          descriptor,
-          aggregationTemporality: AggregationTemporality.CUMULATIVE,
-          dataPointType: DataPointType.SUM,
-          isMonotonic: record.kind === 'counter',
-          dataPoints: [{ startTime: endTime, endTime, attributes, value: record.value ?? 0 }],
-        });
-      }
+      rawMetricRecords.push(record);
     } else if (record.signal === 'log' && exporters.log) {
       const { hrTime } = resolveBrowserTimestamp(record.ts, record.timeUnixNano);
       const safeError = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
@@ -694,6 +853,8 @@ export function forwardBrowserRecordsToOtlp(
       });
     }
   }
+
+  const metricList = rawMetricRecords.length > 0 ? metricAggregator.ingest(rawMetricRecords) : [];
 
   if (spans.length > 0 && exporters.trace) {
     try {

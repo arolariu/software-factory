@@ -55,11 +55,13 @@ import {
 } from '../../shared/api/telemetry-schemas.js';
 import { recordSafeFailure } from './errors.js';
 import {
+  createBrowserMetricAggregator,
   forwardBrowserRecordsToOtlp,
   NdjsonLogRecordExporter,
   NdjsonMetricExporter,
   NdjsonSpanExporter,
   sanitizeBrowserIngestRecord,
+  sanitizeSafeErrorInfo,
 } from './exporters.js';
 import { logEvent } from './logger.js';
 import { startBackendTelemetry } from './sdk.js';
@@ -1356,5 +1358,191 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
     expect(all[2]!.service).toBe('a'.repeat(120));
     expect(browserFromBase.service).toBe(`${'a'.repeat(116)}-web`);
     expect(browserFromWeb.service).toBe(`${'b'.repeat(116)}-web`);
+  });
+
+  it('rejects secret-shaped raw.type in sanitizeSafeErrorInfo and browser ingest', () => {
+    for (const token of ['ghp_abcdefghij1234', 'github_pat_abcdefghij1234']) {
+      const sanitized = sanitizeSafeErrorInfo({ type: token, code: 'RATE_LIMITED' });
+      expect(sanitized).toEqual({ type: 'Error', code: 'RATE_LIMITED' });
+      expect(JSON.stringify(sanitized)).not.toContain(token);
+
+      const logRecord = sanitizeBrowserIngestRecord({
+        signal: 'log',
+        ts: '2026-12-13T12:00:00.000Z',
+        level: 'error',
+        event: 'UI_RENDER_FAILED',
+        attrs: {},
+        error: { type: token, code: 'UI_RENDER_FAILED' },
+      });
+      expect(logRecord.signal).toBe('log');
+      if (logRecord.signal === 'log') {
+        expect(logRecord.error).toEqual({ type: 'Error', code: 'UI_RENDER_FAILED' });
+      }
+      expect(JSON.stringify(logRecord)).not.toContain(token);
+    }
+  });
+
+  it('aggregates cumulative browser counters, up_down_counters, gauges, and histograms with stable startTime and bounded series', () => {
+    const aggregator = createBrowserMetricAggregator(3);
+    const exportedMetrics: ResourceMetrics[] = [];
+    const metricExporter: PushMetricExporter = {
+      export: (rm, cb) => {
+        exportedMetrics.push(rm);
+        cb({ code: 0 });
+      },
+      forceFlush: async () => undefined,
+      shutdown: async () => undefined,
+    };
+    const cfg = {
+      serviceName: 'software-factory',
+      serviceVersion: '0.1.0',
+      deploymentEnvironment: 'test',
+    };
+
+    // Counter increments across 3 batches: 1 -> 3 -> 4 with stable startTime
+    forwardBrowserRecordsToOtlp([
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000010000000000',
+        name: 'ui.navigation.count',
+        kind: 'counter',
+        unit: '1',
+        attrs: { 'ui.route.to': '/runs', 'ui.nav.trigger': 'click' },
+        value: 1,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000010000000000',
+        name: 'ui.http.request.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: { 'ui.route': '/runs' },
+        count: 1,
+        sum: 40,
+        min: 40,
+        max: 40,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000010000000000',
+        name: 'ui.sse.active',
+        kind: 'up_down_counter',
+        attrs: { 'ui.sse.state': 'live' },
+        value: 2,
+      },
+    ], cfg, { metric: metricExporter }, aggregator);
+
+    forwardBrowserRecordsToOtlp([
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000020000000000',
+        name: 'ui.navigation.count',
+        kind: 'counter',
+        unit: '1',
+        // Reversed key order should hit the exact same series!
+        attrs: { 'ui.nav.trigger': 'click', 'ui.route.to': '/runs' },
+        value: 2,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000020000000000',
+        name: 'ui.http.request.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: { 'ui.route': '/runs' },
+        count: 2,
+        sum: 35,
+        min: 10,
+        max: 25,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000020000000000',
+        name: 'ui.sse.active',
+        kind: 'up_down_counter',
+        attrs: { 'ui.sse.state': 'live' },
+        value: -1,
+      },
+    ], cfg, { metric: metricExporter }, aggregator);
+
+    forwardBrowserRecordsToOtlp([
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000030000000000',
+        name: 'ui.navigation.count',
+        kind: 'counter',
+        unit: '1',
+        attrs: { 'ui.route.to': '/runs', 'ui.nav.trigger': 'click' },
+        value: 1,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000030000000000',
+        name: 'ui.http.request.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: { 'ui.route': '/runs' },
+        count: 1,
+        sum: 100,
+        min: 100,
+        max: 100,
+      },
+    ], cfg, { metric: metricExporter }, aggregator);
+
+    expect(exportedMetrics).toHaveLength(3);
+    const counters = exportedMetrics.map((rm) =>
+      rm.scopeMetrics[0]!.metrics.find((m) => m.descriptor.name === 'ui.navigation.count')!,
+    );
+    expect(counters.map((m) => m.dataPoints[0]!.value)).toEqual([1, 3, 4]);
+    expect(counters[0]!.dataPoints[0]!.startTime).toEqual([1_700_000_010, 0]);
+    expect(counters[1]!.dataPoints[0]!.startTime).toEqual([1_700_000_010, 0]);
+    expect(counters[2]!.dataPoints[0]!.startTime).toEqual([1_700_000_010, 0]);
+    expect(counters[2]!.dataPoints[0]!.endTime).toEqual([1_700_000_030, 0]);
+
+    const upDown = exportedMetrics[1]!.scopeMetrics[0]!.metrics.find((m) => m.descriptor.name === 'ui.sse.active')!;
+    expect(upDown.dataPoints[0]!.value).toBe(1);
+    expect(upDown.dataPoints[0]!.startTime).toEqual([1_700_000_010, 0]);
+    expect(upDown.dataPoints[0]!.endTime).toEqual([1_700_000_020, 0]);
+
+    const finalHist = exportedMetrics[2]!.scopeMetrics[0]!.metrics.find(
+      (m) => m.descriptor.name === 'ui.http.request.duration',
+    )!;
+    expect(finalHist.dataPointType).toBe(DataPointType.HISTOGRAM);
+    expect(finalHist.dataPoints[0]!.startTime).toEqual([1_700_000_010, 0]);
+    expect(finalHist.dataPoints[0]!.endTime).toEqual([1_700_000_030, 0]);
+    expect(finalHist.dataPoints[0]!.value).toEqual({
+      buckets: { boundaries: [], counts: [4] },
+      count: 4,
+      sum: 175,
+      min: 10,
+      max: 100,
+    });
+
+    // Adding a 4th distinct series enforces maxSeries = 3 (evicts oldest) and updates gauge latest value
+    forwardBrowserRecordsToOtlp([
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000040000000000',
+        name: 'ui.sse.reconnects',
+        kind: 'gauge',
+        attrs: { 'ui.sse.state': 'reconnecting' },
+        value: 2,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000050000000000',
+        name: 'ui.sse.reconnects',
+        kind: 'gauge',
+        attrs: { 'ui.sse.state': 'reconnecting' },
+        value: 5,
+      },
+    ], cfg, { metric: metricExporter }, aggregator);
+
+    expect(aggregator.size()).toBe(3);
+    const gauge = exportedMetrics[3]!.scopeMetrics[0]!.metrics[0]!;
+    expect(gauge.dataPointType).toBe(DataPointType.GAUGE);
+    expect(gauge.dataPoints[0]!.value).toBe(5);
+    expect(gauge.dataPoints[0]!.startTime).toEqual([1_700_000_040, 0]);
+    expect(gauge.dataPoints[0]!.endTime).toEqual([1_700_000_050, 0]);
   });
 });

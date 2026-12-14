@@ -298,7 +298,17 @@ it('deduplicates automatic recovery while queued or running and honors the coold
     expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
     expect(api.pullRequests(requester, 'conn', { state: 'active' }).freshness).toBe('not_synced');
     await Promise.resolve();
-    expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
+    const queuedRow = db.prepare<[], { id: string }>('SELECT id FROM repository_sync').get()!;
+    expect(queuedRow).toBeDefined();
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'INFO',
+      body: 'AUTOMATIC_REPOSITORY_SYNC_QUEUED',
+      attributes: expect.objectContaining({
+        'connection.id': 'conn',
+        'operation.id': queuedRow.id,
+        'reason.code': 'unavailable',
+      }),
+    }));
     api.issues(requester, 'conn', { state: 'open' });
     api.issues(requester, 'conn', { state: 'open' });
     await Promise.resolve();
@@ -307,7 +317,12 @@ it('deduplicates automatic recovery while queued or running and honors the coold
     expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
       severityText: 'ERROR',
       body: 'OPERATION_FAILED',
-      attributes: expect.objectContaining({ 'error.code': 'AUTOMATIC_REPOSITORY_SYNC_FAILED' }),
+      attributes: expect.objectContaining({
+        'error.code': 'AUTOMATIC_REPOSITORY_SYNC_FAILED',
+        'connection.id': 'conn',
+        'operation.id': queuedRow.id,
+        'reason.code': 'PROVIDER_ERROR',
+      }),
     }));
     api.issues(requester, 'conn', { state: 'open' });
     await Promise.resolve();
@@ -355,7 +370,10 @@ it('catches an automatic queue failure without changing the unavailable report',
     expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
       severityText: 'ERROR',
       body: 'OPERATION_FAILED',
-      attributes: expect.objectContaining({ 'error.code': 'AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED' }),
+      attributes: expect.objectContaining({
+        'error.code': 'AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED',
+        'connection.id': 'conn',
+      }),
     }));
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
   } finally {

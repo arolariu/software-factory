@@ -252,6 +252,29 @@ it('replaces untrusted event names with a fixed safe value', () => {
   expect(log?.severityText).toBe('WARN');
 });
 
+it('correlates nonfatal warn logs with the active span without marking the span ERROR', () => {
+  const span = trace.getTracer('test').startSpan('parent.operation');
+  context.with(trace.setSpan(context.active(), span), () => {
+    logEvent('warn', 'NONFATAL_CLEANUP_WARNING', { 'reason.code': 'NONFATAL_CLEANUP_WARNING' });
+  });
+  span.end();
+
+  const exportedSpan = spanExporter.getFinishedSpans().find(
+    (s) => s.spanContext().spanId === span.spanContext().spanId,
+  );
+  expect(exportedSpan?.status.code).not.toBe(2);
+  expect(exportedSpan?.events).toHaveLength(0);
+
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.body).toBe('NONFATAL_CLEANUP_WARNING');
+  expect(log?.severityText).toBe('WARN');
+  expect(log?.attributes).toMatchObject({
+    'reason.code': 'NONFATAL_CLEANUP_WARNING',
+    trace_id: span.spanContext().traceId,
+    span_id: span.spanContext().spanId,
+  });
+});
+
 it('still logs OPERATION_FAILED when active span recording throws', () => {
   const brokenSpan = {
     recordException: () => { throw new Error('span-boom'); },

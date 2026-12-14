@@ -91,7 +91,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   registerPortalRoutes(app, options.portal, options.portal ? undefined : options.management?.setup.preSession);
   if (options.management) registerManagementRoutes(app, options.management, options.portal?.modules.identity);
-  registerTelemetryRoutes(app, { telemetry, portal: options.portal, management: options.management });
+  registerTelemetryRoutes(app, { telemetry, db: options.db, portal: options.portal, management: options.management });
   app.setNotFoundHandler((request, reply) => {
     if (isPageNavigation(request)) {
       return reply.header('Cache-Control', 'no-cache').sendFile('index.html', staticRoot, { cacheControl: false });

@@ -1,3 +1,4 @@
+import { context, type Context } from '@opentelemetry/api';
 import type { ApiDto, ApiProblem } from '../shared/api/schemas.js';
 import { tracedFetch } from './telemetry/fetch.js';
 
@@ -23,8 +24,14 @@ export class PortalReadError extends Error {
   }
 }
 
-export async function readPortal<T>(url: string, signal: AbortSignal, init?: RequestInit): Promise<T> {
-  const response = await tracedFetch(url, { ...init, signal });
+export async function readPortal<T>(
+  url: string,
+  signal: AbortSignal,
+  init?: RequestInit,
+  traceContext?: Context,
+): Promise<T> {
+  const parentCtx = traceContext ?? context.active();
+  const response = await tracedFetch(url, { ...init, signal }, parentCtx);
   if (!response.ok) throw await PortalReadError.from(response);
   return await response.json() as T;
 }
@@ -59,7 +66,12 @@ type CatalogRead = {
 };
 const catalogReads = new Map<string, CatalogRead>();
 
-export function readCopilotCatalog(accountId: string, signal: AbortSignal): Promise<ApiDto<'copilotCatalog'>> {
+export function readCopilotCatalog(
+  accountId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<ApiDto<'copilotCatalog'>> {
+  const parentCtx = traceContext ?? context.active();
   const path = `/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`;
   const active = catalogReads.get(path);
   if (active) {
@@ -71,10 +83,10 @@ export function readCopilotCatalog(accountId: string, signal: AbortSignal): Prom
     signals: new Set<AbortSignal>(),
     listeners: new Map<AbortSignal, () => void>(),
   } as CatalogRead;
-  entry.promise = readPortal<ApiDto<'csrf'>>('/api/auth/csrf', entry.controller.signal)
+  entry.promise = readPortal<ApiDto<'csrf'>>('/api/auth/csrf', entry.controller.signal, undefined, parentCtx)
     .then(({ csrfToken }) => readPortal<ApiDto<'copilotCatalog'>>(path, entry.controller.signal, {
       method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
-    }))
+    }, parentCtx))
     .finally(() => {
       catalogReads.delete(path);
       for (const [tracked, listener] of entry.listeners) tracked.removeEventListener('abort', listener);

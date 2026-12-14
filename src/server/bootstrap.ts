@@ -1,5 +1,6 @@
 import { startBackendTelemetry } from './telemetry/sdk.js';
 import { installProcessErrorLogging } from './telemetry/errors.js';
+import type { TelemetryStdoutStream } from './telemetry/sink.js';
 
 export const backendTelemetry = startBackendTelemetry(process.env);
 installProcessErrorLogging(process, {
@@ -15,7 +16,7 @@ installProcessErrorLogging(process, {
 
 export const backendTelemetryReady = Promise.resolve();
 
-export function attachTelemetryStdout(stream?: Pick<NodeJS.WriteStream, 'write'>): void {
+export function attachTelemetryStdout(stream?: TelemetryStdoutStream): void {
   backendTelemetry.attachStdout(stream);
 }
 

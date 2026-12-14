@@ -374,6 +374,7 @@ describe('POST /api/telemetry/ingest', () => {
     app.register(cookiePlugin);
     registerTelemetryRoutes(app, {
       telemetry,
+      db,
       portal: management.portal,
       management,
       clock: () => now,
@@ -812,6 +813,7 @@ describe('GET /api/telemetry/stream', () => {
     app.register(cookiePlugin);
     registerTelemetryRoutes(app, {
       telemetry,
+      db,
       portal: management.portal,
       management,
       keepaliveMs: 25,
@@ -911,6 +913,7 @@ describe('GET /api/telemetry/stream', () => {
     });
     registerTelemetryRoutes(app, {
       telemetry,
+      db,
       portal: management.portal,
       management,
       keepaliveMs: 25,
@@ -1226,6 +1229,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
     registerTelemetryRoutes(app, {
       telemetry,
+      db,
       portal: management.portal,
       management,
       keepaliveMs: 60_000,
@@ -1314,5 +1318,441 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     expect((await noneAll.app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers, payload })).statusCode).toBe(204);
     expect(noneAll.telemetry.sink.query()).toHaveLength(0);
     expect(noneAll.telemetry.forwardSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('PR #147 review thread regressions', () => {
+  it('denies a valid non-owner legacy session with 403 ACCESS_DENIED on recent, stream, and ingest without consuming rate limit, and closes stream when owner grant is revoked', async () => {
+    const { app, db, telemetry } = await createClaimedFixture();
+    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+      .registration('github.com', 'portal').binding;
+    const guestCsrf = 'csrf-guest-fixture';
+    const guestCookie = 'factory_session=guest-session';
+
+    db.exec(`INSERT INTO users VALUES ('guest');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('guest-identity','guest','github','portal:github.com','99')`);
+    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('guest-grant','guest','guest-identity','github.com','portal',?,'guest-vault-ref')`).run(binding);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'guest','guest-identity','github.com',?,?)")
+      .run(sha256Hex('guest-session'), guestCsrf, binding, Date.now() + 300_000);
+
+    // Non-owner rejected on /api/telemetry/recent -> 403 ACCESS_DENIED
+    const recentRes = await app.inject({ url: '/api/telemetry/recent', headers: { cookie: guestCookie } });
+    expect(recentRes.statusCode).toBe(403);
+    expect(recentRes.json().code).toBe('ACCESS_DENIED');
+
+    // Non-owner rejected on /api/telemetry/stream -> 403 ACCESS_DENIED
+    const streamRes = await app.inject({ url: '/api/telemetry/stream', headers: { cookie: guestCookie } });
+    expect(streamRes.statusCode).toBe(403);
+    expect(streamRes.json().code).toBe('ACCESS_DENIED');
+
+    // Non-owner rejected on /api/telemetry/ingest BEFORE CSRF check -> 403 ACCESS_DENIED
+    const ingestNoCsrf = await app.inject({
+      method: 'POST',
+      url: '/api/telemetry/ingest',
+      headers: { cookie: guestCookie, origin: ORIGIN, 'sec-fetch-site': 'same-origin' },
+      payload: { records: [sampleBrowserTrace()] },
+    });
+    expect(ingestNoCsrf.statusCode).toBe(403);
+    expect(ingestNoCsrf.json().code).toBe('ACCESS_DENIED');
+
+    // Non-owner rejected with valid CSRF and does NOT consume the 600 records/min rate limit
+    const batch50 = { records: Array.from({ length: 50 }, () => sampleBrowserTrace()) };
+    for (let i = 0; i < 13; i += 1) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/telemetry/ingest',
+        headers: { cookie: guestCookie, origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'x-csrf-token': guestCsrf },
+        payload: batch50,
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().code).toBe('ACCESS_DENIED');
+    }
+    expect(telemetry.sink.query()).toHaveLength(0);
+
+    // Owner still has the full 600-record window intact
+    const ownerHeaders = { cookie: OWNER_COOKIE, origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'x-csrf-token': OWNER_CSRF };
+    for (let i = 0; i < 12; i += 1) {
+      const res = await app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers: ownerHeaders, payload: batch50 });
+      expect(res.statusCode).toBe(204);
+    }
+
+    // Stream recheck closes active stream when owner's portal grant is revoked (even if portal_sessions row still exists)
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => { markReady = resolve; });
+    const chunks: string[] = [];
+    const bodyPromise = new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, { headers: { cookie: OWNER_COOKIE } }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        markReady();
+        res.on('data', (chunk: string) => chunks.push(chunk));
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await ready;
+    db.exec("UPDATE delegated_grants SET revoked_at = 1 WHERE id = 'grant'");
+    telemetry.sink.write({
+      signal: 'log',
+      ts: '2026-12-13T12:00:10.000Z',
+      source: 'server',
+      service: 'software-factory',
+      level: 'warn',
+      event: 'AFTER_GRANT_REVOKED',
+      attrs: {},
+    });
+    const streamBody = await bodyPromise;
+    expect(streamBody).not.toContain('AFTER_GRANT_REVOKED');
+
+    // Direct registration with fake portal supports custom assertOwner and fails closed without db or assertOwner
+    const Fastify = (await import('fastify')).default;
+    const cookiePlugin = (await import('@fastify/cookie')).default;
+    const fakePortal = {
+      publicOrigin: ORIGIN,
+      modules: {
+        identity: {
+          resolveRequester: async (sid: string) => (sid === 'fake-owner' ? { id: 'owner' } : null),
+          verifyCsrf: async () => true,
+        },
+      },
+    } as unknown as NonNullable<Parameters<typeof registerTelemetryRoutes>[1]['portal']>;
+
+    const appWithOverride = Fastify();
+    appWithOverride.register(cookiePlugin);
+    registerTelemetryRoutes(appWithOverride, {
+      telemetry: createFakeTelemetry(),
+      portal: fakePortal,
+      assertOwner: (requester) => {
+        if (requester.id !== 'owner') throw new Error('unexpected');
+      },
+    });
+    await appWithOverride.ready();
+    cleanups.push(() => appWithOverride.close());
+    expect((await appWithOverride.inject({ url: '/api/telemetry/recent', headers: { cookie: 'factory_session=fake-owner' } })).statusCode).toBe(200);
+
+    const appFailClosed = Fastify();
+    appFailClosed.register(cookiePlugin);
+    registerTelemetryRoutes(appFailClosed, {
+      telemetry: createFakeTelemetry(),
+      portal: fakePortal,
+    });
+    await appFailClosed.ready();
+    cleanups.push(() => appFailClosed.close());
+    const denied = await appFailClosed.inject({ url: '/api/telemetry/recent', headers: { cookie: 'factory_session=fake-owner' } });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().code).toBe('ACCESS_DENIED');
+  });
+
+  it('revalidates authorization before each replayed SSE record so revocation mid-stalled-replay drops remaining buffered records', { timeout: 5_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-replay-revoke-'));
+    const db = openDatabase(join(root, 'factory.sqlite'));
+    migrate(db);
+    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+      .registration('github.com', 'portal').binding;
+    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+    db.exec(`INSERT INTO users VALUES ('owner');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
+      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
+    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    const telemetry = createFakeTelemetry();
+
+    const Fastify = (await import('fastify')).default;
+    const cookiePlugin = (await import('@fastify/cookie')).default;
+    const app = Fastify();
+    app.register(cookiePlugin);
+    let stalledFirstReplay = false;
+    app.addHook('onRequest', async (_request, reply) => {
+      const origWrite = reply.raw.write.bind(reply.raw);
+      reply.raw.write = ((chunk: unknown, ...rest: unknown[]) => {
+        const result = (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+        if (!stalledFirstReplay && typeof chunk === 'string' && chunk.includes('REPLAY_STALL_1')) {
+          stalledFirstReplay = true;
+          // Revoke authorization while the socket is stalled waiting for 'drain'
+          db.exec('DELETE FROM portal_sessions');
+          setTimeout(() => reply.raw.emit('drain'), 5);
+          return false;
+        }
+        return result;
+      }) as typeof reply.raw.write;
+    });
+    registerTelemetryRoutes(app, {
+      telemetry,
+      db,
+      portal: management.portal,
+      management,
+      keepaliveMs: 60_000,
+    });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    cleanups.push(async () => {
+      await app.close();
+      await management.close();
+      await telemetry.shutdown();
+      if (db.open) db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    for (const event of ['REPLAY_STALL_1', 'REPLAY_STALL_2', 'REPLAY_STALL_3']) {
+      telemetry.sink.write({
+        signal: 'log',
+        ts: '2026-12-13T12:00:00.000Z',
+        source: 'server',
+        service: 'software-factory',
+        level: 'info',
+        event,
+        attrs: {},
+      });
+    }
+
+    const chunks: string[] = [];
+    const body = await new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream?afterSeq=0`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => chunks.push(chunk));
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    expect(stalledFirstReplay).toBe(true);
+    expect(body).toContain('"event":"REPLAY_STALL_1"');
+    expect(body).not.toContain('REPLAY_STALL_2');
+    expect(body).not.toContain('REPLAY_STALL_3');
+  });
+
+  it('closes a lagging SSE stream promptly when pending deliveries reach maxPendingDeliveries', { timeout: 5_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-max-pending-'));
+    const db = openDatabase(join(root, 'factory.sqlite'));
+    migrate(db);
+    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+      .registration('github.com', 'portal').binding;
+    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+    db.exec(`INSERT INTO users VALUES ('owner');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
+      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
+    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    const telemetry = createFakeTelemetry();
+
+    const Fastify = (await import('fastify')).default;
+    const cookiePlugin = (await import('@fastify/cookie')).default;
+    const app = Fastify();
+    app.register(cookiePlugin);
+    let stalled = false;
+    let markStalled!: () => void;
+    const stalledPromise = new Promise<void>((resolve) => { markStalled = resolve; });
+    app.addHook('onRequest', async (_request, reply) => {
+      const origWrite = reply.raw.write.bind(reply.raw);
+      reply.raw.write = ((chunk: unknown, ...rest: unknown[]) => {
+        const result = (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+        if (!stalled && typeof chunk === 'string' && chunk.includes('LAG_EVENT_1')) {
+          stalled = true;
+          markStalled();
+          // Simulate a completely stalled socket that never emits 'drain'
+          return false;
+        }
+        return result;
+      }) as typeof reply.raw.write;
+    });
+    registerTelemetryRoutes(app, {
+      telemetry,
+      db,
+      portal: management.portal,
+      management,
+      keepaliveMs: 60_000,
+      maxPendingDeliveries: 3,
+    });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    cleanups.push(async () => {
+      await app.close();
+      await management.close();
+      await telemetry.shutdown();
+      if (db.open) db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => { markReady = resolve; });
+    const chunks: string[] = [];
+    const bodyPromise = new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        markReady();
+        res.on('data', (chunk: string) => chunks.push(chunk));
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await ready;
+    telemetry.sink.write({
+      signal: 'log',
+      ts: '2026-12-13T12:00:00.000Z',
+      source: 'server',
+      service: 'software-factory',
+      level: 'info',
+      event: 'LAG_EVENT_1',
+      attrs: {},
+    });
+    await stalledPromise;
+    for (const event of ['LAG_EVENT_2', 'LAG_EVENT_3', 'LAG_EVENT_4', 'LAG_EVENT_5']) {
+      telemetry.sink.write({
+        signal: 'log',
+        ts: '2026-12-13T12:00:00.000Z',
+        source: 'server',
+        service: 'software-factory',
+        level: 'info',
+        event,
+        attrs: {},
+      });
+    }
+
+    const body = await bodyPromise;
+    expect(stalled).toBe(true);
+    expect(body).toContain('"event":"LAG_EVENT_1"');
+    expect(body).not.toContain('LAG_EVENT_2');
+    expect(body).not.toContain('LAG_EVENT_3');
+    expect(body).not.toContain('LAG_EVENT_4');
+    expect(body).not.toContain('LAG_EVENT_5');
+  });
+
+  it('resets effectiveAfterSeq to 0 when Last-Event-ID exceeds sink.lastSeq() after a server restart', { timeout: 5_000 }, async () => {
+    const { app, telemetry } = await createClaimedFixture();
+    for (const event of ['RESTART_1', 'RESTART_2', 'RESTART_3']) {
+      telemetry.sink.write({
+        signal: 'log',
+        ts: '2026-12-13T12:00:00.000Z',
+        source: 'server',
+        service: 'software-factory',
+        level: 'info',
+        event,
+        attrs: {},
+      });
+    }
+    expect(telemetry.sink.lastSeq()).toBe(3);
+
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const chunks: string[] = [];
+    let sentLive = false;
+    const body = await new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, {
+        headers: {
+          cookie: OWNER_COOKIE,
+          'last-event-id': '9999',
+        },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          chunks.push(chunk);
+          const combined = chunks.join('');
+          if (!sentLive && combined.includes('"event":"RESTART_3"')) {
+            sentLive = true;
+            telemetry.sink.write({
+              signal: 'log',
+              ts: '2026-12-13T12:00:01.000Z',
+              source: 'server',
+              service: 'software-factory',
+              level: 'info',
+              event: 'RESTART_4',
+              attrs: {},
+            });
+          } else if (combined.includes('"event":"RESTART_4"')) {
+            telemetry.sink.closeAllStreams();
+          }
+        });
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    expect(body).toContain('id: 1\nevent: telemetry\ndata: ');
+    expect(body).toContain('"event":"RESTART_1"');
+    expect(body).toContain('id: 2\nevent: telemetry\ndata: ');
+    expect(body).toContain('"event":"RESTART_2"');
+    expect(body).toContain('id: 3\nevent: telemetry\ndata: ');
+    expect(body).toContain('"event":"RESTART_3"');
+    expect(body).toContain('id: 4\nevent: telemetry\ndata: ');
+    expect(body).toContain('"event":"RESTART_4"');
+  });
+
+  it('replays all >500 matching ring-buffer records seamlessly before live tail when ?limit is omitted', { timeout: 10_000 }, async () => {
+    const { app, telemetry } = await createClaimedFixture();
+    for (let i = 1; i <= 600; i += 1) {
+      telemetry.sink.write({
+        signal: 'log',
+        ts: '2026-12-13T12:00:00.000Z',
+        source: 'server',
+        service: 'software-factory',
+        level: 'info',
+        event: `BULK_${i}`,
+        attrs: {},
+      });
+    }
+    expect(telemetry.sink.lastSeq()).toBe(600);
+
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const chunks: string[] = [];
+    let sentLive = false;
+    const body = await new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, {
+        headers: {
+          cookie: OWNER_COOKIE,
+          'last-event-id': '1',
+        },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          chunks.push(chunk);
+          const combined = chunks.join('');
+          if (!sentLive && combined.includes('"event":"BULK_600"')) {
+            sentLive = true;
+            telemetry.sink.write({
+              signal: 'log',
+              ts: '2026-12-13T12:00:01.000Z',
+              source: 'server',
+              service: 'software-factory',
+              level: 'info',
+              event: 'BULK_601',
+              attrs: {},
+            });
+          } else if (combined.includes('"event":"BULK_601"')) {
+            telemetry.sink.closeAllStreams();
+          }
+        });
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    const ids = [...body.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]));
+    expect(ids).toHaveLength(600);
+    expect(ids[0]).toBe(2);
+    expect(ids[598]).toBe(600);
+    expect(ids[599]).toBe(601);
+    expect(body).not.toContain('"event":"BULK_1"');
+    expect(body).toContain('"event":"BULK_2"');
+    expect(body).toContain('"event":"BULK_502"');
+    expect(body).toContain('"event":"BULK_600"');
+    expect(body).toContain('"event":"BULK_601"');
   });
 });

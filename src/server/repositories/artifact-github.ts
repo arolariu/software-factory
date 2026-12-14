@@ -42,6 +42,7 @@ import { isGitHubName } from '../identity/github-hosts.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { domainScope } from '../telemetry/domain.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { ArtifactBranchRecord, ArtifactBranchStore } from './artifact-branch-store.js';
 import {
   ARTIFACT_CANDIDATE_REF,
@@ -314,12 +315,22 @@ async function withArtifactCasSpan<T>(
         span.setAttribute('operation.outcome', 'success');
         return result;
       } catch (error) {
-        span.setAttribute('operation.outcome', 'failure');
-        recordSafeFailure(error, 'warn', {
-          'provider.name': 'github',
-          'provider.operation': operation,
-          'connection.id': connectionId,
-        });
+        if (error instanceof ArtifactStaleHeadError) {
+          span.setAttribute('operation.outcome', 'retry');
+          logEvent('warn', 'ARTIFACT_BRANCH_CAS_STALE_HEAD', {
+            'provider.name': 'github',
+            'provider.operation': operation,
+            'connection.id': connectionId,
+            'reason.code': 'ARTIFACT_BRANCH_CAS_STALE_HEAD',
+          });
+        } else {
+          span.setAttribute('operation.outcome', 'failure');
+          recordSafeFailure(error, 'error', {
+            'provider.name': 'github',
+            'provider.operation': operation,
+            'connection.id': connectionId,
+          });
+        }
         throw error;
       } finally {
         span.end();

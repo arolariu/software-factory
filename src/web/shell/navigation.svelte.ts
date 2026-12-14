@@ -1,5 +1,5 @@
-import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
-import { BROWSER_TRACER_NAME, getActiveBrowserContext, getBrowserTelemetry } from '../telemetry/bootstrap.js';
+import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { BROWSER_TRACER_NAME, getBrowserTelemetry } from '../telemetry/bootstrap.js';
 import { routeTemplateOf } from './routes.js';
 
 export interface Navigation {
@@ -22,7 +22,7 @@ function recordNavigation(from: string, to: string, trigger: 'push' | 'replace' 
   const span = trace.getTracer(BROWSER_TRACER_NAME).startSpan(
     'ui.navigate',
     { kind: SpanKind.INTERNAL, attributes: attrs },
-    getActiveBrowserContext(),
+    context.active(),
   );
   span.setStatus({ code: SpanStatusCode.OK });
   span.end();

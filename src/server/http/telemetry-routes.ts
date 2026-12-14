@@ -1,3 +1,4 @@
+import type SQLite from 'better-sqlite3';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   TelemetryConfigResponseSchema,
@@ -11,6 +12,7 @@ import {
   type TelemetryRecentResponse,
   type TelemetryRecord,
 } from '../../shared/api/telemetry-schemas.js';
+import { assertInstanceOwner } from '../management/owner.js';
 import type { BackendTelemetryConfig } from '../telemetry/config.js';
 import { sanitizeBrowserIngestRecord } from '../telemetry/exporters.js';
 import { runWithTelemetrySuppressed } from '../telemetry/fastify.js';
@@ -28,14 +30,18 @@ const INGEST_RATE_WINDOW_MS = 60_000;
 const DEFAULT_FLUSH_INTERVAL_MS = 2_000;
 const MAX_QUERY_LIMIT = 500;
 const SSE_KEEPALIVE_MS = 15_000;
+const DEFAULT_MAX_PENDING_DELIVERIES = 256;
 const LAST_EVENT_ID_PATTERN = /^(?:0|[1-9][0-9]{0,14})$/;
 
 export interface TelemetryRoutesOptions {
   telemetry: BackendTelemetry;
+  db?: SQLite.Database | undefined;
+  assertOwner?: ((requester: Requester) => void) | undefined;
   portal?: PortalOptions | undefined;
   management?: ManagementRoutes | undefined;
   clock?: (() => number) | undefined;
   keepaliveMs?: number | undefined;
+  maxPendingDeliveries?: number | undefined;
 }
 
 interface RateBucketEntry {
@@ -171,12 +177,20 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   const { telemetry, portal, management } = options;
   const consumeRate = createRecordRateLimiter(options.clock ?? Date.now);
   const keepaliveMs = options.keepaliveMs ?? SSE_KEEPALIVE_MS;
+  const maxPendingDeliveries = Math.max(1, Math.floor(options.maxPendingDeliveries ?? DEFAULT_MAX_PENDING_DELIVERIES));
   const expectedOrigin = portal?.publicOrigin ?? management?.origin;
+  const assertOwner: (requester: Requester) => void =
+    options.assertOwner
+    ?? (options.db ? (requester) => assertInstanceOwner(options.db!, requester) : undefined)
+    ?? (() => {
+      throw new ApiFailure('ACCESS_DENIED');
+    });
 
   async function requireOwner(request: FastifyRequest): Promise<Requester> {
     const sid = sessionId(request);
     const requester = sid && portal ? await portal.modules.identity.resolveRequester(sid) : null;
     if (!requester) throw new ApiFailure('AUTH_REQUIRED');
+    assertOwner(requester);
     return requester;
   }
 
@@ -207,6 +221,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
 
     const requester = sid && identity ? await identity.resolveRequester(sid) : null;
     if (requester && sid && identity) {
+      assertOwner(requester);
       if (!csrfToken || !(await identity.verifyCsrf(sid, csrfToken))) {
         throw new ApiFailure('CSRF_INVALID');
       }
@@ -376,15 +391,17 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     raw.on('error', closeStream);
     untrack = telemetry.sink.trackStream(closeStream);
 
-    const shouldReplay = afterSeq !== undefined || baseFilter.limit !== undefined;
+    const currentLastSeq = telemetry.sink.lastSeq();
+    const effectiveAfterSeq = afterSeq !== undefined && afterSeq > currentLastSeq ? 0 : afterSeq;
+    const shouldReplay = effectiveAfterSeq !== undefined || baseFilter.limit !== undefined;
     const replayRecords = shouldReplay
       ? telemetry.sink.query({
           ...liveFilter,
-          ...(afterSeq !== undefined ? { afterSeq } : {}),
-          limit: baseFilter.limit ?? MAX_QUERY_LIMIT,
+          ...(effectiveAfterSeq !== undefined ? { afterSeq: effectiveAfterSeq } : {}),
+          ...(baseFilter.limit !== undefined ? { limit: baseFilter.limit } : {}),
         })
       : [];
-    let lastSentSeq = afterSeq ?? (shouldReplay ? 0 : telemetry.sink.lastSeq());
+    let lastSentSeq = effectiveAfterSeq ?? (shouldReplay ? 0 : currentLastSeq);
 
     const writeRecord = async (record: TelemetryRecord): Promise<boolean> => {
       if (closed || record.seq <= lastSentSeq) return false;
@@ -393,13 +410,22 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     };
 
     let deliveryChain = Promise.resolve();
+    let pendingDeliveries = 0;
     const enqueue = (work: () => Promise<void>): void => {
+      if (closed) return;
+      if (pendingDeliveries >= maxPendingDeliveries) {
+        closeStream();
+        return;
+      }
+      pendingDeliveries += 1;
       deliveryChain = runWithTelemetrySuppressed(() => deliveryChain.then(async () => {
-        if (closed) return;
         try {
+          if (closed) return;
           await runWithTelemetrySuppressed(work);
         } catch {
           closeStream();
+        } finally {
+          pendingDeliveries -= 1;
         }
       }));
     };
@@ -407,6 +433,10 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     if (replayRecords.length > 0) {
       enqueue(async () => {
         for (const record of replayRecords) {
+          if (!(await stillAuthorized())) {
+            closeStream();
+            return;
+          }
           if (!(await writeRecord(record))) break;
         }
       });

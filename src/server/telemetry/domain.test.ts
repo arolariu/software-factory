@@ -37,6 +37,7 @@ import {
   recordRunTerminal,
   recordSessionFinished,
   recordSessionStarted,
+  withGitHubJobExecuteSpan,
 } from './domain.js';
 import { startBackendTelemetry } from './sdk.js';
 
@@ -158,18 +159,55 @@ it('keeps uncertain merge outcomes distinct from operation failures', async () =
   }
 });
 
-it('exports GitHub job completion once with its terminal outcome and elapsed duration', async () => {
+it('exports GitHub job completion once with its terminal outcome, elapsed duration, exception, and correlated log', async () => {
   const spans = new InMemorySpanExporter();
+  const logExporter = new InMemoryLogRecordExporter();
   const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
-    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+    instrumentations: [],
   });
   try {
-    recordJobFinished('failed', 'github_managed', 12);
+    recordJobFinished('failed', 'github_managed', 12, { 'job.id': 'job-1', 'execution.id': 'exec-1' });
     const [span] = spans.getFinishedSpans();
     expect(span?.name).toBe('job.execute');
-    expect(span?.status.code).toBe(2);
+    expect(span?.status).toMatchObject({ code: 2, message: 'JOB_EXECUTION_FAILED' });
     expect(span?.attributes).toMatchObject({ 'job.runtime': 'github_managed', 'operation.outcome': 'failure' });
+    expect(span?.events.some((e) => e.name === 'exception' && e.attributes?.['exception.message'] === 'JOB_EXECUTION_FAILED')).toBe(true);
     expect(span?.duration[0]).toBe(12);
+    expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'JOB_EXECUTION_FAILED',
+      attributes: expect.objectContaining({
+        'job.id': 'job-1',
+        'execution.id': 'exec-1',
+        'error.code': 'JOB_EXECUTION_FAILED',
+        trace_id: span?.spanContext().traceId,
+        span_id: span?.spanContext().spanId,
+      }),
+    }));
+
+    // When called inside an active withGitHubJobExecuteSpan, records on the active span without creating a duplicate.
+    spans.reset();
+    logExporter.reset();
+    await withGitHubJobExecuteSpan({ 'job.id': 'job-2', 'execution.id': 'exec-2' }, {}, async () => {
+      recordJobFinished('failed', 'github_managed', 8, { 'job.id': 'job-2', 'execution.id': 'exec-2' });
+    });
+    const activeSpans = spans.getFinishedSpans();
+    expect(activeSpans).toHaveLength(1);
+    expect(activeSpans[0]?.name).toBe('job.execute');
+    expect(activeSpans[0]?.status).toMatchObject({ code: 2, message: 'JOB_EXECUTION_FAILED' });
+    expect(activeSpans[0]?.events.some((e) => e.name === 'exception' && e.attributes?.['exception.message'] === 'JOB_EXECUTION_FAILED')).toBe(true);
+    expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'JOB_EXECUTION_FAILED',
+      attributes: expect.objectContaining({
+        'job.id': 'job-2',
+        'execution.id': 'exec-2',
+        trace_id: activeSpans[0]?.spanContext().traceId,
+        span_id: activeSpans[0]?.spanContext().spanId,
+      }),
+    }));
   } finally {
     await telemetry.shutdown();
   }
