@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T19:45:59.401Z"
+    "lastHeartbeatAt": "2026-12-14T19:46:33.018Z"
   },
-  "snapshotVersion": 420,
-  "updatedAt": "2026-12-14T19:45:29.934Z",
+  "snapshotVersion": 422,
+  "updatedAt": "2026-12-14T19:46:32.420Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "working",
+    "state": "resolving_conflicts",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -816,7 +816,20 @@
       "updatedAt": "2026-12-14T19:45:19.231Z"
     }
   ],
-  "conflictStage": null,
+  "conflictStage": {
+    "outcome": "running",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": null,
+    "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-14T19:46:32.419Z",
+    "deadlineAt": "2026-12-14T20:16:32.419Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-14T19:46:32.419Z"
+  },
   "conflictAttempts": [],
   "effects": [
     {
@@ -917,12 +930,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:57:21.695Z"
-    },
     {
       "pieceId": "add-runtime-controls",
       "kind": "tool",
@@ -1516,6 +1523,12 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-14T19:45:29.710Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-14T19:46:32.421Z"
     }
   ]
 }
