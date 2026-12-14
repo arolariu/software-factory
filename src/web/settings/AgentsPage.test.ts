@@ -410,3 +410,153 @@ it('covers inspector version switching, duplicate, delete cancel/confirm, export
     revokeObjectURL.mockRestore();
   }
 });
+
+it('covers empty defaults, brief actions, truncated previews, upload cancel, and error/field lists', async () => {
+  const longBody = 'Audit every boundary carefully. '.repeat(14);
+  const customWithModel = makeAgent('model-agent', {
+    model: 'gpt-5.3-codex',
+    skills: [],
+    tools: [],
+    latestVersion: 2,
+    gitCommitSha: null,
+  });
+  const emptyBodyAgent = makeAgent('minimal-agent', {
+    skills: ['s1'],
+    tools: ['t1'],
+    latestVersion: 1,
+  });
+
+  const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:agent');
+  const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+  // First mount: empty list shows unavailable defaults & empty brief guidance.
+  serve({ 'GET /api/settings/agents': () => json({ items: [], nextCursor: null }) });
+  await mountAgents();
+  await expect.element(page.getByText('Factory defaults are unavailable.')).toBeVisible();
+  await expect.element(page.getByText('Select an agent to inspect its definition and git provenance.')).toBeVisible();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  await expect.element(page.getByRole('heading', { name: 'New custom agent' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Generate with AI' }).last().click();
+  await expect.element(page.getByRole('heading', { name: 'New custom agent' })).toBeVisible();
+  await cleanup?.();
+  cleanup = undefined;
+
+  let postCalls = 0;
+  let versionPosts = 0;
+  let duplicateCalls = 0;
+  const hugeBodyV1 = Array.from({ length: 2005 }, (_, i) => `Old rule ${i + 1}`).join('\n');
+  serve({
+    'GET /api/settings/agents': () => json({ items: [planner, customWithModel, emptyBodyAgent], nextCursor: null }),
+    'GET /api/settings/agents/planner-id/versions/1': () => json(contentOf(planner)),
+    'GET /api/settings/agents/model-agent-id/versions/2': () => json(contentOf(customWithModel, 2, longBody)),
+    'GET /api/settings/agents/minimal-agent-id/versions/1': () => json({ ...contentOf(emptyBodyAgent, 1, ''), body: '' }),
+    'GET /api/settings/agents/model-agent-id': () => json(detailOf(customWithModel, [
+      versionSummary(2, { gitCommitSha: null, note: null, author: 'release', sourceRelease: '0.5.0' }),
+      versionSummary(1, { gitCommitSha: null, note: null, author: 'release', sourceRelease: null }),
+    ])),
+    'GET /api/settings/agents/model-agent-id/versions/1': () => json(contentOf(customWithModel, 1, hugeBodyV1)),
+    'POST /api/settings/agents/model-agent-id/duplicate': () => {
+      duplicateCalls += 1;
+      return duplicateCalls === 1 ? new Response(null, { status: 400 }) : new Response(null, { status: 500 });
+    },
+    'POST /api/settings/agents': () => {
+      postCalls += 1;
+      if (postCalls === 1) return problem(422, 'INVALID_AGENT', { fields: [{ field: 'description', code: 'REQUIRED' }] });
+      if (postCalls === 2) return json({ detail: detailOf(customWithModel), version: 2, created: false }, 200);
+      if (postCalls === 3) return problem(409, 'AGENT_NAME_TAKEN', { existingId: customWithModel.id });
+      return new Response(null, { status: 500 });
+    },
+    'POST /api/settings/agents/model-agent-id/versions': () => {
+      versionPosts += 1;
+      if (versionPosts === 1) return problem(409, 'AGENT_CHANGED');
+      if (versionPosts === 2) return problem(422, 'INVALID_AGENT', { fields: [{ field: 'body', code: 'REQUIRED' }] });
+      return new Response(null, { status: 500 });
+    },
+    'POST /api/settings/agents/generate': () => {
+      const withModel = serializeAgentMd({
+        name: 'gen-pinned',
+        description: 'Pinned model test.',
+        phase: 'review',
+        model: 'gpt-5.3-codex',
+        skills: [],
+        tools: [],
+        body: '# Gen\n\nBody.',
+      });
+      return postCalls === 0 ? json({ agentMd: withModel }) : new Response(null, { status: 500 });
+    },
+  });
+
+  try {
+    const root = await mountAgents();
+    await expect.element(page.getByRole('button', { name: 'model-agent', exact: true })).toBeVisible();
+
+    // Select custom agent with model, empty skills/tools, truncated preview; cancel delete & export from brief.
+    await page.getByRole('button', { name: 'model-agent', exact: true }).click();
+    await expect.element(page.getByText('gpt-5.3-codex')).toBeVisible();
+    await expect.element(page.getByText('Excerpt truncated — open Inspect full to read all instructions.')).toBeVisible();
+    await page.getByRole('button', { name: 'Export .agent.md' }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    // Select empty-body agent to hit `briefContent.body || briefContent.agentMd`, then click default planner name.
+    await page.getByRole('button', { name: 'minimal-agent', exact: true }).click();
+    await page.getByRole('button', { name: 'planner', exact: true }).click();
+
+    // Trigger empty file input change (no file) & upload collision -> Cancel.
+    const uploadInput = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    uploadInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await page.getByRole('button', { name: 'New agent' }).click();
+    await userEvent.fill(page.getByLabelText('Describe the custom agent you want Copilot to create'), 'Pinned model agent');
+    await page.getByRole('button', { name: 'Generate with AI' }).click();
+    await expect.element(page.getByLabelText('Pinned model ID')).toHaveValue('gpt-5.3-codex');
+    // Clicking already-active mode is a no-op; switching to raw and saving exercises raw save + INVALID_AGENT fields.
+    await page.getByRole('button', { name: 'Structured form' }).click();
+    await page.getByRole('button', { name: 'Raw .agent.md' }).click();
+    await page.getByRole('button', { name: 'Save & commit v1' }).click();
+    await expect.element(page.getByText(/The agent definition was not saved/)).toBeVisible();
+    // Second AI generate hits 500 fallback message.
+    await page.getByRole('button', { name: 'Generate with AI' }).click();
+    await expect.element(page.getByText(/Generation could not be completed/)).toBeVisible();
+    // Second save hits created: false -> "Nothing changed" status and closes editor.
+    await page.getByRole('button', { name: 'Save & commit v1' }).click();
+    await expect.element(page.getByText(/Nothing changed:/)).toBeVisible();
+    // Upload collision -> Cancel conflict.
+    const rawFile = new File([contentOf(customWithModel, 2, 'v2').agentMd], 'model-agent.agent.md', { type: 'text/markdown' });
+    await userEvent.upload(root.querySelector<HTMLInputElement>('input[type="file"]')!, rawFile);
+    await expect.element(page.getByText('Decision needed:')).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // Fourth save (from upload) hits generic 500 error in catalog banner.
+    await userEvent.upload(root.querySelector<HTMLInputElement>('input[type="file"]')!, rawFile);
+    await expect.element(page.getByText(/That action could not be completed/)).toBeVisible();
+
+    // Open custom agent directly into edit mode from Sticky Brief (`startEditing: true`), keep editing on conflict, hit INVALID_AGENT with fields, then cancel edit.
+    await page.getByRole('button', { name: 'model-agent', exact: true }).click();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect.element(page.getByRole('button', { name: 'Save & commit v3' })).toBeVisible();
+    await userEvent.fill(page.getByLabelText('Commit note (git history)'), 'Tighten rules');
+    await page.getByRole('button', { name: 'Save & commit v3' }).click();
+    await expect.element(page.getByRole('button', { name: 'Keep editing' })).toBeVisible();
+    await page.getByRole('button', { name: 'Keep editing' }).click();
+    await page.getByRole('button', { name: 'Save & commit v3' }).click();
+    await expect.element(page.getByText(/The agent definition was not saved/)).toBeVisible();
+    await page.getByRole('button', { name: 'Save & commit v3' }).click();
+    await expect.element(page.getByText(/That action could not be completed/)).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    // Detail inspector: Raw -> Rendered toggle, Export, duplicate 400 + 500 errors, and oversized diff ("Too large to compare.").
+    await page.getByRole('button', { name: 'Raw .agent.md' }).click();
+    await page.getByRole('button', { name: 'Rendered prompt' }).click();
+    await page.getByRole('button', { name: 'Export .agent.md' }).click();
+    await userEvent.fill(page.getByLabelText('Duplicate as custom agent'), 'valid-copy');
+    await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
+    await expect.element(page.getByText(/lowercase letters/)).toBeVisible();
+    await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
+    await expect.element(page.getByText(/That action could not be completed/)).toBeVisible();
+    await page.getByRole('button', { name: 'Compare v1 → v2' }).click();
+    await expect.element(page.getByText('Too large to compare.')).toBeVisible();
+  } finally {
+    createObjectURL.mockRestore();
+    revokeObjectURL.mockRestore();
+  }
+});

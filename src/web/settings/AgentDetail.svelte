@@ -81,16 +81,16 @@
     comparison = undefined;
   }
 
-  async function load() {
+  async function load(applyStartEditing = false) {
     detail = await readStore<AgentDetail>(path, lifetime.signal);
     await show(detail.agent.latestVersion);
-    if (startEditing && detail.agent.origin === 'owner' && shown) {
+    if (applyStartEditing && startEditing && detail.agent.origin === 'owner' && shown) {
       editing = { baseVersion: detail.agent.latestVersion, agentMd: shown.agentMd, note: '' };
     }
   }
 
   onMount(() => {
-    void perform(load);
+    void perform(() => load(true));
     return () => lifetime.abort();
   });
 
