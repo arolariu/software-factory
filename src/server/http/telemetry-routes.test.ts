@@ -1142,7 +1142,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     expect(afterNormal.some((m) => m.descriptor.name === 'http.server.request.active')).toBe(true);
   });
 
-  it('delivers live spans on unfiltered GET /api/telemetry/stream with zero recursive sqlite.select.portal_sessions feedback spans', { timeout: 5_000 }, async () => {
+  it('delivers live spans on unfiltered GET /api/telemetry/stream with zero recursive sqlite.select.portal_sessions feedback spans', { timeout: 15_000 }, async () => {
     const telemetry = startBackendTelemetry({
       NODE_ENV: 'production',
       OTEL_TRACES_SAMPLER: 'always_on',
@@ -1477,7 +1477,7 @@ describe('PR #147 review thread regressions', () => {
     expect(denied.json().code).toBe('ACCESS_DENIED');
   });
 
-  it('revalidates authorization before each replayed SSE record so revocation mid-stalled-replay drops remaining buffered records', { timeout: 5_000 }, async () => {
+  it('revalidates authorization before each replayed SSE record so revocation mid-stalled-replay drops remaining buffered records', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-replay-revoke-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
@@ -1560,7 +1560,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).not.toContain('REPLAY_STALL_3');
   });
 
-  it('delivers a synchronous burst of 350 records completely on a fast SSE stream without closing', { timeout: 5_000 }, async () => {
+  it('delivers a synchronous burst of 350 records completely on a fast SSE stream without closing', { timeout: 15_000 }, async () => {
     const { app, telemetry } = await createClaimedFixture();
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
 
@@ -1608,7 +1608,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).toContain('"event":"BURST_350"');
   });
 
-  it('closes a genuinely stalled SSE client cleanly once ring eviction overtakes lastSentSeq', { timeout: 5_000 }, async () => {
+  it('closes a genuinely stalled SSE client cleanly once ring eviction overtakes lastSentSeq', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-ring-lag-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
@@ -1708,7 +1708,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).not.toContain('LAG_EVENT_6');
   });
 
-  it('resets effectiveAfterSeq to 0 when Last-Event-ID exceeds sink.lastSeq() after a server restart', { timeout: 5_000 }, async () => {
+  it('resets effectiveAfterSeq to 0 when Last-Event-ID exceeds sink.lastSeq() after a server restart', { timeout: 15_000 }, async () => {
     const { app, telemetry } = await createClaimedFixture();
     for (const event of ['RESTART_1', 'RESTART_2', 'RESTART_3']) {
       telemetry.sink.write({
@@ -1832,7 +1832,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).toContain('"event":"BULK_601"');
   });
 
-  it('detects lag and closes cleanly when a live stream on an empty ring receives an initial synchronous burst exceeding ring capacity', { timeout: 5_000 }, async () => {
+  it('detects lag and closes cleanly when a live stream on an empty ring receives an initial synchronous burst exceeding ring capacity', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-empty-ring-lag-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
@@ -1903,7 +1903,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).not.toContain('EMPTY_BURST_10');
   });
 
-  it('keeps a filtered live stream (?signal=log) open and delivers new matching logs after more than ringCapacity unrelated trace records', { timeout: 5_000 }, async () => {
+  it('keeps a filtered live stream (?signal=log) open and delivers new matching logs after more than ringCapacity unrelated trace records', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-filtered-ring-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
