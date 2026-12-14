@@ -274,12 +274,29 @@ export function createRunCommands(deps: {
       `Conflict resolution retry ${attempt.attempt} requested${trimmed ? ' with owner guidance' : ''}`);
   }
 
+  function combinePlanningFeedback(existing: string | null, newest: string, maxChars = 4_000): string {
+    if (existing === null) return newest.slice(0, maxChars);
+    const sep = '\n\n';
+    if (existing.length + sep.length + newest.length <= maxChars) {
+      return `${existing}${sep}${newest}`;
+    }
+    const budgetForExisting = maxChars - sep.length - newest.length;
+    if (budgetForExisting <= 1) {
+      return newest.slice(0, maxChars);
+    }
+    const trimmedExisting = existing.slice(0, budgetForExisting - 1).trimEnd();
+    return trimmedExisting ? `${trimmedExisting}…${sep}${newest}` : newest.slice(0, maxChars);
+  }
+
   function retryVisualEvidence(run: RunRecord, guidance?: string): void {
     const pull = run.pull!;
     const unresolved = effects.unsettled(run.id).some(({ subject, state }) =>
       subject.startsWith(visualEvidencePrefix) && (state === 'in_flight' || state === 'uncertain'));
     if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
     const trimmed = guidance?.trim() || null;
+    if (trimmed !== null && run.workMode !== 'factory_managed') {
+      throw new ApiFailure('INVALID_REQUEST');
+    }
     const prefix = visualEvidenceSubjectPrefix(pull.number);
     const nextAttempt = run.workMode === 'factory_managed'
       ? store.sessions(run.id).filter((session) =>
@@ -492,11 +509,12 @@ export function createRunCommands(deps: {
           }
           ensure(actions.retryPlanning);
           const trimmedPlanningGuidance = ('guidance' in input ? input.guidance : undefined)?.trim() || null;
+          if (trimmedPlanningGuidance !== null && run.workMode !== 'factory_managed') {
+            throw new ApiFailure('INVALID_REQUEST');
+          }
           const existingFeedback = run.pendingFeedback?.trim() || null;
           const nextPendingFeedback = trimmedPlanningGuidance !== null
-            ? (existingFeedback !== null
-              ? `${existingFeedback}\n\n${trimmedPlanningGuidance}`.slice(0, 4_000)
-              : trimmedPlanningGuidance)
+            ? combinePlanningFeedback(existingFeedback, trimmedPlanningGuidance)
             : undefined;
           // A planner waiting for the requester still accepts input, so it goes on; any other planner is replaced.
           if (run.attentionCode === 'PLANNER_WAITING') {
@@ -532,6 +550,9 @@ export function createRunCommands(deps: {
         if (input.action === 'retry_review') {
           ensure(actions.retryReview);
           const trimmedReviewGuidance = ('guidance' in input ? input.guidance : undefined)?.trim() || null;
+          if (trimmedReviewGuidance !== null && run.workMode !== 'factory_managed') {
+            throw new ApiFailure('INVALID_REQUEST');
+          }
           store.updatePiece(runId, piece.pieceId, { blocker: null, retryGuidance: trimmedReviewGuidance });
           if (trimmedReviewGuidance !== null) {
             store.addActivity(runId, 'note', 'Review retry requested with additional context', piece.pieceId);

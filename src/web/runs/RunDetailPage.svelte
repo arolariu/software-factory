@@ -668,64 +668,80 @@
                     <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                   </a>
                 {:else if !mirrored && item.type === 'retry_planning' && detail.actions.retryPlanning.available}
-                  <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_planning'); }}>
-                    <label class="guidance-label" for={`${uid}-planning-guidance`}>
-                      Answer or additional context for Copilot <span class="muted">(optional)</span>
-                    </label>
-                    <textarea
-                      id={`${uid}-planning-guidance`}
-                      rows="2"
-                      maxlength="4000"
-                      bind:value={retryPlanningGuidance}
-                      placeholder="Answer the planner's question or add guidance for this retry…"
-                      disabled={busy}
-                    ></textarea>
-                    <div class="inline-actions">
-                      <button type="submit" disabled={busy}>Retry planning</button>
-                    </div>
-                  </form>
-                {:else if !mirrored && item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
-                  {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
-                    <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_visual_evidence'); }}>
-                      <label class="guidance-label" for={`${uid}-visual-guidance`}>
+                  {#if detail.run.workMode === 'factory_managed'}
+                    <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_planning'); }}>
+                      <label class="guidance-label" for={`${uid}-planning-guidance`}>
                         Answer or additional context for Copilot <span class="muted">(optional)</span>
                       </label>
                       <textarea
-                        id={`${uid}-visual-guidance`}
+                        id={`${uid}-planning-guidance`}
                         rows="2"
                         maxlength="4000"
-                        bind:value={retryVisualGuidance}
-                        placeholder="Answer Copilot's question or describe how to capture the screenshots…"
+                        bind:value={retryPlanningGuidance}
+                        placeholder="Answer the planner's question or add guidance for this retry…"
                         disabled={busy}
                       ></textarea>
                       <div class="inline-actions">
-                        <button type="submit" class="primary" disabled={busy}>Retry with Copilot</button>
-                        <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                        <button type="submit" disabled={busy}>Retry planning</button>
                       </div>
                     </form>
+                  {:else}
+                    <button type="button" onclick={() => runCommand('retry_planning', '')} disabled={busy}>Retry planning</button>
+                  {/if}
+                {:else if !mirrored && item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
+                  {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
+                    {#if detail.run.workMode === 'factory_managed'}
+                      <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_visual_evidence'); }}>
+                        <label class="guidance-label" for={`${uid}-visual-guidance`}>
+                          Answer or additional context for Copilot <span class="muted">(optional)</span>
+                        </label>
+                        <textarea
+                          id={`${uid}-visual-guidance`}
+                          rows="2"
+                          maxlength="4000"
+                          bind:value={retryVisualGuidance}
+                          placeholder="Answer Copilot's question or describe how to capture the screenshots…"
+                          disabled={busy}
+                        ></textarea>
+                        <div class="inline-actions">
+                          <button type="submit" class="primary" disabled={busy}>Retry with Copilot</button>
+                          <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                        </div>
+                      </form>
+                    {:else}
+                      <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence', '')} disabled={busy}>Retry with Copilot</button>
+                      <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                    {/if}
                   {:else}
                     <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                   {/if}
                 {:else if !mirrored && item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
                   {#if targetPiece?.actions.retryReview.available}
-                    <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); pieceCommand('retry_review', targetPiece); }}>
-                      <label class="guidance-label" for={`${uid}-review-guidance-${targetPiece.id}`}>
-                        Answer or additional context for Copilot <span class="muted">(optional)</span>
-                      </label>
-                      <textarea
-                        id={`${uid}-review-guidance-${targetPiece.id}`}
-                        rows="2"
-                        maxlength="4000"
-                        value={retryReviewGuidanceByPiece[targetPiece.id] ?? ''}
-                        oninput={(e) => { retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [targetPiece.id]: e.currentTarget.value }; }}
-                        placeholder="Answer the reviewer's question or add guidance for this retry…"
-                        disabled={busy}
-                      ></textarea>
-                      <div class="inline-actions">
-                        <button type="submit" disabled={busy}>Retry review</button>
-                      </div>
-                    </form>
+                    {#if detail.run.workMode === 'factory_managed'}
+                      <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); pieceCommand('retry_review', targetPiece); }}>
+                        {#if targetPiece.blockerNote}
+                          <p class="recovery-reason">{targetPiece.blockerNote}</p>
+                        {/if}
+                        <label class="guidance-label" for={`${uid}-review-guidance-${targetPiece.id}`}>
+                          Answer or additional context for Copilot <span class="muted">(optional)</span>
+                        </label>
+                        <textarea
+                          id={`${uid}-review-guidance-${targetPiece.id}`}
+                          rows="2"
+                          maxlength="4000"
+                          value={retryReviewGuidanceByPiece[targetPiece.id] ?? ''}
+                          oninput={(e) => { retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [targetPiece.id]: e.currentTarget.value }; }}
+                          placeholder="Answer the reviewer's question or add guidance for this retry…"
+                          disabled={busy}
+                        ></textarea>
+                        <div class="inline-actions">
+                          <button type="submit" disabled={busy}>Retry review</button>
+                        </div>
+                      </form>
+                    {:else}
+                      <button type="button" onclick={() => pieceCommand('retry_review', targetPiece, '')} disabled={busy}>Retry review</button>
+                    {/if}
                   {/if}
                 {:else if item.type === 'runs_disabled'}
                   <a class="control-link" href="/settings/factory">Open Settings</a>

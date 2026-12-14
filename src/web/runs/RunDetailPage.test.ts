@@ -1679,11 +1679,11 @@ it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scrip
   });
 });
 
-it('submits optional owner guidance on retry_planning, retry_review, and retry_visual_evidence', async () => {
+it('submits optional owner guidance on retry_planning, retry_review, and retry_visual_evidence for factory_managed runs and omits those inputs for github_managed runs', async () => {
   const sentBodies: Array<Record<string, unknown>> = [];
   const currentDetail: RunDetail = {
     ...sampleDetail,
-    run: { ...sampleDetail.run, state: 'needs_attention' },
+    run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
     pull: null,
     attention: { code: 'PLANNING_FAILED', note: 'Keep SQLite?' },
     actions: {
@@ -1797,4 +1797,23 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
       guidance: 'Reject empty CSV with 400.',
     }));
   });
+
+  // GitHub-managed runs must NOT render unsupported guidance textareas for retry_planning/retry_visual_evidence/retry_review
+  await unmount(instance);
+  const ghDetail: RunDetail = {
+    ...currentDetail,
+    run: { ...currentDetail.run, workMode: 'github_managed' },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    return Response.json(ghDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance-gh' }, context: shellContext({}) });
+  await vi.waitFor(() => {
+    expect(target.querySelector('#pending-planning-retry button')).not.toBeNull();
+  });
+  expect(target.querySelector('#pending-planning-retry textarea')).toBeNull();
+  expect(target.querySelector('#pending-visual-evidence textarea')).toBeNull();
+  expect(target.querySelector('#pending-review-p1 textarea')).toBeNull();
 });

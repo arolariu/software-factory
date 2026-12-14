@@ -317,6 +317,23 @@ it('persists trimmed guidance on retry_planning and retry_review', () => {
   });
   expect(store.run(planRunId)?.pendingFeedback).toBe('Yes, keep SQLite.\n\nAlso keep migrations forward-only.');
 
+  // Retrying planning when existing pendingFeedback is already 4,000 chars preserves the COMPLETE newest answer.
+  const fullExisting = 'O'.repeat(4_000);
+  store.transition(planRunId, ['planning'], 'needs_attention', {
+    attentionCode: 'PLANNING_FAILED',
+    attentionNote: 'Need confirmation?',
+    pendingFeedback: fullExisting,
+  });
+  const newestAnswer = 'Use OAuth2 with PKCE.';
+  commands.act(alice, planRunId, {
+    requestId: 'plan-guidance-3',
+    action: 'retry_planning',
+    guidance: newestAnswer,
+  });
+  const combined = store.run(planRunId)?.pendingFeedback ?? '';
+  expect(combined.length).toBeLessThanOrEqual(4_000);
+  expect(combined.endsWith(`\n\n${newestAnswer}`)).toBe(true);
+
   const workRunId = working(store);
   store.updatePiece(workRunId, 'p1', {
     state: 'in_review',
@@ -335,6 +352,26 @@ it('persists trimmed guidance on retry_planning and retry_review', () => {
     blocker: null,
     retryGuidance: 'Focus on error paths.',
   });
+
+  // GitHub-managed runs reject unsupported guidance on retry_planning, retry_review, and retry_visual_evidence.
+  const ghRunId = store.createRun(newRun(101, { workMode: 'github_managed' }));
+  store.transition(ghRunId, ['planning'], 'needs_attention', { attentionCode: 'PLANNING_FAILED' });
+  expect(() => commands.act(alice, ghRunId, {
+    requestId: 'gh-plan-g', action: 'retry_planning', guidance: 'Ignored?',
+  })).toThrow('INVALID_REQUEST');
+
+  store.setPull(ghRunId, { number: 102, url: 'https://github.com/org/repo/pull/102', headSha: 'h1' });
+  store.transition(ghRunId, ['needs_attention'], 'needs_attention', { attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(() => commands.act(alice, ghRunId, {
+    requestId: 'gh-vis-g', action: 'retry_visual_evidence', guidance: 'Ignored?',
+  })).toThrow('INVALID_REQUEST');
+
+  store.createPieces(ghRunId, plan);
+  store.transition(ghRunId, ['needs_attention'], 'working');
+  store.updatePiece(ghRunId, 'p1', { state: 'in_review', blocker: 'reviewer_failed', prNumber: 102, headSha: 'h1' });
+  expect(() => commands.act(alice, ghRunId, {
+    requestId: 'gh-rev-g', action: 'retry_review', pieceId: 'p1', guidance: 'Ignored?',
+  })).toThrow('INVALID_REQUEST');
 });
 
 it('increments factory_managed visual-evidence retry attempts 1, 2, 3 across retired local sessions', () => {
