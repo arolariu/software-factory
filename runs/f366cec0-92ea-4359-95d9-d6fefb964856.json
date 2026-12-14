@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T14:37:18.899Z"
+    "lastHeartbeatAt": "2026-12-14T19:09:41.734Z"
   },
-  "snapshotVersion": 350,
+  "snapshotVersion": 355,
   "updatedAt": "2026-12-14T14:37:16.591Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -227,7 +227,7 @@
       "dependsOn": [
         "expose-run-runtime"
       ],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -242,11 +242,11 @@
       "checksPassed": 1,
       "checksTotal": 1,
       "checksWaitStartedAt": null,
-      "assignedAt": "2026-12-13T12:27:09.491Z",
-      "attempts": 1,
-      "retryGuidance": "Fetch latest main, solve any merge conflicts and continue implementation of piece #2, together with properly adding OTel instrumentation where needed.",
+      "assignedAt": "2026-12-14T19:09:40.559Z",
+      "attempts": 2,
+      "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-14T14:37:16.591Z"
+      "updatedAt": "2026-12-14T19:09:40.562Z"
     }
   ],
   "sessions": [
@@ -421,6 +421,28 @@
       },
       "createdAt": "2026-12-13T12:56:05.216Z",
       "updatedAt": "2026-12-13T13:20:11.000Z"
+    },
+    {
+      "id": "8a3f1f06-abef-4e23-8f35-1d2e196323db",
+      "pieceId": "add-runtime-controls",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "867e8c245c18189c27b32d9702aaf1b793a079fd",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-14T19:09:40.569Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-14T19:09:40.560Z",
+      "updatedAt": "2026-12-14T19:09:40.571Z"
     }
   ],
   "reviewRounds": [
@@ -745,12 +767,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:41:09.205Z"
-    },
     {
       "pieceId": "add-runtime-controls",
       "kind": "tool",
@@ -1344,6 +1360,12 @@
       "kind": "state",
       "label": "Working",
       "occurredAt": "2026-12-14T14:37:16.592Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
+      "occurredAt": "2026-12-14T14:37:23.991Z"
     }
   ]
 }
