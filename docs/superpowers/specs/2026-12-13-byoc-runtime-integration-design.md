@@ -1,7 +1,7 @@
 # BYOC Runner and Software Factory Runtime Integration
 
 **Date:** 2026-12-13  
-**Status:** Draft (pending owner approval)  
+**Status:** Approved (2026-12-14)  
 **Relates to:** [BYOC runner design](2026-11-29-byoc-runner-design.md), [BYOC runs and dispatch](2026-11-29-byoc-runs-and-dispatch-design.md), [Factory MCP gateway](2026-11-29-factory-mcp-gateway-design.md), [Plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md), [Factory BYOC pairing and gateway](2026-12-10-factory-byoc-pairing-and-gateway-design.md), [Factory-managed runtime parity](2026-12-10-factory-managed-runtime-parity-design.md), [Factory-managed hardening and console](2026-12-12-factory-managed-hardening-and-console-design.md), [ADRs 0005, 0007–0011, 0016–0024, 0027–0028, 0030](../../adr/README.md)
 
 ---
