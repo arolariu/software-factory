@@ -21,6 +21,7 @@ use crate::{
     control::{ControlError, ControlFile, ControlServer},
     keystore::KeyStore,
     link_client::{LinkSnapshot, LinkWorker},
+    session_manager::SessionManager,
 };
 
 /// Exclusive single-instance lock filename inside `<data>`.
@@ -143,7 +144,18 @@ pub async fn run_daemon(
     // `control.json` is removed while `runner.lock` is still held.
     let control_guard = ControlFileGuard::new(data_dir.clone());
 
-    LinkWorker::run(data_dir.clone(), key_store, status, reload_rx, shutdown_rx).await;
+    let session_manager = Arc::new(SessionManager::production(data_dir.clone()));
+    session_manager.recover_on_boot().await;
+
+    LinkWorker::run(
+        data_dir.clone(),
+        key_store,
+        status,
+        reload_rx,
+        shutdown_rx,
+        session_manager,
+    )
+    .await;
 
     drop(control_guard);
     control_server.shutdown().await;

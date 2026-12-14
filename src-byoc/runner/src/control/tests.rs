@@ -277,6 +277,8 @@ async fn authenticated_client_reads_status_and_triggers_reload() {
         last_heartbeat_at: Some("2026-12-10T12:00:00Z".to_owned()),
         last_error: None,
         pairing_state: Some(PairingState::Paired),
+        running_sessions: 0,
+        engine_available: None,
     };
     let status = Arc::new(RwLock::new(expected.clone()));
     let (reload_tx, reload_rx) = watch::channel(0u64);
@@ -700,4 +702,35 @@ async fn hung_control_server_times_out_within_client_bound() {
         elapsed >= Duration::from_millis(1800) && elapsed < Duration::from_secs(4),
         "expected ~2s client request timeout on hung socket, got {elapsed:?}"
     );
+}
+
+#[test]
+fn link_snapshot_deserializes_legacy_json_and_carries_session_telemetry() {
+    let legacy_json = r#"{
+        "state": "connected",
+        "path": "direct",
+        "capacity": 4,
+        "lastHeartbeatAt": "2026-12-14T12:00:00Z",
+        "lastError": null,
+        "pairingState": "paired"
+    }"#;
+    let parsed: LinkSnapshot = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(parsed.running_sessions, 0);
+    assert_eq!(parsed.engine_available, None);
+
+    let full = LinkSnapshot {
+        state: LinkState::Connected,
+        path: Some("relay".to_owned()),
+        capacity: Some(3),
+        last_heartbeat_at: Some("2026-12-14T12:00:00Z".to_owned()),
+        last_error: None,
+        pairing_state: Some(PairingState::Paired),
+        running_sessions: 2,
+        engine_available: Some(true),
+    };
+    let encoded = serde_json::to_value(&full).unwrap();
+    assert_eq!(encoded["runningSessions"], 2);
+    assert_eq!(encoded["engineAvailable"], true);
+    let roundtrip: LinkSnapshot = serde_json::from_value(encoded).unwrap();
+    assert_eq!(roundtrip, full);
 }

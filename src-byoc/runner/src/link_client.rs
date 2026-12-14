@@ -6,10 +6,10 @@
 //! `pairing.json`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock as StdRwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,12 +17,12 @@ use factory_link::{
     LinkAddr, LinkConnection, LinkEndpoint, LinkError, PathKind, RecvStream, RelayChoice, backoff,
     generate_secret, validate_relay_url,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::{
     io::BufReader,
-    sync::{RwLock, mpsc, watch},
-    task::JoinHandle,
+    sync::{RwLock, mpsc, oneshot, watch},
+    task::{JoinHandle, JoinSet},
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 use zeroize::Zeroizing;
@@ -32,14 +32,17 @@ use crate::{
     keystore::{KeyStore, KeyStoreError, RunnerSecretKey},
     pairing::{PAIRING_VERSION, PairingError, PairingRecord, PairingState},
     protocol::{
-        CAPABILITY_MCP_SHIM_V1, CAPABILITY_SESSIONS_V1, ERR_METHOD_NOT_FOUND,
-        GatewayRelayUpdatedParams, HeartbeatParams, HeartbeatResult, HelloParams,
-        JsonRpcErrorObject, JsonRpcId, JsonRpcMessage, METHOD_GATEWAY_RELAY_UPDATED,
-        METHOD_HEARTBEAT, METHOD_HELLO, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED,
-        METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, PROTOCOL_VERSION, PairClaimParams,
-        PairClaimResult, PairingUpdatedParams, ProtocolError, UnpairParams, WelcomeResult,
-        host_arch, host_platform, read_frame, write_frame,
+        CAPABILITY_MCP_SHIM_V1, CAPABILITY_SESSIONS_V1, ERR_INVALID_PARAMS, ERR_LEASE_NOT_CURRENT,
+        ERR_METHOD_NOT_FOUND, GatewayRelayUpdatedParams, HeartbeatParams, HeartbeatResult,
+        HelloParams, JsonRpcErrorObject, JsonRpcId, JsonRpcMessage, LeaseOfferParams,
+        LeaseRevokeParams, METHOD_GATEWAY_RELAY_UPDATED, METHOD_HEARTBEAT, METHOD_HELLO,
+        METHOD_LEASE_OFFER, METHOD_LEASE_REVOKE, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED,
+        METHOD_QUESTION_ANSWER, METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, METHOD_TOKEN_ROTATED,
+        OkResult, PROTOCOL_VERSION, PairClaimParams, PairClaimResult, PairingUpdatedParams,
+        ProtocolError, QuestionAnswerParams, TokenRotatedKind, TokenRotatedParams, UnpairParams,
+        WelcomeResult, host_arch, host_platform, read_frame, write_frame,
     },
+    session_manager::{RunnerTelemetry, SessionManager},
     settings::Settings,
     ticket::{PairingTicket, TicketError},
 };
@@ -49,6 +52,8 @@ const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
 const UNPAIR_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_RPC_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const ENDPOINT_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const REFUSAL_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_PENDING_HEARTBEATS: usize = 3;
@@ -58,6 +63,161 @@ const MAX_HEARTBEAT_ACK_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_RUNNER_NAME: &str = "factory-runner";
 const MAX_RUNNER_NAME_LEN: usize = 64;
 const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Errors returned by [`LinkHandle::call`] when invoking a runner->factory JSON-RPC method.
+#[derive(Debug, Error)]
+pub enum LinkCallError {
+    #[error("runner link is disconnected")]
+    Disconnected,
+    #[error("runner link call timed out after {secs} seconds")]
+    Timeout { secs: u64 },
+    #[error("gateway returned JSON-RPC error ({code}): {message}")]
+    Rpc {
+        code: i64,
+        message: String,
+        data: Option<serde_json::Value>,
+    },
+    #[error("protocol serialization error: {0}")]
+    Protocol(String),
+}
+
+impl LinkCallError {
+    /// Whether the gateway rejected the call with `-32010 LEASE_NOT_CURRENT`.
+    pub fn is_lease_not_current(&self) -> bool {
+        matches!(self, Self::Rpc { code, .. } if *code == ERR_LEASE_NOT_CURRENT)
+    }
+}
+
+pub(crate) enum OutboundFrame {
+    Request {
+        method: String,
+        params: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value, LinkCallError>>,
+    },
+    Raw(JsonRpcMessage),
+}
+
+struct LinkHandleInner {
+    active: StdRwLock<Option<mpsc::Sender<OutboundFrame>>>,
+    generation_tx: watch::Sender<u64>,
+}
+
+/// Cloneable handle to the runner's live duplex JSON-RPC stream.
+///
+/// Survives transient QUIC disconnects: while disconnected, [`LinkHandle::call`] fails fast with
+/// [`LinkCallError::Disconnected`]; once [`LinkWorker`] reconnects and exchanges `hello`/`welcome`,
+/// the active stream sender is swapped in atomically and subscribers to
+/// [`LinkHandle::subscribe_reconnect`] wake immediately to flush buffered outbox events.
+#[derive(Clone)]
+pub struct LinkHandle {
+    inner: Arc<LinkHandleInner>,
+}
+
+impl LinkHandle {
+    /// Creates an initially disconnected [`LinkHandle`].
+    pub fn disconnected() -> Self {
+        let (generation_tx, _) = watch::channel(0u64);
+        Self {
+            inner: Arc::new(LinkHandleInner {
+                active: StdRwLock::new(None),
+                generation_tx,
+            }),
+        }
+    }
+
+    /// Returns `true` when an active stream sender is currently attached.
+    pub fn is_connected(&self) -> bool {
+        self.inner.active.read().is_ok_and(|guard| guard.is_some())
+    }
+
+    /// Subscribes to reconnect notifications (generation increments whenever a live stream is
+    /// attached).
+    pub fn subscribe_reconnect(&self) -> watch::Receiver<u64> {
+        self.inner.generation_tx.subscribe()
+    }
+
+    pub(crate) fn attach(&self, tx: mpsc::Sender<OutboundFrame>) {
+        if let Ok(mut guard) = self.inner.active.write() {
+            *guard = Some(tx);
+        }
+        self.inner
+            .generation_tx
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_for_test(&self, tx: mpsc::Sender<OutboundFrame>) {
+        self.attach(tx);
+    }
+
+    pub(crate) fn detach(&self) {
+        if let Ok(mut guard) = self.inner.active.write() {
+            *guard = None;
+        }
+    }
+
+    /// Sends one runner->factory JSON-RPC request over the active QUIC stream and awaits its
+    /// decoded response, failing fast with [`LinkCallError::Disconnected`] when the link is down.
+    pub async fn call<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+    ) -> Result<R, LinkCallError> {
+        self.call_with_timeout(method, params, DEFAULT_RPC_CALL_TIMEOUT)
+            .await
+    }
+
+    /// Like [`Self::call`], with an explicit per-call timeout.
+    pub async fn call_with_timeout<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+        call_timeout: Duration,
+    ) -> Result<R, LinkCallError> {
+        let sender = {
+            let guard = self
+                .inner
+                .active
+                .read()
+                .map_err(|_| LinkCallError::Disconnected)?;
+            guard.clone().ok_or(LinkCallError::Disconnected)?
+        };
+
+        let params_val =
+            serde_json::to_value(params).map_err(|err| LinkCallError::Protocol(err.to_string()))?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(OutboundFrame::Request {
+                method: method.to_owned(),
+                params: params_val,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| LinkCallError::Disconnected)?;
+
+        let value = match timeout(call_timeout, reply_rx).await {
+            Ok(Ok(res)) => res?,
+            Ok(Err(_)) => return Err(LinkCallError::Disconnected),
+            Err(_) => {
+                return Err(LinkCallError::Timeout {
+                    secs: call_timeout.as_secs(),
+                });
+            }
+        };
+
+        serde_json::from_value(value).map_err(|err| LinkCallError::Protocol(err.to_string()))
+    }
+}
+
+struct LinkDetachGuard {
+    handle: LinkHandle,
+}
+
+impl Drop for LinkDetachGuard {
+    fn drop(&mut self) {
+        self.handle.detach();
+    }
+}
 
 /// High-level connection state reported by [`LinkWorker`] to the local daemon control server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +241,10 @@ pub struct LinkSnapshot {
     pub last_heartbeat_at: Option<String>,
     pub last_error: Option<String>,
     pub pairing_state: Option<PairingState>,
+    #[serde(default)]
+    pub running_sessions: u32,
+    #[serde(default)]
+    pub engine_available: Option<bool>,
 }
 
 impl Default for LinkSnapshot {
@@ -99,6 +263,8 @@ impl LinkSnapshot {
             last_heartbeat_at: None,
             last_error: None,
             pairing_state: None,
+            running_sessions: 0,
+            engine_available: None,
         }
     }
 }
@@ -373,7 +539,9 @@ impl LinkWorker {
         status: Arc<RwLock<LinkSnapshot>>,
         mut reload_rx: watch::Receiver<u64>,
         mut shutdown_rx: watch::Receiver<bool>,
+        session_manager: Arc<SessionManager>,
     ) {
+        let link_handle = LinkHandle::disconnected();
         let mut backoff_attempt: u32 = 0;
 
         loop {
@@ -395,6 +563,9 @@ impl LinkWorker {
             let (pairing, secret_key) = match loaded {
                 Ok(None) => {
                     backoff_attempt = 0;
+                    if !session_manager.held_sessions().await.is_empty() {
+                        session_manager.abort_all_and_cleanup().await;
+                    }
                     set_snapshot(&status, LinkSnapshot::unpaired()).await;
                     tokio::select! {
                         _ = wait_for_shutdown(&mut shutdown_rx) => break,
@@ -412,6 +583,8 @@ impl LinkWorker {
                             last_heartbeat_at: None,
                             last_error: Some(err_msg),
                             pairing_state,
+                            running_sessions: 0,
+                            engine_available: None,
                         },
                     )
                     .await;
@@ -451,6 +624,8 @@ impl LinkWorker {
                 &status,
                 &mut reload_rx,
                 &mut shutdown_rx,
+                &session_manager,
+                &link_handle,
             )
             .await;
 
@@ -461,6 +636,7 @@ impl LinkWorker {
                 }
                 SessionOutcome::Unpaired(cleanup_error) => {
                     backoff_attempt = 0;
+                    session_manager.abort_all_and_cleanup().await;
                     let mut snap = LinkSnapshot::unpaired();
                     snap.last_error = cleanup_error;
                     set_snapshot(&status, snap).await;
@@ -508,6 +684,9 @@ impl LinkWorker {
                 }
             }
         }
+
+        link_handle.detach();
+        session_manager.shutdown_active_sessions().await;
     }
 }
 
@@ -656,6 +835,7 @@ async fn notify_gateway_unpair(record: &PairingRecord, secret_key: &RunnerSecret
     notified
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_connection_session(
     data_dir: &Path,
     key_store: &KeyStore,
@@ -664,6 +844,8 @@ async fn run_connection_session(
     status: &Arc<RwLock<LinkSnapshot>>,
     reload_rx: &mut watch::Receiver<u64>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    session_manager: &Arc<SessionManager>,
+    link_handle: &LinkHandle,
 ) -> SessionOutcome {
     let endpoint = tokio::select! {
         _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
@@ -693,6 +875,8 @@ async fn run_connection_session(
         status,
         reload_rx,
         shutdown_rx,
+        session_manager,
+        link_handle,
     )
     .await;
 
@@ -710,6 +894,8 @@ async fn drive_endpoint_session(
     status: &Arc<RwLock<LinkSnapshot>>,
     reload_rx: &mut watch::Receiver<u64>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    session_manager: &Arc<SessionManager>,
+    link_handle: &LinkHandle,
 ) -> SessionOutcome {
     let conn = tokio::select! {
         _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
@@ -784,6 +970,8 @@ async fn drive_endpoint_session(
         status,
         reload_rx,
         shutdown_rx,
+        session_manager,
+        link_handle,
     )
     .await;
 
@@ -805,8 +993,12 @@ async fn run_stream_protocol(
     status: &Arc<RwLock<LinkSnapshot>>,
     reload_rx: &mut watch::Receiver<u64>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    session_manager: &Arc<SessionManager>,
+    link_handle: &LinkHandle,
 ) -> SessionOutcome {
     let initial_capacity = compute_effective_capacity(data_dir);
+    let initial_telemetry = session_manager.telemetry().await;
+    let held_sessions = session_manager.held_sessions().await;
     let hello = HelloParams {
         runner_id: pairing.runner_id.clone(),
         runner_name: pairing.runner_name.clone(),
@@ -819,8 +1011,8 @@ async fn run_stream_protocol(
             CAPABILITY_SESSIONS_V1.to_owned(),
             CAPABILITY_MCP_SHIM_V1.to_owned(),
         ]),
-        engine_available: None,
-        held_sessions: None,
+        engine_available: Some(initial_telemetry.engine_available),
+        held_sessions: Some(held_sessions),
     };
     let hello_msg = match JsonRpcMessage::request(1u64, METHOD_HELLO, &hello) {
         Ok(msg) => msg,
@@ -1036,13 +1228,28 @@ async fn run_stream_protocol(
         guard.capacity = Some(initial_capacity);
         guard.last_error = save_error;
         guard.pairing_state = Some(pairing.state);
+        guard.running_sessions = initial_telemetry.running_sessions;
+        guard.engine_available = Some(initial_telemetry.engine_available);
     }
+
+    // Activate duplex multiplexing on `link_handle`; guaranteed to detach on any return path.
+    let (outbound_tx, mut outbound_rx) = mpsc::channel::<OutboundFrame>(OUTBOUND_QUEUE_CAPACITY);
+    link_handle.attach(outbound_tx.clone());
+    let _detach_guard = LinkDetachGuard {
+        handle: link_handle.clone(),
+    };
+
+    let mut telemetry_rx = session_manager.subscribe_telemetry();
+    let _ = telemetry_rx.borrow_and_update();
 
     let mut heartbeat_ticker = interval_at(first_heartbeat_at, heartbeat_interval);
     heartbeat_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     let mut next_request_id: u64 = 2;
     let mut pending_heartbeats: BTreeMap<u64, Instant> = BTreeMap::new();
+    let mut pending_calls: HashMap<u64, oneshot::Sender<Result<serde_json::Value, LinkCallError>>> =
+        HashMap::new();
+    let mut inbound_tasks: JoinSet<()> = JoinSet::new();
 
     loop {
         let earliest_deadline = pending_heartbeats
@@ -1053,6 +1260,13 @@ async fn run_stream_protocol(
 
         tokio::select! {
             _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
+            Some(_) = inbound_tasks.join_next(), if !inbound_tasks.is_empty() => {}
+            Ok(()) = telemetry_rx.changed() => {
+                let live = *telemetry_rx.borrow_and_update();
+                let mut guard = status.write().await;
+                guard.running_sessions = live.running_sessions;
+                guard.engine_available = Some(live.engine_available);
+            }
             _ = sleep_until_deadline(earliest_deadline), if earliest_deadline.is_some() => {
                 return SessionOutcome::Disconnected {
                     was_connected: true,
@@ -1079,12 +1293,15 @@ async fn run_stream_protocol(
                 }
                 pairing.state = disk_pairing.state;
                 let updated_capacity = compute_effective_capacity(data_dir);
+                let telemetry = session_manager.telemetry().await;
                 let path = conn.path().map(path_kind_str);
                 {
                     let mut guard = status.write().await;
                     guard.capacity = Some(updated_capacity);
                     guard.path = path.clone();
                     guard.pairing_state = Some(pairing.state);
+                    guard.running_sessions = telemetry.running_sessions;
+                    guard.engine_available = Some(telemetry.engine_available);
                 }
                 if pending_heartbeats.len() >= MAX_PENDING_HEARTBEATS {
                     return SessionOutcome::Disconnected {
@@ -1092,9 +1309,14 @@ async fn run_stream_protocol(
                         error: "gateway stopped acknowledging heartbeats".to_owned(),
                     };
                 }
-                let req_id = next_request_id;
-                next_request_id = next_request_id.wrapping_add(1).max(2);
-                if let Err(err) = send_heartbeat(send, req_id, updated_capacity, path).await {
+                let req_id = alloc_request_id(
+                    &mut next_request_id,
+                    &pending_heartbeats,
+                    &pending_calls,
+                );
+                if let Err(err) =
+                    send_heartbeat(send, req_id, updated_capacity, path, telemetry).await
+                {
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
@@ -1116,10 +1338,16 @@ async fn run_stream_protocol(
                     };
                 }
                 let cap = compute_effective_capacity(data_dir);
+                let telemetry = session_manager.telemetry().await;
                 let path = conn.path().map(path_kind_str);
-                let req_id = next_request_id;
-                next_request_id = next_request_id.wrapping_add(1).max(2);
-                if let Err(err) = send_heartbeat(send, req_id, cap, path.clone()).await {
+                let req_id = alloc_request_id(
+                    &mut next_request_id,
+                    &pending_heartbeats,
+                    &pending_calls,
+                );
+                if let Err(err) =
+                    send_heartbeat(send, req_id, cap, path.clone(), telemetry).await
+                {
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
@@ -1135,39 +1363,98 @@ async fn run_stream_protocol(
                 let mut guard = status.write().await;
                 guard.capacity = Some(cap);
                 guard.path = path;
+                guard.running_sessions = telemetry.running_sessions;
+                guard.engine_available = Some(telemetry.engine_available);
+            }
+            Some(outbound) = outbound_rx.recv() => {
+                match outbound {
+                    OutboundFrame::Request { method, params, reply } => {
+                        let req_id = alloc_request_id(
+                            &mut next_request_id,
+                            &pending_heartbeats,
+                            &pending_calls,
+                        );
+                        let msg = JsonRpcMessage::Request {
+                            id: JsonRpcId::Number(req_id),
+                            method,
+                            params,
+                        };
+                        if let Err(err) = write_frame(send, &msg).await {
+                            let _ = reply.send(Err(LinkCallError::Disconnected));
+                            return classify_stream_disconnect(
+                                data_dir,
+                                key_store,
+                                active_secret,
+                                &pairing.gateway.id,
+                                conn,
+                                true,
+                                err.to_string(),
+                            )
+                            .await;
+                        }
+                        pending_calls.insert(req_id, reply);
+                    }
+                    OutboundFrame::Raw(msg) => {
+                        if let Err(err) = write_frame(send, &msg).await {
+                            return classify_stream_disconnect(
+                                data_dir,
+                                key_store,
+                                active_secret,
+                                &pairing.gateway.id,
+                                conn,
+                                true,
+                                err.to_string(),
+                            )
+                            .await;
+                        }
+                    }
+                }
             }
             event = frame_rx.recv() => match event {
                 Some(FrameEvent::Message(msg)) => match msg {
                     JsonRpcMessage::Response { id, result } => {
-                        if let JsonRpcId::Number(num) = id
-                            && pending_heartbeats.remove(&num).is_some()
-                        {
-                            let hb_res = if result.is_null() {
-                                Ok(HeartbeatResult::default())
-                            } else {
-                                serde_json::from_value::<HeartbeatResult>(result)
-                            };
-                            if let Ok(hb) = hb_res
-                                && let Some(new_state) = hb.pairing_state
-                                && new_state != pairing.state
-                            {
-                                pairing.state = new_state;
-                                let _ = save_pairing_locked(
-                                    data_dir,
-                                    key_store,
-                                    active_secret,
-                                    pairing,
-                                )
-                                .await;
+                        if let JsonRpcId::Number(num) = id {
+                            if pending_heartbeats.remove(&num).is_some() {
+                                let hb_res = if result.is_null() {
+                                    Ok(HeartbeatResult::default())
+                                } else {
+                                    serde_json::from_value::<HeartbeatResult>(result)
+                                };
+                                if let Ok(hb) = hb_res
+                                    && let Some(new_state) = hb.pairing_state
+                                    && new_state != pairing.state
+                                {
+                                    pairing.state = new_state;
+                                    let _ = save_pairing_locked(
+                                        data_dir,
+                                        key_store,
+                                        active_secret,
+                                        pairing,
+                                    )
+                                    .await;
+                                }
+                                let mut guard = status.write().await;
+                                guard.last_heartbeat_at = Some(now_rfc3339());
+                                guard.path = conn.path().map(path_kind_str);
+                                guard.pairing_state = Some(pairing.state);
+                            } else if let Some(reply_tx) = pending_calls.remove(&num) {
+                                let _ = reply_tx.send(Ok(result));
                             }
-                            let mut guard = status.write().await;
-                            guard.last_heartbeat_at = Some(now_rfc3339());
-                            guard.path = conn.path().map(path_kind_str);
-                            guard.pairing_state = Some(pairing.state);
                         }
                     }
                     JsonRpcMessage::Error { id, error } => {
                         if let Some(JsonRpcId::Number(num)) = id {
+                            if let Some(reply_tx) = pending_calls.remove(&num) {
+                                let _ = reply_tx.send(Err(LinkCallError::Rpc {
+                                    code: error.code,
+                                    message: error.message.clone(),
+                                    data: error.data.clone(),
+                                }));
+                                if is_unsupported_protocol(&error) {
+                                    return SessionOutcome::UpdateRequired(error.message);
+                                }
+                                continue;
+                            }
                             pending_heartbeats.remove(&num);
                         }
                         if is_unsupported_protocol(&error) {
@@ -1209,27 +1496,26 @@ async fn run_stream_protocol(
                                 params,
                             )
                             .await;
+                        } else if method == METHOD_TOKEN_ROTATED
+                            && let Ok(rot) = serde_json::from_value::<TokenRotatedParams>(params)
+                            && rot.kind == TokenRotatedKind::Copilot
+                        {
+                            let mgr = Arc::clone(session_manager);
+                            inbound_tasks.spawn(async move {
+                                mgr.handle_token_rotated().await;
+                            });
                         }
                     }
-                    JsonRpcMessage::Request { id, method, .. } => {
-                        let reply = JsonRpcMessage::error(
-                            Some(id),
-                            ERR_METHOD_NOT_FOUND,
-                            format!("Method not found: {method}"),
-                            None,
-                        );
-                        if let Err(err) = write_frame(send, &reply).await {
-                            return classify_stream_disconnect(
-                                data_dir,
-                                key_store,
-                                active_secret,
-                                &pairing.gateway.id,
-                                conn,
-                                true,
-                                err.to_string(),
-                            )
-                            .await;
-                        }
+                    JsonRpcMessage::Request { id, method, params } => {
+                        // Always dispatch asynchronously so handlers calling back into
+                        // `LinkHandle::call` can never deadlock the frame reader loop.
+                        let mgr = Arc::clone(session_manager);
+                        let handle = link_handle.clone();
+                        let reply_tx = outbound_tx.clone();
+                        inbound_tasks.spawn(async move {
+                            let reply = dispatch_inbound_request(id, method, params, mgr, handle).await;
+                            let _ = reply_tx.send(OutboundFrame::Raw(reply)).await;
+                        });
                     }
                 },
                 Some(FrameEvent::Eof) | None => {
@@ -1258,6 +1544,94 @@ async fn run_stream_protocol(
                 }
             }
         }
+    }
+}
+
+fn alloc_request_id(
+    next_request_id: &mut u64,
+    pending_heartbeats: &BTreeMap<u64, Instant>,
+    pending_calls: &HashMap<u64, oneshot::Sender<Result<serde_json::Value, LinkCallError>>>,
+) -> u64 {
+    loop {
+        let id = *next_request_id;
+        *next_request_id = next_request_id.wrapping_add(1).max(2);
+        if !pending_heartbeats.contains_key(&id) && !pending_calls.contains_key(&id) {
+            return id;
+        }
+    }
+}
+
+async fn dispatch_inbound_request(
+    id: JsonRpcId,
+    method: String,
+    params: serde_json::Value,
+    session_manager: Arc<SessionManager>,
+    link_handle: LinkHandle,
+) -> JsonRpcMessage {
+    match method.as_str() {
+        METHOD_LEASE_OFFER => match serde_json::from_value::<LeaseOfferParams>(params) {
+            Ok(offer) => {
+                let res = session_manager.handle_lease_offer(offer, link_handle).await;
+                JsonRpcMessage::response(id.clone(), &res).unwrap_or_else(|err| {
+                    JsonRpcMessage::error(
+                        Some(id),
+                        crate::protocol::ERR_INTERNAL_ERROR,
+                        err.to_string(),
+                        None,
+                    )
+                })
+            }
+            Err(err) => JsonRpcMessage::error(
+                Some(id),
+                ERR_INVALID_PARAMS,
+                format!("Invalid lease.offer params: {err}"),
+                None,
+            ),
+        },
+        METHOD_LEASE_REVOKE => match serde_json::from_value::<LeaseRevokeParams>(params) {
+            Ok(revoke) => {
+                session_manager.handle_lease_revoke(revoke).await;
+                JsonRpcMessage::response(id.clone(), &OkResult { ok: true }).unwrap_or_else(|err| {
+                    JsonRpcMessage::error(
+                        Some(id),
+                        crate::protocol::ERR_INTERNAL_ERROR,
+                        err.to_string(),
+                        None,
+                    )
+                })
+            }
+            Err(err) => JsonRpcMessage::error(
+                Some(id),
+                ERR_INVALID_PARAMS,
+                format!("Invalid lease.revoke params: {err}"),
+                None,
+            ),
+        },
+        METHOD_QUESTION_ANSWER => match serde_json::from_value::<QuestionAnswerParams>(params) {
+            Ok(answer) => {
+                session_manager.handle_question_answer(answer).await;
+                JsonRpcMessage::response(id.clone(), &OkResult { ok: true }).unwrap_or_else(|err| {
+                    JsonRpcMessage::error(
+                        Some(id),
+                        crate::protocol::ERR_INTERNAL_ERROR,
+                        err.to_string(),
+                        None,
+                    )
+                })
+            }
+            Err(err) => JsonRpcMessage::error(
+                Some(id),
+                ERR_INVALID_PARAMS,
+                format!("Invalid question.answer params: {err}"),
+                None,
+            ),
+        },
+        _ => JsonRpcMessage::error(
+            Some(id),
+            ERR_METHOD_NOT_FOUND,
+            format!("Method not found: {method}"),
+            None,
+        ),
     }
 }
 
@@ -1290,16 +1664,17 @@ async fn send_heartbeat(
     id: u64,
     capacity: u32,
     path: Option<String>,
+    telemetry: RunnerTelemetry,
 ) -> Result<(), ProtocolError> {
     let request = JsonRpcMessage::request(
         id,
         METHOD_HEARTBEAT,
         &HeartbeatParams {
             capacity,
-            running_sessions: None,
-            parked_sessions: None,
+            running_sessions: Some(telemetry.running_sessions),
+            parked_sessions: Some(telemetry.parked_sessions),
             path,
-            engine_available: None,
+            engine_available: Some(telemetry.engine_available),
         },
     )?;
     write_frame(send, &request).await
