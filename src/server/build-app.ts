@@ -11,7 +11,7 @@ import { registerManagementRoutes, type ManagementRoutes } from './http/manageme
 import { registerPortalRoutes } from './http/routes.js';
 import { registerTelemetryRoutes } from './http/telemetry-routes.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
-import { registerFastifyTelemetry } from './telemetry/fastify.js';
+import { isTelemetryExcludedPath, registerFastifyTelemetry } from './telemetry/fastify.js';
 import { recordSafeFailure } from './telemetry/errors.js';
 import { startBackendTelemetry, type BackendTelemetry } from './telemetry/sdk.js';
 
@@ -47,8 +47,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
     frameworkErrors: sendProblem,
   });
-  app.setErrorHandler((error, _request, reply) => {
-    recordSafeFailure(error, 'error', { 'error.code': 'UNHANDLED_HTTP_ERROR' });
+  app.setErrorHandler((error, request, reply) => {
+    if (!isTelemetryExcludedPath(request.url)) {
+      recordSafeFailure(error, 'error', { 'error.code': 'UNHANDLED_HTTP_ERROR' });
+    }
     const status = typeof error === 'object' && error !== null && 'statusCode' in error
       ? error.statusCode : undefined;
     if (typeof status === 'number' && status >= 400 && status < 500) return reply.send(error);

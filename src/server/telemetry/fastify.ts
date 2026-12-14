@@ -7,6 +7,10 @@ export function isTelemetrySuppressed(): boolean {
   return context.active().getValue(telemetrySuppressedKey) === true;
 }
 
+export function runWithTelemetrySuppressed<T>(fn: () => T): T {
+  return context.with(context.active().setValue(telemetrySuppressedKey, true), fn);
+}
+
 const requestState = Symbol('telemetry.request.state');
 interface RequestTelemetryState {
   started: number;
@@ -79,7 +83,7 @@ export function registerFastifyTelemetry(app: FastifyInstance): void {
 
   app.addHook('onRequest', (request, _reply, done) => {
     if (isTelemetryExcludedPath(request.url)) {
-      context.with(context.active().setValue(telemetrySuppressedKey, true), () => done());
+      runWithTelemetrySuppressed(() => done());
       return;
     }
     done();

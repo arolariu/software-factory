@@ -1110,4 +1110,209 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     expect(afterNormal.some((m) => m.descriptor.name === 'http.server.request.count')).toBe(true);
     expect(afterNormal.some((m) => m.descriptor.name === 'http.server.request.active')).toBe(true);
   });
+
+  it('delivers live spans on unfiltered GET /api/telemetry/stream with zero recursive sqlite.select.portal_sessions feedback spans', { timeout: 5_000 }, async () => {
+    const telemetry = startBackendTelemetry({
+      NODE_ENV: 'production',
+      OTEL_TRACES_SAMPLER: 'always_on',
+    });
+
+    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-no-loop-'));
+    mkdirSync(join(root, 'assets'));
+    writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
+    const db = openDatabase(join(root, 'factory.sqlite'));
+    migrate(db);
+
+    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+      .registration('github.com', 'portal').binding;
+    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+    db.exec(`INSERT INTO users VALUES ('owner');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
+      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
+
+    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    if (!management.portal) throw new Error('Expected management portal');
+    const app = await buildApp({
+      db,
+      staticRoot: root,
+      build: BUILD,
+      portal: management.portal,
+      management,
+      telemetry,
+    });
+    cleanups.push(async () => {
+      await app.close();
+      await management.close();
+      await telemetry.shutdown();
+      if (db.open) db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const beforeSeq = telemetry.sink.lastSeq();
+
+    let markHeaders!: () => void;
+    const streamReady = new Promise<void>((resolve) => {
+      markHeaders = resolve;
+    });
+    const chunks: string[] = [];
+    let closedByTest = false;
+
+    const streamDone = new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        markHeaders();
+        res.on('data', (chunk: string) => {
+          chunks.push(chunk);
+          if (!closedByTest && chunks.join('').includes('GET /api/build')) {
+            closedByTest = true;
+            setTimeout(() => telemetry.sink.closeAllStreams(), 40);
+          }
+        });
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await streamReady;
+    expect((await fetch(`${address}/api/build`)).status).toBe(200);
+    const body = await streamDone;
+
+    expect(body).toContain('GET /api/build');
+    const recordedAfter = telemetry.sink.query({ afterSeq: beforeSeq });
+    const portalSessionSpans = recordedAfter.filter(
+      (r) => r.signal === 'trace' && r.name === 'sqlite.select.portal_sessions',
+    );
+    expect(portalSessionSpans).toHaveLength(0);
+    expect(recordedAfter.some((r) => r.signal === 'trace' && r.name === 'GET /api/build')).toBe(true);
+    expect(recordedAfter.length).toBeLessThan(20);
+  });
+
+  it('closes SSE stream cleanly without unhandled rejection when raw.write throws', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-throw-'));
+    const db = openDatabase(join(root, 'factory.sqlite'));
+    migrate(db);
+    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+      .registration('github.com', 'portal').binding;
+    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+    db.exec(`INSERT INTO users VALUES ('owner');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
+      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
+    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    const telemetry = createFakeTelemetry();
+
+    const Fastify = (await import('fastify')).default;
+    const cookiePlugin = (await import('@fastify/cookie')).default;
+    const app = Fastify();
+    app.register(cookiePlugin);
+    app.addHook('onRequest', async (_request, reply) => {
+      const origWrite = reply.raw.write.bind(reply.raw);
+      reply.raw.write = ((chunk: unknown, ...rest: unknown[]) => {
+        if (typeof chunk === 'string' && chunk.includes('BROKEN_PIPE_EVENT')) {
+          throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+        }
+        return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+      }) as typeof reply.raw.write;
+    });
+    registerTelemetryRoutes(app, {
+      telemetry,
+      portal: management.portal,
+      management,
+      keepaliveMs: 60_000,
+    });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    cleanups.push(async () => {
+      process.off('unhandledRejection', onUnhandled);
+      await app.close();
+      await management.close();
+      await telemetry.shutdown();
+      if (db.open) db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    let markHeaders!: () => void;
+    const streamReady = new Promise<void>((resolve) => {
+      markHeaders = resolve;
+    });
+    const streamEnded = new Promise<void>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        markHeaders();
+        res.resume();
+        res.on('end', () => resolve());
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await streamReady;
+    telemetry.sink.write({
+      signal: 'log',
+      ts: '2026-12-13T12:00:00.000Z',
+      source: 'server',
+      service: 'software-factory',
+      level: 'info',
+      event: 'BROKEN_PIPE_EVENT',
+      attrs: {},
+    });
+
+    await streamEnded;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(unhandled).toHaveLength(0);
+  });
+
+  it('skips browser ingest sink writes and OTLP forwarding for signals with OTEL_*_EXPORTER=none', async () => {
+    const headers = {
+      cookie: OWNER_COOKIE,
+      origin: ORIGIN,
+      'sec-fetch-site': 'same-origin',
+      'x-csrf-token': OWNER_CSRF,
+    };
+    const payload = {
+      records: [sampleBrowserTrace(), sampleBrowserMetric(), sampleBrowserLog()],
+    };
+
+    const noTraces = await createClaimedFixture({ NODE_ENV: 'production', OTEL_TRACES_EXPORTER: 'none' });
+    expect((await noTraces.app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers, payload })).statusCode).toBe(204);
+    expect(noTraces.telemetry.sink.query().map((r) => r.signal)).toEqual(['metric', 'log']);
+    expect(noTraces.telemetry.forwardSpy).toHaveBeenCalledOnce();
+    expect((noTraces.telemetry.forwardSpy.mock.calls[0]![0] as BrowserIngestRecord[]).map((r) => r.signal)).toEqual(['metric', 'log']);
+
+    const noMetrics = await createClaimedFixture({ NODE_ENV: 'production', OTEL_METRICS_EXPORTER: 'none' });
+    expect((await noMetrics.app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers, payload })).statusCode).toBe(204);
+    expect(noMetrics.telemetry.sink.query().map((r) => r.signal)).toEqual(['trace', 'log']);
+    expect((noMetrics.telemetry.forwardSpy.mock.calls[0]![0] as BrowserIngestRecord[]).map((r) => r.signal)).toEqual(['trace', 'log']);
+
+    const noLogs = await createClaimedFixture({ NODE_ENV: 'production', OTEL_LOGS_EXPORTER: 'none' });
+    expect((await noLogs.app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers, payload })).statusCode).toBe(204);
+    expect(noLogs.telemetry.sink.query().map((r) => r.signal)).toEqual(['trace', 'metric']);
+    expect((noLogs.telemetry.forwardSpy.mock.calls[0]![0] as BrowserIngestRecord[]).map((r) => r.signal)).toEqual(['trace', 'metric']);
+
+    const noneAll = await createClaimedFixture({
+      NODE_ENV: 'production',
+      OTEL_TRACES_EXPORTER: 'none',
+      OTEL_METRICS_EXPORTER: 'none',
+      OTEL_LOGS_EXPORTER: 'none',
+    });
+    expect((await noneAll.app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers, payload })).statusCode).toBe(204);
+    expect(noneAll.telemetry.sink.query()).toHaveLength(0);
+    expect(noneAll.telemetry.forwardSpy).not.toHaveBeenCalled();
+  });
 });

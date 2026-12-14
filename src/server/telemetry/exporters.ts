@@ -40,6 +40,8 @@ type LogExportCallback = Parameters<LogRecordExporter['export']>[1];
 const EXPORT_SUCCESS = { code: 0 } as const;
 const MAX_EVENTS = 64;
 const MAX_ERROR_FRAMES = 6;
+const MAX_SERVICE_NAME_LENGTH = 120;
+const MAX_BROWSER_BASE_SERVICE_NAME_LENGTH = 116;
 const SAFE_EVENT_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/;
 const SAFE_METRIC_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,159}$/;
 const SAFE_SPAN_EVENT_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,119}$/;
@@ -147,7 +149,8 @@ function durationHrTime(start: HrTime, end: HrTime): HrTime {
 
 function serviceNameFromResource(resource: Resource, fallback: string): string {
   const raw = resource.attributes['service.name'];
-  return typeof raw === 'string' && raw.trim().length > 0 ? redactString(raw) : fallback;
+  const name = typeof raw === 'string' && raw.trim().length > 0 ? redactString(raw) : fallback;
+  return name.slice(0, MAX_SERVICE_NAME_LENGTH);
 }
 
 export function mapSeverityToLevel(
@@ -448,7 +451,12 @@ export class NdjsonLogRecordExporter implements LogRecordExporter {
 
 function browserServiceName(serviceName: string): string {
   const safe = redactString(serviceName) || 'software-factory';
-  return safe.endsWith('-web') ? safe : `${safe}-web`;
+  if (safe.endsWith('-web')) {
+    return safe.length <= MAX_SERVICE_NAME_LENGTH
+      ? safe
+      : `${safe.slice(0, MAX_BROWSER_BASE_SERVICE_NAME_LENGTH)}-web`;
+  }
+  return `${safe.slice(0, MAX_BROWSER_BASE_SERVICE_NAME_LENGTH)}-web`;
 }
 
 function resolveBrowserTimestamp(ts?: string, timeUnixNano?: string): { ts: string; hrTime: HrTime } {

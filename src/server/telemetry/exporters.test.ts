@@ -1273,4 +1273,88 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
       expect(Number.isFinite(l.hrTime[1])).toBe(true);
     }
   });
+
+  it('clamps oversized OTEL_SERVICE_NAME values to 120 chars for server and 116+4 chars for browser records', () => {
+    const longBase = 'a'.repeat(140);
+    const longWeb = `${'b'.repeat(140)}-web`;
+    const sink = createTelemetrySink();
+    const spanExporter = new NdjsonSpanExporter(sink, longBase);
+    const metricExporter = new NdjsonMetricExporter(sink, longBase);
+    const logExporter = new NdjsonLogRecordExporter(sink, longBase);
+
+    spanExporter.export([
+      {
+        name: 'run.advance',
+        kind: SpanKind.INTERNAL,
+        spanContext: () => ({ traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 }),
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 1_000_000],
+        duration: [0, 1_000_000],
+        status: { code: SpanStatusCode.OK },
+        attributes: {},
+        links: [],
+        events: [],
+        ended: true,
+        resource: resourceFromAttributes({ 'service.name': longBase }),
+        instrumentationScope: { name: 'test' },
+        droppedAttributesCount: 0,
+        droppedEventsCount: 0,
+        droppedLinksCount: 0,
+      },
+    ], () => undefined);
+
+    metricExporter.export({
+      resource: resourceFromAttributes({ 'service.name': longBase }),
+      scopeMetrics: [{
+        scope: { name: 'test' },
+        metrics: [{
+          descriptor: { name: 'factory.test.count', description: '', unit: '1', valueType: ValueType.INT },
+          aggregationTemporality: AggregationTemporality.CUMULATIVE,
+          dataPointType: DataPointType.SUM,
+          isMonotonic: true,
+          dataPoints: [{ startTime: [1_700_000_000, 0], endTime: [1_700_000_000, 0], attributes: {}, value: 1 }],
+        }],
+      }],
+    }, () => undefined);
+
+    logExporter.export([
+      {
+        hrTime: [1_700_000_000, 0],
+        hrTimeObserved: [1_700_000_000, 0],
+        severityNumber: SeverityNumber.INFO,
+        body: 'SERVICE_CLAMP_TEST',
+        resource: resourceFromAttributes({}),
+        instrumentationScope: { name: 'test' },
+        attributes: {},
+        droppedAttributesCount: 0,
+      },
+    ], () => undefined);
+
+    const browserFromBase = sink.write(sanitizeBrowserIngestRecord({
+      signal: 'log',
+      ts: '2026-12-13T12:00:00.000Z',
+      level: 'info',
+      event: 'UI_CLAMP_BASE',
+      attrs: {},
+    }, longBase));
+    const browserFromWeb = sink.write(sanitizeBrowserIngestRecord({
+      signal: 'log',
+      ts: '2026-12-13T12:00:00.000Z',
+      level: 'info',
+      event: 'UI_CLAMP_WEB',
+      attrs: {},
+    }, longWeb));
+
+    const all = sink.query();
+    expect(all).toHaveLength(5);
+    for (const record of all) {
+      expect(record.service.length).toBeLessThanOrEqual(120);
+      expect(Value.Check(TelemetryRecordSchema, record)).toBe(true);
+    }
+    expect(all[0]!.service).toBe('a'.repeat(120));
+    expect(all[1]!.service).toBe('a'.repeat(120));
+    expect(all[2]!.service).toBe('a'.repeat(120));
+    expect(browserFromBase.service).toBe(`${'a'.repeat(116)}-web`);
+    expect(browserFromWeb.service).toBe(`${'b'.repeat(116)}-web`);
+  });
 });

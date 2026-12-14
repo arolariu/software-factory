@@ -2,16 +2,25 @@ import {
   context,
   SpanKind,
   SpanStatusCode,
+  TraceFlags,
   trace,
+  type Attributes,
   type Context,
   type HrTime,
+  type Link,
   type Span,
 } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
+  AlwaysOffSampler,
+  AlwaysOnSampler,
+  SamplingDecision,
   StackContextManager,
+  TraceIdRatioBasedSampler,
   TracerProvider,
   type ReadableSpan,
+  type Sampler,
+  type SamplingResult,
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace';
 import type {
@@ -327,6 +336,35 @@ function roundMs(value: number): number {
   return value > 0 ? Math.round(value * 1_000) / 1_000 : 0;
 }
 
+class DynamicRatioSampler implements Sampler {
+  #delegate: Sampler = new AlwaysOnSampler();
+
+  setRatio(ratio: number): void {
+    if (!Number.isFinite(ratio) || ratio >= 1) {
+      this.#delegate = new AlwaysOnSampler();
+    } else if (ratio <= 0) {
+      this.#delegate = new AlwaysOffSampler();
+    } else {
+      this.#delegate = new TraceIdRatioBasedSampler(ratio);
+    }
+  }
+
+  shouldSample(
+    ctx: Context,
+    traceId: string,
+    spanName: string,
+    spanKind: SpanKind,
+    attributes: Attributes,
+    links: Link[],
+  ): SamplingResult {
+    return this.#delegate.shouldSample(ctx, traceId, spanName, spanKind, attributes, links);
+  }
+
+  toString(): string {
+    return `DynamicRatioSampler{${this.#delegate.toString()}}`;
+  }
+}
+
 type BatcherState = 'buffering' | 'enabled' | 'disabled';
 
 class BrowserIngestBatcher {
@@ -337,6 +375,7 @@ class BrowserIngestBatcher {
   readonly #backoffBaseMs: number;
   readonly #fetchFn: () => typeof fetch;
   readonly #flushIntervalOverride: number | undefined;
+  readonly #sampler: DynamicRatioSampler;
 
   #state: BatcherState = 'buffering';
   #ingestPath = DEFAULT_INGEST_PATH;
@@ -349,7 +388,7 @@ class BrowserIngestBatcher {
   #pausedUntil = 0;
   #closed = false;
 
-  constructor(options: BrowserTelemetryOptions) {
+  constructor(options: BrowserTelemetryOptions, sampler: DynamicRatioSampler) {
     this.#configUrl = options.configUrl ?? DEFAULT_CONFIG_URL;
     this.#csrfUrl = options.csrfUrl ?? DEFAULT_CSRF_URL;
     this.#maxBatch = Math.min(50, Math.max(1, options.maxBatch ?? DEFAULT_MAX_BATCH));
@@ -357,6 +396,7 @@ class BrowserIngestBatcher {
     this.#backoffBaseMs = Math.max(100, options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS);
     this.#flushIntervalOverride = options.flushIntervalMs;
     this.#fetchFn = () => options.fetchFn ?? globalThis.fetch;
+    this.#sampler = sampler;
   }
 
   get enabled(): boolean {
@@ -374,6 +414,23 @@ class BrowserIngestBatcher {
       if (this.#closed || !config || config.enabled !== true) {
         this.#disable();
         return;
+      }
+      this.#sampler.setRatio(config.samplingRatio);
+      if (config.samplingRatio <= 0) {
+        this.#queue = this.#queue.filter((record) => record.signal !== 'trace');
+      } else if (config.samplingRatio < 1) {
+        this.#queue = this.#queue.filter((record) => {
+          if (record.signal !== 'trace') return true;
+          const decision = this.#sampler.shouldSample(
+            context.active(),
+            record.traceId,
+            record.name,
+            SpanKind.INTERNAL,
+            {},
+            [],
+          ).decision;
+          return decision === SamplingDecision.RECORD_AND_SAMPLED;
+        });
       }
       this.#ingestPath = config.ingestPath;
       this.#flushIntervalMs = this.#flushIntervalOverride ?? config.flushIntervalMs;
@@ -599,6 +656,7 @@ class BrowserIngestSpanProcessor implements SpanProcessor {
   onEnd(span: ReadableSpan): void {
     if (!this.#batcher.enabled) return;
     const sc = span.spanContext();
+    if ((sc.traceFlags & TraceFlags.SAMPLED) !== TraceFlags.SAMPLED) return;
     const parentSpanId = span.parentSpanContext?.spanId;
     const attrs = sanitizeBrowserAttrs(span.attributes as Record<string, unknown>);
     const events = span.events
@@ -654,7 +712,8 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
     void activeTelemetry.shutdown();
   }
 
-  const batcher = new BrowserIngestBatcher(options);
+  const sampler = new DynamicRatioSampler();
+  const batcher = new BrowserIngestBatcher(options, sampler);
   const contextManager = new StackContextManager().enable();
   context.disable();
   context.setGlobalContextManager(contextManager);
@@ -662,6 +721,7 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
   const processor = new BrowserIngestSpanProcessor(batcher);
   const provider = new TracerProvider({
     resource: resourceFromAttributes({ 'service.name': BROWSER_TRACER_NAME }),
+    sampler,
     spanProcessors: [processor],
   });
   trace.disable();

@@ -158,6 +158,72 @@ describe('browser telemetry bootstrap & lifecycle', () => {
     await activeHandle.ready;
     expect(activeHandle.enabled).toBe(false);
   });
+
+  it('honors samplingRatio: 0 by emitting zero browser trace spans and sending traceparent with 00 trace-flags', async () => {
+    const seenTraceparents: (string | null)[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({ ...ENABLED_CONFIG, samplingRatio: 0 });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-sampled-off' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/build') {
+        seenTraceparents.push(new Headers(init?.headers).get('traceparent'));
+        return Response.json({ ok: true });
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    await trackAction('ui.action.unsampled', { 'ui.component': 'AppShell' }, async () => {
+      await tracedFetch('/api/build');
+    });
+    await activeHandle.flush();
+
+    expect(seenTraceparents).toHaveLength(1);
+    expect(seenTraceparents[0]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-00$/);
+
+    const records = allIngestedRecords(fetchMock.mock.calls);
+    const traceRecords = records.filter((r) => r.signal === 'trace');
+    expect(traceRecords).toHaveLength(0);
+    // Metrics are still emitted even when trace samplingRatio is 0
+    expect(records.some((r) => r.signal === 'metric' && r.name === 'ui.http.request.duration')).toBe(true);
+  });
+
+  it('applies fractional samplingRatio via TraceIdRatioBasedSampler cleanly', async () => {
+    const seenTraceparents: (string | null)[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({ ...ENABLED_CONFIG, samplingRatio: 0.5 });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-ratio' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/build') {
+        seenTraceparents.push(new Headers(init?.headers).get('traceparent'));
+        return Response.json({ ok: true });
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    for (let i = 0; i < 6; i += 1) {
+      await tracedFetch('/api/build');
+    }
+    await activeHandle.flush();
+
+    expect(seenTraceparents).toHaveLength(6);
+    for (const tp of seenTraceparents) {
+      expect(tp).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/);
+    }
+  });
 });
 
 describe('tracedFetch and normalizeApiRoute', () => {

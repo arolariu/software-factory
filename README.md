@@ -411,8 +411,9 @@ Signal-specific fields:
 Example correlated lines:
 
 ```json
-{"seq":41,"ts":"2026-12-14T03:00:01.120Z","signal":"trace","source":"browser","service":"software-factory-web","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","name":"ui.action.run_launch","kind":"internal","status":"ok","durationMs":142,"attrs":{"ui.action":"run_launch","ui.route":"/runs"}}
-{"seq":42,"ts":"2026-12-14T03:00:01.124Z","signal":"trace","source":"server","service":"software-factory","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"b7ad6b7169203331","parentSpanId":"00f067aa0ba902b7","name":"POST /api/connections/:id/runs","kind":"server","status":"ok","durationMs":38,"attrs":{"http.request.method":"POST","http.route":"/api/connections/:id/runs","http.response.status_code":201,"run.id":"run_01"}}
+{"seq":41,"ts":"2026-12-14T03:00:01.120Z","signal":"trace","source":"browser","service":"software-factory-web","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","name":"ui.action.run.launch","kind":"internal","status":"ok","durationMs":142,"attrs":{"ui.action":"ui.action.run.launch","ui.route":"/runs"}}
+{"seq":42,"ts":"2026-12-14T03:00:01.122Z","signal":"trace","source":"browser","service":"software-factory-web","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"a1b2c3d4e5f60708","parentSpanId":"00f067aa0ba902b7","name":"ui.http.request","kind":"client","status":"ok","durationMs":44,"attrs":{"http.request.method":"POST","http.route":"/api/connections/:id/runs","http.response.status_code":201,"http.response.status_class":"2xx"}}
+{"seq":43,"ts":"2026-12-14T03:00:01.124Z","signal":"trace","source":"server","service":"software-factory","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"b7ad6b7169203331","parentSpanId":"a1b2c3d4e5f60708","name":"POST /api/connections/:id/runs","kind":"server","status":"ok","durationMs":38,"attrs":{"http.request.method":"POST","http.route":"/api/connections/:id/runs","http.response.status_code":201,"run.id":"run_01"}}
 ```
 
 ### Attaching as a developer or AI coding agent

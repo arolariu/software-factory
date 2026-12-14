@@ -85,6 +85,13 @@ it('starts with always-on local NDJSON exporters without an OTLP endpoint', asyn
       expect(counter.value).toBe(1);
       expect(counter.attrs).toEqual({ 'operation.outcome': 'success' });
     }
+    const uptime = metricRecords.find((r) => r.signal === 'metric' && r.name === 'factory.process.uptime');
+    expect(uptime).toBeDefined();
+    if (uptime?.signal === 'metric') {
+      expect(uptime.kind).toBe('gauge');
+      expect(uptime.unit).toBe('s');
+      expect(uptime.value).toBeGreaterThanOrEqual(0);
+    }
   } finally {
     await telemetry.shutdown();
   }
@@ -98,6 +105,7 @@ it('does not emit duplicate console logs when OTEL_LOGS_EXPORTER=console', async
   const otlpLog = new InMemoryLogRecordExporter();
   const telemetry = startBackendTelemetry({
     OTEL_LOGS_EXPORTER: 'console',
+    OTEL_METRICS_EXPORTER: 'none',
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
   }, {
     instrumentations: [],
@@ -597,23 +605,31 @@ it('builds OTLP exporters for grpc, http/json, http/protobuf and logs invalid en
     await invalidTelemetry.shutdown();
   }
 
-  for (const [protocol, endpoint] of [
-    ['grpc', 'collector.invalid:4317'],
-    ['grpc', 'http://collector.invalid:4317'],
-    ['http/json', 'http://collector.invalid:4318'],
-    ['http/protobuf', 'https://collector.invalid:4318/otlp'],
-  ] as const) {
-    trace.disable();
-    logs.disable();
-    metrics.disable();
-    propagation.disable();
-    context.disable();
-    const telemetry = startBackendTelemetry({
-      OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
-      OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
-      OTEL_METRIC_EXPORT_INTERVAL: '60000',
-    }, { instrumentations: [] });
-    await telemetry.shutdown();
+  const dummyCollector = createServer((_req, res) => res.end());
+  await new Promise<void>((resolve) => dummyCollector.listen(0, '127.0.0.1', resolve));
+  const collectorPort = (dummyCollector.address() as { port: number }).port;
+  try {
+    for (const [protocol, endpoint] of [
+      ['grpc', `localhost:${collectorPort}`],
+      ['grpc', `http://127.0.0.1:${collectorPort}`],
+      ['http/json', `http://127.0.0.1:${collectorPort}`],
+      ['http/protobuf', `http://127.0.0.1:${collectorPort}/otlp`],
+    ] as const) {
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+      const telemetry = startBackendTelemetry({
+        OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
+        OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
+        OTEL_EXPORTER_OTLP_TIMEOUT: '100',
+        OTEL_METRIC_EXPORT_INTERVAL: '60000',
+      }, { instrumentations: [] });
+      await telemetry.shutdown();
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => dummyCollector.close((err) => err ? reject(err) : resolve()));
   }
 
   trace.disable();
@@ -677,4 +693,57 @@ it('builds OTLP exporters for grpc, http/json, http/protobuf and logs invalid en
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
   }, { instrumentations: [] });
   await consoleModeTelemetry.shutdown();
+});
+
+it('preserves trailing exception events past the 64-event cap into NdjsonSpanExporter and OTLP', async () => {
+  const otlpSpans: ReadableSpan[] = [];
+  const otlpTrace: SpanExporter = {
+    export(spans, callback) {
+      otlpSpans.push(...spans);
+      callback({ code: 0 });
+    },
+    forceFlush: async () => undefined,
+    shutdown: async () => undefined,
+  };
+  const telemetry = startBackendTelemetry({
+    OTEL_METRICS_EXPORTER: 'none',
+    OTEL_LOGS_EXPORTER: 'none',
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+  }, {
+    instrumentations: [],
+    otlpTraceExporter: otlpTrace,
+  });
+  try {
+    trace.getTracer('software-factory').startActiveSpan('run.session', (span) => {
+      for (let i = 0; i < 70; i += 1) {
+        span.addEvent(`tool.call_${i}`, { 'session.attempt': i + 1 });
+      }
+      const failure = Object.assign(new TypeError('sensitive-session-message'), { code: 'SESSION_FAILED' });
+      recordSafeFailure(failure, 'error');
+      span.end();
+    });
+    await telemetry.shutdown();
+
+    const sinkTrace = telemetry.sink.query({ signal: 'trace' }).find(
+      (r) => r.signal === 'trace' && r.name === 'run.session',
+    );
+    expect(sinkTrace?.signal).toBe('trace');
+    if (sinkTrace?.signal !== 'trace') throw new Error('expected trace');
+    expect(sinkTrace.error).toBeDefined();
+    expect(sinkTrace.error?.type).toBe('TypeError');
+    expect(sinkTrace.error?.code).toBe('SESSION_FAILED');
+    expect(sinkTrace.error?.frames?.some((f) => f.includes('src/server/telemetry/sdk.test.ts:'))).toBe(true);
+    expect(sinkTrace.events).toHaveLength(63);
+    expect(JSON.stringify(sinkTrace)).not.toContain('sensitive-session-message');
+
+    const otlpSpan = otlpSpans.find((s) => s.name === 'run.session');
+    expect(otlpSpan).toBeDefined();
+    expect(otlpSpan!.events).toHaveLength(64);
+    const exceptionEvent = otlpSpan!.events.find((e) => e.name === 'exception');
+    expect(exceptionEvent?.attributes?.['exception.type']).toBe('TypeError');
+    expect(exceptionEvent?.attributes?.['exception.message']).toBe('SESSION_FAILED');
+    expect(String(exceptionEvent?.attributes?.['exception.stacktrace'])).toContain('src/server/telemetry/sdk.test.ts:');
+  } finally {
+    await telemetry.shutdown();
+  }
 });

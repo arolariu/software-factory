@@ -1,5 +1,5 @@
 import { FastifyOtelInstrumentation } from '@fastify/otel';
-import type { Attributes, Span } from '@opentelemetry/api';
+import { metrics, type Attributes, type ObservableResult, type Span } from '@opentelemetry/api';
 import { OTLPMetricExporter as GrpcMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
 import { OTLPMetricExporter as JsonMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { OTLPMetricExporter as ProtoMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
@@ -149,6 +149,12 @@ function sanitizeSpan(span: ReadableSpan): ReadableSpan {
   }
 
   const recorded = getRecordedErrorInfo(span);
+  let exceptionCount = 0;
+  for (const event of span.events) {
+    if (event.name === 'exception') exceptionCount += 1;
+  }
+  const nonExceptionBudget = Math.max(0, MAX_SANITIZED_EVENTS - Math.min(exceptionCount, MAX_SANITIZED_EVENTS));
+  let nonExceptionUsed = 0;
   const events: TimedEvent[] = [];
   for (const event of span.events) {
     if (events.length >= MAX_SANITIZED_EVENTS) break;
@@ -164,7 +170,12 @@ function sanitizeSpan(span: ReadableSpan): ReadableSpan {
             'exception.message': 'INTERNAL_ERROR',
           };
       events.push({ name: 'exception', time: event.time, attributes: exceptionAttrs });
-    } else if (SAFE_STRUCTURED_SPAN_EVENT.test(event.name) && !matchesSecretPattern(event.name)) {
+    } else if (
+      nonExceptionUsed < nonExceptionBudget
+      && SAFE_STRUCTURED_SPAN_EVENT.test(event.name)
+      && !matchesSecretPattern(event.name)
+    ) {
+      nonExceptionUsed += 1;
       events.push({
         name: event.name,
         time: event.time,
@@ -482,6 +493,19 @@ export function startBackendTelemetry(
   });
   sdk.start();
 
+  let cleanupUptimeGauge: (() => void) | undefined;
+  if (metricReaders.length > 0) {
+    const uptimeGauge = metrics.getMeter('software-factory', '1').createObservableGauge('factory.process.uptime', {
+      description: 'Process uptime in seconds.',
+      unit: 's',
+    });
+    const observeUptime = (result: ObservableResult): void => {
+      result.observe(process.uptime());
+    };
+    uptimeGauge.addCallback(observeUptime);
+    cleanupUptimeGauge = () => uptimeGauge.removeCallback(observeUptime);
+  }
+
   let shutdownPromise: Promise<void> | undefined;
   return {
     config,
@@ -510,6 +534,12 @@ export function startBackendTelemetry(
       } catch {
         recordSafeFailure('TELEMETRY_SHUTDOWN_FAILED');
       } finally {
+        cleanupUptimeGauge?.();
+        for (const item of instrumentations.flat()) {
+          if (typeof item === 'object' && item !== null && 'disable' in item && typeof item.disable === 'function') {
+            item.disable();
+          }
+        }
         sink.closeAllStreams();
         await sink.flushAndClose(SHUTDOWN_FLUSH_TIMEOUT_MS);
       }

@@ -13,6 +13,7 @@ import {
 } from '../../shared/api/telemetry-schemas.js';
 import type { BackendTelemetryConfig } from '../telemetry/config.js';
 import { sanitizeBrowserIngestRecord } from '../telemetry/exporters.js';
+import { runWithTelemetrySuppressed } from '../telemetry/fastify.js';
 import type { BackendTelemetry } from '../telemetry/sdk.js';
 import type { TelemetryRecordInput, TelemetrySinkFilter } from '../telemetry/sink.js';
 import type { ManagementRoutes } from './management-routes.js';
@@ -76,18 +77,27 @@ function resolveSamplingRatio(config: BackendTelemetryConfig): number {
 }
 
 function buildConfigResponse(config: BackendTelemetryConfig): TelemetryConfigResponse {
-  const rawName = config.serviceName.endsWith('-web')
-    ? config.serviceName
-    : `${config.serviceName}-web`;
+  const serviceName = config.serviceName.endsWith('-web')
+    ? (config.serviceName.length <= 120 ? config.serviceName : `${config.serviceName.slice(0, 116)}-web`)
+    : `${config.serviceName.slice(0, 116)}-web`;
   return {
     enabled: !config.disabled,
-    serviceName: rawName.slice(0, 120),
+    serviceName,
     serviceVersion: config.serviceVersion.slice(0, 64),
     deploymentEnvironment: config.deploymentEnvironment.slice(0, 64),
     samplingRatio: resolveSamplingRatio(config),
     ingestPath: INGEST_PATH,
     flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
   };
+}
+
+function isBrowserSignalEnabled(
+  config: BackendTelemetryConfig,
+  signal: BrowserIngestRecord['signal'],
+): boolean {
+  if (signal === 'trace') return config.tracesExporter !== 'none';
+  if (signal === 'metric') return config.metricsExporter !== 'none';
+  return config.logsExporter !== 'none';
 }
 
 function toSanitizedBrowserRecord(
@@ -240,11 +250,14 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     if (!telemetry.config.disabled) {
       const sanitizedForForward: BrowserIngestRecord[] = [];
       for (const record of records) {
+        if (!isBrowserSignalEnabled(telemetry.config, record.signal)) continue;
         const sanitized = sanitizeBrowserIngestRecord(record, telemetry.config.serviceName);
         telemetry.sink.write(sanitized);
         sanitizedForForward.push(toSanitizedBrowserRecord(record, sanitized));
       }
-      telemetry.forwardBrowserRecords(sanitizedForForward);
+      if (sanitizedForForward.length > 0) {
+        telemetry.forwardBrowserRecords(sanitizedForForward);
+      }
     }
 
     return reply.code(204).send();
@@ -341,14 +354,14 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
       });
     };
 
-    const stillAuthorized = async (): Promise<boolean> => {
+    const stillAuthorized = async (): Promise<boolean> => runWithTelemetrySuppressed(async () => {
       try {
         const current = await requireOwner(request);
         return current.id === principal.id;
       } catch {
         return false;
       }
-    };
+    });
 
     raw.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -381,10 +394,14 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
 
     let deliveryChain = Promise.resolve();
     const enqueue = (work: () => Promise<void>): void => {
-      deliveryChain = deliveryChain.then(async () => {
+      deliveryChain = runWithTelemetrySuppressed(() => deliveryChain.then(async () => {
         if (closed) return;
-        await work();
-      });
+        try {
+          await runWithTelemetrySuppressed(work);
+        } catch {
+          closeStream();
+        }
+      }));
     };
 
     if (replayRecords.length > 0) {

@@ -54,7 +54,7 @@ function seedConnections() {
 }
 
 describe('Fastify foundation', () => {
-  it('records unhandled route errors with safe type, code, and frames without logging exception contents', async () => {
+  it('records unhandled route errors on non-excluded paths and skips excluded telemetry paths', async () => {
     const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
     const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
@@ -63,9 +63,20 @@ describe('Fastify foundation', () => {
         staticRoot: directory,
         build,
         telemetry,
-        isDraining: () => { throw new TypeError('token-canary cookie-canary prompt-canary'); },
+        isDraining: () => { throw new TypeError('healthz-canary'); },
+        allowRequest: (request) => {
+          if (request.url === '/api/build' || request.url === '/api/telemetry/config') {
+            throw new TypeError('token-canary cookie-canary prompt-canary');
+          }
+          return true;
+        },
       });
-      const response = await app.inject('/healthz');
+      // Excluded paths (/healthz, /api/telemetry/*) return 500 without emitting telemetry
+      expect((await app.inject('/healthz')).statusCode).toBe(500);
+      expect((await app.inject('/api/telemetry/config')).statusCode).toBe(500);
+      expect(telemetry.sink.query()).toHaveLength(0);
+
+      const response = await app.inject('/api/build');
       expect(response.statusCode).toBe(500);
       expect(response.json()).toEqual({ statusCode: 500, error: 'Internal Server Error', message: 'Internal Server Error' });
       expect(output).not.toHaveBeenCalled();
