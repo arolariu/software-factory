@@ -1696,4 +1696,77 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
       attentionNote: 'Is silent truncation acceptable for malformed rows?',
     });
   });
+
+  it('does not re-surface a stale answered AGENT_QUESTION when a piece or review retry fails before launching a new session', async () => {
+    // 1. Implementer escalates with AGENT_QUESTION -> retry_piece -> pre-launch holdStartFailure (workspace diverged)
+    const fImpl = fixture();
+    await fImpl.tick();
+    const impl = fImpl.store.activeSession(fImpl.run.id, 'implementer', 'stream-rows')!;
+    fImpl.mockSup.liveIds.delete(impl.id);
+    fImpl.store.updateLocalTurn(impl.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Should retries preserve legacy CSV headers?',
+      endedAt: fImpl.clock.now,
+    });
+    await fImpl.tick();
+    expect(fImpl.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Should retries preserve legacy CSV headers?',
+    });
+
+    // Simulate retry_piece (reset to pending, clear blocker, add guidance), then fail before launching a new session.
+    fImpl.store.updatePiece(fImpl.run.id, 'stream-rows', {
+      state: 'pending',
+      blocker: null,
+      retryGuidance: 'Yes, preserve legacy CSV headers.',
+    });
+    fImpl.mockWs.setDiverged(true);
+    const sessionsBeforeImplRetry = fImpl.store.sessions(fImpl.run.id).length;
+    await fImpl.tick();
+
+    expect(fImpl.store.sessions(fImpl.run.id)).toHaveLength(sessionsBeforeImplRetry);
+    expect(fImpl.piece().blocker).toBe('implementer_failed');
+    expect(fImpl.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: null,
+    });
+
+    // 2. Reviewer escalates with AGENT_QUESTION -> retry_review -> pre-launch holdStartFailure (instruction too large)
+    const fRev = fixture();
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', { state: 'in_review' });
+    await fRev.tick();
+    const rev = fRev.store.activeSession(fRev.run.id, 'reviewer', 'stream-rows')!;
+    fRev.mockSup.liveIds.delete(rev.id);
+    fRev.store.updateLocalTurn(rev.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Is silent truncation acceptable for malformed rows?',
+      endedAt: fRev.clock.now,
+    });
+    await fRev.tick();
+    expect(fRev.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: 'Is silent truncation acceptable for malformed rows?',
+    });
+
+    // Simulate retry_review (clear blocker), then fail pre-launch on instruction size limit.
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', { blocker: null });
+    vi.spyOn(localInstructions, 'renderLocalInstruction').mockReturnValueOnce({
+      ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 999_999, limit: 262_144,
+    });
+    const sessionsBeforeRevRetry = fRev.store.sessions(fRev.run.id).length;
+    await fRev.tick();
+
+    expect(fRev.store.sessions(fRev.run.id)).toHaveLength(sessionsBeforeRevRetry);
+    expect(fRev.piece().blocker).toBe('reviewer_failed');
+    expect(fRev.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PIECES_BLOCKED',
+      attentionNote: null,
+    });
+  });
 });
