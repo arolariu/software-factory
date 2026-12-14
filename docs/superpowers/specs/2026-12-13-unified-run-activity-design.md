@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-13  
 **Status:** Approved (2026-12-13)  
-**Issues / PR:** `#137`, PR `#139` (supersedes pre-merge drafts in `docs/plans/issue-137/`)  
-**Relates to:** ADRs `0004`, `0005`, `0010`, `0011`, `0018`, `0020`, `0021`, `0023`, `0024`, `0030`; `docs/superpowers/specs/2026-12-12-factory-managed-hardening-and-console-design.md`
+**Origin:** Issue 137 and PR 139.
+
+**Relates to:** ADRs `0004`, `0005`, `0010`, `0011`, `0018`, `0020`, `0021`, `0023`, `0024`, `0030`; [local telemetry in ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md)
 
 ---
 
@@ -325,4 +326,3 @@ Because this is a single-owner self-hosted SPA (ADR 0011) and Console is merged 
 - Exact visual styling, CSS tokens, color semantics per level/category, and icon mappings within `DESIGN.md` and existing `RunDetailPage.svelte` stylesheets.
 - Exact internal helper decomposition inside `src/server/runs/activity/` and `src/web/runs/`.
 - Specific unit/integration/browser test fixture payloads covering all 13 categories, all 5 levels, unknown `other` event degradation, sub-agent parent/child and orphan nesting, `source_version` deduplication, secret redaction, migration v41 backfill from both `run_local_session_events` and `run_activity`, SSE replay/fallback/finalization, and UI filtering/folding.
-- Removing or updating `docs/plans/issue-137/` when implementing PR `#139` so repository docs stay consistent.

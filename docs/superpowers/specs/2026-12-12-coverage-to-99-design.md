@@ -1,12 +1,12 @@
 # Raise Enforced TypeScript and Svelte Coverage to 99%
 
 **Date:** 2026-12-12
-**Status:** Approved scope (pragmatic option selected after user unavailable)
+**Status:** Proposed increase; [implementation plan](../plans/2026-12-12-coverage-to-99.md) unfinished.
 
 ## Intent and Why
 
-The repository's existing Vitest coverage surfaces enforce 95% for server/shared code and UI code. Current
-server/shared coverage is 98.03% statements, 95.34% branches, 99.03% functions, and 98.93% lines. UI coverage is
+The repository's Vitest configurations enforce 95% for server/shared code and UI code. At design time,
+server/shared coverage was 98.03% statements, 95.34% branches, 99.03% functions, and 98.93% lines. UI coverage was
 99.07% statements, 96.08% branches, 99.08% functions, and 99.23% lines.
 
 The new goal is at least 99% for **each aggregate metric in each existing suite**: statements, branches, functions,

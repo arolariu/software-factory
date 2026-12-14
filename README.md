@@ -1,12 +1,12 @@
 # Software Factory
 
-A light, desktop-first portal for repository triage and Copilot task tracking. The Svelte workbench and its [Fastify API](docs/superpowers/specs/2026-11-26-internal-api-design.md) run in one Linux container. After signing in and connecting a repository, open the home page, choose the repository, and select **Sync** to load issues and pull requests. Task execution and repository writes remain disabled.
+A self-hosted portal for GitHub repository triage and Copilot runs. The Svelte portal and [Fastify API](src/server/http/) ship together. See the [documentation](docs/README.md) for the implementation, decisions and proposals.
 
 The design records are:
 
 - the [architecture diagrams](docs/architecture/README.md);
 - the [architecture decision records](docs/adr/);
-- the [UI/UX vision](docs/ux/ui-ux-vision.md);
+- the [design system](DESIGN.md);
 - the [glossary](GLOSSARY.md).
 
 ## Run locally
@@ -89,7 +89,7 @@ Nothing consumes the stores yet. Only BYOC runs will use them, and BYOC needs th
 
 Automatic recovery is enabled by default (`FACTORY_REPOSITORY_AUTO_SYNC=1`) for repositories that report an unavailable source. The original read returns `unavailable` immediately; Factory detaches one recovery through the same durable Sync queue and worker, so the request does not wait for provider calls. Later reads report `syncing` while that operation is queued or running, then report `current` after a successful Sync. Queue and provider failures are logged with identifiers and stable reason codes and do not crash the process or change the original unavailable response.
 
-The existing queued/running database invariant keeps recovery single-flight for each connection generation. `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` sets the per-connection interval between automatic attempts and defaults to `60000`; it must be a positive integer. Set `FACTORY_REPOSITORY_AUTO_SYNC=0` or `false` before startup to disable only automatic recovery. Factory rejects invalid values at startup. Manual **Sync** remains available and uses the same queue unchanged. The architecture decision is the [issue #39 automatic-recovery ADR](docs/plans/issue-39/adr.md).
+The existing queued/running database invariant keeps recovery single-flight for each connection generation. `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` sets the per-connection interval between automatic attempts and defaults to `60000`; it must be a positive integer. Set `FACTORY_REPOSITORY_AUTO_SYNC=0` or `false` before startup to disable only automatic recovery. Factory rejects invalid values at startup. Manual **Sync** remains available and uses the same queue unchanged. See the [automatic-recovery decision](docs/adr/issue-decisions.md#repositories-and-work-items).
 
 Upstream scans are bounded to 20 pages per source. If a source exceeds the bound, it stays unavailable or retains its last complete authorized snapshot rather than publishing truncated data. Azure Boards work items are project scoped. GitHub CI uses the listed head revision; Azure DevOps CI and Copilot session discovery are reported as unavailable in this milestone. Provider behavior has been tested with offline fixtures, not a live tenant. Azure DevOps needs delegated Boards and Git read access.
 
@@ -157,7 +157,7 @@ Capture the existing screen, including the absent control.
 Capture the implemented screen in the same viewport.
 ```
 
-For new UI, the before image shows the previous or empty state, not an invented implementation. Replace the placeholders with real attached images in the pull request; additional labeled images are welcome. Backend-only work needs no section. See the [drafting design](docs/superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) and [proposed visual-evidence decision](docs/plans/issue-77/adr.md).
+For new UI, the before image shows the previous or empty state, not an invented implementation. Replace the placeholders with real attached images in the pull request; additional labeled images are welcome. Backend-only work needs no section. See the [visual-evidence decision](docs/adr/issue-decisions.md#runs-evidence-and-cost).
 
 A GitHub-managed team run delivers one open GitHub issue as **one pull request**, driven through GitHub's REST and GraphQL APIs:
 
@@ -166,7 +166,7 @@ A GitHub-managed team run delivers one open GitHub issue as **one pull request**
 3. **Implement and review:** once approved, Factory posts an audit comment (without mentioning Copilot) and drives Copilot through the plan's pieces one at a time in dependency order using `@copilot` mentions to implement, review, and fix findings or failing checks.
 4. **Ready for review:** once every piece is ready, Factory marks the pull request ready for review; merging it completes the run.
 
-Factory-managed runs keep their runtime code, but are currently unavailable because GitHub doesn't let Software Factory start Copilot cloud sessions yet. See [GitHub-native team runs](docs/superpowers/specs/2026-11-29-github-native-runs-design.md) and [GitHub team runs](docs/superpowers/specs/2026-11-28-github-team-runs-design.md). Runs are available in the normal hosted and desktop startup, not in the developer trials.
+Factory-managed runs use local Copilot SDK sessions. See the [runtime comparison](docs/architecture/runtime-capability-matrix.md) for prerequisites and differences from the cloud agent.
 
 ### Turn team runs off or limit them
 
@@ -247,7 +247,7 @@ Each proof waits for up to 30 minutes. A full run starts about ten billable clou
 
 Colocate `<module>.test.ts` with its production module. Run `npm exec -- playwright install chromium` once, then `npm run coverage`. The separate server and UI reports enforce 95% lines, statements, branches, and functions. The container smoke checks the built application, not the Bash helpers themselves.
 
-`npm run check` uses the shared strict TypeScript settings for the server, Svelte, tests, and tooling, including declaration-file checks. The compiler is pinned to the newest stable release supported by `svelte-check`; see the [dependency baseline](docs/superpowers/specs/2026-11-26-npm-dependencies.md#exact-pins).
+`npm run check` uses the shared strict TypeScript settings for the server, Svelte, tests, and tooling, including declaration-file checks. See the [dependency pins](package.json).
 
 ## Build and test the desktop application
 
@@ -300,7 +300,7 @@ bash scripts/container-smoke.sh podman "$npm_config_path"
 bash scripts/container-smoke.sh both "$npm_config_path" --browser
 ```
 
-`--browser` uses the pinned Chromium to check the Podman-hosted app at 1080 × 720. For deployment, provision host-local `/data` owned by UID/GID `1000:1000` with mode `0700`. The container accepts ext4, XFS, Btrfs, and ZFS mounts; network shares, memory-backed mounts, and unrecognized filesystems are rejected before SQLite opens. Update `.containerignore` when adding build inputs. See the [container specification](docs/superpowers/specs/2026-11-26-docker-image-design.md) for ingress and recovery requirements.
+`--browser` uses the pinned Chromium to check the Podman-hosted app at 1080 × 720. For deployment, provision host-local `/data` owned by UID/GID `1000:1000` with mode `0700`. The container accepts ext4, XFS, Btrfs, and ZFS mounts; network shares, memory-backed mounts, and unrecognized filesystems are rejected before SQLite opens. Update `.containerignore` when adding build inputs. See the [data model](docs/architecture/data-model.md#files-and-backups) for recovery requirements.
 
 ## BYOC runner (development)
 
@@ -385,7 +385,7 @@ Each prompt uses Copilot premium requests at the model's rate. Roughly:
 
 ## Telemetry and observability
 
-Software Factory emits vendor-neutral OpenTelemetry traces, metrics, and logs across both the Svelte portal (`src/web/telemetry/*`) and the Fastify server (`src/server/telemetry/*`) with W3C Trace Context (`traceparent`) correlation and zero external infrastructure required ([ADR 0031](docs/adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md), [telemetry flow diagram](docs/architecture/diagrams/telemetry-flow.mmd)). Shared OTel JS v3 exact pins (`@opentelemetry/api@1.10.0`, `@opentelemetry/sdk-trace@3.1.2`, `@opentelemetry/resources@3.1.2`) add zero new npm dependencies and `15.77 kB` gzipped to the Vite web bundle.
+Software Factory emits OpenTelemetry traces, metrics and logs across the Svelte portal and Fastify server with W3C Trace Context (`traceparent`) correlation. No external collector is required. See [ADR 0031](docs/adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) and the [telemetry flow diagram](docs/architecture/diagrams/t2-telemetry-flow.md).
 
 Every server and browser record passes through `src/server/telemetry/sanitize.ts` before export: tokens, cookies, authorization headers, vault secrets, prompts, transcripts, SQL parameters, URL query strings, and raw exception messages are dropped or redacted to `'[REDACTED]'`. Errors are normalized into `{ type, code, frames }` with up to 6 repo-relative stack frames (`src/...`, `dist/...`, `assets/...`, or `node:...`).
 

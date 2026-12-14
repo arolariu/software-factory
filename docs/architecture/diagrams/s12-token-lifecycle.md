@@ -1,5 +1,7 @@
 # S12 · Token lifecycle
 
+> **Proposed.** For the separate grants in the current portal, see [S1](s1-sign-in-claim-and-grants.md) and [S7](s7-pair-a-runner.md).
+
 **Question it answers:** how are tokens issued, used, refreshed, rotated and revoked for the factory, runners and sessions, and what happens when a refresh fails?
 
 ```mermaid

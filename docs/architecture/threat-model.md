@@ -66,7 +66,7 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B8 | (7) and (8) | Copilot token, checkout, loadout, tool calls | Mounts; read-only loadout; no owner-grant or Azure DevOps token |
 | B9 | (7), (8) and (9) | Pushes, model calls, egress | Push guard; a token per push |
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |
-| B11 | Telemetry ingest and export | Browser telemetry batches (`POST /api/telemetry/ingest`), telemetry snapshots/SSE (`GET /api/telemetry/{recent,stream}`), rolling NDJSON files, `stdout`, optional OTLP fan-out | Uniform same-origin + `X-CSRF-Token` + auth on ingest; owner auth on read/stream; centralized `sanitize.ts` key/pattern redaction and allow-list; rate/size/disk bounds; `0o700`/`0o600` file permissions ([ADR 0031][a0031]; [telemetry-flow.mmd][tf]) |
+| B11 | Telemetry ingest and export | Browser telemetry batches (`POST /api/telemetry/ingest`), telemetry snapshots/SSE (`GET /api/telemetry/{recent,stream}`), rolling NDJSON files, `stdout`, optional OTLP fan-out | Uniform same-origin + `X-CSRF-Token` + auth on ingest; owner auth on read/stream; centralized `sanitize.ts` key/pattern redaction and allow-list; rate/size/disk bounds; `0o700`/`0o600` file permissions ([ADR 0031][a0031]; [T2][tf]) |
 
 Artifact branch storage and screenshot preview cross B1 and B6:
 - Each connected repository's artifact branch
@@ -178,7 +178,11 @@ Artifact branch storage and screenshot preview cross B1 and B6:
 
 ## Data flows
 
-[T1](diagrams/t1-trust-boundaries-and-data-flows.md) draws every flow, each edge naming the data or token it carries. Throughout: tokens and secrets travel only as [ADR 0022][a0022]'s custody table allows, never in events, logs or prompts; platform, agent, tool and plugin text travels as untrusted data and reaches agents only fenced; each platform write is one ledger effect ([ADR 0018][a0018]) with neutralized text and a marker; MCP secrets go only from the vault to the factory MCP gateway and the server it calls ([S9][s9]).
+[T1](diagrams/t1-trust-boundaries-and-data-flows.md) maps the implemented paths.
+The target controls below go further: credential custody follows [ADR 0022][a0022],
+untrusted data reaches agents only fenced, external writes have durable effects
+([ADR 0018][a0018]) and MCP secrets remain on the factory side of the proposed
+[tool gateway][s9].
 
 ## Threats per boundary
 
@@ -204,7 +208,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B3.3 | E | The repository's MCP servers, hooks or custom agents load | `mode: 'empty'`, `customAgentsLocalOnly: true`, `mcpServers: {}`, and an ephemeral `HOME` per session | [ADR 0030][a0030] rule 5 | Built |
 | B3.4 | I, E | A workspace shell command or runtime flaw executes as the factory's OS user on the single-owner host | Stripped child environment (`PATH`, `SystemRoot`, `TEMP`, `TMP`, ephemeral `HOME`; zero vault keys or git tokens), permission guard, and post-turn diff validation; BYOC session containers remain the isolation tier for untrusted repositories | [ADR 0030][a0030] rules 9–10; rule 14 | Accepted risk (AR7) |
 | B3.5 | I | A git credential persists in the workspace, `.git/config`, or a process argument | Per-command in-memory git auth via isolated env (`GIT_CONFIG_COUNT=1`, `http.extraHeader`), `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` (`NUL` on Windows), never written to disk or argv, and redacted on errors | [ADR 0030][a0030] rule 9 | Built |
-| B4.1 | T | A hidden instruction in a picked work item or repository document steers the draft | No tools; bounded repository excerpts fenced as reference data, not instructions; schema check; neutralized output; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9; [documentation grounding decision](../plans/issue-78/adr.md) | Proposed |
+| B4.1 | T | A hidden instruction in a picked work item or repository document steers the draft | No tools; bounded repository excerpts fenced as reference data, not instructions; schema check; neutralized output; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9; [documentation grounding decision](../adr/issue-decisions.md#repositories-and-work-items) | Proposed |
 | B5.1 | I, E | A local server reads the vault key, the data directory or the DPAPI scope | Process sandbox; local servers merge only after spike G-1 | [ADR 0017][a0017] rule 11; rules 12, 13 | Proposed |
 | B5.2 | S, E | A local server calls the API, or poses as the gateway on loopback | The sandbox blocks loopback; listeners authenticate | Rules 12, 15 | Proposed |
 | B5.3 | S, I | A server URL or a redirect points at an internal service | Network guard: HTTPS, TLS verified, a public address, no redirects, no proxy from the environment | [ADR 0017][a0017] rule 9 | Proposed |
@@ -226,8 +230,8 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B6.9 | I | A leaked Azure DevOps token works for about an hour | One token per push; push guard; issuances recorded; Azure DevOps may reject it early | [ADR 0015][a0015] rule 16 | Accepted risk (AR5) |
 | B6.10 | R | The owner can't tell what was written in their name | Ledger rows with markers; request ids; issuance records | [ADR 0018][a0018] | Proposed |
 | B6.11 | S | Device-code phishing: the owner approves a code someone else started | Only codes the portal shows; GitHub and Entra name the App | [ADR 0022][a0022] | Proposed |
-| B6.12 | T, I, D | A screenshot or artifact upload targets another repository, carries malformed bytes, or repeats blindly after an unknown write | Owner connection and CSRF checks; decoded image and batch limits (10 MiB / 10 images); POSIX path and namespace checks (`attachments/<uuid>.<ext>`); `artifact_effects` ledger and evidence-based reconciliation, never a blind retry | [Issue #91 decision](../plans/issue-91/adr.md) | Proposed |
-| B6.13 | T, I, E | External or spoofed commits, collaborator pushes, or foreign files on the artifact branch steer factory state or scheduled jobs, artifact commits trigger CI workflows, or secrets/transcripts leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); GraphQL `createCommitOnBranch` signed commits (`expectedHeadOid` CAS); non-secret payload allowlist (`additionalProperties: false`); 64 KiB `manifest.json`/`work-items/`, 512 KiB `runs/`, and strict YAML 1.2 `jobs/` caps; owner-verified fast-forward and orphan-lineage adoption require GitHub signature verification (`verified === true`), exact owner `author.id === subject`, `committer.id === subject \|\| committer.login === 'web-flow'` (blocking collaborator GPG spoofing), non-truncated compare, immutability of `attachments/*`/`workers/*`/`versions/v*.yaml`, valid `manifest.json` (v1 or v1→v2 upgrade), and complete job/version referential integrity; unverified/foreign commits fail closed as `drifted` until the owner completes paginated drift-diff review (`offset`/`limit`, fail-closed while files remain unloaded) and acknowledges drift; run outputs pass `neutralizeGitHubText`, byte caps, and secret-pattern redaction with zero raw transcripts or tokens | [Issue #91 decision](../plans/issue-91/adr.md); [ADR 0029][a0029]; [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); [branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md) | Built (proposed ADR) |
+| B6.12 | T, I, D | A screenshot or artifact upload targets another repository, carries malformed bytes, or repeats blindly after an unknown write | Owner connection and CSRF checks; decoded image and batch limits (10 MiB / 10 images); POSIX path and namespace checks (`attachments/<uuid>.<ext>`); `artifact_effects` ledger and evidence-based reconciliation, never a blind retry | [issue 91 decision](../adr/issue-decisions.md#artifact-storage) | Proposed |
+| B6.13 | T, I, E | External or spoofed commits, collaborator pushes, or foreign files on the artifact branch steer factory state or scheduled jobs, artifact commits trigger CI workflows, or secrets/transcripts leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); GraphQL `createCommitOnBranch` signed commits (`expectedHeadOid` CAS); non-secret payload allowlist (`additionalProperties: false`); 64 KiB `manifest.json`/`work-items/`, 512 KiB `runs/`, and strict YAML 1.2 `jobs/` caps; owner-verified fast-forward and orphan-lineage adoption require GitHub signature verification (`verified === true`), exact owner `author.id === subject`, `committer.id === subject \|\| committer.login === 'web-flow'` (blocking collaborator GPG spoofing), non-truncated compare, immutability of `attachments/*`/`workers/*`/`versions/v*.yaml`, valid `manifest.json` (v1 or v1→v2 upgrade), and complete job/version referential integrity; unverified/foreign commits fail closed as `drifted` until the owner completes paginated drift-diff review (`offset`/`limit`, fail-closed while files remain unloaded) and acknowledges drift; run outputs pass `neutralizeGitHubText`, byte caps, and secret-pattern redaction with zero raw transcripts or tokens | [issue 91 decision](../adr/issue-decisions.md#artifact-storage); [ADR 0029][a0029]; [artifact branch](data-model.md#artifact-branch); [branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md) | Built (proposed ADR) |
 | B6.14 | T, S, R | A scheduled job double-fires across concurrent instances, leaks prompt-injected mentions/HTML when publishing a staged draft issue, or publishes duplicates after a crash | Deterministic Git-CAS slot claims (`expectedHeadOid` on `runs/sched-<slot>.yaml`) with 10-minute catch-up window and 45-minute lease; fenced repository context for `factory_managed` runs; cross-instance draft publication uses Git-CAS `'publishing'` claims on the run YAML, hidden draft markers (`<!-- software-factory:job-draft:... -->`) for crash reconciliation, owner-initiated Publish with `requestId` through `job_draft_publish_effects`, and `neutralizeGitHubText` | [ADR 0029][a0029]; [ADR 0018][a0018]; rule 8 | Built (proposed ADR) |
 | B6.15 | S, T, I | A collaborator tampers with `runs/<run-id>.json` instructions/feedback, two online devices split-brain an active run, or public-repo run instructions expose private context | GraphQL `createCommitOnBranch` GitHub-signed commits (`verification.verified === true`); mirrored runs stay read-only until explicit owner Take over; lazy commit-provenance check (`GET /api/runs/:id/takeover-preview`) queries the exact reviewed commit SHA (`sha=<headSha>`), warns on unsigned/foreign commits or recent snapshot publication (< 5 min), and exposes `customInstructions`/feedback with a clear-on-takeover option; `POST /api/runs/:id/takeover` binds `resume` to the reviewed `expectedBlobSha` and persists durable `run_takeover_intents` before dispatch for lost-response reconciliation; pre-write conditional ETag ref guard steps down superseded devices before external mutations; UI warns on public repos that instructions/feedback publish to the artifact branch | [Branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md); ADR 0023 | Built |
 | B7.1 | S | A stranger's runner pairs | A single-use ticket valid 10 minutes; both keys verified | [ADR 0008][a0008] | Proposed |
@@ -281,7 +285,7 @@ Writes to a platform (rules 8 and 9):
 | N5 | `&` made inert where it starts a character reference (`&#…;` or `&name;`), so no entity spells `@` or `<` | R32 |
 | N6 | Idempotent: a second pass changes nothing, so a draft version neutralized once is published unchanged | [ADR 0014][a0014] rule 9 |
 | N7 | A title at most 256 characters; other fields within each connector's declared limit, below the platform's cap (CN5 measures Azure DevOps'); cut text ends with `[cut by Software Factory]` | Rule 8 |
-| N8 | Identifiers from platform text keep only `a-z`, `0-9` and `-` (branch slugs at most 40 characters); GitHub labels only from the snapshot; Azure DevOps tags at most 10 | [Factory-managed spec][s-fm] |
+| N8 | Identifiers from platform text keep only `a-z`, `0-9` and `-` (branch slugs at most 40 characters); GitHub labels only from the snapshot; Azure DevOps tags at most 10 | [Drafting proposal][s-fm] |
 | N9 | Then the connector appends the marker `<!-- software-factory run=<run-id> effect=<effect-id> -->` (`draft=` for drafts), from factory ids only, the only HTML comment it writes; a visible footer where CN3 finds comments stripped | [ADR 0015][a0015] rule 9 |
 | N10 | The one live mention: the leading `@copilot ` of a GitHub-managed pass comment (implement, revise, fix, steer, answer, retry); none on `reject` or on Azure DevOps | [ADR 0012][a0012] |
 | N11 | Agent text the factory posts follows a factory line naming its source, such as "Findings from the reviewer session" (proposed here) | Rule 4 |
@@ -292,9 +296,9 @@ Text into a prompt (rules 4 to 7):
 | ID | Rule | Source |
 |---|---|---|
 | N13 | Untrusted text enters a prompt only in a fence with a per-prompt random marker, labelled with platform, item, author and kind | Rule 6 |
-| N14 | Of a work item's or pull request's comments, only the owner's own, fenced like the rest | [GitHub team runs][s-tr] |
-| N15 | Each item bounded, and marked when cut: 8,000 characters per related work item (drafting), 64 KiB per instructions file | [Factory-managed spec][s-fm] |
-| N16 | The factory's instructions come first and win; repository instructions follow them | [ADR 0013][a0013] rule 8 |
+| N14 | Of a work item's or pull request's comments, only the owner's own, fenced like the rest | [GitHub-managed runs][s-tr] |
+| N15 | Each item bounded, and marked when cut: 8,000 characters per related work item (drafting), 64 KiB per instructions file | [Drafting proposal][s-fm] |
+| N16 | The factory's instructions come first and win; repository instructions follow them | [ADR 0030][a0030] and the [instruction engine](../../src/server/instructions/) |
 | N17 | The owner's text from the portal isn't fenced; steer, answers and feedback are at most 4,000 characters | [Runtime contract][s-rc] |
 | N18 | Agent output that drives the factory is a schema-checked structure: `submit_plan`, `submit_review` or a draft's JSON block | Rule 7 |
 
@@ -353,7 +357,7 @@ AR1 and AR2 together are the largest exposure: a session can read a token that w
 | A5 | The SDK asks the permission handler before every tool call, reads included | Spike F2 |
 | A6 | The neutralized forms render as plain text on both platforms and mention no one | Spike TR-1 (new), with CN3 |
 | A7 | The built portal runs under its headers with no violation | Spike TR-2 (new) |
-| A8 | A session container can't reach another container's SDK port on the host's loopback, on any engine | Spike TR-3 (new), with BYOC Proof 6 ([plan][p-byoc]) |
+| A8 | A session container can't reach another container's SDK port on the host's loopback, on any engine | Spike TR-3 (new), with BYOC Proof 6 ([proof harness][p-byoc]) |
 | A9 | A user token reaches only the repositories its App installation covers | Spike CN7, extended |
 | A10 | The gateway can refuse server requests and version mismatches in MCP `2026-07-28` and older revisions | Spike G-2 ([gateway][s-gw]) |
 
@@ -382,7 +386,7 @@ AR1 and AR2 together are the largest exposure: a session can read a token that w
 [a0029]: ../adr/0029-scheduled-jobs-on-the-artifact-branch.md
 [a0030]: ../adr/0030-factory-managed-local-sdk-orchestrator.md
 [a0031]: ../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md
-[tf]: diagrams/telemetry-flow.mmd
+[tf]: diagrams/t2-telemetry-flow.md
 [s-rc]: ../superpowers/specs/2026-11-29-runtime-contract-design.md
 [s-gw]: ../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md
 [s-plug]: ../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md
@@ -391,8 +395,8 @@ AR1 and AR2 together are the largest exposure: a session can read a token that w
 [s-fm-parity]: ../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md
 [s-id]: ../superpowers/specs/2026-11-29-identity-and-tokens-design.md
 [s-byoc]: ../superpowers/specs/2026-11-29-byoc-runner-design.md
-[p-byoc]: ../superpowers/plans/2026-11-29-byoc-runner-proofs.md
-[s-tr]: ../superpowers/specs/2026-11-28-github-team-runs-design.md
+[p-byoc]: ../../src-byoc/proofs/
+[s-tr]: ../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md
 [s9]: diagrams/s9-mcp-tool-call.md
 [c2]: diagrams/c2-containers.md
 [d1]: diagrams/d1-deployment-and-runner-topologies.md

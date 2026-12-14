@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10  
 **Status:** Approved (2026-12-10)  
-**Relates to:** `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md`, ADRs 0004, 0010, 0011, 0015, 0018, 0020, 0021, 0022, 0023, 0024, and `.impeccable/surfaces/src-web-jobs-jobspage-svelte.md`
+**Relates to:** [artifact storage](../../architecture/data-model.md#artifact-branch), ADRs 0004, 0010, 0011, 0015, 0018, 0020, 0021, 0022, 0023, 0024, and `.impeccable/surfaces/src-web-jobs-jobspage-svelte.md`
 
 ---
 
@@ -59,7 +59,7 @@ This design wires the Jobs workbench end-to-end to Software Factory's published 
 | **ADR 0022 (Short-lived tokens, never logged)** | Tokens come exclusively from the identity token service for named purposes (`repository`, `copilot`) and never enter YAML, commit messages, logs, or events. |
 | **ADR 0023 (Untrusted text fenced & neutralized; drift fail-closed)** | All repository context passed to Copilot sessions is wrapped with `fenceUntrusted(...)`. All text written to GitHub issues or persisted in job run outputs passes `neutralizeGitHubText(...)` + secret-pattern rejection. Unverified or third-party commits on the artifact branch fail closed as drift. |
 | **ADR 0024 (Exact dependency pins)** | Adds one exact-pinned YAML 1.2 library (`yaml`) in `package.json` with strict parsing (no custom tags, no alias expansion, explicit byte caps). |
-| **Amendment to `2026-12-09-artifact-branch-storage-design.md` (and new proposed ADR 0029)** | Extends the Phase 1 artifact-branch design in two explicit ways: (1) permits **owner-verified multi-instance fast-forward** when commits pass GitHub signature verification + owner GitHub user ID match + safe tree + schema validation, and (2) refines the `jobs/` layout from a single flat `jobs/<job-id>.yaml` to `jobs/<job-id>/{job.yaml, versions/vN.yaml, runs/<run-key>.yaml}` containing neutralized run records. |
+| **Amendment to [artifact storage](../../architecture/data-model.md#artifact-branch) (and new proposed ADR 0029)** | Extends the Phase 1 artifact-branch design in two explicit ways: (1) permits **owner-verified multi-instance fast-forward** when commits pass GitHub signature verification + owner GitHub user ID match + safe tree + schema validation, and (2) refines the `jobs/` layout from a single flat `jobs/<job-id>.yaml` to `jobs/<job-id>/{job.yaml, versions/vN.yaml, runs/<run-key>.yaml}` containing neutralized run records. |
 
 ---
 
@@ -77,79 +77,11 @@ This design wires the Jobs workbench end-to-end to Software Factory's published 
 
 ### 5.1 System Component & Trust-Boundary Overview
 
-```mermaid
-flowchart TB
-  subgraph Portal["Owner Browser (Zone 1)"]
-    UI["JobsPage.svelte + jobs-client.ts"]
-  end
-
-  subgraph Factory["Factory Server Process (Zone 2)"]
-    Routes["HTTP Job Routes<br/>(src/server/http/job-routes.ts)"]
-    JobsSvc["Jobs Module<br/>(src/server/jobs/)<br/>CRUD · Sync · Cron Scheduler · Executor · Draft Publisher"]
-    JobCache[("factory.sqlite (jobs tables)<br/>job_branch_sync · job_records<br/>job_versions · job_runs<br/>job_draft_publish_effects")]
-    ArtifactSvc["ArtifactStore Service<br/>(src/server/repositories/artifact-github.ts)<br/>CAS Commits · Owner-Verified Fast-Forward · Tree/Blob Reads"]
-    CopilotSDK["Factory-Managed Runtime<br/>(in-process Copilot SDK)"]
-    GitHubAgent["GitHub-Managed Runtime<br/>(agent-tasks.ts / GitHub REST)"]
-    Vault[("credentials.sqlite (Zone 3)")]
-  end
-
-  subgraph OtherFactory["Second Software Factory Instance (Other Platform)"]
-    InstanceB["Same owner · Same artifact branch<br/>ETag poll → Owner-verified fast-forward"]
-  end
-
-  subgraph GitHub["Connected GitHub Repository (Zone 9)"]
-    Branch["software-factory-artifacts-&lt;ownerAlias&gt;<br/>├── manifest.json<br/>├── attachments/...<br/>└── jobs/&lt;job-id&gt;/<br/>    ├── job.yaml<br/>    ├── versions/vN.yaml<br/>    └── runs/&lt;run-key&gt;.yaml"]
-    RepoData["Repo Issues, PRs, Workflows, Docs<br/>+ Published Issues / Draft PRs"]
-  end
-
-  UI -->|"HTTPS + CSRF + requestId"| Routes
-  Routes --> JobsSvc
-  JobsSvc --> JobCache
-  JobsSvc --> ArtifactSvc
-  JobsSvc --> CopilotSDK
-  JobsSvc --> GitHubAgent
-  ArtifactSvc -->|"short-lived token"| Vault
-  ArtifactSvc <-->|"Git Data API + Commit Verification"| Branch
-  InstanceB <-->|"Git Data API + CAS Slot Claims"| Branch
-  CopilotSDK -.->|"fenced read-only context"| RepoData
-  GitHubAgent <-->|"cloud agent task + draft PR"| RepoData
-  JobsSvc -->|"owner Publish (neutralized)"| RepoData
-```
+[Server components](../../architecture/diagrams/c3a-factory-server-components.md) and [job storage](../../architecture/data-model.md#artifact-branch).
 
 ### 5.2 Multi-Instance Cron Claim, Execution, and Draft Publication
 
-```mermaid
-sequenceDiagram
-  participant A as Factory Instance A
-  participant B as Factory Instance B
-  participant GH as GitHub Artifact Branch
-  participant RT as Copilot Runtime (Factory or GitHub)
-  actor Owner
-
-  Note over A,B: Cron slot 2026-12-10T07:30Z becomes due on both instances
-  par Competing CAS slot claim
-    A->>GH: commitArtifacts(jobs/ci-triage/runs/sched-20261210T0730Z.yaml, status=running, base=H0)
-    B->>GH: commitArtifacts(jobs/ci-triage/runs/sched-20261210T0730Z.yaml, status=running, base=H0)
-  end
-  GH-->>A: 200 OK (HEAD advances H0 → H1)
-  GH-->>B: 422 Not a fast-forward
-  B->>GH: inspectBranch() → verify commit H1 (GitHub verified + owner ID + valid YAML)
-  B->>B: Fast-forward cache to H1; see slot already claimed → skip execution
-
-  A->>RT: Execute job (fenced context + vN instructions + model)
-  RT-->>A: Neutralized report + staged drafts + usage/credits
-  A->>GH: commitArtifacts(runs/sched-20261210T0730Z.yaml, status=needs_decision, drafts=[pending], base=H1)
-  GH-->>A: 200 OK (HEAD H1 → H2)
-
-  Note over Owner,B: Owner opens JobsPage on Instance B (different machine)
-  B->>GH: Conditional GET /git/ref (ETag) → HEAD H2 (owner-verified fast-forward)
-  Owner->>B: Click "Publish" on staged draft #1 (requestId)
-  B->>B: Reserve job_draft_publish_effects (ADR 0018)
-  B->>GH: Create GitHub issue (neutralized title/body/labels)
-  GH-->>B: Issue #142 URL
-  B->>GH: commitArtifacts(runs/sched-20261210T0730Z.yaml, draft=published + issueUrl, base=H2)
-  GH-->>B: 200 OK (HEAD H2 → H3)
-```
+[S15 · Scheduled jobs and draft publication](../../architecture/diagrams/s15-job-claims.md)
 
 ---
 
@@ -446,7 +378,7 @@ One new forward-only timestamped migration `src/server/persistence/YYYYMMDDHHMMS
    - Step 1: For each active GitHub connection owned by the instance owner whose artifact branch is `ready` (or `pending`), run `syncConnectionJobs` (ETag-guarded).
    - Step 2: Poll any in-flight `github_managed` job runs claimed by **this** instance (or any `running` run whose `leaseExpiresAt` has passed, so another instance can reconcile or mark an abandoned crashed run `failed`!).
    - Step 3: For each `active` job whose branch is `ready`:
-     - Skip if `runtime === 'byoc'` (no BYOC server gateway yet — do not commit spurious failed runs every schedule tick).
+     - Skip if `runtime === 'byoc'` (pairing exists, but the scheduler has no BYOC executor).
      - Skip if `job_runs` already has a non-expired `outcome === 'running'` run for this job (max 1 concurrent execution per job).
      - Compute `dueSlotsInWindow(job.cron, job.timezone, now - 10 * 60_000, now)` (bounded **10-minute catch-up window** so waking a sleeping laptop never fires days of backlogged runs; pick only the most recent unclaimed slot in the window).
      - Build deterministic `runKey = 'sched-' + formatUtcSlot(slot)` (e.g. `sched-20261210T0730Z`). If `job_runs` already has `runKey`, skip.
@@ -577,7 +509,7 @@ Preserve the approved Production Proof visual design (`.impeccable/surfaces/src-
 - **Glossary (`GLOSSARY.md`):** Add *scheduled job*, *job contract*, *slot claim*, and *owner-verified fast-forward*.
 - **ADR & Architecture Docs:**
   - Add proposed ADR `docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md` and update `docs/adr/README.md`.
-  - Add a cross-reference amendment note in `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md` for owner-verified multi-instance fast-forward and `jobs/<job-id>/...`.
+  - Add a cross-reference amendment note in [artifact storage](../../architecture/data-model.md#artifact-branch) for owner-verified multi-instance fast-forward and `jobs/<job-id>/...`.
   - Update `docs/architecture/README.md`, `docs/architecture/data-model.md`, `docs/architecture/threat-model.md`, and Mermaid diagrams (`c3a-factory-server-components.md`, `t1-trust-boundaries-and-data-flows.md`).
 - **Container allowlist:** Add every new file and directory (`src/shared/jobs-*.ts`, `src/server/jobs/`, `src/server/http/job-routes.ts`, new migration SQL, `src/web/jobs/jobs-client.ts`) to `.containerignore`.
 - **Verification gates (on pinned Node 24.22.3):**

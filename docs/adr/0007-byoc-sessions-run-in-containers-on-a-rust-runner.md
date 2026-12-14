@@ -4,10 +4,14 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0006"]
-amended_by: ["0015", "0016", "0017"]
+amended_by: ["0015", "0016", "0017", "0027"]
 ---
 
 # BYOC sessions run in containers, on a cross-platform Rust runner that owns them
+
+> **Execution proposal.** The [runner](../../src-byoc/runner/) and [pairing](../architecture/diagrams/s7-pair-a-runner.md)
+> exist. The factory does not yet dispatch issue runs to the runner. See
+> [ADR 0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) for distribution and the embedded UI.
 
 The BYOC work mode ([ADR 0006](0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md)) needs a runner. It is:
 
@@ -23,7 +27,8 @@ A runner runs as many sessions at once as it reports room for, within a per-acco
 ## Why
 
 - **Runner-owned sessions keep the conversation local.** Hooks, tool calls and questions are handled next to the session, not across the network. The factory and the runner share one small protocol instead of the SDK's.
-- **It decouples BYOC from the factory's SDK.** The factory pins `@github/copilot-sdk` 1.0.34, whose protocol current runtimes no longer speak. The runner pins the stable Rust SDK 2.0.4 with a matching runtime image, and moves on its own schedule.
+- **It decouples BYOC from the factory's SDK.** The [Rust SDK](../../src-byoc/Cargo.toml)
+  and matching session image can move independently of the [Node SDK](../../package.json).
 - **Containers are mature on every platform; microVMs aren't.**
   - Firecracker is mature, but runs only on Linux.
   - Windows microVMs, such as NVX and WSL containers, are new.
@@ -78,7 +83,7 @@ flowchart LR
     R -->|Rust SDK on 127.0.0.1| C1
 ```
 
-See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md) and the [diagrams](../architecture/byoc-runner/README.md).
+See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md) and the [runner components](../architecture/diagrams/c3b-runner-components.md).
 
 ## Amendments
 

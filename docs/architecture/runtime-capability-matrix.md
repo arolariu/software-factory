@@ -18,7 +18,7 @@ issue-run option in [the current contract](../../src/server/runs/types.ts).
 | Execution boundary | GitHub's agent environment and repository configuration | File and shell tools on the host, **not a container sandbox**. Use trusted repositories. |
 | Factory customizations | No injected packages or owner loadouts | One [bundled role package](../../agents/) per turn, not the owner's saved skills, plugins or MCP servers |
 | Merge | Owner on GitHub or explicit confirmation in the portal | Same |
-| Implementation | [GitHub phases](../../src/server/runs/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/runs/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) |
+| Source and sequence | [GitHub phases](../../src/server/runs/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/runs/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) |
 
 Both use a single branch and draft PR for the run. Review documents live beside the
 plan in `docs/plans/issue-<number>/reviews/`. A run never silently changes runtimes.

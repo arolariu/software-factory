@@ -1,5 +1,7 @@
 # S9 · MCP tool call
 
+> **Proposed.** The current runner link gateway is not an MCP tool broker.
+
 **Question it answers:** how does a BYOC session's tool call travel through the runner's MCP shim, the runner link and the factory MCP gateway to a remote or local MCP server and back, and where is it refused?
 
 ```mermaid
