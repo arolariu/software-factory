@@ -1251,6 +1251,12 @@ async fn run_stream_protocol(
         guard.engine_available = Some(initial_telemetry.engine_available);
     }
 
+    // Apply bumped readoption epochs from `welcome.readoptedSessions` BEFORE attaching
+    // `link_handle` so `flusher_task` and subsequent RPCs immediately use the bumped epoch.
+    if let Some(readopted) = welcome.readopted_sessions.as_deref() {
+        session_manager.apply_readopted_sessions(readopted);
+    }
+
     // Activate duplex multiplexing on `link_handle`; guaranteed to detach on any return path.
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<OutboundFrame>(OUTBOUND_QUEUE_CAPACITY);
     link_handle.attach(outbound_tx.clone());

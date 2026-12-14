@@ -79,6 +79,11 @@ export interface HelloParams {
   heldSessions?: HeldSessionSummary[];
 }
 
+export interface ReadoptedSession {
+  leaseId: string;
+  epoch: number;
+}
+
 export interface WelcomeResult {
   protocolVersion: number;
   pairingState: 'needs_copilot' | 'paired';
@@ -86,6 +91,7 @@ export interface WelcomeResult {
   runnerId?: string;
   capabilities?: string[];
   gatewayAddr?: LinkAddr;
+  readoptedSessions?: ReadoptedSession[];
 }
 
 export interface HeartbeatParams {

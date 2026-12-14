@@ -512,6 +512,14 @@ pub struct HelloParams {
     pub held_sessions: Option<Vec<HeldSessionSummary>>,
 }
 
+/// Readopted lease epoch returned by the gateway in [`WelcomeResult`] on reconnect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadoptedSession {
+    pub lease_id: String,
+    pub epoch: u64,
+}
+
 /// Result returned by the gateway in response to `hello`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -528,6 +536,8 @@ pub struct WelcomeResult {
     pub capabilities: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_addr: Option<LinkAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readopted_sessions: Option<Vec<ReadoptedSession>>,
 }
 
 /// Parameters for periodic `heartbeat` JSON-RPC requests.

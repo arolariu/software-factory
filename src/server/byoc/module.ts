@@ -27,7 +27,7 @@ import type { ToolAuditEntry } from '../mcp-gateway/audit.js';
 import type { McpGateway } from '../mcp-gateway/module.js';
 import type { ArtifactBranchStore } from '../repositories/artifact-branch-store.js';
 import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
-import { redactAndTruncate, redactSecrets } from '../runs/factory-managed/redact.js';
+import { redactSecrets } from '../runs/factory-managed/redact.js';
 import { localSessionEventKinds, type LocalSessionEventKind } from '../runs/types.js';
 import { createRunnerCopilotFlows, type RunnerFlowStart } from './copilot-flows.js';
 import { createGatewaySupervisor, type GatewaySpawnFn } from './gateway-supervisor.js';
@@ -87,6 +87,7 @@ const DEFAULT_SCHEDULER_INTERVAL_MS = 30_000;
 const DEFAULT_INSTANCE_NAME = 'Software Factory';
 const HTTPS_RELAY_URL = /^https:\/\/[^\s]+$/;
 const MAX_CONSOLE_PAYLOAD_BYTES = 4096;
+const CONSOLE_TRUNCATION_SUFFIX = '\n… [truncated]';
 const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 const VALID_CONSOLE_EVENT_KINDS: ReadonlySet<string> = new Set<string>(localSessionEventKinds);
 
@@ -266,6 +267,50 @@ function omitUndefined<T extends Record<string, unknown>>(obj: T): { [K in keyof
   return out as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
+function buildBoundedConsoleTextPayload(
+  redactedText: string,
+  forceTruncatedFlag: boolean,
+): Record<string, unknown> {
+  const fullPayload = forceTruncatedFlag
+    ? { text: redactedText, truncated: true }
+    : { text: redactedText };
+  if (Buffer.byteLength(JSON.stringify(fullPayload), 'utf8') <= MAX_CONSOLE_PAYLOAD_BYTES) {
+    return fullPayload;
+  }
+
+  // Collect UTF-16 code-unit end offsets on Unicode code-point boundaries so truncation never
+  // splits a surrogate pair. Each code point serializes to >= 1 UTF-8 byte in JSON.
+  const boundaries: number[] = [0];
+  let offset = 0;
+  for (const ch of redactedText) {
+    offset += ch.length;
+    boundaries.push(offset);
+    if (boundaries.length > MAX_CONSOLE_PAYLOAD_BYTES) {
+      break;
+    }
+  }
+
+  let lo = 0;
+  let hi = boundaries.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = {
+      text: `${redactedText.slice(0, boundaries[mid]!)}${CONSOLE_TRUNCATION_SUFFIX}`,
+      truncated: true,
+    };
+    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= MAX_CONSOLE_PAYLOAD_BYTES) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  return {
+    text: `${redactedText.slice(0, boundaries[lo]!)}${CONSOLE_TRUNCATION_SUFFIX}`,
+    truncated: true,
+  };
+}
+
 function sanitizeConsoleEventPayload(raw: unknown): Record<string, unknown> {
   const redactedJson = redactSecrets(JSON.stringify(raw ?? {}));
   if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -276,12 +321,10 @@ function sanitizeConsoleEventPayload(raw: unknown): Record<string, unknown> {
         // Fall through to redacted text wrapper if a multi-field secret span crossed JSON delimiters.
       }
     }
-    const truncated = redactAndTruncate(redactedJson, { maxChars: 2_000 });
-    return { text: truncated.text, truncated: true };
+    return buildBoundedConsoleTextPayload(redactedJson, true);
   }
-  const text = typeof raw === 'string' ? raw : redactedJson;
-  const truncated = redactAndTruncate(text, { maxChars: 2_000 });
-  return truncated.truncated ? { text: truncated.text, truncated: true } : { text: truncated.text };
+  const text = typeof raw === 'string' ? redactSecrets(raw) : redactedJson;
+  return buildBoundedConsoleTextPayload(text, false);
 }
 
 function normalizeConsoleEventKind(kind: string): LocalSessionEventKind {
@@ -813,6 +856,12 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         }
 
         const gatewayAddr = gateway.ticketAddresses();
+        const heldSessions = parsed.params.heldSessions ?? [];
+        const reconciled = leaseStore.reconcileHeldSessions(updated.id, heldSessions);
+        const readoptedSessions = reconciled.readopted.map((lease) => ({
+          leaseId: lease.id,
+          epoch: lease.epoch,
+        }));
         gateway.send(
           connId,
           jsonRpcResult(parsed.id, {
@@ -822,15 +871,27 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
             heartbeatIntervalSecs: HEARTBEAT_INTERVAL_SECS,
             capabilities: [...RUNNER_CAPABILITIES],
             ...(gatewayAddr !== null ? { gatewayAddr } : {}),
+            ...(readoptedSessions.length > 0 ? { readoptedSessions } : {}),
           }),
         );
 
-        const reconciled = leaseStore.reconcileHeldSessions(updated.id, parsed.params.heldSessions ?? []);
+        const readoptedIds = new Set(reconciled.readopted.map((lease) => lease.id));
         for (const readopted of reconciled.readopted) {
           runPorts?.onLeaseChanged?.(readopted);
           for (const pendingAnswer of leaseStore.listUndeliveredAnswers(readopted.id)) {
             sendQuestionAnswer(connId, readopted, pendingAnswer);
           }
+        }
+        for (const held of heldSessions) {
+          if (readoptedIds.has(held.leaseId)) continue;
+          const existing = leaseStore.getLease(held.leaseId);
+          const revokeEpoch = existing && existing.epoch > held.epoch ? existing.epoch : held.epoch;
+          const rpcId = `sf-${nextOutboundRpcId++}`;
+          gateway.send(connId, jsonRpcRequest(rpcId, 'lease.revoke', {
+            leaseId: held.leaseId,
+            epoch: revokeEpoch,
+            reason: 'LEASE_NOT_CURRENT',
+          }));
         }
         for (const missing of reconciled.missing) {
           runPorts?.onLeaseChanged?.(missing);

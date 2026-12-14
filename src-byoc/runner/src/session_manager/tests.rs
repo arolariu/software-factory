@@ -39,10 +39,10 @@ use crate::{
         LoadoutGetParams, LoadoutGetResult, LoadoutManifest, LoadoutMcpToolEntry, METHOD_BLOB_GET,
         METHOD_GIT_PUSHED, METHOD_LOADOUT_GET, METHOD_QUESTION_ASK, METHOD_SESSION_EVENTS,
         METHOD_SESSION_STATE, METHOD_TOKEN_GET, METHOD_TOOL_CALL, METHOD_USAGE_REPORT, OkResult,
-        QuestionAnswerParams, QuestionAskParams, SessionEventItem, SessionEventsParams,
-        SessionEventsResult, SessionStateParams, TokenGetParams, TokenGetResult, TokenKind,
-        TokenPurpose, ToolCallOutcome, ToolCallParams, ToolCallResult, ToolCallResultBlob,
-        UsageReportParams, UsageSource,
+        QuestionAnswerParams, QuestionAskParams, ReadoptedSession, SessionEventItem,
+        SessionEventsParams, SessionEventsResult, SessionStateParams, TokenGetParams,
+        TokenGetResult, TokenKind, TokenPurpose, ToolCallOutcome, ToolCallParams, ToolCallResult,
+        ToolCallResultBlob, UsageReportParams, UsageSource,
     },
     settings::Settings,
     token::{SecretToken, TokenReason},
@@ -137,6 +137,7 @@ struct MockRpcPeer {
     events_error: Mutex<Option<i64>>,
     events_fixed_acked_seq: Mutex<Option<u64>>,
     events_rpc_count: AtomicUsize,
+    required_epoch: Mutex<Option<u64>>,
 }
 
 impl MockRpcPeer {
@@ -158,6 +159,7 @@ impl MockRpcPeer {
             events_error: Mutex::new(None),
             events_fixed_acked_seq: Mutex::new(None),
             events_rpc_count: AtomicUsize::new(0),
+            required_epoch: Mutex::new(None),
         })
     }
 
@@ -238,6 +240,15 @@ impl MockRpcPeer {
             METHOD_SESSION_EVENTS => {
                 self.events_rpc_count.fetch_add(1, Ordering::SeqCst);
                 let req: SessionEventsParams = serde_json::from_value(params).unwrap();
+                if let Some(expected) = *self.required_epoch.lock().unwrap()
+                    && req.epoch != expected
+                {
+                    return Err(LinkCallError::Rpc {
+                        code: ERR_LEASE_NOT_CURRENT,
+                        message: "Lease is not current".to_owned(),
+                        data: Some(json!({ "code": "LEASE_NOT_CURRENT", "detail": "EPOCH_STALE" })),
+                    });
+                }
                 if let Some(code) = *self.events_error.lock().unwrap() {
                     return Err(LinkCallError::Rpc {
                         code,
@@ -262,6 +273,15 @@ impl MockRpcPeer {
             }
             METHOD_TOOL_CALL => {
                 let req: ToolCallParams = serde_json::from_value(params).unwrap();
+                if let Some(expected) = *self.required_epoch.lock().unwrap()
+                    && req.epoch != expected
+                {
+                    return Err(LinkCallError::Rpc {
+                        code: ERR_LEASE_NOT_CURRENT,
+                        message: "Lease is not current".to_owned(),
+                        data: Some(json!({ "code": "LEASE_NOT_CURRENT", "detail": "EPOCH_STALE" })),
+                    });
+                }
                 let call_id = req.call_id.clone();
                 self.tool_calls.lock().unwrap().push(req);
                 if let Some(custom) = self.tool_call_override.lock().unwrap().clone() {
@@ -2030,4 +2050,124 @@ async fn post_turn_push_and_terminal_state_wait_for_transient_link_reconnect() {
     assert_eq!(backend.pushed_branches.load(Ordering::SeqCst), 1);
     assert_eq!(peer.git_pushes.lock().unwrap().len(), 1);
     assert_eq!(peer.usage_reports.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn apply_readopted_sessions_bumps_epoch_persists_lease_json_and_prevents_epoch_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+
+    let (loadout, blobs) = valid_loadout_fixture();
+    let digest = loadout.digest.clone();
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let peer_task_1 = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let entered_turn = Arc::new(Notify::new());
+    let entered_turn_hook = Arc::clone(&entered_turn);
+    let proceed_after_reconnect = Arc::new(Notify::new());
+    let proceed_hook = Arc::clone(&proceed_after_reconnect);
+    let tool_outcome = Arc::new(Mutex::new(None::<ToolCallOutcome>));
+    let tool_outcome_hook = Arc::clone(&tool_outcome);
+
+    backend.set_turn_hook(move |req| {
+        let entered_turn = Arc::clone(&entered_turn_hook);
+        let proceed = Arc::clone(&proceed_hook);
+        let tool_outcome = Arc::clone(&tool_outcome_hook);
+        async move {
+            entered_turn.notify_waiters();
+            proceed.notified().await;
+
+            // Emit an event (flushed by flusher_task) and execute tool.call after reconnect.
+            let _ = req.events.send(RawSessionEvent {
+                kind: "status".to_owned(),
+                payload: json!({ "step": "post-readopt" }),
+            });
+            let res = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-readopt",
+                    "get_run_context",
+                    json!({}),
+                )
+                .await
+                .expect("post-reconnect tool.call must succeed with bumped epoch 2");
+            *tool_outcome.lock().unwrap() = Some(res.outcome);
+            Ok(RunSessionOutcome::default())
+        }
+    });
+
+    let manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+    let res = manager
+        .handle_lease_offer(
+            sample_offer("lease-readopt", "sess-readopt", &digest),
+            link.clone(),
+        )
+        .await;
+    assert_eq!(res, LeaseOfferResult::accept());
+    entered_turn.notified().await;
+
+    // Simulate disconnect, then Factory welcome with bumped epoch = 2.
+    link.detach();
+    peer_task_1.abort();
+
+    // Lower/equal epochs and unknown lease IDs are ignored; higher epoch updates in-memory & disk.
+    manager.apply_readopted_sessions(&[
+        ReadoptedSession {
+            lease_id: "lease-unknown".to_owned(),
+            epoch: 9,
+        },
+        ReadoptedSession {
+            lease_id: "lease-readopt".to_owned(),
+            epoch: 1,
+        },
+        ReadoptedSession {
+            lease_id: "lease-readopt".to_owned(),
+            epoch: 2,
+        },
+    ]);
+
+    let held = manager.held_sessions().await;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].epoch, 2);
+
+    let lease_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("sessions/sess-readopt/lease.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(lease_json["epoch"], 2);
+
+    // Enforce epoch == 2 strictly on the reconnected peer BEFORE attaching link.
+    *peer.required_epoch.lock().unwrap() = Some(2);
+    let _peer_task_2 = peer.attach(&link);
+    proceed_after_reconnect.notify_waiters();
+
+    wait_until(Duration::from_secs(5), || async {
+        manager.telemetry().await.running_sessions == 0
+    })
+    .await;
+
+    assert_eq!(*tool_outcome.lock().unwrap(), Some(ToolCallOutcome::Ok));
+    assert!(
+        peer.tool_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.call_id == "call-readopt" && c.epoch == 2),
+        "tool.call must carry bumped epoch 2"
+    );
+    assert!(
+        peer.received_events.lock().unwrap().iter().any(|e| e
+            .payload
+            .get("step")
+            .and_then(|v| v.as_str())
+            == Some("post-readopt")),
+        "post-reconnect session.events must flush without EPOCH_STALE"
+    );
+    assert_eq!(backend.pushed_branches.load(Ordering::SeqCst), 1);
 }

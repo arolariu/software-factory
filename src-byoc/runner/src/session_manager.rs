@@ -51,9 +51,9 @@ use crate::{
         MAX_FRAME_BYTES, METHOD_BLOB_GET, METHOD_GIT_PUSHED, METHOD_LOADOUT_GET,
         METHOD_QUESTION_ASK, METHOD_SESSION_EVENTS, METHOD_SESSION_STATE, METHOD_TOKEN_GET,
         METHOD_TOOL_CALL, METHOD_USAGE_REPORT, OkResult, QuestionAnswerParams, QuestionAskParams,
-        SessionEventItem, SessionEventsParams, SessionEventsResult, SessionStateParams,
-        TokenGetParams, TokenGetResult, TokenKind, TokenPurpose, ToolCallOutcome, ToolCallParams,
-        ToolCallResult, UsageReportParams, UsageSource,
+        ReadoptedSession, SessionEventItem, SessionEventsParams, SessionEventsResult,
+        SessionStateParams, TokenGetParams, TokenGetResult, TokenKind, TokenPurpose,
+        ToolCallOutcome, ToolCallParams, ToolCallResult, UsageReportParams, UsageSource,
     },
     session::{
         LoadoutSpec, SessionPlan, SessionSpec, ShimToolSpec,
@@ -1183,6 +1183,49 @@ impl SessionManager {
             .collect();
         items.sort_by(|a, b| a.lease_id.cmp(&b.lease_id));
         items
+    }
+
+    /// Applies bumped lease epochs returned by Factory in `WelcomeResult::readopted_sessions`,
+    /// updating `ActiveSession.epoch` (when strictly greater) and atomically persisting each
+    /// updated `lease.json` before outbound RPCs resume on the new connection.
+    pub fn apply_readopted_sessions(&self, readopted: &[ReadoptedSession]) {
+        if readopted.is_empty() {
+            return;
+        }
+        let to_persist: Vec<(PathBuf, PersistedLease)> = {
+            let mut guard = self.lock_state();
+            let mut updates = Vec::new();
+            for item in readopted {
+                let Some(active) = guard.sessions.get_mut(&item.lease_id) else {
+                    continue;
+                };
+                if item.epoch <= active.epoch {
+                    continue;
+                }
+                active.epoch = item.epoch;
+                if let Ok(paths) = session_paths(&self.data_dir, &active.session_id) {
+                    updates.push((
+                        paths.root,
+                        PersistedLease {
+                            runner_id: active.runner_id.clone(),
+                            lease_id: active.lease_id.clone(),
+                            epoch: active.epoch,
+                            run_id: active.run_id.clone(),
+                            session_id: active.session_id.clone(),
+                            role: active.role.clone(),
+                            pass_kind: active.pass_kind.clone(),
+                            state: active.state.clone(),
+                            last_acked_seq: active.last_acked_seq,
+                            container_id: active.container_id.clone(),
+                        },
+                    ));
+                }
+            }
+            updates
+        };
+        for (session_root, persisted) in to_persist {
+            let _ = write_persisted_lease(&session_root, &persisted);
+        }
     }
 
     /// Probes engine availability and returns live runner telemetry.

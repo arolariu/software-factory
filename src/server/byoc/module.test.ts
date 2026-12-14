@@ -2585,7 +2585,8 @@ describe('createByocModule', () => {
       const answeredOffline = mod.answerQuestion(owner, 'run-1', 'q-off-1', 'Yes, proceed');
       expect(answeredOffline).toMatchObject({ id: 'q-off-1', state: 'answered', delivered: false, answer: 'Yes, proceed' });
 
-      // Runner reconnects with hello.heldSessions -> readopts at epoch 2 and immediately receives question.answer!
+      // Runner reconnects with hello.heldSessions -> welcome includes readoptedSessions with bumped epoch 2,
+      // delivers undelivered question.answer, and revokes any unrecognized held session!
       child.emitStdout({ type: 'conn_opened', connId: 'c-r2', remoteKey: key1, path: 'relay', authenticated: true });
       child.emitStdout({
         type: 'frame',
@@ -2594,11 +2595,31 @@ describe('createByocModule', () => {
           jsonrpc: '2.0', id: 'h-re', method: 'hello',
           params: {
             runnerId, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2, engineAvailable: true,
-            heldSessions: [{ leaseId: lease.id, epoch: 1, sessionId: 'sess-1', state: 'waiting_owner', lastAckedSeq: 2 }],
+            heldSessions: [
+              { leaseId: lease.id, epoch: 1, sessionId: 'sess-1', state: 'waiting_owner', lastAckedSeq: 2 },
+              { leaseId: 'lease-unknown-zombie', epoch: 4, sessionId: 'sess-zombie', state: 'running', lastAckedSeq: 0 },
+            ],
           },
         }),
       });
       expect(mod.getLease(lease.id)).toMatchObject({ state: 'active', epoch: 2 });
+      const welcomeRe = sendCommandsFor(child, 'c-r2').find((m) => m['id'] === 'h-re')!;
+      expect(welcomeRe['result']).toMatchObject({
+        readoptedSessions: [{ leaseId: lease.id, epoch: 2 }],
+      });
+      // Initial hello without readopted sessions omits readoptedSessions
+      const initialWelcome = sendCommandsFor(child, 'c-r1').find((m) => m['id'] === 'h-1')!;
+      expect((initialWelcome['result'] as Record<string, unknown>)['readoptedSessions']).toBeUndefined();
+
+      const zombieRevoke = sendCommandsFor(child, 'c-r2').find(
+        (m) => m['method'] === 'lease.revoke' && (m['params'] as { leaseId: string }).leaseId === 'lease-unknown-zombie',
+      )!;
+      expect(zombieRevoke['params']).toEqual({
+        leaseId: 'lease-unknown-zombie',
+        epoch: 4,
+        reason: 'LEASE_NOT_CURRENT',
+      });
+
       const qaMsg = sendCommandsFor(child, 'c-r2').find((m) => m['method'] === 'question.answer')!;
       expect(qaMsg['params']).toEqual({
         leaseId: lease.id,
@@ -2606,6 +2627,50 @@ describe('createByocModule', () => {
         sessionId: 'sess-1',
         questionId: 'q-off-1',
         answer: 'Yes, proceed',
+      });
+
+      // Post-reconnect session.events and tool.call succeed using bumped epoch 2 (while stale epoch 1 fails EPOCH_STALE)
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-r2',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 'req-ev-post-re-stale', method: 'session.events',
+          params: {
+            leaseId: lease.id, epoch: 1, sessionId: 'sess-1',
+            events: [{ seq: 3, kind: 'status', payload: { text: 'stale' }, occurredAt: '2026-12-14T00:00:03Z' }],
+          },
+        }),
+      });
+      expect(sendCommandsFor(child, 'c-r2').find((m) => m['id'] === 'req-ev-post-re-stale')).toMatchObject({
+        error: { code: RPC_LEASE_NOT_CURRENT, data: { code: 'LEASE_NOT_CURRENT', detail: 'EPOCH_STALE' } },
+      });
+
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-r2',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 'req-ev-post-re', method: 'session.events',
+          params: {
+            leaseId: lease.id, epoch: 2, sessionId: 'sess-1',
+            events: [{ seq: 3, kind: 'status', payload: { text: 'after-reconnect' }, occurredAt: '2026-12-14T00:00:03Z' }],
+          },
+        }),
+      });
+      expect(sendCommandsFor(child, 'c-r2').find((m) => m['id'] === 'req-ev-post-re')).toMatchObject({
+        result: { ackedSeq: 3 },
+      });
+
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-r2',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 'req-tool-post-re', method: 'tool.call',
+          params: { leaseId: lease.id, epoch: 2, sessionId: 'sess-1', callId: 'call-post-re', tool: 'docs__search', arguments: { q: 'after' } },
+        }),
+      });
+      await wait(10);
+      expect(sendCommandsFor(child, 'c-r2').find((m) => m['id'] === 'req-tool-post-re')).toMatchObject({
+        result: { callId: 'call-post-re', outcome: 'ok' },
       });
 
       // Runner acknowledges question.answer -> delivered flips to 1
@@ -2624,12 +2689,38 @@ describe('createByocModule', () => {
           jsonrpc: '2.0', id: 'h-re2', method: 'hello',
           params: {
             runnerId, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2, engineAvailable: true,
-            heldSessions: [{ leaseId: lease.id, epoch: 2, sessionId: 'sess-1', state: 'active', lastAckedSeq: 2 }],
+            heldSessions: [{ leaseId: lease.id, epoch: 2, sessionId: 'sess-1', state: 'active', lastAckedSeq: 3 }],
           },
         }),
       });
       expect(sendCommandsFor(child, 'c-r3').some((m) => m['method'] === 'question.answer')).toBe(false);
       expect(mod.getLease(lease.id)?.epoch).toBe(3);
+
+      // 6b. Multi-byte UTF-8 (3-byte CJK, 4-byte emoji on odd UTF-16 offset) and JSON-escaped quotes stay <= 4096 UTF-8 bytes without splitting surrogate pairs
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-r3',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 'req-ev-utf8', method: 'session.events',
+          params: {
+            leaseId: lease.id, epoch: 3, sessionId: 'sess-1',
+            events: [
+              { seq: 4, kind: 'assistant_message', payload: '漢'.repeat(2000), occurredAt: '2026-12-14T00:00:04Z' },
+              { seq: 5, kind: 'assistant_message', payload: `a${'🚀'.repeat(1500)}`, occurredAt: '2026-12-14T00:00:04Z' },
+              { seq: 6, kind: 'assistant_message', payload: '"'.repeat(2500), occurredAt: '2026-12-14T00:00:04Z' },
+              { seq: 7, kind: 'assistant_message', payload: { msg: '🚀\\"漢'.repeat(900) }, occurredAt: '2026-12-14T00:00:04Z' },
+            ],
+          },
+        }),
+      });
+      expect(sendCommandsFor(child, 'c-r3').find((m) => m['id'] === 'req-ev-utf8')).toMatchObject({ result: { ackedSeq: 7 } });
+      for (const ev of appendedEvents.slice(-4)) {
+        const serialized = JSON.stringify(ev.payload);
+        expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(4096);
+        expect(ev.payload['truncated']).toBe(true);
+        expect(typeof ev.payload['text']).toBe('string');
+        expect((ev.payload['text'] as string).isWellFormed()).toBe(true);
+      }
 
       // Old epoch (1) on git.pushed is now fenced!
       child.emitStdout({
@@ -2698,7 +2789,7 @@ describe('createByocModule', () => {
       expect(sendCommandsFor(child, 'c-r3').find((m) => m['id'] === 'req-after-revoke')).toMatchObject({
         error: { code: RPC_LEASE_NOT_CURRENT, data: { code: 'LEASE_NOT_CURRENT', detail: 'REVOKED' } },
       });
-      expect(appendedEvents).toHaveLength(2);
+      expect(appendedEvents).toHaveLength(7);
 
       // 9. recordToolAudit writes directly through ByocModule
       mod.recordToolAudit({
@@ -3040,7 +3131,7 @@ describe('createByocModule', () => {
             leaseId: l1.id, epoch: 3, sessionId: 'sess-e1',
             events: [
               { seq: 1, kind: 'custom_unknown_kind', payload: 'hello world', occurredAt: 'not-a-date' },
-              { seq: 2, kind: 'status', payload: 'x'.repeat(2500), occurredAt: '2026-12-14T00:00:00Z' },
+              { seq: 2, kind: 'status', payload: 'x'.repeat(5000), occurredAt: '2026-12-14T00:00:00Z' },
             ],
           },
         }),

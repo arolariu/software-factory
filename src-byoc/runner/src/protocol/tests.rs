@@ -40,6 +40,7 @@ async fn frame_round_trip_and_rejects_over_1_mib_frame() {
                 runner_id: None,
                 capabilities: None,
                 gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap(),
@@ -289,10 +290,10 @@ fn session_rpc_payloads_round_trip_redact_tokens_reject_unknown_fields_and_encod
         METHOD_GATEWAY_RELAY_UPDATED, METHOD_GIT_PUSHED, METHOD_LEASE_OFFER, METHOD_LEASE_REVOKE,
         METHOD_LOADOUT_GET, METHOD_QUESTION_ANSWER, METHOD_QUESTION_ASK, METHOD_SESSION_EVENTS,
         METHOD_SESSION_STATE, METHOD_TOKEN_GET, METHOD_TOKEN_ROTATED, METHOD_TOOL_CALL,
-        METHOD_USAGE_REPORT, OkResult, QuestionAnswerParams, QuestionAskParams, SessionEventItem,
-        SessionEventsParams, SessionEventsResult, TokenGetParams, TokenGetResult, TokenKind,
-        TokenPurpose, TokenRotatedKind, TokenRotatedParams, ToolCallOutcome, ToolCallParams,
-        ToolCallResult, ToolCallResultBlob, UsageReportParams, UsageSource,
+        METHOD_USAGE_REPORT, OkResult, QuestionAnswerParams, QuestionAskParams, ReadoptedSession,
+        SessionEventItem, SessionEventsParams, SessionEventsResult, TokenGetParams, TokenGetResult,
+        TokenKind, TokenPurpose, TokenRotatedKind, TokenRotatedParams, ToolCallOutcome,
+        ToolCallParams, ToolCallResult, ToolCallResultBlob, UsageReportParams, UsageSource,
     };
     use factory_link::LinkAddr;
 
@@ -365,16 +366,33 @@ fn session_rpc_payloads_round_trip_redact_tokens_reject_unknown_fields_and_encod
             CAPABILITY_MCP_SHIM_V1.to_owned(),
         ]),
         gateway_addr: Some(gw_addr.clone()),
+        readopted_sessions: Some(vec![ReadoptedSession {
+            lease_id: "lease-1".to_owned(),
+            epoch: 2,
+        }]),
     };
     let welcome_val = serde_json::to_value(&welcome).unwrap();
     assert_eq!(
         welcome_val["gatewayAddr"]["relay"],
         "https://relay.example.com"
     );
+    assert_eq!(welcome_val["readoptedSessions"][0]["leaseId"], "lease-1");
+    assert_eq!(welcome_val["readoptedSessions"][0]["epoch"], 2);
     assert_eq!(
         serde_json::from_value::<WelcomeResult>(welcome_val).unwrap(),
         welcome
     );
+    let welcome_minimal = WelcomeResult {
+        protocol_version: PROTOCOL_VERSION,
+        pairing_state: PairingState::Paired,
+        heartbeat_interval_secs: 30,
+        runner_id: None,
+        capabilities: None,
+        gateway_addr: None,
+        readopted_sessions: None,
+    };
+    let minimal_val = serde_json::to_value(&welcome_minimal).unwrap();
+    assert!(minimal_val.get("readoptedSessions").is_none());
 
     let hb = HeartbeatParams {
         capacity: 4,

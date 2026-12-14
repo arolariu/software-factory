@@ -36,17 +36,18 @@ use crate::{
     pairing::{PAIRING_FILE, PAIRING_VERSION, PairingRecord, PairingState},
     protocol::{
         BlobGetParams, BlobGetResult, CommitAuthor, ERR_METHOD_NOT_FOUND, GitChangedFile,
-        HeartbeatParams, HeartbeatResult, HelloParams, JsonRpcId, JsonRpcMessage, LeaseOfferParams,
-        LeaseOfferResult, LeaseRevokeParams, LoadoutFileEntry, LoadoutGetResult, LoadoutManifest,
-        METHOD_BLOB_GET, METHOD_GIT_PUSHED, METHOD_HEARTBEAT, METHOD_HELLO, METHOD_LEASE_OFFER,
-        METHOD_LEASE_REVOKE, METHOD_LOADOUT_GET, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED,
-        METHOD_QUESTION_ANSWER, METHOD_QUESTION_ASK, METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED,
-        METHOD_SESSION_EVENTS, METHOD_SESSION_STATE, METHOD_TOKEN_GET, METHOD_TOKEN_ROTATED,
+        HeartbeatParams, HeartbeatResult, HelloParams, JsonRpcId, JsonRpcMessage,
+        LeaseNotCurrentDetail, LeaseOfferParams, LeaseOfferResult, LeaseRevokeParams,
+        LoadoutFileEntry, LoadoutGetResult, LoadoutManifest, METHOD_BLOB_GET, METHOD_GIT_PUSHED,
+        METHOD_HEARTBEAT, METHOD_HELLO, METHOD_LEASE_OFFER, METHOD_LEASE_REVOKE,
+        METHOD_LOADOUT_GET, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED, METHOD_QUESTION_ANSWER,
+        METHOD_QUESTION_ASK, METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, METHOD_SESSION_EVENTS,
+        METHOD_SESSION_STATE, METHOD_TOKEN_GET, METHOD_TOKEN_ROTATED, METHOD_TOOL_CALL,
         METHOD_USAGE_REPORT, OkResult, PROTOCOL_VERSION, PairClaimParams, PairClaimResult,
-        PairingUpdatedParams, QuestionAnswerParams, SessionEventsParams, SessionEventsResult,
-        TokenGetParams, TokenGetResult, TokenKind, TokenPurpose, TokenRotatedKind,
-        TokenRotatedParams, UnpairParams, WelcomeResult, host_arch, host_platform, read_frame,
-        write_frame,
+        PairingUpdatedParams, QuestionAnswerParams, ReadoptedSession, SessionEventsParams,
+        SessionEventsResult, TokenGetParams, TokenGetResult, TokenKind, TokenPurpose,
+        TokenRotatedKind, TokenRotatedParams, ToolCallOutcome, ToolCallParams, ToolCallResult,
+        UnpairParams, WelcomeResult, host_arch, host_platform, read_frame, write_frame,
     },
     session_manager::{
         BackendError, CommitInContainerRequest, CopiedBranchDiff, CopyAndDiffRequest,
@@ -449,6 +450,7 @@ async fn worker_connects_exchanges_hello_welcome_updates_state_and_heartbeats() 
                 runner_id: None,
                 capabilities: None,
                 gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -599,6 +601,7 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
                     runner_id: None,
                     capabilities: None,
                     gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -800,6 +803,7 @@ async fn worker_reconnects_after_gateway_drop() {
                 runner_id: None,
                 capabilities: None,
                 gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -831,6 +835,7 @@ async fn worker_reconnects_after_gateway_drop() {
                 runner_id: None,
                 capabilities: None,
                 gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -1027,6 +1032,7 @@ async fn worker_handles_reload_from_unpaired_to_paired_and_settings_update() {
                 runner_id: None,
                 capabilities: None,
                 gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -1162,6 +1168,7 @@ async fn worker_unpaired_preserves_cleanup_error_and_stops_reconnecting() {
                         runner_id: None,
                         capabilities: None,
                         gateway_addr: None,
+                        readopted_sessions: None,
                     },
                 )
                 .unwrap();
@@ -1279,6 +1286,7 @@ async fn worker_welcome_preserves_pairing_save_error() {
                 runner_id: None,
                 capabilities: None,
                 gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -1434,6 +1442,7 @@ async fn worker_keeps_pending_claim_when_welcome_omits_runner_id() {
                     runner_id: None,
                     capabilities: None,
                     gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -1630,6 +1639,7 @@ async fn worker_reconnects_when_gateway_stops_acknowledging_heartbeats() {
                     runner_id: None,
                     capabilities: None,
                     gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -1961,6 +1971,7 @@ async fn worker_updates_pairing_on_welcome_gateway_addr_and_relay_updated_notifi
                     CAPABILITY_MCP_SHIM_V1.to_owned(),
                 ]),
                 gateway_addr: Some(refreshed_for_gw),
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -2091,6 +2102,7 @@ async fn worker_keeps_pending_claim_error_when_welcome_updates_gateway_addr_with
                     runner_id: None,
                     capabilities: None,
                     gateway_addr: Some(updated_addr_for_gw),
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -2341,6 +2353,17 @@ async fn worker_multiplexes_lease_offer_without_blocking_and_reports_held_sessio
                 .await
                 .unwrap();
             *got_answer.lock().unwrap() = Some(ans);
+            let tool_res = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-quic-reconn",
+                    "get_run_context",
+                    json!({}),
+                )
+                .await
+                .expect("post-reconnect tool.call must use bumped epoch 2");
+            assert_eq!(tool_res.outcome, ToolCallOutcome::Ok);
             Ok(RunSessionOutcome {
                 ai_credits: Some(0.5),
                 premium_requests: Some(1),
@@ -2385,6 +2408,7 @@ async fn worker_multiplexes_lease_offer_without_blocking_and_reports_held_sessio
                     runner_id: None,
                     capabilities: None,
                     gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -2506,12 +2530,17 @@ async fn worker_multiplexes_lease_offer_without_blocking_and_reports_held_sessio
                 runner_id: None,
                 capabilities: None,
                 gateway_addr: None,
+                readopted_sessions: Some(vec![ReadoptedSession {
+                    lease_id: "lease-q1".to_owned(),
+                    epoch: 2,
+                }]),
             },
         )
         .unwrap();
         write_frame(&mut send2, &welcome2).await.unwrap();
 
         let mut saw_buffered_event = false;
+        let mut saw_tool_call = false;
         let mut saw_git_pushed = false;
         let mut saw_usage = false;
         let mut saw_ended = false;
@@ -2520,83 +2549,124 @@ async fn worker_multiplexes_lease_offer_without_blocking_and_reports_held_sessio
         while !saw_ended {
             let frame = read_frame(&mut reader2).await.unwrap().unwrap();
             match frame {
-                JsonRpcMessage::Request { id, method, params } => match method.as_str() {
-                    METHOD_SESSION_EVENTS => {
-                        let ev: SessionEventsParams = serde_json::from_value(params).unwrap();
-                        for item in ev.events {
-                            if item.payload.get("step").and_then(|v| v.as_str())
-                                == Some("buffered-while-offline")
-                            {
-                                saw_buffered_event = true;
-                            }
-                            acked_seq = acked_seq.max(item.seq);
-                        }
-                        let reply =
-                            JsonRpcMessage::response(id, &SessionEventsResult { acked_seq })
-                                .unwrap();
-                        write_frame(&mut send2, &reply).await.unwrap();
+                JsonRpcMessage::Request { id, method, params } => {
+                    // Every post-reconnect session RPC must use the bumped readoption epoch = 2.
+                    if method != METHOD_HEARTBEAT
+                        && params.get("epoch").and_then(|v| v.as_u64()) != Some(2)
+                    {
+                        let err = JsonRpcMessage::lease_not_current_error(
+                            Some(id),
+                            LeaseNotCurrentDetail::EpochStale,
+                            "Epoch stale on reconnected link",
+                        );
+                        write_frame(&mut send2, &err).await.unwrap();
+                        panic!(
+                            "post-reconnect {method} used stale epoch {:?} instead of 2",
+                            params.get("epoch")
+                        );
                     }
-                    METHOD_QUESTION_ASK => {
-                        let reply = JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
-                        write_frame(&mut send2, &reply).await.unwrap();
-                        if !answered_question {
-                            answered_question = true;
-                            let answer_req = JsonRpcMessage::request(
-                                200u64,
-                                METHOD_QUESTION_ANSWER,
-                                &QuestionAnswerParams {
-                                    lease_id: "lease-q1".to_owned(),
-                                    epoch: 1,
-                                    session_id: "sess-q1".to_owned(),
-                                    question_id: "q-quic-1".to_owned(),
-                                    answer: "yes-quic".to_owned(),
+                    match method.as_str() {
+                        METHOD_SESSION_EVENTS => {
+                            let ev: SessionEventsParams = serde_json::from_value(params).unwrap();
+                            assert_eq!(ev.epoch, 2);
+                            for item in ev.events {
+                                if item.payload.get("step").and_then(|v| v.as_str())
+                                    == Some("buffered-while-offline")
+                                {
+                                    saw_buffered_event = true;
+                                }
+                                acked_seq = acked_seq.max(item.seq);
+                            }
+                            let reply =
+                                JsonRpcMessage::response(id, &SessionEventsResult { acked_seq })
+                                    .unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_TOOL_CALL => {
+                            let tc: ToolCallParams = serde_json::from_value(params).unwrap();
+                            assert_eq!(tc.epoch, 2);
+                            saw_tool_call = true;
+                            let reply = JsonRpcMessage::response(
+                                id,
+                                &ToolCallResult {
+                                    call_id: tc.call_id,
+                                    outcome: ToolCallOutcome::Ok,
+                                    code: None,
+                                    message: None,
+                                    content: Some(json!([{"type": "text", "text": "ok"}])),
+                                    structured_content: None,
+                                    result_blob: None,
                                 },
                             )
                             .unwrap();
-                            write_frame(&mut send2, &answer_req).await.unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
                         }
-                    }
-                    METHOD_TOKEN_GET => {
-                        let reply = JsonRpcMessage::response(
-                            id,
-                            &TokenGetResult {
-                                token: Zeroizing::new("gho_PUSH_TOK".to_owned()),
-                                expires_in_secs: 3600,
-                            },
-                        )
-                        .unwrap();
-                        write_frame(&mut send2, &reply).await.unwrap();
-                    }
-                    METHOD_GIT_PUSHED => {
-                        saw_git_pushed = true;
-                        let reply = JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
-                        write_frame(&mut send2, &reply).await.unwrap();
-                    }
-                    METHOD_USAGE_REPORT => {
-                        saw_usage = true;
-                        let reply = JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
-                        write_frame(&mut send2, &reply).await.unwrap();
-                    }
-                    METHOD_SESSION_STATE => {
-                        if params.get("state").and_then(|v| v.as_str()) == Some("ended") {
-                            saw_ended = true;
+                        METHOD_QUESTION_ASK => {
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                            if !answered_question {
+                                answered_question = true;
+                                let answer_req = JsonRpcMessage::request(
+                                    200u64,
+                                    METHOD_QUESTION_ANSWER,
+                                    &QuestionAnswerParams {
+                                        lease_id: "lease-q1".to_owned(),
+                                        epoch: 2,
+                                        session_id: "sess-q1".to_owned(),
+                                        question_id: "q-quic-1".to_owned(),
+                                        answer: "yes-quic".to_owned(),
+                                    },
+                                )
+                                .unwrap();
+                                write_frame(&mut send2, &answer_req).await.unwrap();
+                            }
                         }
-                        let reply = JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
-                        write_frame(&mut send2, &reply).await.unwrap();
+                        METHOD_TOKEN_GET => {
+                            let reply = JsonRpcMessage::response(
+                                id,
+                                &TokenGetResult {
+                                    token: Zeroizing::new("gho_PUSH_TOK".to_owned()),
+                                    expires_in_secs: 3600,
+                                },
+                            )
+                            .unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_GIT_PUSHED => {
+                            saw_git_pushed = true;
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_USAGE_REPORT => {
+                            saw_usage = true;
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_SESSION_STATE => {
+                            if params.get("state").and_then(|v| v.as_str()) == Some("ended") {
+                                saw_ended = true;
+                            }
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_HEARTBEAT => {
+                            let reply = JsonRpcMessage::response(
+                                id,
+                                &HeartbeatResult {
+                                    ok: Some(true),
+                                    pairing_state: None,
+                                },
+                            )
+                            .unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        other => panic!("unexpected rpc on conn 2: {other}"),
                     }
-                    METHOD_HEARTBEAT => {
-                        let reply = JsonRpcMessage::response(
-                            id,
-                            &HeartbeatResult {
-                                ok: Some(true),
-                                pairing_state: None,
-                            },
-                        )
-                        .unwrap();
-                        write_frame(&mut send2, &reply).await.unwrap();
-                    }
-                    other => panic!("unexpected rpc on conn 2: {other}"),
-                },
+                }
                 JsonRpcMessage::Response {
                     id: JsonRpcId::Number(200),
                     ..
@@ -2608,6 +2678,10 @@ async fn worker_multiplexes_lease_offer_without_blocking_and_reports_held_sessio
         assert!(
             saw_buffered_event,
             "buffered offline event must flush on reconnect"
+        );
+        assert!(
+            saw_tool_call,
+            "post-reconnect tool.call must succeed with bumped epoch 2"
         );
         assert!(saw_git_pushed, "git.pushed must be sent");
         assert!(saw_usage, "usage.report must be sent");
@@ -2735,6 +2809,7 @@ async fn worker_routes_token_rotated_and_lease_revoke_and_aborts_on_runner_unpai
                     runner_id: None,
                     capabilities: None,
                     gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap(),
@@ -2981,6 +3056,7 @@ async fn inbound_revoke_applies_even_when_stream_drops_immediately() {
                     runner_id: None,
                     capabilities: None,
                     gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap(),

@@ -574,7 +574,7 @@ export function createByocLeaseStore(
       return db.transaction(() => {
         const rows = db.prepare<[string], LeaseRow>(`
           SELECT * FROM byoc_leases
-          WHERE runner_id = ? AND state IN ('active', 'waiting_owner', 'lapsed')
+          WHERE runner_id = ? AND state IN ('offered', 'active', 'waiting_owner', 'lapsed')
           ORDER BY created_at ASC, id ASC
         `).all(runnerId);
         if (rows.length === 0) return { readopted: [], missing: [] };
@@ -591,15 +591,24 @@ export function createByocLeaseStore(
         for (const row of rows) {
           const held = heldByLease.get(row.id);
           if (held && held.sessionId === row.session_row_id && held.epoch === row.epoch) {
-            const hasOpenQuestion = selectHasOpenQuestionForLease.get(row.id) !== undefined;
-            const nextState: ByocLeaseState = hasOpenQuestion ? 'waiting_owner' : 'active';
-            db.prepare(`
-              UPDATE byoc_leases
-              SET state = ?, epoch = epoch + 1, lapsed_at = NULL, lapse_deadline_at = NULL, updated_at = ?
-              WHERE id = ?
-            `).run(nextState, at, row.id);
+            if (row.state === 'offered') {
+              db.prepare(`
+                UPDATE byoc_leases
+                SET state = 'active', epoch = epoch + 1, accepted_at = ?, consecutive_declines = 0,
+                    lapsed_at = NULL, lapse_deadline_at = NULL, updated_at = ?
+                WHERE id = ?
+              `).run(at, at, row.id);
+            } else {
+              const hasOpenQuestion = selectHasOpenQuestionForLease.get(row.id) !== undefined;
+              const nextState: ByocLeaseState = hasOpenQuestion ? 'waiting_owner' : 'active';
+              db.prepare(`
+                UPDATE byoc_leases
+                SET state = ?, epoch = epoch + 1, lapsed_at = NULL, lapse_deadline_at = NULL, updated_at = ?
+                WHERE id = ?
+              `).run(nextState, at, row.id);
+            }
             readopted.push(mapLease(selectLeaseById.get(row.id)!));
-          } else {
+          } else if (row.state !== 'offered') {
             db.prepare(`
               UPDATE byoc_leases
               SET state = 'failed', error_code = 'SESSION_MISSING', error_category = 'interrupted',

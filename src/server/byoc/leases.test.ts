@@ -337,6 +337,68 @@ describe('ByocLeaseStore', () => {
     expect(expired[0]).toMatchObject({ id: l3.id, state: 'failed', errorCode: 'RUNNER_LOST' });
   });
 
+  it('readopts matching offered leases whose accept reply was lost while leaving unmatched offered leases untouched', () => {
+    h.seedRunAndSession('run-1', 'sess-accepted-lost');
+    h.seedRunAndSession('run-2', 'sess-never-received');
+
+    const acceptedLost = h.leases.enqueueLease({
+      runId: 'run-1',
+      sessionRowId: 'sess-accepted-lost',
+      runnerId: 'runner-1',
+      role: 'implementer',
+      passKind: 'implement_piece',
+      offer: sampleOffer(),
+    });
+    const neverReceived = h.leases.enqueueLease({
+      runId: 'run-2',
+      sessionRowId: 'sess-never-received',
+      runnerId: 'runner-1',
+      role: 'planner',
+      passKind: 'planner_initial',
+      offer: sampleOffer(),
+    });
+
+    // Give acceptedLost a prior decline so consecutiveDeclines === 1 and epoch === 2 on re-offer.
+    const firstOffer = h.leases.markOffered(acceptedLost.id)!;
+    h.leases.recordOfferDeclineOrTimeout(acceptedLost.id, firstOffer.epoch, 'CAPACITY_FULL');
+    const secondOffer = h.leases.markOffered(acceptedLost.id)!;
+    expect(secondOffer).toMatchObject({ state: 'offered', epoch: 2, consecutiveDeclines: 1 });
+
+    const unreceivedOffer = h.leases.markOffered(neverReceived.id)!;
+    expect(unreceivedOffer).toMatchObject({ state: 'offered', epoch: 1 });
+
+    // Runner reconnects holding acceptedLost (its { accepted: true } reply was dropped),
+    // and NOT holding neverReceived.
+    const reconciled = h.leases.reconcileHeldSessions('runner-1', [
+      {
+        leaseId: acceptedLost.id,
+        epoch: 2,
+        sessionId: 'sess-accepted-lost',
+        state: 'running',
+        lastAckedSeq: 0,
+      },
+    ]);
+
+    expect(reconciled.readopted).toHaveLength(1);
+    expect(reconciled.readopted[0]).toMatchObject({
+      id: acceptedLost.id,
+      state: 'active',
+      epoch: 3,
+      acceptedAt: h.now(),
+      consecutiveDeclines: 0,
+    });
+    expect(reconciled.missing).toEqual([]);
+
+    // Unmatched offered lease stays offered and still times out normally.
+    expect(h.leases.getLease(neverReceived.id)).toMatchObject({
+      state: 'offered',
+      epoch: 1,
+      acceptedAt: null,
+    });
+    h.advance(OFFER_TIMEOUT_MS);
+    expect(h.leases.listTimedOutOffers().map((l) => l.id)).toEqual([neverReceived.id]);
+  });
+
   it('manages questions lifecycle, idempotency, offline answers, delivery tracking, session.events dedup, and tool audit', () => {
     h.seedRunAndSession('run-1', 'sess-1');
     const l1 = h.leases.enqueueLease({

@@ -250,6 +250,7 @@ async fn daemon_control_unpair_disconnects_worker_and_transitions_to_unpaired() 
                         runner_id: None,
                         capabilities: None,
                         gateway_addr: None,
+                        readopted_sessions: None,
                     };
                     let reply = JsonRpcMessage::response(id, &welcome).unwrap();
                     let _ = write_frame(&mut send, &reply).await;
