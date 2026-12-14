@@ -382,3 +382,105 @@ Each prompt uses Copilot premium requests at the model's rate. Roughly:
 | 8. Safe git | 5 minutes | None: git makes the commit in the container |
 | 9. Pinned MCP tools | 5 minutes | 1 session, 1 prompt |
 | 10. A runner's Copilot grant | 10 minutes, and a second approval | 2 sessions, 2 prompts |
+
+## Telemetry and observability
+
+Software Factory emits vendor-neutral OpenTelemetry traces, metrics, and logs across both the Svelte portal (`src/web/telemetry/*`) and the Fastify server (`src/server/telemetry/*`) with W3C Trace Context (`traceparent`) correlation and zero external infrastructure required ([ADR 0031](docs/adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md), [telemetry flow diagram](docs/architecture/diagrams/telemetry-flow.mmd)). Shared OTel JS v3 exact pins (`@opentelemetry/api@1.10.0`, `@opentelemetry/sdk-trace@3.1.2`, `@opentelemetry/resources@3.1.2`) add zero new npm dependencies and `15.77 kB` gzipped to the Vite web bundle.
+
+Every server and browser record passes through `src/server/telemetry/sanitize.ts` before export: tokens, cookies, authorization headers, vault secrets, prompts, transcripts, SQL parameters, URL query strings, and raw exception messages are dropped or redacted to `'[REDACTED]'`. Errors are normalized into `{ type, code, frames }` with up to 6 repo-relative stack frames (`src/...`, `dist/...`, `assets/...`, or `node:...`).
+
+### NDJSON record format
+
+Every line written to `stdout`, `<dataDir>/telemetry/otel.ndjson`, and `GET /api/telemetry/stream` is a single-line JSON `TelemetryRecord` (`src/shared/api/telemetry-schemas.ts`) with a common envelope:
+
+| Field | Type | Description |
+|---|---|---|
+| `seq` | integer | Monotonic process-local sequence number (also the SSE `id:`) |
+| `ts` | ISO-8601 UTC | Record timestamp |
+| `signal` | `'trace' \| 'metric' \| 'log'` | OpenTelemetry signal type |
+| `source` | `'server' \| 'browser'` | Originating side |
+| `service` | string | Service name (`software-factory` or `software-factory-web` by default) |
+| `traceId` / `spanId` / `parentSpanId` | 32-hex / 16-hex (optional) | W3C Trace Context identifiers |
+
+Signal-specific fields:
+
+- **`trace`**: `name`, `kind` (`server` \| `client` \| `internal` \| `producer` \| `consumer`), `status` (`ok` \| `error` \| `unset`), `durationMs`, `attrs`, optional `events` (`[{ ts, name, attrs }]`), optional `error` (`{ type, code, frames? }`).
+- **`metric`**: `name`, `kind` (`counter` \| `up_down_counter` \| `gauge` \| `histogram`), optional `unit`, `attrs` (correlation IDs stripped for bounded cardinality), plus `value` (counters/gauges) or `count`/`sum`/`min`/`max` (histograms).
+- **`log`**: `level` (`debug` \| `info` \| `warn` \| `error`), `event` (structured event code), `attrs`, optional `error` (`{ type, code, frames? }`).
+
+Example correlated lines:
+
+```json
+{"seq":41,"ts":"2026-12-14T03:00:01.120Z","signal":"trace","source":"browser","service":"software-factory-web","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","name":"ui.action.run_launch","kind":"internal","status":"ok","durationMs":142,"attrs":{"ui.action":"run_launch","ui.route":"/runs"}}
+{"seq":42,"ts":"2026-12-14T03:00:01.124Z","signal":"trace","source":"server","service":"software-factory","traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"b7ad6b7169203331","parentSpanId":"00f067aa0ba902b7","name":"POST /api/connections/:id/runs","kind":"server","status":"ok","durationMs":38,"attrs":{"http.request.method":"POST","http.route":"/api/connections/:id/runs","http.response.status_code":201,"run.id":"run_01"}}
+```
+
+### Attaching as a developer or AI coding agent
+
+1. **`stdout` NDJSON (live server terminal):** Running `npm start` or the container HTTP server writes every sanitized NDJSON record to `stdout`. `stdout` is attached exclusively by `runCli()` when starting the HTTP server—never in `desktop-sidecar.ts` (preserving Tauri's `ready <port>` frame), `setup-code`, `rebind-github-app`, or Vitest.
+2. **Rolling file `<dataDir>/telemetry/otel.ndjson` (zero-auth local & post-crash inspection):** `startServer()` attaches the rolling file sink automatically (including desktop sidecar runs; directory mode `0o700`, file mode `0o600`, max `10 MB` per file, 1 rotated backup `otel.1.ndjson` for a `20 MB` cap, `1,000`-line backpressure drop queue). Inspect directly with `rg`, `tail`, or `jq`:
+
+   ```bash
+   # Follow all browser + server records live
+   tail -f ./data/telemetry/otel.ndjson
+
+   # Reconstruct one full browser -> Fastify -> SQLite/git trace
+   rg '4bf92f3577b34da6a3ce929d0e0e4736' ./data/telemetry/otel.ndjson
+
+   # Filter only errors and warnings
+   rg '"status":"error"|"level":"error"|"level":"warn"' ./data/telemetry/otel.ndjson
+   ```
+
+3. **Owner-authenticated HTTP/SSE tap (`/api/telemetry/recent` and `/api/telemetry/stream`):** Backed by a `2,000`-record in-memory ring buffer. Both endpoints require an authenticated owner session cookie (`Cache-Control: no-store`) and accept identical query filters: `signal` (`trace` \| `metric` \| `log`), `source` (`server` \| `browser`), `traceId` (32-hex), `level` (`debug` \| `info` \| `warn` \| `error`), `namePrefix`, `afterSeq`, and `limit` (1–500). `GET /api/telemetry/stream` streams `event: telemetry` frames with `id: <seq>`, 15s `: keepalive` comments, and `Last-Event-ID` resume:
+
+   ```bash
+   # Snapshot the last 100 trace records
+   curl -sS -b cookies.txt 'http://127.0.0.1:3000/api/telemetry/recent?signal=trace&limit=100'
+
+   # Stream live server + browser logs for one trace, resuming from seq 42
+   curl -sSN -b cookies.txt -H 'Last-Event-ID: 42' \
+     'http://127.0.0.1:3000/api/telemetry/stream?traceId=4bf92f3577b34da6a3ce929d0e0e4736'
+   ```
+
+The portal discovers runtime settings from `GET /api/telemetry/config` (public, non-secret) and submits batches to `POST /api/telemetry/ingest` (same-origin + `X-CSRF-Token` + owner session or unclaimed setup pre-session; max 50 records / 64 KB / 600 records/min). All `/api/telemetry/*` routes and `/healthz` are self-excluded from tracing to prevent feedback loops.
+
+### Supported `OTEL_*` environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `OTEL_SDK_DISABLED` | `false` | Set to `true` or `1` to disable all server SDK providers, local sink outputs, and browser telemetry (`GET /api/telemetry/config` returns `enabled: false`). |
+| `OTEL_SERVICE_NAME` | `software-factory` | Backend `service.name`; browser uses `<serviceName>-web`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | _(unset)_ | Comma-separated `key=value` pairs; `deployment.environment` or `deployment.environment.name` sets the deployment environment (falls back to `NODE_ENV`, then `development`). |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Trace sampler: `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, or `parentbased_traceidratio`. |
+| `OTEL_TRACES_SAMPLER_ARG` | _(unset; `0.1` for ratio samplers)_ | Sampling ratio in `[0, 1]` when using `traceidratio` or `parentbased_traceidratio`. |
+| `OTEL_TRACES_EXPORTER` | `otlp` | `otlp` (local NDJSON sink + OTLP fan-out when endpoint set), `console` (local NDJSON sink only), or `none` (disable traces). |
+| `OTEL_METRICS_EXPORTER` | `otlp` | `otlp` (local NDJSON sink + OTLP fan-out when endpoint set), `console` (local NDJSON sink only), or `none` (disable metrics). |
+| `OTEL_LOGS_EXPORTER` | `otlp` | `otlp` (local NDJSON sink + OTLP fan-out when endpoint set), `console` (local NDJSON sink only), or `none` (disable logs). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | Base OTLP collector endpoint for all signals (HTTP appends `/v1/traces`, `/v1/metrics`, `/v1/logs`). |
+| `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` | _(unset)_ | Per-signal full OTLP endpoint override. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | OTLP transport for all signals: `http/protobuf`, `http/json`, or `grpc`. |
+| `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_PROTOCOL` | _(inherits above)_ | Per-signal OTLP transport override (`http/protobuf`, `http/json`, or `grpc`). |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `10000` | Metric export interval in milliseconds (minimum `1000`). |
+
+### Disabling telemetry
+
+```bash
+OTEL_SDK_DISABLED=true npm start
+```
+
+### Local OTLP collector recipe (optional)
+
+No observability backend is checked into or bundled with Software Factory. To fan out sanitized server and browser signals (preserving full browser-to-server W3C trace linkage) to an ephemeral local OTLP collector alongside the local NDJSON sink:
+
+```bash
+# 1. Start a temporary local OTLP receiver (for example, Grafana's all-in-one LGTM image)
+podman run --rm -p 127.0.0.1:4318:4318 -p 127.0.0.1:3001:3000 \
+  docker.io/grafana/otel-lgtm:latest
+
+# 2. Start Software Factory pointed at the local OTLP HTTP/protobuf receiver
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+  npm start
+```
+
+Open `http://127.0.0.1:3001` to inspect correlated `software-factory` and `software-factory-web` traces, metrics, and logs; `stdout`, `<dataDir>/telemetry/otel.ndjson`, and `/api/telemetry/{stream,recent}` continue working simultaneously.

@@ -472,6 +472,10 @@ Copies of `factory.sqlite` and `credentials.sqlite` taken together, so vault ref
 An exact version of something two parts of the factory must agree on (an SDK, the Copilot runtime, Node, git, iroh, the Rust toolchain, an image digest), recorded in a manifest, a lock file or one constant, and moved only by one tested pull request ([ADR 0024](docs/adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), proposed).
 _Avoid_: Range, latest
 
+**Telemetry sink**:
+The single always-on NDJSON diagnostic fan-out hub (`TelemetrySink`, `src/server/telemetry/sink.ts`) into which all sanitized server and browser OpenTelemetry traces, metrics, and logs converge: `stdout` (HTTP CLI runs only, never desktop sidecar or CLI subcommands), the bounded rolling file `<dataDir>/telemetry/otel.ndjson` (`10 MB` × 2, `0o700`/`0o600`), and the `2,000`-record in-memory ring buffer serving owner-authenticated `GET /api/telemetry/recent` and `GET /api/telemetry/stream` ([ADR 0031](docs/adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md), proposed).
+_Avoid_: Log collector, observability backend
+
 ## Trust
 
 **Trust zone**:

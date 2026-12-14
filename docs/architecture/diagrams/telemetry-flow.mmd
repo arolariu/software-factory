@@ -1,0 +1,50 @@
+flowchart LR
+  subgraph browser["Svelte Portal (src/web — OTel JS v3, StackContextManager)"]
+    ui_nav["ui.document.load (NavTiming)<br/>ui.navigate &amp; trackAction()"]
+    ui_fetch["tracedFetch()<br/>(injects W3C traceparent)"]
+    ui_sse["openRunConsoleStream() SSE<br/>window errors &amp; logUiEvent()"]
+    ui_batch["BrowserIngestSpanProcessor<br/>(2s / 20-record batcher,<br/>keepalive fetch on unload)"]
+    ui_nav --> ui_batch
+    ui_fetch --> ui_batch
+    ui_sse --> ui_batch
+  end
+
+  subgraph server["Fastify Process (src/server — NodeSDK, self-excluding /api/telemetry/* &amp; /healthz)"]
+    cfg["GET /api/telemetry/config<br/>(public, non-secret)"]
+    ingest["POST /api/telemetry/ingest<br/>(same-origin + X-CSRF-Token + auth;<br/>50 records / 64 KB / 600 rec/min)"]
+    http_edge["@fastify/otel + HTTP + Undici<br/>(extracts W3C traceparent)"]
+    boundaries["Boundary Wrappers<br/>SQLite proxy (factory/vault)<br/>git-exec &amp; provider-http"]
+    domain["Domain Spans, Metrics &amp; logEvent()<br/>(runs, local sessions, jobs, BYOC,<br/>capabilities, identity, sync)"]
+
+    http_edge --> boundaries
+    http_edge --> domain
+    boundaries --> domain
+  end
+
+  subgraph gate["Centralized Privacy Gate (ADR 0023)"]
+    sanitize["src/server/telemetry/sanitize.ts<br/>Hard-blocked keys &amp; secret patterns<br/>Allow-listed attrs &amp; metric cardinality guard<br/>SafeErrorInfo (no raw message, &le;6 frames)"]
+  end
+
+  subgraph outputs["Unified TelemetrySink (src/server/telemetry/sink.ts) &amp; Optional Fan-Out"]
+    sink["TelemetrySink<br/>(monotonic seq, non-blocking fan-out)"]
+    stdout_out["stdout NDJSON<br/>(runCli HTTP server only;<br/>skipped in desktop-sidecar,<br/>CLI subcommands &amp; Vitest)"]
+    file_out["Rolling File<br/>&lt;dataDir&gt;/telemetry/otel.ndjson<br/>(10 MB &times; 2 = 20 MB cap,<br/>0o700 dir / 0o600 file,<br/>1,000-line drop queue)"]
+    ring_out["2,000-Record Ring Buffer<br/>GET /api/telemetry/stream (owner SSE, Last-Event-ID)<br/>GET /api/telemetry/recent (owner JSON snapshot)"]
+    otlp_out["Optional OTLP Collector Fan-Out<br/>(OTEL_EXPORTER_OTLP_* via<br/>http/protobuf, http/json, or grpc;<br/>preserves browser traceId/spanId)"]
+
+    sink --> stdout_out
+    sink --> file_out
+    sink --> ring_out
+  end
+
+  cfg -. "runtime browser config" .-> ui_batch
+  ui_fetch -- "W3C traceparent on /api/*" --> http_edge
+  ui_batch -- "batched JSON + X-CSRF-Token" --> ingest
+
+  ingest --> sanitize
+  http_edge --> sanitize
+  boundaries --> sanitize
+  domain --> sanitize
+
+  sanitize -- "Ndjson*Exporters + browser records" --> sink
+  sanitize -. "when OTEL_EXPORTER_OTLP_* set" .-> otlp_out
