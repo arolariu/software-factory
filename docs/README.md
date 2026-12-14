@@ -1,8 +1,16 @@
 # Software Factory documentation
 
-Start with the [quick start](../README.md) to run a factory. For terminology, use
+Start with the [quick start](../README.md#quick-start) to run a factory. For terminology, use
 the [glossary](../GLOSSARY.md). The [product brief](../PRODUCT.md) and
 [design system](../DESIGN.md) describe who the portal is for and how it should feel.
+
+## Run, diagnose and contribute
+
+- [Operations](operations.md): deploy a container, build the desktop app, configure
+  GitHub access, pair a runner and recover an instance.
+- [Troubleshooting](../SUPPORT.md) · [Telemetry](telemetry.md) · [Security and private reporting](../SECURITY.md)
+- [Contributing and tests](../CONTRIBUTING.md) · [Agent instructions](../AGENTS.md) ·
+  [Development proofs](live-proofs.md)
 
 ## Understand the implementation
 

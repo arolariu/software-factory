@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a change to a Software Factory workflow.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe a concrete workflow for one owner. Use invented examples, not private repository data.
+        For sensitive reports, follow the [security policy](https://github.com/arolariu/software-factory/blob/main/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the current steps and where they fall short.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should change?
+      description: Include what the owner should see, decide or approve before anything is written.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would we know it works?
+      description: Give an example result, including how unavailable data or a failed action should appear.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds

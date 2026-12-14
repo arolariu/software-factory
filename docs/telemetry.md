@@ -1,0 +1,74 @@
+# Inspecting telemetry
+
+For a run's history, use its **Activity** tab. For a slow request or a service
+failure, use telemetry. The portal and server emit OpenTelemetry traces, metrics
+and logs; W3C trace context connects browser requests to server activity.
+No collector is required. See [T2](architecture/diagrams/t2-telemetry-flow.md)
+and [ADR 0031](adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md).
+
+## Follow a request
+
+The CLI server writes newline-delimited JSON to standard output. A rolling file
+in the data directory also works on desktop, where stdout is reserved for the
+sidecar protocol. With the default local directory:
+
+```bash
+tail -f data/telemetry/otel.ndjson
+rg '"status":"error"|"level":"error"|"level":"warn"' data/telemetry/otel.ndjson
+```
+
+Find a record near the failure, then search for its `traceId` to follow the
+request across `browser` and `server`. `spanId` and `parentSpanId` identify
+individual operations. Each [record](../src/shared/api/telemetry-schemas.ts)
+has `seq`, `ts`, `signal`, `source` and `service`. Traces include duration and
+status, metrics carry values or histogram summaries, and logs carry event codes.
+
+The [sink](../src/server/telemetry/sink.ts) rotates `otel.ndjson` at 10 MiB
+and keeps `otel.1.ndjson`. Output queues are bounded and can drop records under
+pressure. This is not an audit log. The [sanitizer](../src/server/telemetry/sanitize.ts)
+filters sensitive fields, but files can still contain operational identifiers.
+Protect them and review excerpts before sharing.
+
+## Inspect recent events in the browser
+
+These [endpoints](../src/server/http/telemetry-routes.ts) require an owner
+session. Use the signed-in browser; do not export cookies for a bug report.
+
+- `GET /api/telemetry/recent?signal=trace&limit=100` reads the in-memory ring
+  (2,000 records across signals).
+- `GET /api/telemetry/stream` sends `telemetry` server-sent events with sequence
+  IDs and 15-second keepalives. Resume with `Last-Event-ID` within the available
+  history. Sequences are local to the process, not durable across restarts.
+
+The query schema supports `signal`, `source`, `traceId`, `level`, `namePrefix`,
+`afterSeq` and `limit` (1–500). The portal discovers its settings at
+`GET /api/telemetry/config` and submits browser batches to
+`POST /api/telemetry/ingest`. The browser never needs collector credentials.
+
+## Configure export
+
+Supply settings to the server at startup. For a trusted local HTTP receiver:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 npm start
+```
+
+To disable the telemetry SDK and browser collection instead, use
+`OTEL_SDK_DISABLED=true npm start`.
+
+| [Setting](../src/server/telemetry/config.ts) | Behavior |
+|---|---|
+| `OTEL_SDK_DISABLED` | `true` or `1` disables telemetry. Default: enabled. |
+| `OTEL_SERVICE_NAME` | Defaults to `software-factory`; the browser adds `-web`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Comma-separated `key=value` pairs, including `deployment.environment.name`. Never include secrets. |
+| `OTEL_TRACES_SAMPLER` | `always_on`, `always_off`, `traceidratio` or their `parentbased_` forms. Default: `parentbased_always_on`. |
+| `OTEL_TRACES_SAMPLER_ARG` | Ratio from 0 to 1 for ratio samplers. The [server sampler](../src/server/telemetry/sdk.ts) defaults to 1. |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` (default) adds export when an endpoint is configured, `console` keeps local output, `none` disables that SDK exporter. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No remote endpoint by default. For HTTP, the SDK appends `/v1/traces`, `/v1/metrics` or `/v1/logs`. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` (default), `http/json` or `grpc`. |
+| `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds, default `10000`, minimum `1000`. |
+
+Per-signal `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT` and
+`OTEL_EXPORTER_OTLP_<SIGNAL>_PROTOCOL` override the shared values. Replace
+`<SIGNAL>` with `TRACES`, `METRICS` or `LOGS`. Use the **full** URL, including
+the signal path, for an HTTP endpoint override.
