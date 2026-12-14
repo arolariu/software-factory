@@ -9,7 +9,7 @@
   "createdInFactory": true,
   "origin": "composer",
   "createdAt": "2026-12-13T11:14:20.000Z",
-  "updatedAt": "2026-12-14T20:06:24.873Z",
+  "updatedAt": "2026-12-14T22:05:25.059Z",
   "createdBy": {
     "ownerAlias": "arolariu",
     "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
@@ -20,7 +20,7 @@
     {
       "runId": "f366cec0-92ea-4359-95d9-d6fefb964856",
       "relation": "parent",
-      "state": "needs_attention",
+      "state": "resolving_conflicts",
       "startedAt": "2026-12-13T11:17:56.002Z"
     }
   ]
