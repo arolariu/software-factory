@@ -2073,6 +2073,19 @@ describe('check-merge-state.mjs', () => {
       ok: false,
       conflictMarkers: [{ path: 'conflict.txt', line: 2, marker: '|||||||' }],
     });
+
+    // Orphan ======= left behind in a source file after removing <<<<<<< and >>>>>>> MUST be caught.
+    writeFileSync(join(dir, 'conflict.txt'), 'ours\n=======\ntheirs\n', 'utf8');
+    const orphanSep = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+    ]);
+    expect(orphanSep.exitCode).toBe(1);
+    expect(orphanSep.json).toMatchObject({
+      ok: false,
+      conflictMarkers: [{ path: 'conflict.txt', line: 2, marker: '=======' }],
+    });
   });
 
   it('detects .git/hooks and .git/config tampering in check-merge-state.mjs', { timeout: 30_000 }, () => {

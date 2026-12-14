@@ -12,6 +12,7 @@ const SHA_PATTERN = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const CONFIG_SHA256_PATTERN = /^[0-9a-fA-F]{64}$/;
 const CONFLICT_MARKER_RE = /^(?:<{7,}|\|{7,}|>{7,})(?:[ \t]|$)/;
 const CONFLICT_SEPARATOR_RE = /^={7,}$/;
+const SETEXT_DOC_EXT_RE = /\.(?:md|markdown|mdx|rst)$/i;
 const ALLOWED_GIT_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'PATHEXT'];
 const DANGEROUS_LOCAL_CONFIG_KEYS = new Set([
   'core.fsmonitor',
@@ -283,6 +284,7 @@ function scanFilesForConflictMarkers(workspaceCanonical, candidatePaths, diagnos
     }
 
     const lines = content.split(/\r?\n/);
+    const isSetextDoc = SETEXT_DOC_EXT_RE.test(relPath);
     let conflictDepth = 0;
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
@@ -299,14 +301,19 @@ function scanFilesForConflictMarkers(workspaceCanonical, candidatePaths, diagnos
         } else if (marker.startsWith('>')) {
           conflictDepth = Math.max(0, conflictDepth - 1);
         }
-      } else if (conflictDepth > 0) {
+      } else {
         const sepMatch = CONFLICT_SEPARATOR_RE.exec(line);
         if (sepMatch) {
-          markers.push({
-            path: relPath,
-            line: i + 1,
-            marker: sepMatch[0],
-          });
+          // Genuine Setext H1 underlines appear only in Markdown/reST files immediately after a non-blank text line.
+          const isSetextUnderline =
+            conflictDepth === 0 && isSetextDoc && i > 0 && lines[i - 1].trim().length > 0;
+          if (!isSetextUnderline) {
+            markers.push({
+              path: relPath,
+              line: i + 1,
+              marker: sepMatch[0],
+            });
+          }
         }
       }
     }
