@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1661,8 +1661,30 @@ describe('check-merge-state.mjs', () => {
     expect(markers.every((m) => m.path === 'src/app.txt')).toBe(true);
     expect(markers.some((m) => m.path === 'assets/blob.bin')).toBe(false);
 
-    // Resolve src/app.txt and stage it while keeping MERGE_HEAD active -> exit 0
+    // Resolve src/app.txt in the working tree WITHOUT staging (factory-managed working-tree resolution flow) -> exit 0
     writeFileSync(join(dir, 'src', 'app.txt'), 'header\nbase side\nfeature side\n', 'utf8');
+    const resolvedUnstaged = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--base-ref', 'main',
+      '--expected-head', headSha,
+      '--expected-base', baseSha,
+    ]);
+    expect(resolvedUnstaged.exitCode).toBe(0);
+    expect(resolvedUnstaged.json).toMatchObject({
+      ok: true,
+      mode: 'active-merge',
+      headSha,
+      baseSha,
+      headMoved: false,
+      baseMoved: false,
+      mergeInProgress: true,
+      unmergedFiles: ['src/app.txt'],
+      conflictMarkers: [],
+      forbiddenPaths: [],
+    });
+
+    // Staging src/app.txt while keeping MERGE_HEAD active also passes -> exit 0
     git(dir, ['add', 'src/app.txt']);
     const resolved = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
@@ -1791,7 +1813,6 @@ describe('check-merge-state.mjs', () => {
       expect.arrayContaining([
         'Could not query unmerged index entries.',
         'Could not query git working tree status.',
-        'Could not list workspace files for conflict marker scan.',
       ]),
     );
 
@@ -1920,6 +1941,128 @@ describe('check-merge-state.mjs', () => {
       ok: false,
       forbiddenPaths: ['.git/config'],
     });
+  });
+
+  it('requires MERGE_HEAD and rejects rebase state in active-merge mode', { timeout: 30_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    writeFileSync(join(dir, 'file.txt'), 'base\n', 'utf8');
+    git(dir, ['add', '.']);
+    const headSha = gitCommit(dir, 'initial');
+
+    // Dirty checkout with no MERGE_HEAD must fail active-merge mode.
+    writeFileSync(join(dir, 'file.txt'), 'dirty\n', 'utf8');
+    const noMergeHead = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--expected-head', headSha,
+    ]);
+    expect(noMergeHead.exitCode).toBe(1);
+    expect(noMergeHead.json).toMatchObject({ ok: false, mergeInProgress: false });
+
+    // Paused rebase state (even if MERGE_HEAD also exists) must fail active-merge mode.
+    mkdirSync(join(dir, '.git', 'rebase-merge'), { recursive: true });
+    writeFileSync(join(dir, '.git', 'MERGE_HEAD'), `${headSha}\n`, 'utf8');
+    const rebaseActive = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--expected-head', headSha,
+    ]);
+    expect(rebaseActive.exitCode).toBe(1);
+    expect(rebaseActive.json).toMatchObject({ ok: false, mergeInProgress: true });
+    expect(rebaseActive.json?.['diagnostics']).toEqual(
+      expect.arrayContaining(['Rebase is in progress in active-merge mode.']),
+    );
+  });
+
+  it('scopes conflict-marker scans to relevant files and fails closed on unreadable candidates while allowing deletions', { timeout: 30_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    mkdirSync(join(dir, 'fixtures'), { recursive: true });
+    // Pre-existing fixture file with example conflict markers.
+    writeFileSync(
+      join(dir, 'fixtures', 'conflict-example.txt'),
+      '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n',
+      'utf8',
+    );
+    writeFileSync(join(dir, 'app.txt'), 'v1\n', 'utf8');
+    writeFileSync(join(dir, 'removed.txt'), 'gone soon\n', 'utf8');
+    git(dir, ['add', '.']);
+    const baseSha = gitCommit(dir, 'initial with conflict fixture');
+
+    git(dir, ['checkout', '-b', 'feature']);
+    writeFileSync(join(dir, 'app.txt'), 'v2\n', 'utf8');
+    git(dir, ['add', 'app.txt']);
+    const headSha = gitCommit(dir, 'clean feature edit');
+
+    // Untouched fixture with conflict markers must NOT fail clean mode.
+    const cleanWithFixture = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--base-ref', 'main',
+      '--expected-head', headSha,
+      '--expected-base', baseSha,
+    ]);
+    expect(cleanWithFixture.exitCode).toBe(0);
+    expect(cleanWithFixture.json).toMatchObject({ ok: true, conflictMarkers: [] });
+
+    // Intentionally deleted candidate file during active merge is allowed (ENOENT).
+    writeFileSync(join(dir, '.git', 'MERGE_HEAD'), `${baseSha}\n`, 'utf8');
+    rmSync(join(dir, 'removed.txt'), { force: true });
+    const deletedAllowed = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--base-ref', 'main',
+      '--expected-head', headSha,
+      '--expected-base', baseSha,
+    ]);
+    expect(deletedAllowed.exitCode).toBe(0);
+    expect(deletedAllowed.json).toMatchObject({ ok: true, conflictMarkers: [] });
+
+    // Unreadable candidate file (broken symlink or chmod 000 on POSIX) must fail inspection.
+    const danglingPath = join(dir, 'dangling-candidate.txt');
+    let testedUnreadable = false;
+    try {
+      symlinkSync(join(dir, 'does-not-exist-target.txt'), danglingPath);
+      const danglingRes = runScript(CHECK_MERGE_STATE, [
+        '--workspace', dir,
+        '--mode', 'active-merge',
+        '--base-ref', 'main',
+        '--expected-head', headSha,
+        '--expected-base', baseSha,
+      ]);
+      expect(danglingRes.exitCode).toBe(1);
+      expect(danglingRes.json).toMatchObject({ ok: false });
+      testedUnreadable = true;
+      rmSync(danglingPath, { force: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'EACCES') throw error;
+    }
+
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const unreadablePath = join(dir, 'unreadable.txt');
+      writeFileSync(unreadablePath, 'secret\n', 'utf8');
+      chmodSync(unreadablePath, 0o000);
+      try {
+        const unreadableRes = runScript(CHECK_MERGE_STATE, [
+          '--workspace', dir,
+          '--mode', 'active-merge',
+          '--base-ref', 'main',
+          '--expected-head', headSha,
+          '--expected-base', baseSha,
+        ]);
+        expect(unreadableRes.exitCode).toBe(1);
+        expect(unreadableRes.json).toMatchObject({ ok: false });
+        testedUnreadable = true;
+      } finally {
+        chmodSync(unreadablePath, 0o644);
+        rmSync(unreadablePath, { force: true });
+      }
+    }
+    expect(testedUnreadable || process.platform === 'win32').toBe(true);
   });
 });
 

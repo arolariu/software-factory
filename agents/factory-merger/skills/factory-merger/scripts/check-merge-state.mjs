@@ -160,47 +160,71 @@ function isBinaryFile(fullPath) {
   }
 }
 
-function scanWorkspaceForConflictMarkers(workspaceCanonical) {
-  let lsOutput;
-  try {
-    lsOutput = runGit(workspaceCanonical, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
-  } catch {
-    return { markers: [], failed: true };
-  }
-
-  const candidatePaths = [...new Set(parseNullPathList(lsOutput))].sort();
+function scanFilesForConflictMarkers(workspaceCanonical, candidatePaths, diagnostics) {
   const markers = [];
+  let failed = false;
 
-  for (const relPath of candidatePaths) {
+  for (const relPath of [...new Set(candidatePaths)].sort()) {
     if (isGitMetadataPath(relPath)) continue;
     const fullPath = join(workspaceCanonical, relPath);
-    let st;
+    let lst;
     try {
-      st = lstatSync(fullPath);
-    } catch {
+      lst = lstatSync(fullPath);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        // Intentionally deleted candidate file.
+        continue;
+      }
+      failed = true;
+      diagnostics.push(`Could not inspect candidate file for conflict markers: ${relPath}.`);
       continue;
     }
-    if (!st.isFile()) continue;
 
-    try {
-      const real = realpathSync(fullPath);
-      if (!isStrictlyInside(workspaceCanonical, real)) continue;
-    } catch {
+    if (lst.isDirectory()) {
       continue;
     }
+
+    let real;
+    try {
+      real = realpathSync(fullPath);
+    } catch {
+      failed = true;
+      diagnostics.push(`Could not resolve candidate file for conflict markers: ${relPath}.`);
+      continue;
+    }
+
+    if (!isStrictlyInside(workspaceCanonical, real)) {
+      failed = true;
+      diagnostics.push(`Candidate file resolves outside workspace root: ${relPath}.`);
+      continue;
+    }
+
+    let targetStat;
+    try {
+      targetStat = statSync(real);
+    } catch {
+      failed = true;
+      diagnostics.push(`Could not stat candidate file for conflict markers: ${relPath}.`);
+      continue;
+    }
+    if (!targetStat.isFile()) continue;
 
     let binary;
     try {
-      binary = isBinaryFile(fullPath);
+      binary = isBinaryFile(real);
     } catch {
+      failed = true;
+      diagnostics.push(`Could not read candidate file for conflict markers: ${relPath}.`);
       continue;
     }
     if (binary) continue;
 
     let content;
     try {
-      content = readFileSync(fullPath, 'utf8');
+      content = readFileSync(real, 'utf8');
     } catch {
+      failed = true;
+      diagnostics.push(`Could not read candidate file for conflict markers: ${relPath}.`);
       continue;
     }
 
@@ -234,7 +258,7 @@ function scanWorkspaceForConflictMarkers(workspaceCanonical) {
     }
   }
 
-  return { markers, failed: false };
+  return { markers, failed };
 }
 
 function isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet) {
@@ -612,11 +636,35 @@ function main() {
     diagnostics.push('Could not query git working tree status.');
   }
 
-  const conflictScan = scanWorkspaceForConflictMarkers(workspaceCanonical);
+  const candidateSet = new Set([...unmergedFiles, ...dirtyFiles]);
+  if (mode === 'clean' && headSha !== null) {
+    if (baseSha !== null && baseSha !== headSha) {
+      try {
+        const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', baseSha, headSha]);
+        for (const p of parseNullPathList(diffOut)) {
+          candidateSet.add(p);
+        }
+      } catch {
+        inspectionFailed = true;
+        diagnostics.push('Could not diff committed synchronization changes for conflict marker scan.');
+      }
+    } else if (baseSha === null && readGitObjectOid(workspaceCanonical, 'HEAD^2') !== null) {
+      try {
+        const diffOut = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', 'HEAD^1', 'HEAD']);
+        for (const p of parseNullPathList(diffOut)) {
+          candidateSet.add(p);
+        }
+      } catch {
+        inspectionFailed = true;
+        diagnostics.push('Could not diff merge commit changes for conflict marker scan.');
+      }
+    }
+  }
+
+  const conflictScan = scanFilesForConflictMarkers(workspaceCanonical, [...candidateSet], diagnostics);
   const conflictMarkers = conflictScan.markers;
   if (conflictScan.failed) {
     inspectionFailed = true;
-    diagnostics.push('Could not list workspace files for conflict marker scan.');
   }
 
   const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigSha256, diagnostics);
@@ -640,7 +688,7 @@ function main() {
   }
   const forbiddenPaths = [...forbiddenSet].sort();
 
-  if (unmergedFiles.length > 0) {
+  if (mode === 'clean' && unmergedFiles.length > 0) {
     diagnostics.push(`Unmerged files present: ${unmergedFiles.join(', ')}.`);
   }
   if (conflictMarkers.length > 0) {
@@ -657,7 +705,19 @@ function main() {
     if (dirtyFiles.length > 0) {
       diagnostics.push(`Working tree has ${dirtyFiles.length} dirty file(s) in clean mode.`);
     }
+  } else {
+    if (!hasMergeHead) {
+      diagnostics.push('No active merge in progress (MERGE_HEAD is missing) in active-merge mode.');
+    }
+    if (hasRebaseHead) {
+      diagnostics.push('Rebase is in progress in active-merge mode.');
+    }
   }
+
+  const modeStateOk =
+    mode === 'active-merge'
+      ? hasMergeHead && !hasRebaseHead
+      : !mergeInProgress && dirtyFiles.length === 0 && unmergedFiles.length === 0;
 
   const ok =
     !inspectionFailed &&
@@ -665,10 +725,9 @@ function main() {
     !baseRefUnresolved &&
     !headMoved &&
     !baseMoved &&
-    unmergedFiles.length === 0 &&
     conflictMarkers.length === 0 &&
     forbiddenPaths.length === 0 &&
-    (mode === 'active-merge' || (!mergeInProgress && dirtyFiles.length === 0));
+    modeStateOk;
 
   emit(
     {
