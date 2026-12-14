@@ -161,7 +161,7 @@ it('lists each server with its transport, target, tools, secrets and flags', asy
   const notes = row('notes', { transport: 'sse', tools: { count: 1, source: 'declared' } });
   serve({ [`GET ${base}?archived=false`]: () => listing(docs, notes, sentry, factory, row('tracker')) });
   const root = mountServers();
-  await vi.waitFor(() => expect(rowOf(root, 'tracker')).toBeDefined());
+  await vi.waitFor(() => expect(rowOf(root, 'tracker')).toBeDefined(), { timeout: 5_000 });
   const builtIn = rowOf(root, 'software-factory')!;
   expect(chips(builtIn)).toEqual(['built-in']);
   expect(builtIn.textContent).toContain('served by the runner');

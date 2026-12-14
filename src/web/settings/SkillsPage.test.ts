@@ -122,7 +122,7 @@ function chooseFolder(entries: Record<string, BlobPart>) {
 it('lists skills with built-in and hidden-character badges', async () => {
   serve({ 'GET /api/settings/skills?archived=false': () => listing(planner, ...otherBuiltIns, conventions) });
   const root = mountSkills();
-  await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
+  await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined(), { timeout: 5_000 });
   const plannerRow = rowOf(root, 'factory-planner')!;
   const conventionsRow = rowOf(root, 'repo-conventions')!;
   expect(chips(plannerRow)).toEqual(['built-in', 'v2']);

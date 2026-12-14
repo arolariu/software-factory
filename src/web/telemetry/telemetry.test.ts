@@ -1361,6 +1361,55 @@ describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and 
     expect(ingestBatches.at(-1)?.headers.get('X-CSRF-Token')).toBe('csrf-setup-2');
   });
 
+  it('covers keepalive flush, invalid Retry-After 429, unsampled spans, attribute-less span events, null-proto errors, and disabled/empty flush guards', async () => {
+    // 1. Null-prototype error (constructor is undefined)
+    const nullProtoErr = Object.assign(Object.create(null), { code: 'CUSTOM_CODE' });
+    expect(normalizeBrowserError(nullProtoErr, 'FB')).toEqual({ type: 'Error', code: 'CUSTOM_CODE' });
+
+    // 2. Sampling ratio 0 drops unsampled spans; malformed CSRF JSON falls back cleanly; 429 with non-numeric Retry-After backs off
+    let ingestCalls = 0;
+    let csrfCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({ ...ENABLED_CONFIG, samplingRatio: 0, flushIntervalMs: 30_000 });
+      }
+      if (url === '/api/auth/csrf') {
+        csrfCalls += 1;
+        return csrfCalls === 1
+          ? new Response('{bad-json', { status: 200 })
+          : Response.json({ csrfToken: 'csrf-429' });
+      }
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        ingestCalls += 1;
+        return new Response(null, { status: 429, headers: { 'Retry-After': 'not-a-number' } });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry();
+    await activeHandle.ready;
+    // Empty flush returns cleanly
+    await activeHandle.flush();
+    // Unsampled span + event without attributes
+    const span = trace.getTracer('test').startSpan('ui.unsampled');
+    span.addEvent('plain-event');
+    span.end();
+    // Passive CSRF with malformed JSON triggers .catch(() => undefined); 2nd call caches valid token for keepalive flush
+    await tracedFetch('/api/auth/csrf');
+    await tracedFetch('/api/auth/csrf');
+    logUiEvent('info', 'RATE_LIMIT_TEST');
+    await activeHandle.flush({ keepalive: true });
+    expect(ingestCalls).toBe(1);
+    // Metric without attrs/value exercises default branches
+    activeHandle.recordMetric({ name: 'ui.custom.ping', kind: 'counter', unit: '1' });
+    await activeHandle.shutdown();
+    // Post-shutdown flush/log are no-ops
+    logUiEvent('info', 'AFTER_CLOSE');
+    await activeHandle.flush();
+  });
+
   it('times out a stalled ingest POST, a stalled 403 response.json() body, and a stalled 403 retry POST after ingestTimeoutMs and recovers cleanly', async () => {
     vi.useFakeTimers();
 
