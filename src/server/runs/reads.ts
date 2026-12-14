@@ -87,14 +87,43 @@ function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['r
 // What the factory noted about why the piece's implementer or reviewer failed, such as the error GitHub reported. A note counts
 // only for the current attempt: recorded since its session was created, since the retry that resumed it or, for an implementer,
 // since the review's follow-up that started its turn. A note about waiting on GitHub never explains a failure.
-function blockerNote(piece: PieceRecord, sessions: readonly SessionRecord[], rounds: readonly RoundRecord[],
-  note: ActivityRecord | undefined): string | null {
+function blockerNote(
+  piece: PieceRecord,
+  sessions: readonly SessionRecord[],
+  rounds: readonly RoundRecord[],
+  note: ActivityRecord | undefined,
+  localTurns?: ReadonlyMap<string, LocalTurnRecord>,
+): string | null {
   const role = piece.blocker === null ? undefined : failedRoles[piece.blocker];
-  if (role === undefined || note === undefined || waitNotes.has(note.label)) return null;
+  if (role === undefined) return null;
   const implementer = role === 'implementer';
   const followedUp = implementer ? rounds.findLast(({ state }) => state === 'followed_up')?.updatedAt ?? 0 : 0;
-  const started = Math.max(implementer ? piece.assignedAt ?? 0 : 0, followedUp,
-    ...sessions.filter((session) => session.role === role && session.pieceId === piece.pieceId).map(({ createdAt }) => createdAt));
+  const matchingSessions = sessions.filter((session) => session.role === role && session.pieceId === piece.pieceId);
+  const started = Math.max(
+    implementer ? piece.assignedAt ?? 0 : 0,
+    followedUp,
+    ...matchingSessions.map(({ createdAt }) => createdAt),
+  );
+  const latestSession = matchingSessions.at(-1);
+  const latestTurn = latestSession ? localTurns?.get(latestSession.id) : undefined;
+  if (
+    latestSession !== undefined &&
+    latestSession.createdAt >= started &&
+    latestTurn?.errorCode === 'AGENT_QUESTION' &&
+    latestTurn.errorNote
+  ) {
+    const turnEndedAt = latestTurn.endedAt ?? latestSession.createdAt;
+    const isActivityFromSameQuestion =
+      note === undefined ||
+      waitNotes.has(note.label) ||
+      note.label === 'Waiting for requester input' ||
+      latestTurn.errorNote.startsWith(note.label.replace(/…$/, '')) ||
+      note.occurredAt <= turnEndedAt;
+    if (isActivityFromSameQuestion) {
+      return latestTurn.errorNote;
+    }
+  }
+  if (note === undefined || waitNotes.has(note.label)) return null;
   return note.occurredAt >= started ? note.label : null;
 }
 
@@ -265,7 +294,8 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
 }
 
   function pieceView(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[],
-    notes: ReadonlyMap<string, ActivityRecord>, closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>):
+    notes: ReadonlyMap<string, ActivityRecord>, closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>,
+    localTurns: ReadonlyMap<string, LocalTurnRecord>):
     Detail['pieces'][number] {
     const active = (role: SessionRole) =>
       sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
@@ -284,7 +314,7 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
       review: reviewView(rounds),
-      blockerNote: blockerNote(piece, sessions, rounds, latestNote),
+      blockerNote: blockerNote(piece, sessions, rounds, latestNote, localTurns),
       note: latestNote !== undefined && informationalNotes.has(latestNote.label) ? latestNote.label : null,
       previousPrs: closedPrs.get(piece.pieceId) ?? [],
       actions: pieceActions({ run, piece, implementerActive: active('implementer'), reviewerActive: active('reviewer') }),
@@ -364,7 +394,7 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
           createdAt: iso(rev.createdAt),
         })),
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
-        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
+        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs, localTurns)),
         sessions: sessions.map((session) => sessionView(run, session, localTurns.get(session.id))),
         costs: costs.map(({ session, usage, source }) => ({
           sessionId: session.id, role: session.role, pieceId: session.pieceId,

@@ -1398,7 +1398,7 @@
   .pending-card[data-kind='action'] { border-color: var(--stroke); }
   .recovery-card { background: color-mix(in srgb, var(--red-fill) 32%, var(--surface)); border-color: color-mix(in srgb, var(--red-ink) 45%, var(--line)); }
   .recovery-title { color: var(--ink); font-weight: 650; }
-  .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; }
+  .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; white-space: pre-line; }
   .guidance-label { font-size: var(--text-label); font-weight: 650; color: var(--ink); }
   .check-repeat { margin-inline-start: 6px; font-weight: 500; font-size: var(--text-label); }
   .pending-card.roomy { display: grid; justify-content: stretch; }
