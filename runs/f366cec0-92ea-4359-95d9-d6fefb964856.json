@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T19:53:56.830Z"
+    "lastHeartbeatAt": "2026-12-14T20:06:25.412Z"
   },
-  "snapshotVersion": 456,
-  "updatedAt": "2026-12-14T19:46:32.420Z",
+  "snapshotVersion": 482,
+  "updatedAt": "2026-12-14T20:06:24.867Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -55,10 +55,10 @@
     }
   },
   "status": {
-    "state": "resolving_conflicts",
-    "resumeState": null,
-    "attentionCode": null,
-    "attentionNote": null,
+    "state": "needs_attention",
+    "resumeState": "resolving_conflicts",
+    "attentionCode": "CONFLICT_RESOLUTION_FAILED",
+    "attentionNote": "The two conflicts are resolved and the merge-state validator passes. The full `npm test` check still fails in 18 unrelated files (47 failures, including a missing `@github/copilot-sdk` generated declaration, timeouts, and temp cleanup errors); `git diff --check` also reports inherited whitespace/EOF issues in unrelated base files. The affected `labels.test.ts` has 6/6 passing, `npm run check` passes, and the full build completes when its artifact step is run with Git Bash. Should I leave the valid merge resolution as-is for Software Factory, or should this attempt investigate and repair the unrelated base-branch check failures?\nChoices:\n1. Leave valid merge resolution as-is\n2. Investigate unrelated check failures",
     "pendingFeedback": null,
     "planCorrectionUsed": false,
     "pull": {
@@ -505,19 +505,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "063cfbac-aa20-4316-9360-eb0851466798",
       "sessionUrl": null,
       "headSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
-      "pendingTurnId": "resolve_conflicts",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-14T19:53:55.758Z",
+      "pendingTurnId": null,
+      "providerState": "failed",
+      "observedAt": "2026-12-14T20:06:22.437Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-14T20:06:22.437Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 5.18023,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-14T19:53:55.753Z",
-      "updatedAt": "2026-12-14T19:53:55.759Z"
+      "updatedAt": "2026-12-14T20:06:24.863Z"
     }
   ],
   "reviewRounds": [
@@ -878,10 +881,27 @@
       "observationMarker": 1797277997555,
       "createdAt": "2026-12-14T19:53:17.558Z",
       "updatedAt": "2026-12-14T19:53:17.558Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "5bf5b8fe-e02f-4f2b-b7ad-33340a66d8e7",
+      "source": "sdk",
+      "sourceId": "063cfbac-aa20-4316-9360-eb0851466798",
+      "usage": {
+        "aiCredits": 5.18023,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 5.18023,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797278782437,
+      "createdAt": "2026-12-14T20:06:22.439Z",
+      "updatedAt": "2026-12-14T20:06:22.439Z"
     }
   ],
   "conflictStage": {
-    "outcome": "running",
+    "outcome": "failed",
     "attempts": 2,
     "maxAttempts": 3,
     "expectedBaseSha": "2acbd1c1b03c1585ebee5ba6135facbb79a11494",
@@ -890,9 +910,9 @@
     "testMergeSha": null,
     "startedAt": "2026-12-14T19:46:32.419Z",
     "deadlineAt": "2026-12-14T20:16:32.419Z",
-    "problemCode": null,
+    "problemCode": "CONFLICT_RESOLUTION_FAILED",
     "manualRecheck": false,
-    "updatedAt": "2026-12-14T19:53:55.751Z"
+    "updatedAt": "2026-12-14T20:06:24.867Z"
   },
   "conflictAttempts": [
     {
@@ -918,12 +938,12 @@
       "observedModel": null,
       "expectedBaseSha": "2acbd1c1b03c1585ebee5ba6135facbb79a11494",
       "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
-      "state": "running",
-      "outcome": null,
-      "problemCode": null,
-      "problemNote": null,
+      "state": "completed",
+      "outcome": "failed",
+      "problemCode": "CONFLICT_RESOLUTION_FAILED",
+      "problemNote": "The two conflicts are resolved and the merge-state validator passes. The full `npm test` check still fails in 18 unrelated files (47 failures, including a missing `@github/copilot-sdk` generated declaration, timeouts, and temp cleanup errors); `git diff --check` also reports inherited whitespace/EOF issues in unrelated base files. The affected `labels.test.ts` has 6/6 passing, `npm run check` passes, and the full build completes when its artifact step is run with Git Bash. Should I leave the valid merge resolution as-is for Software Factory, or should this attempt investigate and repair the unrelated base-branch check failures?\nChoices:\n1. Leave valid merge resolution as-is\n2. Investigate unrelated check failures",
       "createdAt": "2026-12-14T19:53:55.751Z",
-      "updatedAt": "2026-12-14T19:53:55.751Z"
+      "updatedAt": "2026-12-14T20:06:24.866Z"
     }
   ],
   "effects": [
@@ -1025,126 +1045,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T13:00:37.284Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:00:37.285Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:00:37.286Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T13:00:43.543Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "turn_started",
-      "label": "Turn started",
-      "occurredAt": "2026-12-13T13:05:52.243Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:06:07.014Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T13:06:07.020Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:06:07.021Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:06:21.366Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:06:21.367Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:06:21.371Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:06:33.626Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:06:33.628Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:06:33.634Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:06:43.117Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:06:43.117Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:06:43.118Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:07:04.136Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:07:04.136Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:07:04.137Z"
-    },
     {
       "pieceId": "add-runtime-controls",
       "kind": "tool",
@@ -1624,6 +1524,126 @@
       "kind": "note",
       "label": "Conflict resolution retry 2 of 3",
       "occurredAt": "2026-12-14T19:53:55.751Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-14T19:54:00.389Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T19:54:04.954Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:54:11.810Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-14T19:54:11.811Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T19:54:11.827Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:54:23.067Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Confirmed bound PR head and base; inspecting both conflict sides and repository checks.",
+      "occurredAt": "2026-12-14T19:54:23.070Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-14T19:54:35.596Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:54:45.703Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-14T19:54:45.704Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:54:56.497Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T19:59:25.387Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:59:25.388Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T20:05:32.350Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T20:05:32.353Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T20:06:22.421Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Waiting for requester input",
+      "occurredAt": "2026-12-14T20:06:22.422Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolver session failed",
+      "occurredAt": "2026-12-14T20:06:24.864Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-14T20:06:24.868Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "The two conflicts are resolved and the merge-state validator passes. The full `npm test` check still fails in 18 unrelated files (47 failures, including a missing `@github/copilot-sdk` generated decla",
+      "occurredAt": "2026-12-14T20:06:24.868Z"
     }
   ]
 }
