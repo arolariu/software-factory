@@ -2400,14 +2400,29 @@ describe('createLocalSessionSupervisor', () => {
     });
     expect(findingRes.resultType).toBe('success');
 
+    // Also test an opaque token straddling the 200-char activity cutoff AND 240-char MAX_SUMMARY_CHARS boundary:
+    // redaction MUST happen before truncation so no token prefix ever leaks into run_activity or console events.
+    const prefixPad = 'x'.repeat(150);
+    const cutoffStraddlingSummary = `${prefixPad} ${opaqueCopilotToken} tail`;
+    const straddleRes = await findingTool.handler({
+      path: 'src/legacy/auth.ts',
+      summary: cutoffStraddlingSummary,
+      suggestion: 'Remove token from error context.',
+    });
+    expect(straddleRes.resultType).toBe('success');
+
     hFinding.finish();
     await waitFor(() => !supervisor.isLive(tFinding.sessionRowId));
     unsubFinding();
 
     const findingEvents = store.localSessionEvents(tFinding.runId);
+    const activityJson = JSON.stringify(store.activity(tFinding.runId, 20));
     expect(JSON.stringify(findingEvents)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(findingEvents)).not.toContain('live-copilot-secret');
     expect(JSON.stringify(findingBusMessages)).not.toContain(opaqueCopilotToken);
-    expect(JSON.stringify(store.activity(tFinding.runId, 20))).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(findingBusMessages)).not.toContain('live-copilot-secret');
+    expect(activityJson).not.toContain(opaqueCopilotToken);
+    expect(activityJson).not.toContain('live-copilot-secret');
 
     const findingEvent = findingEvents.find(
       (e) => e.kind === 'status' && e.payload['toolName'] === 'report_finding',

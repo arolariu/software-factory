@@ -385,7 +385,7 @@ describe('createLocalFactoryTools', () => {
       expect(activities).toHaveLength(0);
       expect(consoleEvents).toHaveLength(0);
 
-      // Exact max Unicode character lengths accepted and activity label is safely truncated
+      // Exact max Unicode character lengths accepted and full label passed downstream for knownSecrets redaction before bounding
       const first = await tool.handler({
         path: crabs(300),
         summary: crabs(500),
@@ -394,8 +394,7 @@ describe('createLocalFactoryTools', () => {
       expect(first.resultType).toBe('success');
       expect(JSON.parse(first.textResultForLlm)).toEqual({ recorded: true, count: 1, remaining: 19 });
       expect(activities).toHaveLength(1);
-      expect(Array.from(activities[0]!).length).toBe(200);
-      expect(activities[0]).toMatch(/^Reported finding in .*\u2026$/);
+      expect(activities[0]).toBe(`Reported finding in ${crabs(300)}: ${crabs(500)}`);
 
       // Redacts secrets in summary/suggestion and records concise redacted activity label
       const token = 'ghp_abcdef1234567890abcdef1234567890ab';
