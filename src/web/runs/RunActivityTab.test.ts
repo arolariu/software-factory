@@ -774,3 +774,125 @@ it('handles scroll-up Jump to latest, non-overflowing/empty/failing Load earlier
   await expect.element(page.getByRole('alert')).toBeVisible();
   await expect.element(page.getByText('Could not load earlier activity.')).toBeVisible();
 });
+
+it('renders object-shaped payload.error, string error, and inputSummary/reason fallbacks in Timeline and Raw log modes', async () => {
+  const detailEvents: ApiDto<'runActivityEvent'>[] = [
+    makeEvent({
+      seq: 1,
+      eventId: 'tool:tc-fail',
+      sdkType: 'tool.execution_start',
+      category: 'tool',
+      level: 'info',
+      status: 'running',
+      title: 'view started',
+      payload: { toolName: 'view', argumentsSummary: 'path=missing.ts' },
+    }),
+    makeEvent({
+      seq: 2,
+      eventId: 'tool:tc-fail',
+      sdkType: 'tool.execution_complete',
+      category: 'tool',
+      level: 'error',
+      status: 'failed',
+      title: 'view failed',
+      payload: {
+        toolName: 'view',
+        success: false,
+        error: { code: 'ENOENT', message: 'File not found' },
+      },
+    }),
+    makeEvent({
+      seq: 3,
+      eventId: 'tool:tc-msg-only',
+      sdkType: 'tool.execution_complete',
+      category: 'tool',
+      level: 'error',
+      status: 'failed',
+      title: 'edit failed',
+      payload: {
+        toolName: 'edit',
+        success: false,
+        error: { message: 'Patch did not match' },
+      },
+    }),
+    makeEvent({
+      seq: 4,
+      eventId: 'tool:tc-code-only',
+      sdkType: 'tool.execution_complete',
+      category: 'tool',
+      level: 'error',
+      status: 'failed',
+      title: 'shell failed',
+      payload: {
+        toolName: 'shell',
+        success: false,
+        error: { code: 127 },
+      },
+    }),
+    makeEvent({
+      seq: 5,
+      eventId: 'hook:h-1',
+      sdkType: 'hook.start',
+      category: 'hook',
+      level: 'info',
+      status: 'running',
+      title: 'Hook started: pre-tool',
+      payload: { inputSummary: 'tool=shell cmd=npm test' },
+    }),
+    makeEvent({
+      seq: 6,
+      eventId: 'perm:p-1',
+      sdkType: 'permission.completed',
+      category: 'permission',
+      level: 'warn',
+      status: 'denied',
+      title: 'Permission denied',
+      payload: { error: {}, reason: 'Blocked by workspace policy' },
+    }),
+    makeEvent({
+      seq: 7,
+      eventId: 'err:e-1',
+      sdkType: 'session.error',
+      category: 'error',
+      level: 'error',
+      status: 'failed',
+      title: 'Session error',
+      payload: { error: 'Upstream connection reset' },
+    }),
+  ];
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(makeActivityResponse({
+    live: false,
+    finalized: true,
+    events: detailEvents,
+    nextSeq: 7,
+  }))));
+
+  instance = mount(RunActivityTab, {
+    target,
+    props: {
+      runId: 'run-137',
+      runState: 'failed',
+      workMode: 'factory_managed',
+      pieces,
+      sessions,
+    },
+  });
+
+  // Timeline mode: folded failed tool surfaces formatted code + message over argumentsSummary
+  await expect.element(page.getByText('ENOENT: File not found')).toBeVisible();
+  await expect.element(page.getByText('Patch did not match')).toBeVisible();
+  await expect.element(page.getByText('127', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('tool=shell cmd=npm test')).toBeVisible();
+  await expect.element(page.getByText('Blocked by workspace policy')).toBeVisible();
+  await expect.element(page.getByText('Upstream connection reset')).toBeVisible();
+
+  // Raw log mode: unfolded tool.execution_complete also renders formatted object error + fallbacks
+  await page.getByRole('button', { name: 'Raw log', exact: true }).click();
+  await expect.element(page.getByText('ENOENT: File not found')).toBeVisible();
+  await expect.element(page.getByText('path=missing.ts')).toBeVisible();
+  await expect.element(page.getByText('Patch did not match')).toBeVisible();
+  await expect.element(page.getByText('tool=shell cmd=npm test')).toBeVisible();
+  await expect.element(page.getByText('Blocked by workspace policy')).toBeVisible();
+  await expect.element(page.getByText('Upstream connection reset')).toBeVisible();
+});

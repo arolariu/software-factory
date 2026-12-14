@@ -210,14 +210,28 @@
     reloadNonce += 1;
   }
 
+  function formatErrorDetail(raw: unknown): string | null {
+    if (typeof raw === 'string') return raw;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const err = raw as Record<string, unknown>;
+    const rawCode = err['code'];
+    const code =
+      typeof rawCode === 'string' || typeof rawCode === 'number' ? String(rawCode).trim() : '';
+    const message = typeof err['message'] === 'string' ? err['message'].trim() : '';
+    if (code && message) return `${code}: ${message}`;
+    return message || code || null;
+  }
+
   function extractDetail(payload: Record<string, unknown>, title: string): string | null {
     const candidates = [
       payload['detail'],
       payload['resultSummary'],
       payload['outputSummary'],
-      payload['error'],
+      formatErrorDetail(payload['error']),
       payload['message'],
       payload['argumentsSummary'],
+      payload['inputSummary'],
+      payload['reason'],
       payload['summary'],
     ];
     const normalizedTitle = title.trim();
