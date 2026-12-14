@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T19:46:47.071Z"
+    "lastHeartbeatAt": "2026-12-14T19:53:20.686Z"
   },
-  "snapshotVersion": 430,
+  "snapshotVersion": 449,
   "updatedAt": "2026-12-14T19:46:32.420Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -483,16 +483,19 @@
       "sessionId": "e8da1e36-5094-4c0e-a9ec-8253b37b08c8",
       "sessionUrl": null,
       "headSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
-      "pendingTurnId": "resolve_conflicts",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-14T19:46:46.186Z",
+      "pendingTurnId": null,
+      "providerState": "failed",
+      "observedAt": "2026-12-14T19:53:17.555Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-14T19:53:17.555Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 3.09708,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-14T19:46:45.011Z",
-      "updatedAt": "2026-12-14T19:46:46.186Z"
+      "updatedAt": "2026-12-14T19:53:20.138Z"
     }
   ],
   "reviewRounds": [
@@ -836,13 +839,30 @@
       "observationMarker": 1797277519229,
       "createdAt": "2026-12-14T19:45:19.231Z",
       "updatedAt": "2026-12-14T19:45:19.231Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "4b69f867-7cf8-45f9-b4ae-6e7b03c02448",
+      "source": "sdk",
+      "sourceId": "e8da1e36-5094-4c0e-a9ec-8253b37b08c8",
+      "usage": {
+        "aiCredits": 3.09708,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 3.09708,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797277997555,
+      "createdAt": "2026-12-14T19:53:17.558Z",
+      "updatedAt": "2026-12-14T19:53:17.558Z"
     }
   ],
   "conflictStage": {
     "outcome": "running",
     "attempts": 1,
     "maxAttempts": 3,
-    "expectedBaseSha": "2acbd1c1b03c1585ebee5ba6135facbb79a11494",
+    "expectedBaseSha": null,
     "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
     "testMergeBaseSha": null,
     "testMergeSha": null,
@@ -850,7 +870,7 @@
     "deadlineAt": "2026-12-14T20:16:32.419Z",
     "problemCode": null,
     "manualRecheck": false,
-    "updatedAt": "2026-12-14T19:46:45.010Z"
+    "updatedAt": "2026-12-14T19:53:20.141Z"
   },
   "conflictAttempts": [
     {
@@ -861,12 +881,12 @@
       "observedModel": null,
       "expectedBaseSha": "2acbd1c1b03c1585ebee5ba6135facbb79a11494",
       "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
-      "state": "running",
-      "outcome": null,
-      "problemCode": null,
-      "problemNote": null,
+      "state": "completed",
+      "outcome": "failed",
+      "problemCode": "CONFLICT_RESOLUTION_FAILED",
+      "problemNote": "Local Copilot session stalled without activity.",
       "createdAt": "2026-12-14T19:46:45.009Z",
-      "updatedAt": "2026-12-14T19:46:45.010Z"
+      "updatedAt": "2026-12-14T19:53:20.140Z"
     }
   ],
   "effects": [
@@ -968,90 +988,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:57:21.696Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:57:21.696Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:57:36.797Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:57:36.797Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:57:36.798Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:57:51.511Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:57:53.779Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:58:26.375Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T12:58:56.308Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:58:58.955Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:59:48.131Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T12:59:51.468Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T12:59:58.126Z"
-    },
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T13:00:04.289Z"
-    },
     {
       "pieceId": "add-runtime-controls",
       "kind": "tool",
@@ -1567,6 +1503,90 @@
       "kind": "state",
       "label": "Conflict resolution running",
       "occurredAt": "2026-12-14T19:46:45.010Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-14T19:46:48.223Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T19:46:51.835Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:47:01.330Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-14T19:47:01.331Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T19:47:12.026Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:47:12.029Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-14T19:47:23.837Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T19:47:29.888Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Resolved both additive label conflicts; starting targeted and repository validation.",
+      "occurredAt": "2026-12-14T19:47:29.901Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:47:39.251Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-14T19:47:58.420Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-14T19:47:58.422Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-14T19:48:04.104Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolver session failed",
+      "occurredAt": "2026-12-14T19:53:20.138Z"
     }
   ]
 }
