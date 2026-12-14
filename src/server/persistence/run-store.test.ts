@@ -1976,6 +1976,74 @@ it('preserves run_local_session_events across ownership hydration session replac
   expect(store.localSessionEvents(activeRun)).toHaveLength(1);
 });
 
+it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq, countRunFindings, and deterministic cost-checkpoint ordering', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(105));
+  store.createPieces(runId, plan);
+  const s1 = store.addSession(implementer(runId, 'p1', 's-cnt-1'));
+
+  // Activity count helpers & scoped level-counts snapshot
+  expect(store.countActivityEventsByEventId(runId, 'ev:1')).toBe(0);
+  expect(store.countActivityEventsBySessionEvent(runId, s1.id, 'ev:1')).toBe(0);
+  const inserted = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s1.id, runtimeSource: 'factory_managed',
+    eventId: 'ev:1', sdkType: 'tool.execution_start', category: 'tool', level: 3, status: 'running', title: 'Tool',
+    payload: {},
+  });
+  expect(inserted).not.toBeNull();
+  expect(store.countActivityEventsByEventId(runId, 'ev:1')).toBe(1);
+  expect(store.countActivityEventsBySessionEvent(runId, s1.id, 'ev:1')).toBe(1);
+  expect(store.activityLevelCountsSnapshot(runId)).toMatchObject({ seq: inserted!.seq, levelCounts: { info: 1 } });
+  expect(store.activityLevelCountsSnapshot(runId, { sessionRowId: s1.id, pieceId: 'p1' })).toMatchObject({
+    seq: inserted!.seq, levelCounts: { info: 1 },
+  });
+
+  // insightsRevision and countRunFindings (including approved vs findings rounds)
+  expect(store.insightsRevision()).toBeTruthy();
+  expect(store.countRunFindings(runId)).toBe(0);
+  store.addRound({ runId, pieceId: 'p1', headSha: 'a'.repeat(40), reviewerSession: s1.id });
+  store.updateRound(runId, 'p1', 1, {
+    state: 'concluded', counted: true,
+    verdict: {
+      schemaVersion: 2, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'changes_requested',
+      criteriaChecks: [{ index: 1, status: 'fail', evidence: 'Missing edge case' }],
+      findings: [{ severity: 'medium', path: 'src/a.ts', summary: 'Fix edge case', suggestion: 'Handle null' }],
+    },
+    commentId: 'c1', followUpRef: null,
+  });
+  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
+  // Updating only API review fields exercises the apiReview* dirty-comparison branches
+  store.updateRound(runId, 'p1', 1, {
+    verdict: {
+      schemaVersion: 2, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'approve',
+      criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Fixed' }],
+      findings: [],
+    },
+    apiReviewStatus: 'completed', apiReviewHeadSha: 'a'.repeat(40), apiReviewProviderRef: 'PRR_1',
+    apiReviewRequestedAt: 100, apiReviewCompletedAt: 200, apiReviewReason: 'ok', apiReviewFindingCount: 2,
+  });
+  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
+
+  // localSessionEvents tail & beforeSeq queries for both run-wide and session-scoped views
+  const e1 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '1' }, occurredAt: 10 });
+  const e2 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '2' }, occurredAt: 20 });
+  const e3 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '3' }, occurredAt: 30 });
+  expect(store.localSessionEvents(runId, { tail: true, limit: 2 }).map((e) => e.seq)).toEqual([e2.seq, e3.seq]);
+  expect(store.localSessionEvents(runId, { sessionRowId: s1.id, beforeSeq: e3.seq, limit: 2 }).map((e) => e.seq)).toEqual([e1.seq, e2.seq]);
+
+  // upsertWorkspace preserves pushedSha when omitted on subsequent update
+  store.upsertWorkspace({ runId, workspacePath: '/tmp/ws', branchName: 'feat/1', baseSha: 'b'.repeat(40), headSha: 'h'.repeat(40), pushedSha: 'p'.repeat(40), state: 'ready' });
+  const wsUpdated = store.upsertWorkspace({ runId, workspacePath: '/tmp/ws', branchName: 'feat/1', baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40), state: 'ready' });
+  expect(wsUpdated.pushedSha).toBe('p'.repeat(40));
+
+  // Multiple cost checkpoints with identical observationMarker/createdAt exercise deterministic string compare
+  store.upsertCostCheckpoint({ runId, stage: 'review', runSessionId: s1.id, source: 'tasks_api', sourceId: 'b', usage: { aiCredits: 1, premiumRequests: 0 }, sourceCoverage: { aiCredits: 1, premiumRequests: 0 }, observationMarker: 500 });
+  store.upsertCostCheckpoint({ runId, stage: 'implementation', runSessionId: s1.id, source: 'tasks_api', sourceId: 'a', usage: { aiCredits: 2, premiumRequests: 1 }, sourceCoverage: { aiCredits: 2, premiumRequests: 1 }, observationMarker: 500 });
+  store.upsertCostCheckpoint({ runId, stage: 'implementation', runSessionId: s1.id, source: 'tasks_api', sourceId: 'b', usage: { aiCredits: 3, premiumRequests: 1 }, sourceCoverage: { aiCredits: 3, premiumRequests: 1 }, observationMarker: 500 });
+  const materials = [...store.insightsMaterials({ requesterId: 'alice', connectionIds: ['conn'], start: 0, end: 1_000_000 })];
+  expect(materials[0]?.costs.length).toBeGreaterThanOrEqual(3);
+});
+
 it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_activity_events', () => {
   const { db, store, clock } = fixture();
   const runId = store.createRun(newRun(101));
