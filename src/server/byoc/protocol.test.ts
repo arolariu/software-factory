@@ -670,6 +670,20 @@ describe('session.activity_batch wire contract and ingest handler', () => {
       expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 1, deduped: 0 });
       expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 0, deduped: 1 });
 
+      // Retrying the same shell batch 25 times never exhausts the 20-chunk budget for fresh output
+      for (let i = 0; i < 25; i += 1) {
+        expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 0, deduped: 1 });
+      }
+      const freshAfterRetries = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sh-3-fresh', type: 'tool.shell_output', data: { toolCallId: 'sh-1', stream: 'stdout', text: 'line 3 fresh' } },
+        ],
+      };
+      expect(handleBatch(freshAfterRetries)).toEqual({ accepted: 1, deduped: 0 });
+
       // Stream switch inside a batch keeps the trailing buffered chunk's origin distinct across batches
       const switchBatch1 = {
         runId,
@@ -693,7 +707,7 @@ describe('session.activity_batch wire contract and ingest handler', () => {
       expect(handleBatch(switchBatch2)).toEqual({ accepted: 1, deduped: 0 });
 
       const allRows = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
-      expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-1')).toHaveLength(2);
+      expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-1')).toHaveLength(3);
       expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-sw')).toHaveLength(3);
       expect(allRows.every((r) => (r.sourceVersion?.length ?? 0) <= 256)).toBe(true);
     } finally {

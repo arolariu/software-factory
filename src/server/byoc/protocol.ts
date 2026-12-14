@@ -453,6 +453,10 @@ export function createByocActivityIngestHandler(
               .slice(0, 24)}`;
 
       const bufferKey = coalescedBufferKey(rawEvent);
+      if (bufferKey !== null && normalizer.isDuplicateCoalesced(rawEvent)) {
+        deduped += 1;
+        continue;
+      }
       const normalized = normalizer.ingest(rawEvent);
       if (bufferKey !== null) {
         if (normalized.length === 0) {

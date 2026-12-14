@@ -1558,6 +1558,7 @@ it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream
       const initial = activityPayload.events.filter((e) => e.seq > afterSeq);
       return {
         initial,
+        countsSnapshot: () => ({ seq: 1, levelCounts: { error: 0, warn: 0, info: 1, debug: 2, trace: 0 } }),
         live: true,
         finalized: false,
         terminalState: null,
@@ -1657,6 +1658,7 @@ it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream
 
     expect(received.match(/^id: 1$/gm)?.length).toBe(1);
     expect(received).toContain('event: activity');
+    expect(received).toContain('event: counts\ndata: {"seq":1,"levelCounts":{"error":0,"warn":0,"info":1,"debug":2,"trace":0}}');
     expect(received).toContain('event: count\ndata: {"seq":2,"level":"debug"}');
     expect(received).toContain('event: count\ndata: {"seq":3,"level":"info"}');
     expect(received).not.toContain('Filtered debug');

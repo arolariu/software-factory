@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { buildActivityTimeline, type FoldedActivityNode } from './activity-model.js';
+import {
+  buildActivityTimeline,
+  sortActivityEventsChronologically,
+  type FoldedActivityNode,
+} from './activity-model.js';
 
 function makeEvent(
   seq: number,
@@ -566,5 +570,62 @@ describe('buildActivityTimeline', () => {
     expect(adopted[0]?.children).toHaveLength(1);
     expect(adopted[0]?.children[0]?.eventId).toBe('tool:inner-1');
     expect(adopted[0]?.children[0]?.orphanParentId).toBeNull();
+  });
+
+  it('supersedes an earlier terminal checks result when a rerun transitions to pending, and sorts Timeline & Raw log chronologically by occurredAt', () => {
+    // Checks rerun: failed -> pending must show running pending (not stale failed/endedAt)
+    const checksFailed = makeEvent(1, {
+      runtimeSource: 'engine',
+      sessionRowId: null,
+      eventId: 'engine:checks:p1:sha-1',
+      sdkType: 'engine.checks_updated',
+      category: 'lifecycle',
+      level: 'warn',
+      status: 'failed',
+      title: 'Checks failed (1/2)',
+      occurredAt: '2026-12-13T14:00:01.000Z',
+    });
+    const checksPending = makeEvent(2, {
+      runtimeSource: 'engine',
+      sessionRowId: null,
+      eventId: 'engine:checks:p1:sha-1',
+      sdkType: 'engine.checks_updated',
+      category: 'lifecycle',
+      level: 'info',
+      status: 'running',
+      title: 'Checks pending (0/2)',
+      occurredAt: '2026-12-13T14:00:05.000Z',
+    });
+    const rerunTree = buildActivityTimeline([checksFailed, checksPending]);
+    expect(rerunTree).toHaveLength(1);
+    expect(rerunTree[0]).toMatchObject({
+      status: 'running',
+      level: 'info',
+      title: 'Checks pending (0/2)',
+      endedAt: null,
+      durationMs: null,
+    });
+
+    // Late-flushed shell output with higher seq (10) but earlier occurredAt sorts before seq 9 in both Timeline and Raw log
+    const laterTimeLowerSeq = makeEvent(9, {
+      eventId: 'sdk:later-msg',
+      sdkType: 'assistant.message',
+      occurredAt: '2026-12-13T14:00:10.000Z',
+      title: 'Later message',
+    });
+    const earlierTimeHigherSeq = makeEvent(10, {
+      eventId: 'tool:late-flush',
+      sdkType: 'tool.shell_output',
+      level: 'trace',
+      status: 'running',
+      occurredAt: '2026-12-13T14:00:08.000Z',
+      title: 'Earlier shell output',
+    });
+    expect(
+      buildActivityTimeline([laterTimeLowerSeq, earlierTimeHigherSeq]).map((n) => n.eventId),
+    ).toEqual(['tool:late-flush', 'sdk:later-msg']);
+    expect(
+      sortActivityEventsChronologically([laterTimeLowerSeq, earlierTimeHigherSeq]).map((e) => e.seq),
+    ).toEqual([10, 9]);
   });
 });

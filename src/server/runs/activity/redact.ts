@@ -8,6 +8,14 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /((?:\\?["'])?\bAuthorization(?:\\?["'])?\s*:\s*(?:\\?["'])?(?:Bearer|Basic|token)\s+)[^\s"',}\\]+/gi,
 ];
 
+const URL_USERINFO_SECRET_PATTERN = /([a-z][a-z0-9+.-]*:\/\/[^/\s@:?#]+:)([^/\s@]+)(@)/gi;
+
+const HEADER_CREDENTIAL_PATTERN =
+  /((?:\\?["'])?\b(?:x-api-key|api-key|x-auth-token|x-access-token|proxy-authorization|set-cookie|cookie)(?:\\?["'])?\s*:\s*(?:\\?["'])?)(\[REDACTED\]|[^\r\n"',}\\]+)/gi;
+
+const ENV_ASSIGNMENT_CREDENTIAL_PATTERN =
+  /((?:^|[\s;,({])(?:export\s+)?(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|passphrase|private[_-]?key|(?:access|refresh|oauth|auth|bearer|id|session)[_-]?token|signing[_-]?key|client[_-]?secret|credentials?)|token)\s*=\s*)(?:(")((?:\\.|[^"\\])*)(")|(')((?:\\.|[^'\\])*)(')|(\[REDACTED\]|[^\s"'`,;)}\]\\]+))/gim;
+
 const URL_QUERY_SECRET_PATTERN =
   /([?&](?:token|access_token|key|api_key|apikey|secret|password|passwd|sig|signature|auth|credential)=)(\[REDACTED\]|[^&#\s"'`)}\]>\\,;]+)/gi;
 
@@ -49,7 +57,7 @@ const CREDENTIAL_VALUE_KEYS = new Set([
 ]);
 
 const INLINE_JSON_CREDENTIAL_PATTERN =
-  /((?:\\?")(?:password|passwd|pwd|passphrase|secret|secret[_-]?key|api[_-]?key|x[_-]?api[_-]?key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|auth[_-]?token|bearer[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|private[_-]?key|webhook[_-]?secret|signing[_-]?key|client[_-]?assertion|credentials?|set[_-]?cookie|cookie|authorization)(?:\\?")\s*:\s*(?:\\?"))((?:\\.|[^"\\])*)((?:\\?"))/gi;
+  /((?:\\?")(?:token|[a-z0-9_-]*(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|private[_-]?key|[_-]token)|(?:access|refresh|oauth|auth|bearer|id|session)token|pwd|signing[_-]?key|client[_-]?assertion|credentials?|set[_-]?cookie|cookie|authorization)(?:\\?")\s*:\s*(?:\\?"))((?:\\.|[^"\\])*)((?:\\?"))/gi;
 
 const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -86,6 +94,42 @@ function redactInlineJsonCredentials(text: string): string {
   return text.replace(INLINE_JSON_CREDENTIAL_PATTERN, `$1${REDACTED}$3`);
 }
 
+function redactFreeFormCredentials(text: string): string {
+  return text
+    .replace(URL_USERINFO_SECRET_PATTERN, `$1${REDACTED}$3`)
+    .replace(HEADER_CREDENTIAL_PATTERN, `$1${REDACTED}`)
+    .replace(
+      ENV_ASSIGNMENT_CREDENTIAL_PATTERN,
+      (_match, prefix: string, dqOpen?: string, _dqVal?: string, dqClose?: string, sqOpen?: string, _sqVal?: string, sqClose?: string) => {
+        if (dqOpen && dqClose) return `${prefix}${dqOpen}${REDACTED}${dqClose}`;
+        if (sqOpen && sqClose) return `${prefix}${sqOpen}${REDACTED}${sqClose}`;
+        return `${prefix}${REDACTED}`;
+      },
+    );
+}
+
+function redactRawString(text: string, knownSecrets?: readonly string[]): string {
+  let result = text;
+  if (knownSecrets) {
+    for (const secret of knownSecrets) {
+      if (secret.length < 8) continue;
+      if (result.includes(secret)) {
+        result = result.replaceAll(secret, REDACTED);
+      }
+      const b64 = Buffer.from(secret, 'utf8').toString('base64');
+      if (b64.length >= 12 && result.includes(b64)) {
+        result = result.replaceAll(b64, REDACTED);
+      }
+    }
+  }
+  result = result
+    .replace(SECRET_PATTERNS[0]!, REDACTED)
+    .replace(SECRET_PATTERNS[1]!, REDACTED)
+    .replace(SECRET_PATTERNS[2]!, REDACTED)
+    .replace(SECRET_PATTERNS[3]!, `$1${REDACTED}`);
+  return redactFreeFormCredentials(redactInlineJsonCredentials(redactUrlQuerySecrets(result)));
+}
+
 function sanitizeJsonEncodedString(
   text: string,
   seen: Set<object>,
@@ -113,25 +157,9 @@ function sanitizeJsonEncodedString(
 }
 
 export function redactSecrets(text: string, knownSecrets?: readonly string[]): string {
-  let result = text;
-  if (knownSecrets) {
-    for (const secret of knownSecrets) {
-      if (secret.length < 8) continue;
-      if (result.includes(secret)) {
-        result = result.replaceAll(secret, REDACTED);
-      }
-      const b64 = Buffer.from(secret, 'utf8').toString('base64');
-      if (b64.length >= 12 && result.includes(b64)) {
-        result = result.replaceAll(b64, REDACTED);
-      }
-    }
-  }
-  result = result
-    .replace(SECRET_PATTERNS[0]!, REDACTED)
-    .replace(SECRET_PATTERNS[1]!, REDACTED)
-    .replace(SECRET_PATTERNS[2]!, REDACTED)
-    .replace(SECRET_PATTERNS[3]!, `$1${REDACTED}`);
-  return redactInlineJsonCredentials(redactUrlQuerySecrets(result));
+  const parsedJson = sanitizeJsonEncodedString(text, new Set<object>(), 0, knownSecrets);
+  if (parsedJson !== null) return parsedJson;
+  return redactRawString(text, knownSecrets);
 }
 
 export function truncateConsoleText(
@@ -172,7 +200,7 @@ function sanitizeValue(
   if (typeof value === 'string') {
     const parsedJson = sanitizeJsonEncodedString(value, seen, depth, knownSecrets);
     if (parsedJson !== null) return parsedJson;
-    return redactSecrets(value, knownSecrets);
+    return redactRawString(value, knownSecrets);
   }
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'bigint') return value.toString();

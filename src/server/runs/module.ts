@@ -607,6 +607,10 @@ export function createRuns(deps: {
       return {
         initial: firstPage,
         replayMore,
+        countsSnapshot: () => store.activityLevelCountsSnapshot(runId, {
+          ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          ...(query.pieceId !== undefined ? { pieceId: query.pieceId } : {}),
+        }),
         live: canStream,
         finalized,
         terminalState,

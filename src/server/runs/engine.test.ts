@@ -3556,19 +3556,26 @@ it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS
     expect.objectContaining({ sdkType: 'engine.finalization_incomplete', level: 2 }),
   ]));
 
-  // 8. 60s max window exhaustion force-finalizes with warn engine.finalization_incomplete
+  // 8. After restart downtime > 60s, advanceFinalizations starts a fresh recovery window and attempts at least one drain;
+  //    if that fails transiently and then 60s elapse within the recovery window, it force-finalizes with FINALIZATION_TIMEOUT
   const rTimeout = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 48 });
   store.addSession({
     runId: rTimeout.id, pieceId: null, role: 'planner', workMode: 'github_managed',
     model: 'gpt-5', reasoningEffort: null, sessionId: 'gh-task-timeout', headSha: null, pendingTurnId: null,
   });
   store.transition(rTimeout.id, ['planning'], 'stopped');
+  clock.now += 120_000; // simulates >60s downtime before restart
+  const timeoutSpy = vi.spyOn(ports.tasks, 'task').mockRejectedValueOnce(new Error('transient after restart'));
+  await engine.advanceFinalizations();
+  expect(timeoutSpy).toHaveBeenCalledTimes(1);
+  expect(store.run(rTimeout.id)?.activityFinalizedAt).toBeNull();
   clock.now += 60_000;
   await engine.advanceFinalizations();
   expect(store.run(rTimeout.id)?.activityFinalizedAt).toBe(clock.now);
   expect(store.activityEvents(rTimeout.id, { minLevel: 'warn' })).toEqual(expect.arrayContaining([
     expect.objectContaining({ sdkType: 'engine.finalization_incomplete', level: 2 }),
   ]));
+  timeoutSpy.mockRestore();
 
   // 9. github_managed terminal transition during refreshRun whose initial final observation fails transiently,
   //    then succeeds on retry via advanceFinalizations() (capturing github.* observations and finalizing cleanly)
@@ -3606,6 +3613,101 @@ it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS
   expect(recEvents.some((e) => e.sdkType === 'github.model_resolved')).toBe(true);
   expect(recEvents.some((e) => e.sdkType === 'github.usage_observed')).toBe(true);
   expect(recEvents.some((e) => e.sdkType === 'engine.finalization_incomplete')).toBe(false);
+
+  // 10. Stopping path persists providerState and deduplicates unchanged github.task_state polls while capturing transitions
+  ensureIssue(51);
+  const rStopGh = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 51 });
+  const stopTaskId = ports.copilot.newTask(44, 'in_progress');
+  const stopSession = store.addSession({
+    runId: rStopGh.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: stopTaskId, headSha: null, pendingTurnId: 'assign:plan:1',
+  });
+  store.updateSession(stopSession.id, { providerState: 'in_progress' });
+  store.appendActivityEvent({
+    runId: rStopGh.id,
+    pieceId: null,
+    sessionRowId: stopSession.id,
+    runtimeSource: 'github_managed',
+    eventId: `github:task:${stopTaskId}`,
+    sourceVersion: `github:task_state:${stopSession.id}:${stopTaskId}:t1:in_progress`,
+    sdkType: 'github.task_state',
+    category: 'lifecycle',
+    level: 3,
+    status: 'running',
+    title: 'GitHub task in progress',
+    payload: { taskId: stopTaskId, state: 'in_progress' },
+    occurredAt: clock.now,
+  });
+  store.transition(rStopGh.id, ['planning'], 'stopping');
+  await engine.refreshRun(rStopGh.id);
+  // First unchanged poll during stopping does NOT duplicate in_progress
+  expect(
+    store.activityEvents(rStopGh.id, { minLevel: 'trace', limit: 50 })
+      .filter((e) => e.sdkType === 'github.task_state')
+      .map((e) => e.payload['state']),
+  ).toEqual(['in_progress']);
+  // Transition to queued -> back to in_progress during stopping records both
+  ports.copilot.task(stopTaskId, 'queued');
+  await engine.refreshRun(rStopGh.id);
+  ports.copilot.task(stopTaskId, 'in_progress');
+  await engine.refreshRun(rStopGh.id);
+  expect(
+    store.activityEvents(rStopGh.id, { minLevel: 'trace', limit: 50 })
+      .filter((e) => e.sdkType === 'github.task_state')
+      .map((e) => e.payload['state']),
+  ).toEqual(['in_progress', 'queued', 'in_progress']);
+
+  // 11. Connection removal (immediate finalization) defers finalization while a factory_managed session is still live
+  let localLive = true;
+  const liveRun = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 52 });
+  const liveSess = store.addSession({
+    runId: liveRun.id, pieceId: null, role: 'planner', workMode: 'factory_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: null, headSha: null, pendingTurnId: null,
+  });
+  store.addLocalTurn({
+    sessionRowId: liveSess.id, runId: liveRun.id, passKind: 'planner_initial', baseSha: 'a'.repeat(40),
+  });
+  const liveEngine = createRunEngine({
+    store,
+    effects,
+    access: {
+      open: vi.fn(async () => { throw new RunAccessLost('CONNECTION_REMOVED'); }),
+      openLocal: vi.fn(async () => { throw new RunAccessLost('CONNECTION_REMOVED'); }),
+    },
+    local: {
+      workspace: {
+        provision: vi.fn(),
+        prepareBranch: vi.fn(),
+        hasChanges: vi.fn(),
+        commitAll: vi.fn(),
+        push: vi.fn(),
+        cleanup: vi.fn(async () => {}),
+        ensureDirectory: vi.fn(),
+        readFile: vi.fn(),
+        listFiles: vi.fn(),
+        diffNameOnly: vi.fn(),
+        headSha: vi.fn(),
+        resetHard: vi.fn(),
+      } as unknown as NonNullable<Parameters<typeof createRunEngine>[0]['local']>['workspace'],
+      supervisor: {
+        enqueue: vi.fn(),
+        isLive: vi.fn(() => localLive),
+        abortForRun: vi.fn(async () => {}),
+        abortAll: vi.fn(async () => {}),
+        recoverInterrupted: vi.fn(() => 0),
+      },
+      workspacesRoot: '/tmp/ws',
+      visualUploader: null,
+    },
+    activityIngest,
+    now: () => clock.now,
+  });
+  await liveEngine.refreshRun(liveRun.id).catch(() => {});
+  expect(store.run(liveRun.id)?.state).toBe('stopped');
+  expect(store.run(liveRun.id)?.activityFinalizedAt).toBeNull();
+  localLive = false;
+  await liveEngine.advanceFinalizations();
+  expect(store.run(liveRun.id)?.activityFinalizedAt).toBe(clock.now);
 });
 
 it('prunes debug and trace activity events after 30 days while retaining error, warn, and info events', async () => {

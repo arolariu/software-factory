@@ -2196,6 +2196,14 @@ it('records every checks rerun transition and publishes atomic projections only 
   const checkEvents = store.activityEvents(runId, {}).filter((e) => e.sdkType === 'engine.checks_updated');
   expect(checkEvents.map((e) => e.payload['checks'])).toEqual(['passed', 'pending', 'failed', 'pending', 'passed']);
   expect(published.filter((e) => e.sdkType === 'engine.checks_updated')).toHaveLength(5);
+
+  // Pull head force-push round-trip: A -> B -> A records all 3 transitions, while identical repeat is suppressed
+  for (const sha of ['sha-a', 'sha-b', 'sha-a', 'sha-a']) {
+    clock.now += 1_000;
+    store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: sha });
+  }
+  const pullEvents = store.activityEvents(runId, {}).filter((e) => e.sdkType === 'engine.pull_head_changed');
+  expect(pullEvents.map((e) => e.payload['headSha'])).toEqual(['sha-a', 'sha-b', 'sha-a']);
 });
 
 it('throws on constraint violations in appendActivityEvent instead of returning null', () => {

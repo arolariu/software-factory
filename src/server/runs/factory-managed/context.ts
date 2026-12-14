@@ -138,38 +138,41 @@ export function recordPostTurnValidationFailure(
       errorDetail: safeDetail,
       heartbeatAt: at,
     });
-    ctx.store.appendLocalSessionEvent({
-      runId: ctx.run.id,
-      sessionRowId,
-      kind: 'error',
-      payload: {
-        failureCategory: 'validation',
-        errorCode: input.code,
-        summary: safeShortSummary,
-        ...(safeDetail !== null ? { detail: safeDetail } : {}),
-      },
-      occurredAt: at,
-    });
-  });
-  const sessionRow = ctx.store.sessions(ctx.run.id).find((s) => s.id === sessionRowId);
-  ctx.phaseCtx.activityIngest?.record({
-    runId: ctx.run.id,
-    pieceId: sessionRow?.pieceId ?? null,
-    sessionRowId,
-    runtimeSource: 'factory_managed',
-    eventId: `validation:${sessionRowId}:${input.code}:${at}`,
-    sdkType: 'supervisor.validation_error',
-    category: 'error',
-    level: 1,
-    status: 'failed',
-    title: safeShortSummary,
-    payload: {
-      failureCategory: 'validation',
-      errorCode: input.code,
-      summary: safeShortSummary,
-      ...(safeDetail !== null ? { detail: safeDetail } : {}),
-    },
-    occurredAt: at,
+    if (ctx.phaseCtx.activityIngest) {
+      const sessionRow = ctx.store.sessions(ctx.run.id).find((s) => s.id === sessionRowId);
+      ctx.phaseCtx.activityIngest.record({
+        runId: ctx.run.id,
+        pieceId: sessionRow?.pieceId ?? null,
+        sessionRowId,
+        runtimeSource: 'factory_managed',
+        eventId: `validation:${sessionRowId}:${input.code}:${at}`,
+        sdkType: 'supervisor.validation_error',
+        category: 'error',
+        level: 1,
+        status: 'failed',
+        title: safeShortSummary,
+        payload: {
+          failureCategory: 'validation',
+          errorCode: input.code,
+          summary: safeShortSummary,
+          ...(safeDetail !== null ? { detail: safeDetail } : {}),
+        },
+        occurredAt: at,
+      });
+    } else {
+      ctx.store.appendLocalSessionEvent({
+        runId: ctx.run.id,
+        sessionRowId,
+        kind: 'error',
+        payload: {
+          failureCategory: 'validation',
+          errorCode: input.code,
+          summary: safeShortSummary,
+          ...(safeDetail !== null ? { detail: safeDetail } : {}),
+        },
+        occurredAt: at,
+      });
+    }
   });
 }
 

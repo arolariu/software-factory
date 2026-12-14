@@ -28,27 +28,38 @@ export interface FoldedActivityNode {
   orphanParentId: string | null;
 }
 
-const LEVEL_RANK: Readonly<Record<ActivityLevelName, number>> = {
-  error: 1,
-  warn: 2,
-  info: 3,
-  debug: 4,
-  trace: 5,
-};
-
-const TERMINAL_STATUSES: ReadonlySet<ActivityStatus> = new Set([
-  'succeeded',
-  'failed',
-  'denied',
-  'cancelled',
-]);
-
 const PROGRESS_SDK_TYPES: ReadonlySet<string> = new Set([
   'tool.shell_output',
   'tool.execution_partial_result',
   'tool.execution_progress',
   'hook.progress',
 ]);
+
+export function compareActivityEvents(
+  a: Pick<ApiDto<'runActivityEvent'>, 'occurredAt' | 'seq'>,
+  b: Pick<ApiDto<'runActivityEvent'>, 'occurredAt' | 'seq'>,
+): number {
+  const aMs = Date.parse(a.occurredAt);
+  const bMs = Date.parse(b.occurredAt);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs) && aMs !== bMs) {
+    return aMs - bMs;
+  }
+  return a.seq - b.seq;
+}
+
+export function sortActivityEventsChronologically(
+  events: readonly ApiDto<'runActivityEvent'>[],
+): ApiDto<'runActivityEvent'>[] {
+  if (events.length <= 1) return [...events];
+  return [...events].sort(compareActivityEvents);
+}
+
+function compareNodes(a: FoldedActivityNode, b: FoldedActivityNode): number {
+  return compareActivityEvents(
+    { occurredAt: a.startedAt, seq: a.firstSeq },
+    { occurredAt: b.startedAt, seq: b.firstSeq },
+  );
+}
 
 function mergePayloads(events: readonly ApiDto<'runActivityEvent'>[]): Record<string, unknown> {
   const merged: Record<string, unknown> = {};
@@ -60,40 +71,26 @@ function mergePayloads(events: readonly ApiDto<'runActivityEvent'>[]): Record<st
   return merged;
 }
 
-function findLastTerminal(
+function findEffectiveLatest(
   events: readonly ApiDto<'runActivityEvent'>[],
-): ApiDto<'runActivityEvent'> | undefined {
+): ApiDto<'runActivityEvent'> {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;
-    if (TERMINAL_STATUSES.has(ev.status)) return ev;
+    if (!PROGRESS_SDK_TYPES.has(ev.sdkType)) return ev;
   }
-  return undefined;
+  return events[events.length - 1]!;
 }
 
 function resolveTitle(
   events: readonly ApiDto<'runActivityEvent'>[],
-  terminal: ApiDto<'runActivityEvent'> | undefined,
+  effective: ApiDto<'runActivityEvent'>,
 ): string {
-  if (terminal && terminal.title.length > 0) return terminal.title;
+  if (effective.title.length > 0) return effective.title;
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;
     if (!PROGRESS_SDK_TYPES.has(ev.sdkType) && ev.title.length > 0) return ev.title;
   }
   return events[events.length - 1]!.title;
-}
-
-function resolveMostSevereLevel(events: readonly ApiDto<'runActivityEvent'>[]): ActivityLevelName {
-  let best = events[0]!.level;
-  let bestRank = LEVEL_RANK[best];
-  for (let i = 1; i < events.length; i += 1) {
-    const candidate = events[i]!.level;
-    const rank = LEVEL_RANK[candidate];
-    if (rank < bestRank) {
-      best = candidate;
-      bestRank = rank;
-    }
-  }
-  return best;
 }
 
 function computeDurationMs(
@@ -146,38 +143,38 @@ function resolveScopedParent(
 
 function foldEventGroup(rawEvents: ApiDto<'runActivityEvent'>[], key: string): FoldedActivityNode {
   const first = rawEvents[0]!;
-  const last = rawEvents[rawEvents.length - 1]!;
-  const terminal = findLastTerminal(rawEvents);
-  const status: ActivityStatus = terminal ? terminal.status : last.status;
-  const endedAt =
-    rawEvents.length > 1 && status !== 'running'
-      ? (terminal ? terminal.occurredAt : last.occurredAt)
-      : null;
+  const effective = findEffectiveLatest(rawEvents);
+  const status: ActivityStatus = effective.status;
+  const endedAt = rawEvents.length > 1 && status !== 'running' ? effective.occurredAt : null;
   const payload = mergePayloads(rawEvents);
 
   let parentEventId: string | null = null;
   let pieceId: string | null = null;
   let sessionRowId: string | null = null;
+  let firstSeq = first.seq;
+  let lastSeq = first.seq;
   for (const ev of rawEvents) {
     if (parentEventId === null && ev.parentEventId !== null) parentEventId = ev.parentEventId;
     if (pieceId === null && ev.pieceId !== null) pieceId = ev.pieceId;
     if (sessionRowId === null && ev.sessionRowId !== null) sessionRowId = ev.sessionRowId;
+    if (ev.seq < firstSeq) firstSeq = ev.seq;
+    if (ev.seq > lastSeq) lastSeq = ev.seq;
   }
 
   return {
     key,
     eventId: first.eventId,
     parentEventId,
-    firstSeq: first.seq,
-    lastSeq: last.seq,
+    firstSeq,
+    lastSeq,
     startedAt: first.occurredAt,
     endedAt,
     durationMs: computeDurationMs(first.occurredAt, endedAt, payload),
-    level: resolveMostSevereLevel(rawEvents),
+    level: effective.level,
     category: first.category,
     status,
-    sdkType: terminal ? terminal.sdkType : last.sdkType,
-    title: resolveTitle(rawEvents, terminal),
+    sdkType: effective.sdkType,
+    title: resolveTitle(rawEvents, effective),
     pieceId,
     sessionRowId,
     runtimeSource: first.runtimeSource,
@@ -199,7 +196,7 @@ export function buildActivityTimeline(
       dedupedBySeq.set(ev.seq, ev);
     }
   }
-  const sorted = [...dedupedBySeq.values()].sort((a, b) => a.seq - b.seq);
+  const sorted = [...dedupedBySeq.values()].sort(compareActivityEvents);
 
   const grouped = new Map<string, ApiDto<'runActivityEvent'>[]>();
   for (const ev of sorted) {
@@ -251,6 +248,11 @@ export function buildActivityTimeline(
     node.orphanParentId = null;
     linkedParent.set(node.key, parent.key);
     parent.children.push(node);
+  }
+
+  roots.sort(compareNodes);
+  for (const node of nodes) {
+    if (node.children.length > 1) node.children.sort(compareNodes);
   }
 
   return roots;

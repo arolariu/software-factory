@@ -176,14 +176,19 @@ export function openRunActivityStream(
       );
       if (closed) return;
       consecutivePollErrors = 0;
-      options.onLevelCounts?.(response.levelCounts);
+      const prevSeq = lastSeq;
       for (const event of response.events) {
         emitEvent(event);
       }
+      // Deliver authoritative server totals AFTER emitEvent so appendEvent never double-increments polled counts.
+      options.onLevelCounts?.(response.levelCounts);
       if (response.finalized && (!response.hasMore || response.events.length === 0)) {
         options.onDone?.(null);
         close();
         return;
+      }
+      if (response.hasMore && lastSeq > prevSeq) {
+        nextDelayMs = 0;
       }
     } catch (error) {
       if (closed) return;
@@ -239,6 +244,24 @@ export function openRunActivityStream(
       if (typeof parsed.seq !== 'number') return;
       markConnectionHealthy();
       emitEvent(parsed);
+    } catch {
+      // Ignore malformed SSE frames.
+    }
+  });
+
+  es.addEventListener('counts', (raw: MessageEvent) => {
+    if (closed || polling) return;
+    try {
+      const parsed = JSON.parse(String(raw.data)) as {
+        seq?: unknown;
+        levelCounts?: ApiDto<'runActivity'>['levelCounts'];
+      };
+      if (typeof parsed.seq !== 'number' || !parsed.levelCounts || typeof parsed.levelCounts !== 'object') {
+        return;
+      }
+      markConnectionHealthy();
+      if (parsed.seq > lastCountSeq) lastCountSeq = parsed.seq;
+      options.onLevelCounts?.(parsed.levelCounts);
     } catch {
       // Ignore malformed SSE frames.
     }

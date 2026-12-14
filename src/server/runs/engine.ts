@@ -476,14 +476,15 @@ export function createRunEngine(deps: {
       }
       return;
     }
+    if (after.workMode === 'factory_managed' && hasLiveLocalSession(after.id)) {
+      return;
+    }
     if (immediate) {
       finalizeRun(after.id, after.state);
       return;
     }
     if (after.workMode === 'factory_managed') {
-      if (!hasLiveLocalSession(after.id)) {
-        finalizeRun(after.id, after.state);
-      }
+      finalizeRun(after.id, after.state);
       return;
     }
     if (after.workMode === 'github_managed') {
@@ -522,10 +523,10 @@ export function createRunEngine(deps: {
       if (run.syncMode === 'mirrored' || pendingImmediateFinalize.has(run.id)) continue;
       const current = now();
       const state = finalizationAttempts.get(run.id);
-      const startedAt = state?.startedAt ?? run.updatedAt;
+      const startedAt = state?.startedAt ?? current;
 
-      if (current - startedAt >= FINALIZATION_MAX_WINDOW_MS) {
-        recordFinalizationIncomplete(run, 'FINALIZATION_TIMEOUT', state?.attempts ?? 0, current);
+      if (state !== undefined && current - state.startedAt >= FINALIZATION_MAX_WINDOW_MS) {
+        recordFinalizationIncomplete(run, 'FINALIZATION_TIMEOUT', state.attempts, current);
         finalizeRun(run.id, run.state, current);
         continue;
       }
@@ -958,20 +959,45 @@ export function createRunEngine(deps: {
       const task = session.sessionId === null ? null : await ports.tasks.task(session.sessionId);
       const measured = task ? pickUsage(task.usage, null) : null;
       const costEligible = task !== null && (session.workMode !== 'github_managed' || costTaskTakenUp(store, session, task));
-      if (task && measured && costEligible) {
-        captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
-      }
-      if (task && ctx.activityIngest && session.workMode === 'github_managed') {
+      if (task) {
         const sessionUrl = verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url });
-        emitGithubTaskObservations({
-          ingest: ctx.activityIngest,
-          row: session,
-          task,
-          sessionUrl,
-          resolvedModel: task.model ?? undefined,
-          measured,
-          costEligible,
-          occurredAt: ctx.now(),
+        const conflictResolver = session.role === 'resolver' && !isVisualEvidenceSession(session);
+        const configuredModel = session.role === 'planner' ? run.planner.model
+          : session.role === 'implementer' ? run.implementer.model
+            : conflictResolver ? run.merger.model
+              : session.role === 'resolver' ? 'auto' : run.reviewer.model;
+        const providerPicked = (run.workMode === 'github_managed' && session.role !== 'planner') || configuredModel === 'auto';
+        const resolvedModel = providerPicked && task.model ? task.model : undefined;
+        store.atomic(() => {
+          const current = store.sessions(run.id).find((s) => s.id === session.id) ?? session;
+          store.updateSession(session.id, {
+            providerState: task.state,
+            observedAt: ctx.now(),
+            sessionUrl,
+            ...(resolvedModel !== undefined && { model: resolvedModel, modelSource: 'provider' as const }),
+            ...(measured && costEligible && { usageSource: measured.source, usage: measured.usage }),
+            ...((task.state === 'completed' || task.state === 'idle') && {
+              turnEndedAt: current.turnEndedAt ?? ctx.now(),
+            }),
+          });
+          if (measured && costEligible) {
+            captureCost(store, session, measured.source, task.id, measured.usage, observationMarker);
+          }
+          if (ctx.activityIngest && session.workMode === 'github_managed') {
+            emitGithubTaskObservations({
+              ingest: ctx.activityIngest,
+              row: session,
+              task,
+              sessionUrl,
+              resolvedModel,
+              measured,
+              costEligible,
+              occurredAt: ctx.now(),
+              store,
+              previousSessionId: current.sessionId,
+              previousProviderState: current.providerState,
+            });
+          }
         });
       }
       if (task && busyTasks.has(task.state)) continue;
@@ -981,13 +1007,6 @@ export function createRunEngine(deps: {
         continue;
       }
       const { piece, round } = remediation;
-      if (task) store.updateSession(session.id, {
-        providerState: task.state, observedAt: ctx.now(),
-        sessionUrl: verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url }),
-        ...(task.model && { model: task.model }),
-        ...(measured && { usageSource: measured.source, usage: measured.usage }),
-        ...((task.state === 'completed' || task.state === 'idle') && { turnEndedAt: session.turnEndedAt ?? ctx.now() }),
-      });
       let outcome: 'succeeded' | 'failed' | 'detached' = 'detached';
       if (task && ['failed', 'timed_out', 'cancelled'].includes(task.state)) outcome = 'failed';
       if (task && (task.state === 'completed' || task.state === 'idle')) {

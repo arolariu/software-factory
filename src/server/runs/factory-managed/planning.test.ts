@@ -1153,7 +1153,8 @@ describe('factoryPlanning', () => {
         failureCategory: 'validation',
         errorCode: 'PLAN_INVALID',
       });
-      expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+      expect(f.store.activityEvents(f.run.id, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
+      expect(f.store.localSessionEvents(f.run.id)).toEqual([]);
       expect(published.length).toBeGreaterThan(0);
 
       // Thread 9 regression: WORKSPACE_ESCAPE from ensureDirectory holds WORKSPACE_ERROR and retains workspace

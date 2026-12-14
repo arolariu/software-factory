@@ -1588,14 +1588,32 @@ it('does not duplicate lifecycle activity when a local owned run steps down to m
     ownerDeviceName: 'Local A',
   });
   store.addActivity(localRunId, 'note', 'Shared note');
+  store.addActivity(localRunId, 'tool', 'Edited files');
+  store.appendActivityEvent({
+    runId: localRunId,
+    pieceId: null,
+    sessionRowId: 'local-sess-1',
+    runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-local-1',
+    sourceVersion: 'sdk:local-sess-1:tool.execution_start:ev-1',
+    sdkType: 'tool.execution_start',
+    category: 'tool',
+    level: 3,
+    status: 'running',
+    title: 'edit · started',
+    payload: { toolName: 'edit' },
+    occurredAt: clock.now,
+  });
   const beforeStepDown = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
-  expect(beforeStepDown).toHaveLength(1);
+  expect(beforeStepDown).toHaveLength(2);
 
   const remoteSnap = makeSnapshot({
     runId: localRunId,
     snapshotVersion: 3,
     activity: [
       { pieceId: null, kind: 'note', label: 'Shared note', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'tool', label: 'Edited files', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'turn_started', label: 'Turn started', occurredAt: '2026-12-10T10:00:00.000Z' },
     ],
   });
   expect(hydrateRunSnapshot({
@@ -1610,5 +1628,28 @@ it('does not duplicate lifecycle activity when a local owned run steps down to m
 
   const afterStepDown = store.activityEvents(localRunId, { minLevel: 'trace', limit: 50 });
   expect(afterStepDown.filter((e) => e.title === 'Shared note')).toHaveLength(1);
+  // Local SDK history suppresses coarse tool/turn_started projection on step-down
+  expect(afterStepDown.some((e) => e.sdkType === 'engine.tool' || e.sdkType === 'engine.turn_started')).toBe(false);
+
+  // A fresh mirrored device with no local SDK history still preserves coarse tool/turn entries
+  const fresh = fixture();
+  const freshSnap = makeSnapshot({
+    runId: 'run-fresh-mirror-coarse',
+    snapshotVersion: 2,
+    activity: [
+      { pieceId: null, kind: 'state', label: 'Working', occurredAt: '2026-12-10T10:00:00.000Z' },
+      { pieceId: null, kind: 'tool', label: 'Edited files', occurredAt: '2026-12-10T10:01:00.000Z' },
+    ],
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: freshSnap,
+    blobSha: shaOf('fresh-coarse'),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store: fresh.store,
+  })).toBe('inserted');
+  const freshEvents = fresh.store.activityEvents('run-fresh-mirror-coarse', { minLevel: 'trace', limit: 50 });
+  expect(freshEvents.map((e) => e.sdkType)).toEqual(['engine.state_changed', 'engine.tool']);
 });
 

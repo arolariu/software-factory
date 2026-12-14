@@ -49,11 +49,14 @@ export interface SdkEventNormalizerOptions {
   now?: (() => number) | undefined;
 }
 
+const MAX_SEEN_COALESCED_ORIGINS = 10_000;
+
 export interface SdkEventNormalizer {
   ingest(event: RawSdkEvent): ActivityEventInput[];
   flush(): ActivityEventInput[];
   flushExpired(atMs?: number): ActivityEventInput[];
   nextFlushDelayMs(atMs?: number): number | null;
+  isDuplicateCoalesced(event: RawSdkEvent): boolean;
 }
 
 // Complete classification of all 158 SessionEvent variants in @github/copilot-sdk@1.0.34
@@ -404,7 +407,34 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
   const toolParentByCallId = new Map<string, string>();
   const shellBuffers = new Map<string, ShellOutputBuffer>();
   const shellChunkCounts = new Map<string, number>();
+  const seenCoalescedOrigins = new Set<string>();
   let fallbackCounter = 0;
+
+  function coalescedOriginKey(
+    sdkType: string,
+    event: RawSdkEvent,
+    data: Record<string, unknown>,
+  ): { toolCallId: string; rawOriginId: string | undefined; seenKey: string | null } {
+    const toolCallId = asString(data['toolCallId']) ?? asString(event.id) ?? 'unknown';
+    const rawOriginId =
+      asString(event.id) ??
+      (typeof data['sequence'] === 'number' && Number.isFinite(data['sequence'])
+        ? `seq:${data['sequence']}`
+        : undefined);
+    return {
+      toolCallId,
+      rawOriginId,
+      seenKey: rawOriginId !== undefined ? `${toolCallId}\0${sdkType}\0${rawOriginId}` : null,
+    };
+  }
+
+  function recordSeenCoalescedOrigin(seenKey: string): void {
+    seenCoalescedOrigins.add(seenKey);
+    if (seenCoalescedOrigins.size > MAX_SEEN_COALESCED_ORIGINS) {
+      const oldest = seenCoalescedOrigins.values().next().value as string | undefined;
+      if (oldest !== undefined) seenCoalescedOrigins.delete(oldest);
+    }
+  }
 
   function getSecrets(): readonly string[] | undefined {
     return options.knownSecrets?.();
@@ -579,7 +609,9 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         : `${buf.firstAt}\0${buf.occurredAt}\0${buf.chunkCount}\0${buf.text}`;
     const originDigest = createHash('sha256').update(originMaterial).digest('hex').slice(0, 24);
     const sourceVersion = boundedVersionKey(
-      `sdk:${options.sessionRowId}:shell:${buf.toolCallId}:${buf.sdkType}:${buf.stream ?? 'default'}:c${chunkOrdinal}:${originDigest}`,
+      buf.originIds.length > 0
+        ? `sdk:${options.sessionRowId}:shell:${buf.toolCallId}:${buf.sdkType}:${buf.stream ?? 'default'}:${originDigest}`
+        : `sdk:${options.sessionRowId}:shell:${buf.toolCallId}:${buf.sdkType}:${buf.stream ?? 'default'}:c${chunkOrdinal}:${originDigest}`,
     );
 
     return buildEvent({
@@ -609,25 +641,23 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         : asString(data['partialOutput']);
     if (!rawText) return [];
 
-    const toolCallId = asString(data['toolCallId']) ?? asString(event.id) ?? 'unknown';
+    const { toolCallId, rawOriginId, seenKey } = coalescedOriginKey(sdkType, event, data);
+    if (seenKey !== null && seenCoalescedOrigins.has(seenKey)) {
+      return [];
+    }
     if ((shellChunkCounts.get(toolCallId) ?? 0) >= MAX_SHELL_OUTPUT_CHUNKS_PER_TOOL) {
       return [];
     }
+    if (seenKey !== null) {
+      recordSeenCoalescedOrigin(seenKey);
+    }
 
-    const rawOriginId =
-      asString(event.id) ??
-      (typeof data['sequence'] === 'number' && Number.isFinite(data['sequence'])
-        ? `seq:${data['sequence']}`
-        : undefined);
     const stream = asString(data['stream']);
     const nowMs = now();
     const out: ActivityEventInput[] = [];
     const existing = shellBuffers.get(toolCallId);
     if (existing) {
       if (existing.sdkType === sdkType && existing.stream === stream) {
-        if (rawOriginId && existing.originIds.includes(rawOriginId)) {
-          return [];
-        }
         existing.text =
           sdkType === 'tool.execution_partial_result' ? rawText : existing.text + rawText;
         existing.chunkCount += 1;
@@ -688,8 +718,23 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
           'providerErrorCode',
           'message',
         ]);
+        if (isPlainRecord(data['error'])) {
+          const nested = pickScalars(data['error'], ['code', 'message']);
+          if (Object.keys(nested).length > 0) payload['error'] = nested;
+          if (payload['errorCode'] === undefined && nested['code'] !== undefined) {
+            payload['errorCode'] = nested['code'];
+          }
+          if (payload['message'] === undefined && typeof nested['message'] === 'string') {
+            payload['message'] = nested['message'];
+          }
+        } else if (typeof data['error'] === 'string' && data['error'].trim().length > 0) {
+          if (payload['message'] === undefined) payload['message'] = data['error'];
+        }
         if (isPlainRecord(data['remediation'])) payload['remediation'] = data['remediation'];
-        title = formatDefaultTitle('Session error', asString(data['errorType']));
+        const errSuffix =
+          asString(data['errorType']) ??
+          (typeof payload['errorCode'] === 'string' ? payload['errorCode'] : undefined);
+        title = formatDefaultTitle('Session error', errSuffix);
         break;
       }
       case 'abort': {
@@ -777,6 +822,8 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         if (isPlainRecord(data['toolUsage'])) payload['toolUsage'] = data['toolUsage'];
         if (isPlainRecord(data['error'])) {
           payload['error'] = pickScalars(data['error'], ['code', 'message']);
+        } else if (typeof data['error'] === 'string' && data['error'].trim().length > 0) {
+          payload['error'] = redactBounded(data['error'], maxConsoleInlineChars, secrets).text;
         }
         if (isPlainRecord(data['result'])) {
           const content =
@@ -785,6 +832,9 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
             payload['resultSummary'] = summarizeText(content, SUMMARY_MAX_CHARS, secrets);
             payload['detail'] = redactBounded(content, maxConsoleInlineChars, secrets).text;
           }
+        } else if (typeof data['result'] === 'string' && data['result'].trim().length > 0) {
+          payload['resultSummary'] = summarizeText(data['result'], SUMMARY_MAX_CHARS, secrets);
+          payload['detail'] = redactBounded(data['result'], maxConsoleInlineChars, secrets).text;
         }
         title = `${toolName ?? 'Tool'} ${success ? 'succeeded' : 'failed'}`;
         break;
@@ -1281,6 +1331,16 @@ export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): Sd
         if (remaining < minDelay) minDelay = remaining;
       }
       return Number.isFinite(minDelay) ? minDelay : null;
+    },
+
+    isDuplicateCoalesced(event: RawSdkEvent): boolean {
+      const sdkType = typeof event.type === 'string' ? event.type.trim() : '';
+      if (sdkType !== 'tool.shell_output' && sdkType !== 'tool.execution_partial_result') {
+        return false;
+      }
+      const data = isPlainRecord(event.data) ? event.data : {};
+      const { seenKey } = coalescedOriginKey(sdkType, event, data);
+      return seenKey !== null && seenCoalescedOrigins.has(seenKey);
     },
   };
 }

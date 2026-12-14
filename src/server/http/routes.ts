@@ -426,6 +426,20 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
 
     if (closed) return;
 
+    // Reconcile scoped level counts at the replay boundary so excluded events committed during a disconnect stay accurate.
+    if (stream.countsSnapshot) {
+      const snapshot = stream.countsSnapshot();
+      if (snapshot.seq > lastCountedSeq) {
+        lastCountedSeq = snapshot.seq;
+      }
+      if (!(await writeChunk(`event: counts\ndata: ${JSON.stringify(snapshot)}\n\n`))) {
+        closeStream();
+        return;
+      }
+    }
+
+    if (closed) return;
+
     if (!stream.live) {
       if (stream.finalized && stream.terminalState !== null) {
         await writeDone(stream.terminalState);

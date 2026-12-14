@@ -5,6 +5,7 @@ import type { ActivityStreamMessage } from '../runs/activity/bus.js';
 export interface RunActivityStreamHandle {
   initial: ApiDto<'runActivityEvent'>[];
   replayMore?: () => Iterable<ApiDto<'runActivityEvent'>[]>;
+  countsSnapshot?: () => { seq: number; levelCounts: ApiDto<'runActivity'>['levelCounts'] };
   live: boolean;
   finalized: boolean;
   terminalState: string | null;

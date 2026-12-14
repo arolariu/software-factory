@@ -9,6 +9,7 @@
   } from './activity-client.js';
   import {
     buildActivityTimeline,
+    sortActivityEventsChronologically,
     type ActivityCategory,
     type ActivityLevelName,
     type FoldedActivityNode,
@@ -121,6 +122,7 @@
   const isMirrored = $derived(mirrored || serverMirrored);
   const sessionMap = $derived(new Map(sessions.map((s) => [s.id, s])));
   const timelineRoots = $derived(buildActivityTimeline(events));
+  const chronologicalEvents = $derived(sortActivityEventsChronologically(events));
 
   const totalCount = $derived(
     levelCounts.error + levelCounts.warn + levelCounts.info + levelCounts.debug + levelCounts.trace,
@@ -702,7 +704,7 @@
             {@render activityNode(root, 0)}
           {/each}
         {:else}
-          {#each events as ev (ev.seq)}
+          {#each chronologicalEvents as ev (ev.seq)}
             {@const detail = extractDetail(ev.payload, ev.title)}
             {@const large = detail !== null && isLargeDetail(detail)}
             {@const detailKey = `raw:${ev.seq}`}

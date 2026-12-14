@@ -714,10 +714,8 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
 
   function markQueuedAborted(item: LocalTurnLaunch): void {
     const at = now();
-    let updated = false;
     store.atomic(() => {
       if (!store.run(item.runId) || !store.localTurn(item.sessionRowId)) return;
-      updated = true;
       const history = appendStatusHistory(item.sessionRowId, 'aborted', at, 'Aborted while queued');
       store.updateLocalTurn(item.sessionRowId, {
         status: 'aborted',
@@ -731,7 +729,22 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         observedAt: at,
         turnEndedAt: at,
       });
-      if (!activityIngest) {
+      if (activityIngest) {
+        safeRecordActivity({
+          runId: item.runId,
+          pieceId: item.pieceId,
+          sessionRowId: item.sessionRowId,
+          runtimeSource: 'factory_managed',
+          eventId: `supervisor:status:${item.sessionRowId}:queued-aborted`,
+          sdkType: 'supervisor.status',
+          category: 'lifecycle',
+          level: 3,
+          status: 'cancelled',
+          title: 'Session aborted while queued.',
+          payload: { status: 'aborted', summary: 'Session aborted while queued.' },
+          occurredAt: at,
+        });
+      } else {
         store.appendLocalSessionEvent({
           runId: item.runId,
           sessionRowId: item.sessionRowId,
@@ -741,22 +754,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         });
       }
     });
-    if (activityIngest && updated) {
-      safeRecordActivity({
-        runId: item.runId,
-        pieceId: item.pieceId,
-        sessionRowId: item.sessionRowId,
-        runtimeSource: 'factory_managed',
-        eventId: `supervisor:status:${item.sessionRowId}:queued-aborted`,
-        sdkType: 'supervisor.status',
-        category: 'lifecycle',
-        level: 3,
-        status: 'cancelled',
-        title: 'Session aborted while queued.',
-        payload: { status: 'aborted', summary: 'Session aborted while queued.' },
-        occurredAt: at,
-      });
-    }
   }
 
   function recordSdkUsage(
@@ -1853,8 +1850,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
   }
 
   function recoverInterrupted(): number {
-    const interruptedActivities: ActivityEventInput[] = [];
-    const recovered = store.atomic(() => {
+    return store.atomic(() => {
       const at = now();
       let count = 0;
       for (const turn of store.activeLocalTurns()) {
@@ -1882,7 +1878,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         });
         if (activityIngest) {
           const sessRow = store.sessions(turn.runId).find((s) => s.id === turn.sessionRowId);
-          interruptedActivities.push({
+          safeRecordActivity({
             runId: turn.runId,
             pieceId: sessRow?.pieceId ?? null,
             sessionRowId: turn.sessionRowId,
@@ -1918,10 +1914,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
       }
       return count;
     });
-    if (activityIngest) {
-      safeRecordActivityMany(interruptedActivities);
-    }
-    return recovered;
   }
 
   return {

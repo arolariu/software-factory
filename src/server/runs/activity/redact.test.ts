@@ -408,4 +408,54 @@ describe('fitActivityPayload', () => {
     });
     expect(result['credentialMap']).toEqual({ password: '[REDACTED]', safe: 'keep' });
   });
+
+  it('redacts bare token in mixed log/JSON output, shell env/header/URL-userinfo credentials, and oversized JSON strings before truncation', () => {
+    // 1. Mixed log + JSON output with bare "token" and compound "dbPassword"
+    const mixed = redactSecrets('Response received: {"token":"opaque-value-1","dbPassword":"pg-secret-2","ok":true}');
+    expect(mixed).not.toContain('opaque-value-1');
+    expect(mixed).not.toContain('pg-secret-2');
+    expect(mixed).toContain('"token":"[REDACTED]"');
+    expect(mixed).toContain('"dbPassword":"[REDACTED]"');
+    expect(mixed).toContain('"ok":true');
+
+    // 2. Shell env vars, x-api-key header, and URL userinfo passwords
+    const shell = [
+      'API_KEY=opaque-env-val',
+      'export DB_PASSWORD="my secret pass"',
+      "TOKEN='single-quoted-tok'",
+      'x-api-key: hdr-secret-999',
+      'https://alice:s3cr3tPass@git.example.com/org/repo.git',
+      'tool=shell cmd=npm test path=src/index.ts',
+    ].join('\n');
+    const redactedShell = redactSecrets(shell);
+    for (const leaked of ['opaque-env-val', 'my secret pass', 'single-quoted-tok', 'hdr-secret-999', 's3cr3tPass']) {
+      expect(redactedShell).not.toContain(leaked);
+    }
+    expect(redactedShell).toContain('API_KEY=[REDACTED]');
+    expect(redactedShell).toContain('export DB_PASSWORD="[REDACTED]"');
+    expect(redactedShell).toContain("TOKEN='[REDACTED]'");
+    expect(redactedShell).toContain('x-api-key: [REDACTED]');
+    expect(redactedShell).toContain('https://alice:[REDACTED]@git.example.com/org/repo.git');
+    expect(redactedShell).toContain('tool=shell cmd=npm test path=src/index.ts');
+    // Idempotent on second pass
+    expect(redactSecrets(redactedShell)).toBe(redactedShell);
+
+    // 3. >4,000-char JSON-encoded argument string sanitized structurally BEFORE truncation
+    const hugeJson = JSON.stringify({
+      token: 'early-token-secret',
+      dbPassword: 'early-db-password',
+      access_token: 'stripped-early-access',
+      blob: 'x'.repeat(5_000),
+      tailSecret: 'late-tail-secret',
+    });
+    const bounded = redactAndTruncate(hugeJson, { maxChars: 4_000 });
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.text.length).toBeLessThanOrEqual(4_000);
+    expect(bounded.text).not.toContain('early-token-secret');
+    expect(bounded.text).not.toContain('early-db-password');
+    expect(bounded.text).not.toContain('stripped-early-access');
+    expect(bounded.text).not.toContain('late-tail-secret');
+    expect(bounded.text).toContain('"token":"[REDACTED]"');
+    expect(bounded.text).toContain('"dbPassword":"[REDACTED]"');
+  });
 });

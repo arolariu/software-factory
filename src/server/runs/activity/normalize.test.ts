@@ -1480,5 +1480,59 @@ describe('unknown event and malformed payload safety', () => {
     clock += 500;
     const [flushed2] = normalizer.flushExpired();
     expect(flushed2!.sourceVersion).not.toBe(flushed1!.sourceVersion);
+
+    // Redelivering an already-flushed chunk ID does NOT re-buffer or produce another row
+    expect(
+      normalizer.ingest({
+        id: 'sh-1',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'tc-sh', stream: 'stdout', text: 'starting build...\n' },
+      }),
+    ).toEqual([]);
+    expect(normalizer.flush()).toEqual([]);
+    expect(normalizer.isDuplicateCoalesced({
+      id: 'sh-1',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-sh', stream: 'stdout', text: 'starting build...\n' },
+    })).toBe(true);
+  });
+
+  it('preserves nested data.error on session.error and string-valued result/error on tool.execution_complete', () => {
+    const normalizer = createSdkEventNormalizer({
+      runId: 'run-compat',
+      sessionRowId: 'sess-compat',
+      pieceId: 'p1',
+      runtimeSource: 'factory_managed',
+    });
+
+    const [nestedSessionErr] = normalizer.ingest({
+      id: 'se-1',
+      type: 'session.error',
+      data: { error: { code: 'E_RATE_LIMIT', message: 'Quota exceeded for ?token=secret_tok_9' } },
+    });
+    expect(nestedSessionErr!.title).toBe('Session error · E_RATE_LIMIT');
+    expect(nestedSessionErr!.payload['errorCode']).toBe('E_RATE_LIMIT');
+    expect(nestedSessionErr!.payload['message']).toBe('Quota exceeded for ?token=[REDACTED]');
+    expect(nestedSessionErr!.payload['error']).toEqual({
+      code: 'E_RATE_LIMIT',
+      message: 'Quota exceeded for ?token=[REDACTED]',
+    });
+
+    const [strToolOk] = normalizer.ingest({
+      id: 'tc-str-ok',
+      type: 'tool.execution_complete',
+      data: { toolCallId: 'tc-s1', toolName: 'grep', success: true, result: 'src/a.ts:1 API_KEY=leak_123' },
+    });
+    expect(strToolOk!.payload['resultSummary']).toBe('src/a.ts:1 API_KEY=[REDACTED]');
+    expect(strToolOk!.payload['detail']).toBe('src/a.ts:1 API_KEY=[REDACTED]');
+
+    const [strToolErr] = normalizer.ingest({
+      id: 'tc-str-err',
+      type: 'tool.execution_complete',
+      data: { toolCallId: 'tc-s2', toolName: 'powershell', success: false, error: 'cmd failed: x-api-key: leak_456' },
+    });
+    expect(strToolErr!.level).toBe(1);
+    expect(strToolErr!.status).toBe('failed');
+    expect(strToolErr!.payload['error']).toBe('cmd failed: x-api-key: [REDACTED]');
   });
 });

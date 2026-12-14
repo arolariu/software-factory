@@ -970,10 +970,15 @@ it('updates live scoped levelCounts via SSE count events and renders structured-
   // Filtered-out debug/trace events arrive as SSE `count` events and increment badges live
   const es = FakeEventSource.instances.at(-1)!;
   es.onopen?.();
+  // Replay-boundary `counts` event reconciles missed events committed during disconnect
+  es.emit('counts', { seq: 3, levelCounts: { error: 0, warn: 0, info: 2, debug: 3, trace: 1 } });
+  await expect.element(page.getByRole('button', { name: /Debug\s+3/ })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: /Trace\s+1/ })).toBeVisible();
+  // Duplicate seq <= 3 count frame is ignored; seq 4 increments cleanly
   es.emit('count', { seq: 3, level: 'debug' });
   es.emit('count', { seq: 4, level: 'trace' });
-  await expect.element(page.getByRole('button', { name: /Debug\s+1/ })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: /Trace\s+1/ })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: /Debug\s+3/ })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: /Trace\s+2/ })).toBeVisible();
 
   // Raw log mode also renders structured JSON details
   await page.getByRole('button', { name: 'Raw log', exact: true }).click();

@@ -803,6 +803,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const countActivityEventsByEventIdStmt = db.prepare<[string, string], { total: number }>(
     'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND event_id=?',
   );
+  const countActivityEventsBySdkTypeStmt = db.prepare<[string, string], { total: number }>(
+    'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type=?',
+  );
+  const hasLocalSdkActivityStmt = db.prepare<[string], { present: number }>(
+    "SELECT 1 AS present FROM run_activity_events WHERE run_id=? AND runtime_source IN ('factory_managed', 'byoc') LIMIT 1",
+  );
   const countActivityEventsBySessionEventStmt = db.prepare<[string, string, string], { total: number }>(
     'SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND session_row_id=? AND event_id=?',
   );
@@ -1341,10 +1347,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         effect.attempts, effect.reservedAt, effect.updatedAt,
       );
     }
+    const hasLocalSdkHistory = existing && hasLocalSdkActivityStmt.get(run.id) !== undefined;
     const occurrenceCounts = new Map<string, number>();
     for (const item of bundle.activity) {
       const clipped = clip(item.label, 200);
       insertActivity.run(run.id, item.pieceId, item.kind, clipped, item.occurredAt);
+      const isOwnedLifecycleKind = item.kind === 'state' || item.kind === 'effect' || item.kind === 'note';
+      if (hasLocalSdkHistory && !isOwnedLifecycleKind) continue;
       const baseKey = `${item.occurredAt}\0${item.kind}\0${item.pieceId ?? ''}\0${clipped}`;
       const occurrence = occurrenceCounts.get(baseKey) ?? 0;
       occurrenceCounts.set(baseKey, occurrence + 1);
@@ -1568,7 +1577,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const at = now();
     writePull.run(pull.number, pull.url, pull.headSha, draft, at, pull.number, pull.url, pull.headSha, draft, runId);
     if (prev && prev.syncMode === 'owned' && prev.pull?.headSha !== pull.headSha) {
-      const pullKey = `engine:pull:${pull.number}:${pull.headSha}`.slice(0, 256);
+      const transitionOrdinal = countActivityEventsBySdkTypeStmt.get(runId, 'engine.pull_head_changed')!.total + 1;
+      const pullKey = `engine:pull:${pull.number}:${pull.headSha}:t${transitionOrdinal}`.slice(0, 256);
       persistProjectedActivity({
         runId,
         pieceId: null,
@@ -1952,6 +1962,31 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       ).all(...params);
       for (const row of rows) counts[numberToLevel(row.level)] = row.total;
       return counts;
+    },
+    activityLevelCountsSnapshot(
+      runId: string,
+      scope?: { sessionRowId?: string; pieceId?: string },
+    ): { seq: number; levelCounts: ActivityLevelCounts } {
+      const clauses = ['run_id = ?'];
+      const params: unknown[] = [runId];
+      if (scope?.sessionRowId !== undefined) {
+        clauses.push('session_row_id = ?');
+        params.push(scope.sessionRowId);
+      }
+      if (scope?.pieceId !== undefined) {
+        clauses.push('piece_id = ?');
+        params.push(scope.pieceId);
+      }
+      const levelCounts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
+      let maxSeq = 0;
+      const rows = db.prepare<unknown[], { level: ActivityLevel; total: number; max_seq: number | null }>(
+        `SELECT level, COUNT(*) AS total, MAX(seq) AS max_seq FROM run_activity_events WHERE ${clauses.join(' AND ')} GROUP BY level`,
+      ).all(...params);
+      for (const row of rows) {
+        levelCounts[numberToLevel(row.level)] = row.total;
+        if (row.max_seq !== null && row.max_seq > maxSeq) maxSeq = row.max_seq;
+      }
+      return { seq: maxSeq, levelCounts };
     },
     markActivityFinalized(runId: string, at?: number): boolean {
       return markActivityFinalizedStmt.run(at ?? now(), runId).changes === 1;

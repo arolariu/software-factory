@@ -494,26 +494,14 @@ describe('openRunActivityStream', () => {
     es.onerror?.();
     es.onerror?.();
 
-    // Flush page 1
+    // Flush page 1 + immediate next-page drain (does NOT wait 250ms pollIntervalMs when hasMore && cursor advances)
     await vi.advanceTimersByTimeAsync(0);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       '/api/runs/run-multi/activity',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    expect(events.map((e) => e.seq)).toEqual([21, 22]);
-    expect(doneStates).toEqual([]);
-    expect(states.at(-1)).toBe('polling');
-
-    // Late SSE done frame while draining finalized pages must be ignored
-    es.emit('done', { runId: 'run-multi', state: 'completed', finalized: true });
-    expect(doneStates).toEqual([]);
-    expect(states.at(-1)).toBe('polling');
-
-    // Advance 250ms -> page 2 fetches afterSeq=22 and completes the stream
-    await vi.advanceTimersByTimeAsync(250);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       '/api/runs/run-multi/activity?afterSeq=22',
@@ -560,6 +548,33 @@ describe('openRunActivityStream', () => {
 
     await vi.advanceTimersByTimeAsync(2_000);
     expect(fetchMockEmpty).toHaveBeenCalledTimes(1);
+
+    // Authoritative poll levelCounts are delivered AFTER onEvent so callers do not double-count polled events
+    const callOrder: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        mockJsonResponse(
+          makeActivityResponse({
+            live: false,
+            finalized: true,
+            hasMore: false,
+            levelCounts: { error: 0, warn: 0, info: 1, debug: 0, trace: 0 },
+            events: [makeEvent(30)],
+          }),
+        ),
+      ),
+    );
+    openRunActivityStream('run-order', {
+      pollIntervalMs: 250,
+      onEvent: () => callOrder.push('event'),
+      onLevelCounts: () => callOrder.push('counts'),
+    });
+    const esOrder = FakeEventSource.instances[2]!;
+    esOrder.readyState = 2;
+    esOrder.onerror?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callOrder).toEqual(['event', 'counts']);
   });
 
   it('aborts in-flight poll requests and clears scheduled timers when close() is called', async () => {
