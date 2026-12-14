@@ -1,10 +1,24 @@
 # Threat model
 
-**Status:** Proposed for review, 29 November 2026. Decided by [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed).
+**Status: proposed threat model** for [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md).
+The controls, target zones and risk sign-offs below are design requirements, **not**
+an assurance that they have been implemented or accepted.
 
 ## How to use this document
 
-Read this before you design or review a change that moves data, a token or text across a trust boundary: find its zones and boundary, check that boundary's threats and the record that owns each mitigation, then run the [review checklist](#review-checklist-for-pull-requests-that-touch-a-boundary). This document describes; ADR 0023 and the linked records decide. **Built**: on `main` (d690a20). **Proposed**: in a proposed ADR or spec, or in the unmerged PR #22 or PR #23. **Accepted risk**: the owner signs it in ADR 0023 rule 18. "Rule n" alone is ADR 0023's.
+Find the zones and boundary for the change, check the record that owns each mitigation,
+then use the [review checklist](#review-checklist-for-pull-requests-that-touch-a-boundary).
+Rule numbers refer to ADR 0023. The original **built** labels are a design-time baseline.
+Check the [current architecture](README.md) and [runtime matrix](runtime-capability-matrix.md)
+for actual deployment boundaries:
+
+- The GitHub App uses separate grants. The one-grant model, Azure DevOps authorization,
+  BYOC dispatch and the MCP tool gateway below are proposals.
+- Local SDK turns can execute shell commands on the factory host. A workspace is **not**
+  OS isolation. Only use factory-managed execution with trusted repositories.
+- Protect the [application and vault databases](data-model.md), local session diagnostics,
+  telemetry, backups and vault key. Artifact-branch data is visible to repository readers.
+  Do not assume the branch is private because the owner controls writes.
 
 ## Assets
 

@@ -54,4 +54,4 @@ Totals: 32 diagrams. Wave 1: 3 drafted. Wave 2: 15 drafted. Wave 3: 14 drafted.
 
 ## Excalidraw overview art
 
-The older diagram sets stay as overview art ([architecture overview, §12](../README.md#12-existing-diagram-sets)). Where they disagree with a diagram here, this folder wins.
+The [architecture overview](../README.md) describes the current deployment. Where older overview art differs from these diagrams, use the Mermaid source.
