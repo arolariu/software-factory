@@ -1,6 +1,6 @@
 use super::{
     Decision, Permission, READ_TOOLS, Role, SHARED_TOOLS, SHELL_TOOLS, WRITE_TOOLS, builtin_tools,
-    decide,
+    decide, is_within_loadout,
 };
 use crate::gate::{ObservedTool, PinnedTool, ToolGate};
 
@@ -123,5 +123,35 @@ fn role_decisions() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn is_within_loadout_enforces_loadout_containment() {
+    for valid in [
+        "/loadout",
+        "/loadout/",
+        "/loadout/plugins/factory-planner",
+        "/loadout/plugins/a/../factory-planner",
+    ] {
+        assert!(is_within_loadout(valid), "expected valid: {valid:?}");
+    }
+    for invalid in [
+        "",
+        ".",
+        "plugins/foo",
+        "loadout/plugins/foo",
+        "/workspace/.copilot/plugin",
+        "/copilot-home/.copilot/plugin",
+        "/loadoutx/plugin",
+        "/loadout/../workspace/plugin",
+        "/loadout/plugins/../../workspace/plugin",
+        "/loadout/..",
+        "/loadout/plugins/foo\0bar",
+        "/loadout\\..\\workspace\\plugin",
+        "/loadout/plugins\\..\\..\\workspace",
+        "//loadout/plugins/factory-planner",
+    ] {
+        assert!(!is_within_loadout(invalid), "expected invalid: {invalid:?}");
     }
 }

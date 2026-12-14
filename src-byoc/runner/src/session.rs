@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::{
     factory_tools::{FactoryTool, tools_for},
     gate::PinnedTool,
-    policy::{Role, builtin_tools},
+    policy::{Role, builtin_tools, is_within_loadout},
 };
 
 /// Where the session's checkout is mounted, read-write, in its container.
@@ -110,7 +110,7 @@ pub fn plan_session(spec: &SessionSpec) -> SessionPlan {
         .plugin_directories
         .iter()
         .map(|dir| dir.trim())
-        .filter(|dir| !dir.is_empty())
+        .filter(|dir| is_within_loadout(dir))
         .map(str::to_owned)
         .collect();
     let selected_agent = spec

@@ -89,6 +89,11 @@ pub fn decide(_role: Role, permission: &Permission, gate: &ToolGate) -> Decision
     }
 }
 
+/// Whether `path` is an absolute POSIX path contained within the read-only `/loadout` mount.
+pub(crate) fn is_within_loadout(path: &str) -> bool {
+    inside(path, LOADOUT)
+}
+
 fn within(path: &str, roots: &[&str]) -> Decision {
     if roots.iter().any(|root| inside(path, root)) {
         Decision::Allow
@@ -99,8 +104,12 @@ fn within(path: &str, roots: &[&str]) -> Decision {
 
 /// Whether the absolute path `path` is `root` or under it, lexically: skipping empty and `.`
 /// segments, it starts with `root`'s segments, and each later `..` removes a segment below `root`.
-/// A `..` that would climb out of `root` makes the path outside.
+/// A `..` that would climb out of `root`, a NUL byte, a backslash, or a leading `//` makes the
+/// path outside.
 fn inside(path: &str, root: &str) -> bool {
+    if path.contains('\0') || path.contains('\\') || path.starts_with("//") {
+        return false;
+    }
     let Some(path) = path.strip_prefix('/') else {
         return false;
     };

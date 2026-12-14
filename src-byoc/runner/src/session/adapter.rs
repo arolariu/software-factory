@@ -38,7 +38,7 @@ use super::{McpServerSpec, McpTransport, SessionPlan};
 use crate::{
     factory_tools::{FactoryTool, Question, QuestionSink, QuestionSource, ToolForwarder, validate},
     gate::{Blocked, LoadoutHooks, ObservedTool, ToolGate},
-    policy::{Decision, Permission, Role, decide},
+    policy::{Decision, Permission, Role, decide, is_within_loadout},
     token::{SecretToken, TokenReason, TokenSource},
 };
 
@@ -206,7 +206,7 @@ macro_rules! configure {
             .iter()
             .map(String::as_str)
             .map(str::trim)
-            .filter(|dir| !dir.is_empty())
+            .filter(|dir| is_within_loadout(dir))
             .collect();
         if !plugin_directories.is_empty() {
             options = options.with_plugins(|plugins| plugins.with_directories(plugin_directories));

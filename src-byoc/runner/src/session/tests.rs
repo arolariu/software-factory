@@ -139,6 +139,38 @@ fn plan_forwards_plugin_directories_and_selected_agent() {
 }
 
 #[test]
+fn plan_rejects_plugin_directories_outside_loadout() {
+    let mut mixed = spec(Role::Planner, vec![]);
+    mixed.loadout.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/copilot-home/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+        "/loadout/plugins/foo\0bar".to_owned(),
+        "/loadout\\..\\workspace\\plugin".to_owned(),
+        "  /loadout/plugins/factory-planner  ".to_owned(),
+    ];
+    let plan = plan_session(&mixed);
+    assert_eq!(
+        plan.plugin_directories,
+        vec!["/loadout/plugins/factory-planner".to_owned()]
+    );
+
+    let mut all_rejected = spec(Role::Planner, vec![]);
+    all_rejected.loadout.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+    ];
+    let plan = plan_session(&all_rejected);
+    assert!(plan.plugin_directories.is_empty());
+}
+
+#[test]
 fn mcp_tools_appear_only_when_chosen() {
     // The docs server also has a `delete` tool, which the loadout didn't choose, and the loadout
     // chose nothing from the tracker server.

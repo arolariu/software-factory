@@ -609,6 +609,50 @@ fn create_and_resume_options_ignore_blank_plugin_and_agent_values() {
     assert_eq!(resume.agents.local_discovery_only, None);
 }
 
+#[test]
+fn create_and_resume_options_reject_plugin_directories_outside_loadout() {
+    let mut plan = plan_session(&SessionSpec {
+        session_id: "session-containment-1".to_owned(),
+        role: Role::Planner,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec::default(),
+    });
+    // Populate `plan.plugin_directories` directly to verify `configure!` enforces `/loadout`
+    // containment on both create and resume options even if `plan_session` was bypassed.
+    plan.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+        "/loadout/plugins/foo\0bar".to_owned(),
+        "/loadout\\..\\workspace\\plugin".to_owned(),
+        "/loadout/plugins/factory-planner".to_owned(),
+    ];
+
+    let handlers = handlers(None);
+    let create = create_options(&plan, &handlers);
+    let resume = resume_options(&plan, &handlers);
+    let expected = Some(vec![PathBuf::from("/loadout/plugins/factory-planner")]);
+    assert_eq!(create.plugins.directories, expected);
+    assert_eq!(resume.plugins.directories, expected);
+
+    // When every entry is rejected, `options.plugins.directories` stays `None`.
+    plan.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+    ];
+    let create = create_options(&plan, &handlers);
+    let resume = resume_options(&plan, &handlers);
+    assert_eq!(create.plugins.directories, None);
+    assert_eq!(resume.plugins.directories, None);
+}
+
 fn missing(tool: &str) -> Blocked {
     Blocked::DefinitionMissing {
         server: "docs".to_owned(),
