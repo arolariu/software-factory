@@ -346,12 +346,15 @@ export function createLocalFactoryTools(options: {
         pieceCount,
         issueNumber: validation.plan.issueNumber,
       });
-      return jsonSuccess({
-        accepted: true,
-        pieceCount,
-        summary: validation.plan.summary,
-        paths,
-      });
+      return jsonSuccess(
+        {
+          accepted: true,
+          pieceCount,
+          summary: validation.plan.summary,
+          paths,
+        },
+        'plan-validation',
+      );
     },
   };
 
