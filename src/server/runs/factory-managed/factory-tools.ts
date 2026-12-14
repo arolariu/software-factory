@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { validatePlanDocuments } from '../../instructions/plan-v2.js';
-import { escapeJsonUntrusted, isSafeRepoRelativePath } from '../../instructions/primitives.js';
+import { escapeJsonUntrusted, fenceUntrusted, isSafeRepoRelativePath } from '../../instructions/primitives.js';
 import { validateReviewDocument } from '../../instructions/verdict-v2.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
 import type { LocalPassKind, LocalSessionEventKind } from '../types.js';
@@ -82,10 +82,11 @@ function textUpTo(maxLength: number): Record<string, unknown> {
   return { type: 'string', minLength: 1, maxLength };
 }
 
-function jsonSuccess(payload: Record<string, unknown>, escapeUntrusted = false): HeadlessToolResult {
+function jsonSuccess(payload: Record<string, unknown>, untrustedSource?: string): HeadlessToolResult {
+  const serialized = untrustedSource ? fenceUntrusted(untrustedSource, escapeJsonUntrusted(payload)) : JSON.stringify(payload);
   return {
     resultType: 'success',
-    textResultForLlm: escapeUntrusted ? escapeJsonUntrusted(payload) : JSON.stringify(payload),
+    textResultForLlm: serialized,
   };
 }
 
@@ -278,7 +279,7 @@ export function createLocalFactoryTools(options: {
           : null,
         planDocuments: documentPaths(toolContext.issueNumber),
       };
-      return jsonSuccess(payload, true);
+      return jsonSuccess(payload, 'run-context');
     },
   };
 
