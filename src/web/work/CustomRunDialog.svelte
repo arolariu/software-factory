@@ -28,7 +28,7 @@
   let loadSerial = 0;
 
   const availableModes = $derived(
-    options ? modes.filter(([mode]) => options!.workModes[mode]?.available === true) : [],
+    modes.filter(([mode]) => options?.workModes[mode]?.available === true),
   );
   const byocRunners = $derived(options?.byocRunners ?? []);
   const byocUnavailableReason = $derived(

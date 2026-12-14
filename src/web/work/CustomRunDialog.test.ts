@@ -305,4 +305,59 @@ it('supports selecting BYOC runtime with runner picker and displays BYOC precond
     target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
   });
   await expect.element(page.getByText(/No paired BYOC runner is online right now\./)).toBeVisible();
+  await unmount(app);
+  app = undefined;
+
+  // When default workMode is 'byoc', BYOC is preselected and offline / engine-unavailable runner options are disabled
+  const runnerOffline = '33333333-3333-4333-8333-333333333333';
+  const runnerNoEngine = '44444444-4444-4444-8444-444444444444';
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...byocAvailable,
+    defaults: { ...byocAvailable.defaults, workMode: 'byoc' },
+    byocRunners: [
+      { id: runnerOffline, name: 'offline-box', online: false, linkPath: null, capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: false },
+      { id: runnerNoEngine, name: 'no-docker', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0, engineAvailable: false, isDefault: false },
+      { id: runnerDefault, name: 'local-box', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true },
+    ],
+  })));
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  const byocDefaultDialog = page.getByRole('dialog', { name: 'Custom agentic run' });
+  await expect.element(byocDefaultDialog.getByRole('radio', { name: 'BYOC (paired runner)' })).toBeChecked();
+  const selectEl = byocDefaultDialog.getByLabelText('BYOC runner').element() as HTMLSelectElement;
+  expect(selectEl.value).toBe(runnerDefault);
+  const optionById = new Map([...selectEl.querySelectorAll('option')].map((opt) => [opt.value, opt]));
+  expect(optionById.get(runnerOffline)?.disabled).toBe(true);
+  expect(optionById.get(runnerNoEngine)?.disabled).toBe(true);
+  expect(optionById.get(runnerDefault)?.disabled).toBe(false);
+  await unmount(app);
+  app = undefined;
+
+  // When defaultMode is 'byoc' with byocRunners omitted, or when no work mode is available, dialog handles empty lists safely
+  const { byocRunners: _omitted, ...withoutRunners } = byocAvailable;
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...withoutRunners,
+    defaults: { ...byocAvailable.defaults, workMode: 'byoc' },
+  })));
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  await expect.element(page.getByLabelText('BYOC runner')).toBeVisible();
+  expect(target.querySelectorAll('select option')).toHaveLength(2); // only model options, 0 runner options
+  await unmount(app);
+  app = undefined;
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...withoutRunners,
+    workModes: {
+      github_managed: { available: false, reasonCode: 'MODE_DISABLED' },
+      factory_managed: { available: false, reasonCode: 'MODE_DISABLED' },
+      byoc: { available: false, reasonCode: 'BYOC_RUNNER_OFFLINE' },
+    },
+  })));
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  await expect.element(page.getByText(/No paired BYOC runner is online right now\./)).toBeVisible();
 });

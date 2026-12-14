@@ -358,4 +358,29 @@ describe('ByocScheduler', () => {
     expect(h.lostEvents).toEqual([{ runId: 'run-multi', runnerId: 'runner-b', leaseIds: [l1.id, l2.id].sort() }]);
     expect(h.rotations).toEqual([{ runnerId: 'runner-b', reason: 'lapsed' }]);
   });
+
+  it('handles default clock and concurrent lease state transitions during sweep and dispatch', () => {
+    const l1 = h.seedLease('run-race-1', 'sess-race-1', 'runner-a');
+    const l2 = h.seedLease('run-race-2', 'sess-race-2', 'runner-b');
+    const sendOffer = vi.fn(() => true);
+    const raceScheduler = createByocScheduler({
+      leases: {
+        ...h.leases,
+        listTimedOutOffers: () => [l1],
+        recordOfferDeclineOrTimeout: () => null,
+        markOffered: () => null,
+      },
+      getAccountSessionLimit: () => 3,
+      getRunner: (id) => ({
+        ...h.runners.get(id)!,
+        lastHeartbeatAt: Date.now(),
+      }),
+      listRunners: () => [],
+      isRunnerConnected: (id) => h.connected.has(id),
+      sendOffer,
+    });
+    raceScheduler.trigger();
+    expect(sendOffer).not.toHaveBeenCalled();
+    expect(h.leases.getLease(l2.id)?.state).toBe('queued');
+  });
 });

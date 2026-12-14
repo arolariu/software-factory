@@ -401,7 +401,7 @@ describe('BYOC store', () => {
     expect(h.store.getRunnerByKey('pk-2')?.id).toBe(c2.runner.id);
     expect(h.store.getRunnerByKey('missing')).toBeUndefined();
 
-    // recordHello & recordHeartbeat
+    // recordHello & recordHeartbeat (including explicit engineAvailable true/false)
     h.setNow(h.now() + 100);
     const hello = h.store.recordHello(c1.runner.id, {
       version: '1.1.0',
@@ -409,15 +409,25 @@ describe('BYOC store', () => {
       arch: 'arm64',
       capacity: 4,
       linkPath: 'direct',
+      engineAvailable: true,
     });
     expect(hello).toMatchObject({
       version: '1.1.0',
       arch: 'arm64',
       capacity: 4,
       linkPath: 'direct',
+      engineAvailable: true,
       connectedAt: h.now(),
       lastHeartbeatAt: h.now(),
     });
+    expect(h.store.recordHello(c1.runner.id, {
+      version: '1.1.0',
+      platform: 'linux',
+      arch: 'arm64',
+      capacity: 4,
+      linkPath: 'direct',
+      engineAvailable: false,
+    })?.engineAvailable).toBe(false);
 
     h.setNow(h.now() + 50);
     const hb = h.store.recordHeartbeat(c1.runner.id, {
@@ -425,14 +435,29 @@ describe('BYOC store', () => {
       runningSessions: 2,
       parkedSessions: 1,
       linkPath: 'relay',
+      engineAvailable: true,
     });
     expect(hb).toMatchObject({
       capacity: 4,
       runningSessions: 2,
       parkedSessions: 1,
       linkPath: 'relay',
+      engineAvailable: true,
       lastHeartbeatAt: h.now(),
     });
+    expect(h.store.recordHeartbeat(c1.runner.id, {
+      capacity: 4,
+      runningSessions: 2,
+      parkedSessions: 1,
+      linkPath: 'relay',
+      engineAvailable: false,
+    })?.engineAvailable).toBe(false);
+    expect(h.store.recordHeartbeat(c1.runner.id, {
+      capacity: 4,
+      runningSessions: 2,
+      parkedSessions: 1,
+      linkPath: 'relay',
+    })?.engineAvailable).toBe(false);
     expect(h.store.recordHello('missing', { version: '1', platform: 'linux', arch: 'x64', capacity: 1, linkPath: null })).toBeUndefined();
     expect(h.store.recordHeartbeat('missing', { capacity: 1, runningSessions: 0, parkedSessions: 0, linkPath: null })).toBeUndefined();
 

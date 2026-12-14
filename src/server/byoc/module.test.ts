@@ -3441,4 +3441,292 @@ describe('createByocModule', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('covers disconnected revoke/answer, non-ok question ack, stale heldSession epoch, concurrent active leases on completion, accountSessionLimit trigger, and in-flight disconnect guards', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-branch-topup-'));
+    const artifactDir = join(dir, 'artifacts');
+    mkdirSync(join(artifactDir, 'bin'), { recursive: true });
+    const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
+    writeFileSync(join(artifactDir, 'bin', binName), 'stub');
+
+    const db = openDatabase(join(dir, 'factory.sqlite'));
+    migrate(db);
+    let clock = 1_700_000_000_000;
+    const now = () => clock;
+
+    db.exec(`
+      INSERT INTO users (id) VALUES ('u-owner');
+      INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
+      VALUES ('ident-owner', 'u-owner', 'github', 'github.com', '42', 'Owner');
+      INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+      VALUES (1, 'github', 'github.com', '42', 'reg-binding-1');
+      INSERT INTO repositories (id, provider, canonical_host, provider_scope, provider_repo_id, canonical_url)
+      VALUES ('repo-1', 'github', 'github.com', 'org/repo', '101', 'https://github.com/org/repo');
+      INSERT INTO repo_connections (id, repo_id, user_id, identity_id, connected_at)
+      VALUES ('conn-1', 'repo-1', 'u-owner', 'ident-owner', 1);
+    `);
+    const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+    const setup = createSetupStore(db, now);
+    const children: MockChild[] = [];
+    const rotated: string[] = [];
+
+    let releaseTok!: () => void;
+    let tokPromise = new Promise<void>((r) => { releaseTok = r; });
+    let releaseMcp!: () => void;
+    let mcpPromise = new Promise<void>((r) => { releaseMcp = r; });
+    let tokShouldFail = false;
+    let mcpShouldFail = false;
+
+    const mod = createByocModule({
+      db,
+      vault,
+      setup,
+      artifactDir,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device: {
+        start: vi.fn(async () => ({ deviceCode: 'dc-t', userCode: 'TOP1-2345', expiresAt: now() + 900_000, intervalMs: 5_000 })),
+        poll: vi.fn(async () => ({ kind: 'authorized' as const, tokens: { accessToken: 'ghu_t', refreshToken: 'ghr_t', expiresAt: now() + 7_200_000 } })),
+      },
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => 'ident-owner',
+      spawn: () => {
+        const c = createMockChild();
+        children.push(c);
+        return c;
+      },
+      now,
+      closeDelayMs: 0,
+      tokenBroker: {
+        issueToken: async () => {
+          await tokPromise;
+          if (tokShouldFail) throw new Error('boom-after-close');
+          return { token: 'ghu_ok', expiresAt: new Date(clock + 3600_000).toISOString(), expiresInSecs: 3600 };
+        },
+        rotateIfLent: async (rid) => { rotated.push(rid); },
+      },
+      mcpGateway: {
+        callTool: async (req) => {
+          await mcpPromise;
+          if (mcpShouldFail) throw new Error('mcp-boom-after-close');
+          return { callId: req.callId, outcome: 'ok' as const, content: [] };
+        },
+        readResultBlobChunk: () => null,
+        closeForRun: () => {},
+      },
+    });
+
+    const offer = (): ByocLeaseOfferPayload => ({
+      repoUrl: 'https://github.com/org/repo.git',
+      defaultBranch: 'main',
+      branchName: 'factory/issue-11-run',
+      baseSha: 'a'.repeat(40),
+      expectedHeadSha: null,
+      headMustExist: false,
+      model: 'gpt-5',
+      reasoningEffort: 'low',
+      instructions: 'Go',
+      prompt: 'Go',
+      loadoutDigest: 'f'.repeat(64),
+      author: { name: 'Factory', email: 'factory@example.com' },
+      commitMessage: 'Go',
+      pushBranch: true,
+      timeoutSecs: 1800,
+    });
+
+    const seedRun = (runId: string, sessId: string, runnerId: string) => {
+      db.prepare(`
+        INSERT INTO runs (
+          id, requester_id, connection_id, repo_id, identity_id, connection_generation,
+          copilot_account_id, repo_owner, repo_name, provider_repo_id, default_branch,
+          requester_login, requester_github_id, work_item_key, parent_issue_number, title,
+          issue_url, work_mode, planner_model, implementer_model, reviewer_model,
+          reviewer_same_family, state, next_poll_at, created_at, updated_at, runner_id
+        ) VALUES (
+          ?, 'u-owner', 'conn-1', 'repo-1', 'ident-owner', 1, 'acc-1', 'org', 'repo', '101', 'main',
+          'owner', '42', ?, 11, 'Topup', 'https://github.com/org/repo/issues/11', 'byoc', 'm-p', 'm-i', 'm-r',
+          0, 'planning', ?, ?, ?, ?
+        )
+      `).run(runId, `issue-${runId}`, clock, clock, clock, runnerId);
+      db.prepare(`
+        INSERT INTO run_sessions (id, run_id, piece_id, role, work_mode, model, active, created_at, updated_at)
+        VALUES (?, ?, NULL, 'planner', 'byoc', 'm-p', 1, ?, ?)
+      `).run(sessId, runId, clock, clock);
+    };
+
+    try {
+      mod.start();
+      const child = children[0]!;
+      child.emitStdout({ type: 'ready', boundPort: 49970, addr: { id: 'gw-top', direct: ['127.0.0.1:49970'], relay: null } });
+
+      // Pair Runner
+      const p1 = mod.createPairing(owner);
+      const s1 = decodePairingTicket(p1.ticket).secret;
+      const key1 = 'c'.repeat(64);
+      child.emitStdout({ type: 'conn_opened', connId: 'cp', remoteKey: key1, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame', connId: 'cp',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'pair.claim', params: { secret: s1, runnerName: 'Top Box', platform: 'linux', arch: 'x64', version: '0.2.0', protocolVersions: [1] } }),
+      });
+      const r1 = (sendCommandsFor(child, 'cp')[0]!['result'] as { runnerId: string }).runnerId;
+      const fl = await mod.startCopilotGrant(owner, 'st', r1);
+      clock += 5_000;
+      await mod.pollCopilotFlows();
+      mod.completeCopilotGrant(owner, 'st', r1, fl.flowId);
+
+      // Update accountSessionLimit without changing relayMode -> hits scheduler.trigger() branch; then no-op update -> hits false branch
+      const settingsBefore = mod.list(owner).settings;
+      const settingsUpdated = await mod.updateSettings(owner, {
+        version: settingsBefore.version,
+        relayMode: settingsBefore.relayMode,
+        relayUrl: settingsBefore.relayUrl,
+        accountSessionLimit: 4,
+      });
+      await mod.updateSettings(owner, {
+        version: settingsUpdated.version,
+        relayMode: settingsUpdated.relayMode,
+        relayUrl: settingsUpdated.relayUrl,
+        accountSessionLimit: 4,
+      });
+      expect(mod.availableRunnersForRun(owner)).toHaveLength(1);
+
+      // Enqueue a lease while runner is offline -> stays queued; revokeRunLeases with offeredAt === null skips sendLeaseRevoke
+      seedRun('run-q', 'sess-q', r1);
+      const lq = mod.enqueueLease({ runId: 'run-q', sessionRowId: 'sess-q', runnerId: r1, role: 'planner', passKind: 'planner_initial', offer: offer() });
+      expect(lq.state).toBe('queued');
+      await mod.revokeRunLeases('run-q', 'CANCELLED_QUEUED');
+      expect(mod.getLease(lq.id)?.state).toBe('revoked');
+
+      // Authenticated conn before hello sending session RPC gets Authentication required without closing
+      child.emitStdout({ type: 'conn_opened', connId: 'c-no-hello', remoteKey: key1, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame', connId: 'c-no-hello',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'u-nh', method: 'usage.report', params: { leaseId: lq.id, epoch: 1, sessionId: 'sess-q', source: 'sdk' } }),
+      });
+      expect(sendCommandsFor(child, 'c-no-hello')[0]).toMatchObject({ error: { code: RPC_INVALID_REQUEST } });
+      expect(closeCommandsFor(child, 'c-no-hello')).toHaveLength(0);
+
+      // Connect runner c1 with capacity 2; accept two leases l1 & l2
+      child.emitStdout({ type: 'conn_opened', connId: 'c1', remoteKey: key1, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame', connId: 'c1',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'h1', method: 'hello', params: { runnerId: r1, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2, engineAvailable: true } }),
+      });
+      seedRun('run-a', 'sess-a', r1);
+      seedRun('run-b', 'sess-b', r1);
+      const la = mod.enqueueLease({ runId: 'run-a', sessionRowId: 'sess-a', runnerId: r1, role: 'planner', passKind: 'planner_initial', offer: offer() });
+      const lb = mod.enqueueLease({ runId: 'run-b', sessionRowId: 'sess-b', runnerId: r1, role: 'planner', passKind: 'planner_initial', offer: offer() });
+      const offers = sendCommandsFor(child, 'c1').filter((m) => m['method'] === 'lease.offer');
+      // Accept la, reply with empty-message error to lb so lb moves to epoch 2, then accept lb at epoch 2
+      child.emitStdout({ type: 'frame', connId: 'c1', line: JSON.stringify({ jsonrpc: '2.0', id: offers[0]!['id'], result: { accepted: true } }) });
+      child.emitStdout({ type: 'frame', connId: 'c1', line: JSON.stringify({ jsonrpc: '2.0', id: offers[1]!['id'], error: { code: -32000, message: '' } }) });
+      const offerB2 = sendCommandsFor(child, 'c1').filter((m) => m['method'] === 'lease.offer').at(-1)!;
+      child.emitStdout({ type: 'frame', connId: 'c1', line: JSON.stringify({ jsonrpc: '2.0', id: offerB2['id'], result: { accepted: true } }) });
+
+      // Non-terminal session.state ('active') and usage.report with omitted aiCredits/premiumRequests
+      child.emitStdout({
+        type: 'frame', connId: 'c1',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'st-act', method: 'session.state', params: { leaseId: la.id, epoch: 1, sessionId: 'sess-a', state: 'active' } }),
+      });
+      child.emitStdout({
+        type: 'frame', connId: 'c1',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'ur-null', method: 'usage.report', params: { leaseId: la.id, epoch: 1, sessionId: 'sess-a', source: 'sdk' } }),
+      });
+
+      // Two open questions on la -> answering first keeps lease in waiting_owner; non-ok ack leaves delivered=false
+      child.emitStdout({
+        type: 'frame', connId: 'c1',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'qa1', method: 'question.ask', params: { leaseId: la.id, epoch: 1, sessionId: 'sess-a', questionId: 'q-nonok', question: 'Confirm?' } }),
+      });
+      child.emitStdout({
+        type: 'frame', connId: 'c1',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'qa2', method: 'question.ask', params: { leaseId: la.id, epoch: 1, sessionId: 'sess-a', questionId: 'q-second', question: 'Also confirm?' } }),
+      });
+      mod.answerQuestion(owner, 'run-a', 'q-nonok', 'Go');
+      const qaReq = sendCommandsFor(child, 'c1').find((m) => m['method'] === 'question.answer')!;
+      child.emitStdout({ type: 'frame', connId: 'c1', line: JSON.stringify({ jsonrpc: '2.0', id: qaReq['id'], result: { ok: false } }) });
+      mod.answerQuestion(owner, 'run-a', 'q-second', 'Also go');
+      expect(mod.listOpenQuestions('run-a')).toEqual([]);
+
+      child.emitStdout({
+        type: 'frame', connId: 'c1',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 'ev-big', method: 'session.events',
+          params: {
+            leaseId: la.id, epoch: 1, sessionId: 'sess-a',
+            events: [
+              { seq: 1, kind: 'status', payload: null, occurredAt: '2026-12-14T00:00:00Z' },
+              { seq: 2, kind: 'status', payload: { big: 'y'.repeat(5000) }, occurredAt: '2026-12-14T00:00:01Z' },
+            ],
+          },
+        }),
+      });
+
+      // Completing la while lb is still active does NOT rotate Copilot token
+      rotated.length = 0;
+      child.emitStdout({
+        type: 'frame', connId: 'c1',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'st-a', method: 'session.state', params: { leaseId: la.id, epoch: 1, sessionId: 'sess-a', state: 'completed' } }),
+      });
+      expect(rotated).toEqual([]);
+
+      // In-flight token.get and tool.call when conn closes before async resolves/rejects
+      child.emitStdout({ type: 'frame', connId: 'c1', line: JSON.stringify({ jsonrpc: '2.0', id: 't-drop', method: 'token.get', params: { leaseId: lb.id, epoch: 2, sessionId: 'sess-b', kind: 'copilot' } }) });
+      child.emitStdout({ type: 'frame', connId: 'c1', line: JSON.stringify({ jsonrpc: '2.0', id: 'm-drop', method: 'tool.call', params: { leaseId: lb.id, epoch: 2, sessionId: 'sess-b', callId: 'cd-1', tool: 'srv__t', arguments: {} } }) });
+      // Also open c2 while c1 has pending outbound -> reconnect replaces c1 & stale heldSessions epoch (1 < existing 2) revokes with existing epoch 2!
+      child.emitStdout({ type: 'conn_opened', connId: 'c2', remoteKey: key1, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame', connId: 'c2',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 'h2', method: 'hello',
+          params: {
+            runnerId: r1, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2, engineAvailable: true,
+            heldSessions: [{ leaseId: lb.id, epoch: 1, sessionId: 'sess-b', state: 'active', lastAckedSeq: 0 }],
+          },
+        }),
+      });
+      // Close c1 and release in-flight promises (both success & error paths after disconnect)
+      child.emitStdout({ type: 'conn_closed', connId: 'c1', reason: 'replaced' });
+      releaseTok();
+      releaseMcp();
+      await wait(15);
+
+      // Verify stale heldSession epoch 1 was revoked with existing.epoch (2)
+      const revOnC2 = sendCommandsFor(child, 'c2').find((m) => m['method'] === 'lease.revoke');
+      expect(revOnC2).toMatchObject({ params: { leaseId: lb.id, epoch: 2, reason: 'LEASE_NOT_CURRENT' } });
+
+      // Disconnect c2, then revoke a lease that was offered while runner is offline (sendLeaseRevoke early return)
+      seedRun('run-c', 'sess-c', r1);
+      const lc = mod.enqueueLease({ runId: 'run-c', sessionRowId: 'sess-c', runnerId: r1, role: 'planner', passKind: 'planner_initial', offer: offer() });
+      const offerC = sendCommandsFor(child, 'c2').find((m) => m['method'] === 'lease.offer')!;
+      child.emitStdout({ type: 'frame', connId: 'c2', line: JSON.stringify({ jsonrpc: '2.0', id: offerC['id'], result: { accepted: true } }) });
+      // Ask question on lc, then disconnect c2 and answer while disconnected + fail in-flight promises after close
+      child.emitStdout({
+        type: 'frame', connId: 'c2',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'qc', method: 'question.ask', params: { leaseId: lc.id, epoch: 1, sessionId: 'sess-c', questionId: 'q-off', question: 'Offline?' } }),
+      });
+      tokShouldFail = true;
+      mcpShouldFail = true;
+      tokPromise = new Promise<void>((r) => { releaseTok = r; });
+      mcpPromise = new Promise<void>((r) => { releaseMcp = r; });
+      child.emitStdout({ type: 'frame', connId: 'c2', line: JSON.stringify({ jsonrpc: '2.0', id: 't-drop-err', method: 'token.get', params: { leaseId: lc.id, epoch: 1, sessionId: 'sess-c', kind: 'copilot' } }) });
+      child.emitStdout({ type: 'frame', connId: 'c2', line: JSON.stringify({ jsonrpc: '2.0', id: 'm-drop-err', method: 'tool.call', params: { leaseId: lc.id, epoch: 1, sessionId: 'sess-c', callId: 'cd-2', tool: 'srv__t', arguments: {} } }) });
+      child.emitStdout({ type: 'conn_closed', connId: 'c2', reason: 'gone' });
+      releaseTok();
+      releaseMcp();
+      await wait(15);
+
+      // Answer question while runner is offline (no connId -> queued for redelivery), then revoke while offline (sendLeaseRevoke early return)
+      mod.answerQuestion(owner, 'run-c', 'q-off', 'Yes offline');
+      await mod.revokeRunLeases('run-c', 'OFFLINE_STOP');
+      expect(mod.getLease(lc.id)?.state).toBe('revoked');
+    } finally {
+      releaseTok();
+      releaseMcp();
+      await mod.close();
+      vault.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

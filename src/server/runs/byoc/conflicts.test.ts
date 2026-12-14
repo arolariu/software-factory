@@ -725,5 +725,11 @@ describe('byocConflicts', () => {
     // byocConflicts with pull === null returns cleanly
     const ctxNoPull = f11.makeCtx();
     await byocConflicts({ ...ctxNoPull, run: { ...ctxNoPull.run, pull: null } });
+
+    // enterByocConflictStage skips cleanly when existingStage has attempts === 0 and manualRecheck === false
+    const f12 = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    f12.store.startConflictStage(f12.run.id, f12.headSha);
+    await enterByocConflictStage(f12.makeCtx(), (await f12.ports.github.pull(f12.run.pull!.number))!);
+    expect(f12.store.run(f12.run.id)!.state).toBe('ready_for_review');
   });
 });

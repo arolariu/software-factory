@@ -480,7 +480,7 @@
             {#if !mirrored}
               {#if q.choices && q.choices.length > 0}
                 <div class="inline-actions" role="group" aria-label="Quick replies">
-                  {#each q.choices as option (option)}
+                  {#each q.choices as option, i (`${i}:${option}`)}
                     <button type="button" onclick={() => submitQuestionAnswer(q.id, option)} disabled={busy}>{option}</button>
                   {/each}
                 </div>

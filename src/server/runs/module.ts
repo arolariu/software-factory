@@ -277,7 +277,7 @@ export function createRuns(deps: {
           title: run.title,
           repository: `${run.repoOwner}/${run.repoName}`,
           defaultBranch: run.defaultBranch,
-          branchName: run.pull ? byocBranchName(run.parentIssueNumber, run.id) : byocBranchName(run.parentIssueNumber, run.id),
+          branchName: byocBranchName(run.parentIssueNumber, run.id),
           role,
           state: run.state,
           ...(run.pull ? { pull: { number: run.pull.number, url: run.pull.url, headSha: run.pull.headSha } } : {}),

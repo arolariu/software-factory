@@ -30,8 +30,19 @@ receipt_out=""
 
 if [[ $# -gt 0 ]]; then
   case "$1" in
-    --relay | --relay-url)
-      relay_smoke_mode=1
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -*)
+      for arg in "$@"; do
+        case "$arg" in
+          --relay | --relay-url)
+            relay_smoke_mode=1
+            break
+            ;;
+        esac
+      done
       ;;
   esac
 fi

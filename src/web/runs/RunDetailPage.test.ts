@@ -1593,7 +1593,11 @@ it('renders BYOC bound runner badge, live SessionConsole, and interactive byocQu
   await expect.element(page.getByText('Answer sent to BYOC runner.')).toBeVisible();
   await expect.element(page.getByText('Which migration strategy should I apply?')).not.toBeInTheDocument();
 
-  // Free-text answer form submits trimmed reply
+  // Free-text answer form ignores whitespace-only submit, then submits trimmed reply
+  await page.getByLabelText('Your answer').fill('   ');
+  const qForm = target.querySelector('form.feedback-form') as HTMLFormElement;
+  qForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  expect(posts).toHaveLength(1);
   await page.getByLabelText('Your answer').fill('  30 seconds max  ');
   await page.getByRole('button', { name: 'Send answer', exact: true }).click();
   await vi.waitFor(() => expect(posts).toHaveLength(2));
@@ -1618,4 +1622,28 @@ it('renders BYOC bound runner badge, live SessionConsole, and interactive byocQu
   await page.getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText(/cancels any active BYOC runner lease/)).toBeVisible();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await unmount(instance);
+
+  // BYOC planning copy (no PR yet) + BYOC plan_approval consequence copy
+  const byocPlanningDetail: RunDetail = {
+    ...sampleDetail,
+    runnerId,
+    run: { ...sampleDetail.run, state: 'planning', workMode: 'byoc' },
+    pull: null,
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(byocPlanningDetail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Running BYOC runner planner')).toBeVisible();
+  await expect.element(page.getByText('Approve starts a BYOC runner session to implement piece 1 of 2.')).toBeVisible();
+  await unmount(instance);
+
+  // Factory-managed plan_approval consequence copy
+  const factoryApprovalDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'awaiting_approval', workMode: 'factory_managed' },
+    pull: null,
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(factoryApprovalDetail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Approve starts a local Copilot SDK session to implement piece 1 of 2.')).toBeVisible();
 });

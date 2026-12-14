@@ -163,10 +163,15 @@ it('pins standalone skills, plugin skills/agents/rules (stripping hooks and lsp)
   });
 
   const runId = insertRun();
+  expect(runLoadouts.getDigest(runId, 'implementer')).toBeNull();
   const pinned = runLoadouts.pinForRun(owner, runId);
   expect(pinned.planner.digest).toMatch(sha256Pattern);
   expect(pinned.implementer.digest).toMatch(sha256Pattern);
   expect(pinned.reviewer.digest).toMatch(sha256Pattern);
+  expect(runLoadouts.getDigest(runId, 'planner')).toBe(pinned.planner.digest);
+  expect(runLoadouts.getDigest(runId, 'implementer')).toBe(pinned.implementer.digest);
+  expect(runLoadouts.getDigest(runId, 'resolver')).toBe(pinned.implementer.digest);
+  expect(runLoadouts.getDigest(runId, 'reviewer')).toBe(pinned.reviewer.digest);
 
   const manifest = runLoadouts.getManifest(runId, 'implementer', pinned.implementer.digest);
   expect(manifest).not.toBeNull();
@@ -383,6 +388,78 @@ it('rejects path traversal and absolute paths in skill or plugin files', () => {
     code: 'CAPABILITY_UNAVAILABLE',
     fields: [expect.objectContaining({ code: 'UNSAFE_PATH' })],
   }));
+
+  // Empty path and ill-formed lone surrogate both fail with UNSAFE_PATH.
+  const emptyPathStore = createRunLoadoutStore(db, {
+    skills: {
+      ...skillStore,
+      readVersion: () => ({
+        version: 1,
+        files: [{ path: '', text: 'bad' }],
+        frontmatter: { name: 'factory-planner', description: 'd' },
+        body: '',
+      }),
+    },
+    plugins: pluginStore,
+    servers: serverStore,
+    loadouts: loadoutStore,
+  });
+  expect(() => emptyPathStore.pinForRun(owner, insertRun())).toThrow(expect.objectContaining({
+    code: 'CAPABILITY_UNAVAILABLE',
+    fields: [{ field: 'path', code: 'UNSAFE_PATH' }],
+  }));
+
+  const loneSurrogateStore = createRunLoadoutStore(db, {
+    skills: {
+      ...skillStore,
+      readVersion: () => ({
+        version: 1,
+        files: [{ path: '\uD800.md', text: 'bad' }],
+        frontmatter: { name: 'factory-planner', description: 'd' },
+        body: '',
+      }),
+    },
+    plugins: pluginStore,
+    servers: serverStore,
+    loadouts: loadoutStore,
+  });
+  expect(() => loneSurrogateStore.pinForRun(owner, insertRun())).toThrow(expect.objectContaining({
+    code: 'CAPABILITY_UNAVAILABLE',
+    fields: [expect.objectContaining({ code: 'UNSAFE_PATH' })],
+  }));
+
+  // Empty base64 fallback and preview roles with omitted plugins array pin cleanly.
+  const emptyBytesStore = createRunLoadoutStore(db, {
+    skills: {
+      ...skillStore,
+      readVersion: () => ({
+        version: 1,
+        files: [{ path: 'empty.bin' } as unknown as { path: string; base64: string }],
+        frontmatter: { name: 'factory-planner', description: 'd' },
+        body: '',
+      }),
+    },
+    plugins: pluginStore,
+    servers: serverStore,
+    loadouts: {
+      ...loadoutStore,
+      preview: (req) => {
+        const base = loadoutStore.preview(req);
+        return {
+          ...base,
+          roles: {
+            planner: { ...base.roles.planner, plugins: undefined as unknown as [] },
+            implementer: { ...base.roles.implementer, plugins: undefined as unknown as [] },
+            reviewer: { ...base.roles.reviewer, plugins: undefined as unknown as [] },
+          },
+        };
+      },
+    },
+  });
+  const emptyRunId = insertRun();
+  const emptyPinned = emptyBytesStore.pinForRun(owner, emptyRunId);
+  const emptyManifest = emptyBytesStore.getManifest(emptyRunId, 'planner', emptyPinned.planner.digest)!;
+  expect(emptyManifest.files.find((f) => f.path.endsWith('/empty.bin'))?.size).toBe(0);
 });
 
 it('serves 256 KiB chunks via readBlobChunk and refuses unpinned or cross-role/cross-run hashes', () => {
