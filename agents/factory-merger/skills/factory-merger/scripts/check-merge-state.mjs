@@ -613,12 +613,17 @@ function main() {
     existsSync(join(gitDir, 'rebase-apply'));
   const mergeInProgress = hasMergeHead || hasRebaseHead;
 
-  if (baseRef === null && expectedBase !== null && hasMergeHead) {
+  let mergeHeadSha = null;
+  if (hasMergeHead) {
     try {
-      baseSha = runGit(workspaceCanonical, ['rev-parse', 'MERGE_HEAD']).trim().toLowerCase();
+      mergeHeadSha = runGit(workspaceCanonical, ['rev-parse', 'MERGE_HEAD']).trim().toLowerCase();
     } catch {
-      diagnostics.push('Could not resolve MERGE_HEAD for --expected-base check.');
+      diagnostics.push('Could not resolve MERGE_HEAD.');
     }
+  }
+
+  if (baseRef === null && mergeHeadSha !== null) {
+    baseSha = mergeHeadSha;
   }
 
   const headMoved = expectedHead !== null && (headSha === null || headSha !== expectedHead);
@@ -626,9 +631,18 @@ function main() {
     diagnostics.push(`HEAD moved: expected ${expectedHead}, actual ${headSha ?? 'none'}.`);
   }
 
-  const baseMoved = expectedBase !== null && (baseSha === null || baseSha !== expectedBase);
-  if (baseMoved) {
+  const baseRefMoved = expectedBase !== null && (baseSha === null || baseSha !== expectedBase);
+  const mergeParentMismatch =
+    mode === 'active-merge' &&
+    hasMergeHead &&
+    expectedBase !== null &&
+    (mergeHeadSha === null || mergeHeadSha !== expectedBase);
+  const baseMoved = baseRefMoved || mergeParentMismatch;
+  if (baseRefMoved) {
     diagnostics.push(`Base moved: expected ${expectedBase}, actual ${baseSha ?? 'none'}.`);
+  }
+  if (mergeParentMismatch) {
+    diagnostics.push(`MERGE_HEAD mismatch: expected ${expectedBase}, actual ${mergeHeadSha ?? 'none'}.`);
   }
 
   let unmergedFiles = [];
@@ -650,7 +664,19 @@ function main() {
     diagnostics.push('Could not query git working tree status.');
   }
 
-  const candidateSet = new Set([...unmergedFiles, ...dirtyFiles]);
+  const candidateSet = new Set(unmergedFiles);
+  for (const relPath of dirtyFiles) {
+    if (
+      mode === 'active-merge' &&
+      hasMergeHead &&
+      !unmergedSet.has(relPath) &&
+      isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet)
+    ) {
+      // Exclude files inherited cleanly and unchanged from MERGE_HEAD (e.g. base-branch fixtures).
+      continue;
+    }
+    candidateSet.add(relPath);
+  }
   if (mode === 'clean' && headSha !== null) {
     if (baseSha !== null && baseSha !== headSha) {
       try {

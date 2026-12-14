@@ -2143,6 +2143,86 @@ describe('check-merge-state.mjs', () => {
     }
     expect(testedUnreadable || process.platform === 'win32').toBe(true);
   });
+
+  it('verifies MERGE_HEAD independently against --expected-base and excludes unchanged MERGE_HEAD-inherited fixtures in active-merge mode', { timeout: 30_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    writeFileSync(join(dir, 'app.txt'), 'base v1\n', 'utf8');
+    git(dir, ['add', '.']);
+    const baseV1 = gitCommit(dir, 'base v1');
+
+    git(dir, ['checkout', '-b', 'feature']);
+    writeFileSync(join(dir, 'app.txt'), 'feature v1\n', 'utf8');
+    git(dir, ['add', '.']);
+    const headSha = gitCommit(dir, 'feature v1');
+
+    // Advance main twice: baseV2 adds a conflict-marker fixture; baseV3 adds another commit.
+    git(dir, ['checkout', 'main']);
+    mkdirSync(join(dir, 'fixtures'), { recursive: true });
+    writeFileSync(
+      join(dir, 'fixtures', 'base-example.txt'),
+      '<<<<<<< HEAD\nexample ours\n=======\nexample theirs\n>>>>>>> main\n',
+      'utf8',
+    );
+    writeFileSync(join(dir, 'app.txt'), 'base v2\n', 'utf8');
+    git(dir, ['add', '.']);
+    const baseV2 = gitCommit(dir, 'base v2 with fixture');
+
+    writeFileSync(join(dir, 'notes.txt'), 'extra base commit\n', 'utf8');
+    git(dir, ['add', '.']);
+    const baseV3 = gitCommit(dir, 'base v3');
+
+    // Merge the OLDER baseV2 into feature while --base-ref main points to baseV3!
+    git(dir, ['checkout', 'feature']);
+    try {
+      git(dir, ['merge', '--no-commit', '--no-ff', baseV2]);
+    } catch {
+      // expected conflict on app.txt
+    }
+    writeFileSync(join(dir, 'app.txt'), 'base v2\nfeature v1\n', 'utf8');
+
+    // 1. Even though --base-ref main === baseV3, MERGE_HEAD is baseV2 -> MUST fail with baseMoved: true!
+    const wrongMergeParent = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--base-ref', 'main',
+      '--expected-head', headSha,
+      '--expected-base', baseV3,
+    ]);
+    expect(wrongMergeParent.exitCode).toBe(1);
+    expect(wrongMergeParent.json).toMatchObject({
+      ok: false,
+      baseMoved: true,
+    });
+    expect(wrongMergeParent.json?.['diagnostics']).toEqual(
+      expect.arrayContaining([expect.stringContaining('MERGE_HEAD mismatch')]),
+    );
+
+    // 2. When merging the actual expected baseV3, the cleanly inherited base-branch fixture with conflict markers
+    //    must NOT block active-merge validation once the real conflict in app.txt is resolved!
+    git(dir, ['merge', '--abort']);
+    try {
+      git(dir, ['merge', '--no-commit', '--no-ff', baseV3]);
+    } catch {
+      // expected conflict on app.txt
+    }
+    writeFileSync(join(dir, 'app.txt'), 'base v2\nfeature v1\n', 'utf8');
+    const inheritedFixtureClean = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--base-ref', 'main',
+      '--expected-head', headSha,
+      '--expected-base', baseV3,
+    ]);
+    expect(inheritedFixtureClean.exitCode).toBe(0);
+    expect(inheritedFixtureClean.json).toMatchObject({
+      ok: true,
+      baseMoved: false,
+      conflictMarkers: [],
+    });
+    expect(baseV1).toBeTruthy();
+  });
 });
 
 describe('factory-merger Open Plugin package', () => {
