@@ -874,4 +874,104 @@ describe('createMcpGateway', () => {
 
     gw.closeAll();
   });
+
+  it('does not poison inFlightBySession with NaN when closeAll() runs during an in-flight callTool', async () => {
+    const callStarted = Promise.withResolvers<void>();
+    const releaseCall = Promise.withResolvers<HttpReply>();
+    let firstCall = true;
+    const { transport } = makeMcpTransport({
+      tools: [fx.pinnedTool],
+      onCall: () => {
+        if (firstCall) {
+          firstCall = false;
+          callStarted.resolve();
+          return releaseCall.promise;
+        }
+        return jsonReply({
+          jsonrpc: '2.0',
+          id: 99,
+          result: { content: [{ type: 'text', text: 'ok-after-close' }] },
+        });
+      },
+      onRaw: (req) => {
+        if (req.method === 'tools/call' && !firstCall) {
+          return jsonReply({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: { content: [{ type: 'text', text: 'ok-after-close' }] },
+          });
+        }
+        return undefined;
+      },
+    });
+
+    const gw = createMcpGateway({
+      runLoadouts: fx.runLoadouts,
+      servers: fx.servers,
+      isRunActive: () => true,
+      transport,
+      limits: { maxConcurrentPerSession: 1 },
+    });
+
+    const pending = gw.callTool({
+      runId: 'run-1', sessionRowId: 'sess-1', leaseId: 'lease-1', role: 'implementer',
+      callId: 'c-inflight-1', tool: 'acme__create_ticket', arguments: { title: 'First' },
+    });
+    await callStarted.promise;
+
+    // Clears inFlightBySession while pending is still inside try { ... } finally { ... }.
+    gw.closeAll();
+    releaseCall.resolve(jsonReply({ jsonrpc: '2.0', id: 3, result: { content: [] } }));
+    await pending;
+
+    // Subsequent call on the same session must succeed cleanly (not blocked or poisoned by NaN).
+    const after = await gw.callTool({
+      runId: 'run-1', sessionRowId: 'sess-1', leaseId: 'lease-1', role: 'implementer',
+      callId: 'c-inflight-2', tool: 'acme__create_ticket', arguments: { title: 'Second' },
+    });
+    expect(after.outcome).toBe('ok');
+
+    gw.closeAll();
+  });
+
+  it('refuses calls cleanly with HEADER_INVALID when a resolved header contains CR/LF injection', async () => {
+    // Seed a local server with a CR/LF secret, then add an HTTP v2 referencing it in a header, and pin v2.
+    const crlfSecret = 'tok-secret\r\nX-Injected: evil';
+    const srv = fx.servers.create(owner, {
+      name: 'crlf',
+      transport: 'local',
+      settings: { command: 'crlf-mcp', args: [], env: { TOKEN: '${TOKEN}' } },
+    }).detail.server.id;
+    fx.servers.setSecret(owner, srv, 'TOKEN', crlfSecret);
+    fx.servers.addVersion(owner, srv, {
+      baseVersion: 1,
+      transport: 'http',
+      settings: { url: 'https://mcp.crlf.example/mcp', headers: { Authorization: 'Bearer ${TOKEN}' } },
+    });
+    fx.servers.confirmSecret(owner, srv, 'TOKEN');
+    const defHash = toToolDefinition({ name: 'ping' }).definitionHash;
+    fx.db.prepare(`INSERT INTO run_loadout_items
+      (run_id, role, item_kind, delivered_name, source_id, source_version, server_tool_name, schema_hash, definition_json)
+      VALUES ('run-1', 'implementer', 'mcp_tool', 'crlf__ping', ?, 2, 'ping', ?, '{"description":"","inputSchema":{}}')`)
+      .run(srv, defHash);
+
+    const { transport, calls } = makeMcpTransport({ tools: [] });
+    const gw = createMcpGateway({
+      runLoadouts: fx.runLoadouts,
+      servers: fx.servers,
+      isRunActive: () => true,
+      auditSink: fx.auditSink,
+      transport,
+    });
+
+    const res = await gw.callTool({
+      runId: 'run-1', sessionRowId: 'sess-1', leaseId: 'lease-1', role: 'implementer',
+      callId: 'c-crlf', tool: 'crlf__ping', arguments: {},
+    });
+    expect(res).toMatchObject({ outcome: 'refused', code: 'HEADER_INVALID' });
+    expect(JSON.stringify(res)).not.toContain('tok-secret');
+    expect(calls).toHaveLength(0);
+
+    gw.closeAll();
+  });
 });

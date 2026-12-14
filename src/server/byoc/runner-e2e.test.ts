@@ -24,7 +24,7 @@ import { createMcpServerStore } from '../capabilities/mcp-store.js';
 import { createPluginStore } from '../capabilities/plugin-store.js';
 import { createRunLoadoutStore } from '../capabilities/run-loadouts.js';
 import { createSkillStore } from '../capabilities/skill-store.js';
-import type { ListedToolInput } from '../capabilities/tool-definitions.js';
+import { canonicalJson, type ListedToolInput } from '../capabilities/tool-definitions.js';
 import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createSetupStore } from '../management/setup.js';
@@ -1313,14 +1313,32 @@ describe('BYOC full integrated Factory pipeline & secret-hygiene audit', () => {
         digest: string;
         manifest: {
           files: Array<{ path: string; sha256: string; size: number }>;
-          mcpTools: Array<{ name: string; schemaHash: string }>;
+          mcpTools: Array<{ name: string; description: string; inputSchema: unknown; schemaHash: string }>;
           builtinTools: string[];
         };
       }).manifest;
       expect(manifest.files.some((f) => f.path.includes('e2e-guide'))).toBe(true);
       expect(manifest.files.some((f) => f.path.includes('strict.md'))).toBe(true);
       expect(manifest.files.some((f) => f.path.includes('blocked.sh') || f.path.includes('mcp.json'))).toBe(false);
-      expect(manifest.mcpTools.map((t) => t.name)).toContain('acme__create_ticket');
+      const deliveredTicketTool = manifest.mcpTools.find((t) => t.name === 'acme__create_ticket');
+      expect(deliveredTicketTool).toBeDefined();
+      const expectedDeliveredHash = createHash('sha256')
+        .update(
+          Buffer.from(
+            canonicalJson({
+              name: deliveredTicketTool!.name,
+              description: deliveredTicketTool!.description,
+              inputSchema: deliveredTicketTool!.inputSchema,
+            }),
+            'utf8',
+          ),
+        )
+        .digest('hex');
+      // Cross-binary RFC 8785 vector matching Rust `ShimToolSpec::verify()` in `session/tests.rs`.
+      expect(deliveredTicketTool!.schemaHash).toBe(expectedDeliveredHash);
+      expect(deliveredTicketTool!.schemaHash).toBe(
+        'd6cec43da55f9ec4f61597ae09e2c325e9b91174af294bd7516fbf451f550be5',
+      );
       expect(manifest.builtinTools).toContain('ask_owner');
 
       // Step 3: blob.get

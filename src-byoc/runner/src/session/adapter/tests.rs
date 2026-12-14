@@ -816,6 +816,83 @@ async fn shim_tool_handler_forwards_calls_and_maps_all_outcomes() {
     assert_eq!(recorded[0].3, json!({"query": "rust"}));
 }
 
+#[tokio::test]
+async fn shim_tool_normalizes_null_arguments_to_empty_object() {
+    let forwarder = Arc::new(ScriptedForwarder::new(vec![Ok(ToolCallResult {
+        call_id: "call-zero-arg".to_owned(),
+        outcome: ToolCallOutcome::Ok,
+        code: None,
+        message: None,
+        content: Some(json!([{"type": "text", "text": "pong"}])),
+        structured_content: None,
+        result_blob: None,
+    })]));
+    let unused = Arc::new(Unused);
+    let zero_arg_schema = json!({"type": "object", "properties": {}});
+    let zero_arg_spec = ShimToolSpec {
+        name: "health__ping".to_owned(),
+        description: "Pings the health endpoint.".to_owned(),
+        schema_hash: tool_definition_hash(
+            "health__ping",
+            "Pings the health endpoint.",
+            &zero_arg_schema,
+        ),
+        input_schema: zero_arg_schema,
+    };
+    let plan = plan_session(&SessionSpec {
+        session_id: "session-zero".to_owned(),
+        role: Role::Implementer,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec {
+            shim_tools: vec![zero_arg_spec],
+        },
+    })
+    .expect("valid plan");
+    let handlers = Handlers {
+        role: Role::Implementer,
+        write_scope: WriteScope::default(),
+        forwarder: forwarder.clone(),
+        questions: unused.clone(),
+        tokens: unused,
+        gate: Arc::new(RwLock::new(ToolGate::new(
+            Role::Implementer,
+            plan.all_client_tool_names(),
+            vec![],
+        ))),
+        hooks: None,
+    };
+    let options = create_options(&plan, &handlers).expect("create options");
+    let shim_def = options
+        .tools
+        .definitions
+        .as_deref()
+        .expect("definitions")
+        .iter()
+        .find(|tool| tool.name == "health__ping")
+        .expect("health__ping registered");
+    let handler = shim_def.handler().expect("handler attached");
+
+    let mut inv = ToolInvocation::default();
+    inv.session_id = SessionId::new("session-zero");
+    inv.tool_call_id = "call-zero-arg".to_owned();
+    inv.tool_name = "health__ping".to_owned();
+    inv.arguments = Value::Null;
+
+    let res = handler.call(inv).await.expect("zero-arg ok");
+    match res {
+        ToolResult::Expanded(expanded) => assert_eq!(expanded.text_result_for_llm, "pong"),
+        ToolResult::Text(text) => assert_eq!(text, "pong"),
+        other => panic!("unexpected result: {other:?}"),
+    }
+
+    let recorded = forwarder.calls.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].2, "health__ping");
+    assert_eq!(recorded[0].3, json!({}));
+}
+
 struct RecordingQuestions {
     asked: Mutex<Vec<Question>>,
     answer: String,

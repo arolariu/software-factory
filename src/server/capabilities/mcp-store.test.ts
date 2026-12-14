@@ -819,6 +819,31 @@ it('exposes pinned server versions and pending listing recording for the MCP gat
   const builtInId = store.list(owner, {}).items.find((s) => s.origin === 'builtin')!.id;
   expect(store.recordGatewayListing(builtInId, 1, [])).toBeNull();
   expect(store.recordGatewayListing('missing', 1, [])).toBeNull();
+
+  // gatewayServerVersion rejects resolved header values failing headerValuePattern (e.g., CR/LF injection)
+  // without leaking the secret value.
+  const injectedId = store.create(owner, {
+    name: 'injected',
+    transport: 'local',
+    settings: { command: 'injected-mcp', args: [], env: { TOKEN: '${TOKEN}' } },
+  }).detail.server.id;
+  store.setSecret(owner, injectedId, 'TOKEN', 'secret-tok\r\nX-Evil: 1');
+  store.addVersion(owner, injectedId, {
+    baseVersion: 1,
+    ...remote('https://mcp.injected.example/mcp', { Authorization: 'Bearer ${TOKEN}' }),
+  });
+  store.confirmSecret(owner, injectedId, 'TOKEN');
+  let headerFailure: unknown;
+  try {
+    store.gatewayServerVersion(injectedId, 2);
+  } catch (error) {
+    headerFailure = error;
+  }
+  expect(headerFailure).toMatchObject({
+    code: 'INVALID_SERVER',
+    fields: [{ field: 'headers.Authorization', code: 'HEADER_INVALID' }],
+  });
+  expect(`${(headerFailure as Error).stack} ${JSON.stringify(headerFailure)}`).not.toContain('secret-tok');
 });
 
 it('pages servers by name, 50 at a time by default and never more than 100', () => {

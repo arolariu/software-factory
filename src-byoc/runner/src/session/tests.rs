@@ -139,3 +139,25 @@ fn plan_turns_config_discovery_off_and_registers_plugin_directory() {
     assert_eq!(plan.plugin_directories, ["/loadout/plugin"]);
     assert_eq!(plan.working_directory, "/workspace");
 }
+
+#[test]
+fn delivered_shim_canonical_hash_matches_factory_loadout_vector() {
+    // Cross-binary RFC 8785 vector matching `runner-e2e.test.ts` (`loadout.get` -> `acme__create_ticket`).
+    let delivered = ShimToolSpec {
+        name: "acme__create_ticket".to_owned(),
+        description: "Create an Acme ticket".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": { "title": { "type": "string" } },
+            "required": ["title"],
+        }),
+        schema_hash: "d6cec43da55f9ec4f61597ae09e2c325e9b91174af294bd7516fbf451f550be5".to_owned(),
+    };
+    delivered
+        .verify()
+        .expect("factory delivered shim schemaHash must match ShimToolSpec::verify()");
+
+    let plan = plan_session(&spec(Role::Implementer, vec![delivered.clone()]))
+        .expect("plan_session accepts factory delivered shim vector");
+    assert_eq!(plan.shim_tools, vec![delivered]);
+}

@@ -1632,7 +1632,7 @@ impl SessionManager {
             if revoked.load(Ordering::SeqCst) || *cancel_rx.borrow() {
                 Err(LeaseFailure::new(
                     "LEASE_REVOKED",
-                    "cancelled",
+                    "interrupted",
                     "lease was revoked",
                 ))
             } else {
@@ -1674,7 +1674,7 @@ impl SessionManager {
                 });
             }))
             .await
-            .map_err(|err| LeaseFailure::new("IMAGE_UNAVAILABLE", "runtime", err.to_string()))?;
+            .map_err(|err| LeaseFailure::new("IMAGE_UNAVAILABLE", "startup", err.to_string()))?;
 
         check_revoked()?;
 
@@ -1742,7 +1742,7 @@ impl SessionManager {
         {
             return Err(LeaseFailure::new(
                 "WORKSPACE_DIVERGED",
-                "git",
+                "validation",
                 format!(
                     "expected HEAD {expected}, but cloned HEAD is {}",
                     workspace.head_sha
@@ -1756,7 +1756,7 @@ impl SessionManager {
         fs::create_dir_all(&paths.copilot_home).map_err(|err| {
             LeaseFailure::new(
                 "STORAGE_ERROR",
-                "runtime",
+                "startup",
                 format!("could not create copilot-home: {err}"),
             )
         })?;
@@ -1874,8 +1874,18 @@ impl SessionManager {
             }
 
             // Stop container before reading checkout objects to prevent any TOCTOU race.
-            if let Some(cid) = container_id_slot.take() {
-                let _ = self.backend.stop_and_remove_container(&cid).await;
+            if let Some(cid) = container_id_slot.clone() {
+                self.backend
+                    .stop_and_remove_container(&cid)
+                    .await
+                    .map_err(|err| {
+                        LeaseFailure::new(
+                            "CONTAINER_STOP_FAILED",
+                            "process_exit",
+                            format!("failed to stop container {cid} before copying branch: {err}"),
+                        )
+                    })?;
+                *container_id_slot = None;
             }
 
             check_revoked()?;
@@ -1897,7 +1907,9 @@ impl SessionManager {
                 &copied.changed_files,
                 offer.allowed_write_prefixes.as_deref(),
             )
-            .map_err(|reason| LeaseFailure::new("FORBIDDEN_PATH_MODIFIED", "security", reason))?;
+            .map_err(|reason| {
+                LeaseFailure::new("FORBIDDEN_PATH_MODIFIED", "permission_denied", reason)
+            })?;
 
             if !copied.changed_files.is_empty() {
                 check_revoked()?;
@@ -1963,7 +1975,9 @@ impl SessionManager {
                     &cancel_rx,
                 )
                 .await
-                .map_err(|err| LeaseFailure::new("GIT_PUSH_ACK_FAILED", "link", err.to_string()))?;
+                .map_err(|err| {
+                    LeaseFailure::new("GIT_PUSH_ACK_FAILED", "interrupted", err.to_string())
+                })?;
 
                 result_sha = Some(new_head);
             }
@@ -1994,7 +2008,7 @@ impl SessionManager {
                 },
             )
             .await
-            .map_err(|err| LeaseFailure::new("LOADOUT_FETCH_FAILED", "link", err.to_string()))?;
+            .map_err(|err| LeaseFailure::new("LOADOUT_FETCH_FAILED", "startup", err.to_string()))?;
 
         if loadout.digest != offer.loadout_digest
             || loadout
@@ -2012,13 +2026,14 @@ impl SessionManager {
 
         // Security Focus #1: validate ALL manifest paths & modes BEFORE writing anything.
         validate_loadout_manifest_paths(&loadout.manifest.files)
-            .map_err(|msg| LeaseFailure::new("LOADOUT_INVALID", "security", msg))?;
+            .map_err(|msg| LeaseFailure::new("LOADOUT_INVALID", "validation", msg))?;
 
         let mut shim_tools = Vec::with_capacity(loadout.manifest.mcp_tools.len());
         for entry in loadout.manifest.mcp_tools {
             let spec = ShimToolSpec::from(entry);
-            spec.verify()
-                .map_err(|err| LeaseFailure::new("LOADOUT_INVALID", "security", err.to_string()))?;
+            spec.verify().map_err(|err| {
+                LeaseFailure::new("LOADOUT_INVALID", "validation", err.to_string())
+            })?;
             shim_tools.push(spec);
         }
 
@@ -2033,7 +2048,7 @@ impl SessionManager {
             fs::create_dir_all(&dir).map_err(|err| {
                 LeaseFailure::new(
                     "STORAGE_ERROR",
-                    "runtime",
+                    "startup",
                     format!(
                         "could not create loadout directory {}: {err}",
                         dir.display()
@@ -2048,7 +2063,7 @@ impl SessionManager {
                 .fetch_verified_blob(offer, &entry.sha256, entry.size, &cache_dir, link)
                 .await?;
             write_loadout_file_safely(loadout_root, entry, &bytes)
-                .map_err(|msg| LeaseFailure::new("LOADOUT_INVALID", "security", msg))?;
+                .map_err(|msg| LeaseFailure::new("LOADOUT_INVALID", "validation", msg))?;
         }
 
         Ok(shim_tools)
@@ -2065,7 +2080,7 @@ impl SessionManager {
         if expected_size > MAX_BLOB_TOTAL_BYTES {
             return Err(LeaseFailure::new(
                 "LOADOUT_INVALID",
-                "security",
+                "validation",
                 format!("blob {expected_sha256} exceeds max size {MAX_BLOB_TOTAL_BYTES}"),
             ));
         }
@@ -2105,7 +2120,7 @@ async fn fetch_blob_chunks(
     if expected_size > MAX_BLOB_TOTAL_BYTES {
         return Err(LeaseFailure::new(
             "LOADOUT_INVALID",
-            "security",
+            "validation",
             format!("blob {expected_sha256} exceeds max size {MAX_BLOB_TOTAL_BYTES}"),
         ));
     }
@@ -2126,12 +2141,12 @@ async fn fetch_blob_chunks(
                 },
             )
             .await
-            .map_err(|err| LeaseFailure::new("LOADOUT_FETCH_FAILED", "link", err.to_string()))?;
+            .map_err(|err| LeaseFailure::new("LOADOUT_FETCH_FAILED", "startup", err.to_string()))?;
 
         if res.total_size != expected_size {
             return Err(LeaseFailure::new(
                 "LOADOUT_INVALID",
-                "security",
+                "validation",
                 format!(
                     "blob {expected_sha256} total_size {} did not match expected {expected_size}",
                     res.total_size
@@ -2142,7 +2157,7 @@ async fn fetch_blob_chunks(
         let chunk = STANDARD.decode(&res.data_base64).map_err(|err| {
             LeaseFailure::new(
                 "LOADOUT_INVALID",
-                "security",
+                "validation",
                 format!("blob {expected_sha256} invalid base64: {err}"),
             )
         })?;
@@ -2150,7 +2165,7 @@ async fn fetch_blob_chunks(
         if !res.eof && chunk.is_empty() {
             return Err(LeaseFailure::new(
                 "LOADOUT_INVALID",
-                "security",
+                "validation",
                 format!("blob {expected_sha256} returned empty non-EOF chunk"),
             ));
         }
@@ -2159,7 +2174,7 @@ async fn fetch_blob_chunks(
         if next_len > expected_size {
             return Err(LeaseFailure::new(
                 "LOADOUT_INVALID",
-                "security",
+                "validation",
                 format!("blob {expected_sha256} exceeded declared size {expected_size}"),
             ));
         }
@@ -2175,7 +2190,7 @@ async fn fetch_blob_chunks(
     if buffer.len() as u64 != expected_size {
         return Err(LeaseFailure::new(
             "LOADOUT_INVALID",
-            "security",
+            "validation",
             format!(
                 "blob {expected_sha256} truncated: got {} bytes, expected {expected_size}",
                 buffer.len()
@@ -2187,7 +2202,7 @@ async fn fetch_blob_chunks(
     if actual_hash != expected_sha256 {
         return Err(LeaseFailure::new(
             "LOADOUT_INVALID",
-            "security",
+            "validation",
             format!("blob SHA-256 mismatch: expected {expected_sha256}, computed {actual_hash}"),
         ));
     }
@@ -2221,15 +2236,17 @@ impl LeaseFailure {
 fn map_backend_error(err: BackendError) -> LeaseFailure {
     match err {
         BackendError::EngineUnavailable(msg) => {
-            LeaseFailure::new("ENGINE_UNAVAILABLE", "runtime", msg)
+            LeaseFailure::new("ENGINE_UNAVAILABLE", "startup", msg)
         }
-        BackendError::WorkspaceDiverged(msg) => LeaseFailure::new("WORKSPACE_DIVERGED", "git", msg),
+        BackendError::WorkspaceDiverged(msg) => {
+            LeaseFailure::new("WORKSPACE_DIVERGED", "validation", msg)
+        }
         BackendError::ForbiddenPathModified(msg) => {
-            LeaseFailure::new("FORBIDDEN_PATH_MODIFIED", "security", msg)
+            LeaseFailure::new("FORBIDDEN_PATH_MODIFIED", "permission_denied", msg)
         }
-        BackendError::Git(msg) => LeaseFailure::new("GIT_FAILED", "git", msg),
-        BackendError::Runtime(msg) => LeaseFailure::new("SESSION_FAILED", "runtime", msg),
-        BackendError::Aborted(msg) => LeaseFailure::new("LEASE_REVOKED", "cancelled", msg),
+        BackendError::Git(msg) => LeaseFailure::new("GIT_FAILED", "process_exit", msg),
+        BackendError::Runtime(msg) => LeaseFailure::new("SESSION_FAILED", "process_exit", msg),
+        BackendError::Aborted(msg) => LeaseFailure::new("LEASE_REVOKED", "interrupted", msg),
         BackendError::TimedOut { secs } => LeaseFailure::new(
             "SESSION_TIMEOUT",
             "timeout",
@@ -2302,6 +2319,10 @@ impl ToolForwarder for LinkToolForwarder {
         tool_name: &str,
         input: Value,
     ) -> Result<ToolCallResult, ForwardError> {
+        let arguments = match input {
+            Value::Null => Value::Object(serde_json::Map::new()),
+            other => other,
+        };
         let epoch = self
             .manager
             .current_epoch(&self.lease_id, self.fallback_epoch)
@@ -2316,31 +2337,49 @@ impl ToolForwarder for LinkToolForwarder {
                     session_id: session_id.to_owned(),
                     call_id: call_id.to_owned(),
                     tool: tool_name.to_owned(),
-                    arguments: input,
+                    arguments,
                 },
             )
             .await
             .map_err(|err| ForwardError(err.to_string()))?;
 
-        if res.outcome == ToolCallOutcome::Ok
-            && res.content.is_none()
-            && res.structured_content.is_none()
-            && let Some(blob) = res.result_blob.clone()
+        if matches!(
+            res.outcome,
+            ToolCallOutcome::Ok | ToolCallOutcome::ToolError
+        ) && let Some(blob) = res.result_blob.clone()
         {
-            let bytes =
-                fetch_blob_chunks(&self.lease_id, epoch, &blob.sha256, blob.size, &self.link)
-                    .await
-                    .map_err(|err| {
-                        ForwardError(format!(
-                            "failed to fetch tool result blob {}: {}",
-                            blob.sha256, err.note
-                        ))
-                    })?;
-            if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
-                res.content = Some(parsed);
-            } else {
-                res.content = Some(Value::String(String::from_utf8_lossy(&bytes).into_owned()));
-            }
+            let blob_epoch = self.manager.current_epoch(&self.lease_id, epoch).await;
+            let bytes = fetch_blob_chunks(
+                &self.lease_id,
+                blob_epoch,
+                &blob.sha256,
+                blob.size,
+                &self.link,
+            )
+            .await
+            .map_err(|err| {
+                ForwardError(format!(
+                    "failed to fetch tool result blob {}: {}",
+                    blob.sha256, err.note
+                ))
+            })?;
+            let parsed: Value = serde_json::from_slice(&bytes).map_err(|err| {
+                ForwardError(format!(
+                    "tool result blob {} is not valid JSON: {err}",
+                    blob.sha256
+                ))
+            })?;
+            let mut obj = match parsed {
+                Value::Object(map) => map,
+                _ => {
+                    return Err(ForwardError(format!(
+                        "tool result blob {} must be a JSON object",
+                        blob.sha256
+                    )));
+                }
+            };
+            res.content = obj.remove("content").filter(|v| !v.is_null());
+            res.structured_content = obj.remove("structuredContent").filter(|v| !v.is_null());
             res.result_blob = None;
         }
 

@@ -14,6 +14,7 @@ import { createMcpServerStore, type McpServerStore } from './mcp-store.js';
 import { createPluginStore, type PluginStore } from './plugin-store.js';
 import { createRunLoadoutStore, type RunLoadoutStore } from './run-loadouts.js';
 import { createSkillStore, type SkillStore } from './skill-store.js';
+import { canonicalJson } from './tool-definitions.js';
 
 const owner = { id: 'owner' };
 const sha256Pattern = /^[0-9a-f]{64}$/;
@@ -200,20 +201,28 @@ it('pins standalone skills, plugin skills/agents/rules (stripping hooks and lsp)
   expect(pluginManifestJson.name).toBe('factory-loadout-implementer');
 
   // Remote HTTP MCP tools are namespaced and sanitized as <server>__<tool>.
+  // getManifest emits the delivered-name canonical SHA-256 (matching Rust's ShimToolSpec::verify),
+  // while findPinnedMcpTool retains the remote serverToolName definitionHash for McpGateway verification.
   const getIssueListed = listing.tools.find((t) => t.name === 'get.issue')!;
   const listIssuesListed = listing.tools.find((t) => t.name === 'list-issues')!;
+  const deliveredHash = (name: string, description: string, inputSchema: unknown) =>
+    createHash('sha256').update(Buffer.from(canonicalJson({ name, description, inputSchema }), 'utf8')).digest('hex');
+  const getIssueDeliveredHash = deliveredHash('sentry__get_issue', 'Gets an issue.', getIssueListed.inputSchema);
+  const listIssuesDeliveredHash = deliveredHash('sentry__list-issues', 'Lists issues.', listIssuesListed.inputSchema);
+  expect(getIssueDeliveredHash).not.toBe(getIssueListed.definitionHash);
+  expect(listIssuesDeliveredHash).not.toBe(listIssuesListed.definitionHash);
   expect(manifest!.mcpTools).toEqual([
     {
       name: 'sentry__get_issue',
       description: 'Gets an issue.',
       inputSchema: getIssueListed.inputSchema,
-      schemaHash: getIssueListed.definitionHash,
+      schemaHash: getIssueDeliveredHash,
     },
     {
       name: 'sentry__list-issues',
       description: 'Lists issues.',
       inputSchema: listIssuesListed.inputSchema,
-      schemaHash: listIssuesListed.definitionHash,
+      schemaHash: listIssuesDeliveredHash,
     },
   ]);
 

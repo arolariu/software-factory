@@ -772,12 +772,15 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         return { ...base, url: settings.url, secretProblem: { code: 'SECRET_UNCONFIRMED', secretName: firstUnconfirmed } };
       }
 
-      const headers = Object.fromEntries(
-        Object.entries(settings.headers).map(([key, text]) => [
-          key,
-          text.replace(reference, (_, name: string) => resolvedByName.get(name)!),
-        ]),
-      );
+      const resolved = Object.entries(settings.headers).map(([key, text]) => [
+        key,
+        text.replace(reference, (_, name: string) => resolvedByName.get(name)!),
+      ] as const);
+      const invalid = resolved.filter(([, value]) => !headerValuePattern.test(value));
+      if (invalid.length > 0) {
+        throw new ApiFailure('INVALID_SERVER', undefined, invalid.map(([key]) => ({ field: `headers.${key}`, code: 'HEADER_INVALID' })));
+      }
+      const headers = Object.fromEntries(resolved);
       const secretValues = [...new Set([...resolvedByName.values()].filter((v) => v.length > 0))];
       return { ...base, url: settings.url, headers, secretValues, secretProblem: null };
     },

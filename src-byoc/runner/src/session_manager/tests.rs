@@ -120,6 +120,8 @@ where
 }
 
 /// Deterministic in-memory RPC peer attached to a [`LinkHandle`].
+type ToolCallHook = Arc<dyn Fn(&ToolCallParams) + Send + Sync>;
+
 struct MockRpcPeer {
     manifest: Mutex<LoadoutGetResult>,
     blobs: Mutex<HashMap<String, Vec<u8>>>,
@@ -131,9 +133,11 @@ struct MockRpcPeer {
     usage_reports: Mutex<Vec<UsageReportParams>>,
     questions_asked: Mutex<Vec<QuestionAskParams>>,
     tool_calls: Mutex<Vec<ToolCallParams>>,
+    blob_get_requests: Mutex<Vec<BlobGetParams>>,
     token_requests: Mutex<Vec<TokenGetParams>>,
     question_notify: Notify,
     tool_call_override: Mutex<Option<ToolCallResult>>,
+    on_tool_call: Mutex<Option<ToolCallHook>>,
     events_error: Mutex<Option<i64>>,
     events_fixed_acked_seq: Mutex<Option<u64>>,
     events_rpc_count: AtomicUsize,
@@ -153,9 +157,11 @@ impl MockRpcPeer {
             usage_reports: Mutex::new(Vec::new()),
             questions_asked: Mutex::new(Vec::new()),
             tool_calls: Mutex::new(Vec::new()),
+            blob_get_requests: Mutex::new(Vec::new()),
             token_requests: Mutex::new(Vec::new()),
             question_notify: Notify::new(),
             tool_call_override: Mutex::new(None),
+            on_tool_call: Mutex::new(None),
             events_error: Mutex::new(None),
             events_fixed_acked_seq: Mutex::new(None),
             events_rpc_count: AtomicUsize::new(0),
@@ -194,6 +200,7 @@ impl MockRpcPeer {
             }
             METHOD_BLOB_GET => {
                 let req: BlobGetParams = serde_json::from_value(params).unwrap();
+                self.blob_get_requests.lock().unwrap().push(req.clone());
                 let blobs = self.blobs.lock().unwrap();
                 let data = blobs.get(&req.sha256).ok_or_else(|| LinkCallError::Rpc {
                     code: -32004,
@@ -283,6 +290,9 @@ impl MockRpcPeer {
                     });
                 }
                 let call_id = req.call_id.clone();
+                if let Some(hook) = self.on_tool_call.lock().unwrap().clone() {
+                    hook(&req);
+                }
                 self.tool_calls.lock().unwrap().push(req);
                 if let Some(custom) = self.tool_call_override.lock().unwrap().clone() {
                     return Ok(serde_json::to_value(custom).unwrap());
@@ -338,7 +348,9 @@ struct FakeBackend {
     probe_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     labeled: Mutex<Vec<Labeled>>,
     stopped_containers: Mutex<Vec<String>>,
+    stop_fail_once: AtomicBool,
     started_containers: Mutex<Vec<ContainerSpec>>,
+    copy_and_diff_calls: AtomicUsize,
     pushed_branches: AtomicUsize,
     changed_files: Mutex<Vec<GitChangedFile>>,
     turn_hook: Mutex<Option<TurnHook>>,
@@ -353,7 +365,9 @@ impl FakeBackend {
             probe_gate: Mutex::new(None),
             labeled: Mutex::new(Vec::new()),
             stopped_containers: Mutex::new(Vec::new()),
+            stop_fail_once: AtomicBool::new(false),
             started_containers: Mutex::new(Vec::new()),
+            copy_and_diff_calls: AtomicUsize::new(0),
             pushed_branches: AtomicUsize::new(0),
             changed_files: Mutex::new(vec![GitChangedFile {
                 path: "src/feature.rs".to_owned(),
@@ -394,6 +408,11 @@ impl SessionBackend for FakeBackend {
             .lock()
             .unwrap()
             .push(container_id.to_owned());
+        if self.stop_fail_once.swap(false, Ordering::SeqCst) {
+            return Err(BackendError::Runtime(
+                "container engine busy while stopping".to_owned(),
+            ));
+        }
         self.labeled
             .lock()
             .unwrap()
@@ -462,6 +481,7 @@ impl SessionBackend for FakeBackend {
         &self,
         _req: CopyAndDiffRequest,
     ) -> Result<CopiedBranchDiff, BackendError> {
+        self.copy_and_diff_calls.fetch_add(1, Ordering::SeqCst);
         Ok(CopiedBranchDiff {
             head_sha: "2222222222222222222222222222222222222222".to_owned(),
             changed_files: self.changed_files.lock().unwrap().clone(),
@@ -759,6 +779,14 @@ async fn loadout_materialization_rejects_traversal_symlinks_hooks_lsp_and_bad_sh
         backend.started_containers.lock().unwrap().is_empty(),
         "container must never start when loadout SHA-256 fails"
     );
+    assert!(
+        peer.state_updates.lock().unwrap().iter().any(|s| {
+            s.state == "failed"
+                && s.error_code.as_deref() == Some("LOADOUT_INVALID")
+                && s.error_category.as_deref() == Some("validation")
+        }),
+        "loadout failure must report canonical category 'validation'"
+    );
     assert!(!dir.path().join("sessions/sess-bad-sha").exists());
 }
 
@@ -856,13 +884,10 @@ async fn post_turn_checkout_validation_blocks_forbidden_paths_and_outside_prefix
 
     assert_eq!(backend.pushed_branches.load(Ordering::SeqCst), 0);
     assert!(peer.git_pushes.lock().unwrap().is_empty());
-    assert!(
-        peer.state_updates
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| s.error_code.as_deref() == Some("FORBIDDEN_PATH_MODIFIED"))
-    );
+    assert!(peer.state_updates.lock().unwrap().iter().any(|s| {
+        s.error_code.as_deref() == Some("FORBIDDEN_PATH_MODIFIED")
+            && s.error_category.as_deref() == Some("permission_denied")
+    }));
 }
 
 #[tokio::test]
@@ -2170,4 +2195,321 @@ async fn apply_readopted_sessions_bumps_epoch_persists_lease_json_and_prevents_e
         "post-reconnect session.events must flush without EPOCH_STALE"
     );
     assert_eq!(backend.pushed_branches.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn tool_call_result_blob_unwraps_ok_and_tool_error_and_uses_bumped_epoch_on_blob_get() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+
+    let (loadout, mut blobs) = valid_loadout_fixture();
+    let digest = loadout.digest.clone();
+
+    let ok_payload = serde_json::to_vec(&json!({
+        "content": [{"type": "text", "text": "oversized ok output"}],
+        "structuredContent": {"count": 7}
+    }))
+    .unwrap();
+    let ok_sha = sha256_hex(&ok_payload);
+    blobs.insert(ok_sha.clone(), ok_payload.clone());
+
+    let err_payload = serde_json::to_vec(&json!({
+        "content": [{"type": "text", "text": "oversized tool error detail"}]
+    }))
+    .unwrap();
+    let err_sha = sha256_hex(&err_payload);
+    blobs.insert(err_sha.clone(), err_payload.clone());
+
+    let non_object_payload = b"[1,2,3]".to_vec();
+    let non_object_sha = sha256_hex(&non_object_payload);
+    blobs.insert(non_object_sha.clone(), non_object_payload.clone());
+
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+
+    let ok_res_slot = Arc::new(Mutex::new(None::<ToolCallResult>));
+    let err_res_slot = Arc::new(Mutex::new(None::<ToolCallResult>));
+    let non_obj_err_slot = Arc::new(Mutex::new(None::<String>));
+
+    let ok_res_hook = Arc::clone(&ok_res_slot);
+    let err_res_hook = Arc::clone(&err_res_slot);
+    let non_obj_err_hook = Arc::clone(&non_obj_err_slot);
+    let peer_hook = Arc::clone(&peer);
+    let manager_hook = Arc::clone(&manager);
+    let expected_ok_sha = ok_sha.clone();
+
+    backend.set_turn_hook(move |req| {
+        let ok_res_slot = Arc::clone(&ok_res_hook);
+        let err_res_slot = Arc::clone(&err_res_hook);
+        let non_obj_err_slot = Arc::clone(&non_obj_err_hook);
+        let peer = Arc::clone(&peer_hook);
+        let manager = Arc::clone(&manager_hook);
+        let ok_sha = ok_sha.clone();
+        let err_sha = err_sha.clone();
+        let non_object_sha = non_object_sha.clone();
+        let ok_len = ok_payload.len() as u64;
+        let err_len = err_payload.len() as u64;
+        let non_obj_len = non_object_payload.len() as u64;
+        async move {
+            // Case 1: Ok resultBlob unwraps {content, structuredContent} cleanly, normalizes Null input -> {},
+            // and re-reads current_epoch before blob.get when readoption bumps epoch during tool.call.
+            *peer.tool_call_override.lock().unwrap() = Some(ToolCallResult {
+                call_id: "call-ok-blob".to_owned(),
+                outcome: ToolCallOutcome::Ok,
+                code: None,
+                message: None,
+                content: None,
+                structured_content: None,
+                result_blob: Some(ToolCallResultBlob {
+                    sha256: ok_sha,
+                    size: ok_len,
+                }),
+            });
+            let mgr_bump = Arc::clone(&manager);
+            *peer.on_tool_call.lock().unwrap() = Some(Arc::new(move |params| {
+                if params.call_id == "call-ok-blob" {
+                    mgr_bump.apply_readopted_sessions(&[ReadoptedSession {
+                        lease_id: params.lease_id.clone(),
+                        epoch: 2,
+                    }]);
+                }
+            }));
+            let res_ok = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-ok-blob",
+                    "docs__search",
+                    Value::Null,
+                )
+                .await
+                .expect("ok resultBlob must unwrap cleanly");
+            *ok_res_slot.lock().unwrap() = Some(res_ok);
+
+            // Case 2: ToolError resultBlob unwraps content & clears result_blob.
+            *peer.on_tool_call.lock().unwrap() = None;
+            *peer.tool_call_override.lock().unwrap() = Some(ToolCallResult {
+                call_id: "call-err-blob".to_owned(),
+                outcome: ToolCallOutcome::ToolError,
+                code: None,
+                message: None,
+                content: None,
+                structured_content: None,
+                result_blob: Some(ToolCallResultBlob {
+                    sha256: err_sha,
+                    size: err_len,
+                }),
+            });
+            let res_err = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-err-blob",
+                    "docs__search",
+                    json!({}),
+                )
+                .await
+                .expect("tool_error resultBlob must unwrap cleanly");
+            *err_res_slot.lock().unwrap() = Some(res_err);
+
+            // Case 3: Non-object JSON blob must fail with ForwardError.
+            *peer.tool_call_override.lock().unwrap() = Some(ToolCallResult {
+                call_id: "call-non-obj".to_owned(),
+                outcome: ToolCallOutcome::Ok,
+                code: None,
+                message: None,
+                content: None,
+                structured_content: None,
+                result_blob: Some(ToolCallResultBlob {
+                    sha256: non_object_sha,
+                    size: non_obj_len,
+                }),
+            });
+            let res_non_obj = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-non-obj",
+                    "docs__search",
+                    json!({}),
+                )
+                .await;
+            *non_obj_err_slot.lock().unwrap() = res_non_obj.err().map(|e| e.0);
+
+            Ok(RunSessionOutcome::default())
+        }
+    });
+
+    let res = manager
+        .handle_lease_offer(
+            sample_offer("lease-blob-unwrap", "sess-blob-unwrap", &digest),
+            link,
+        )
+        .await;
+    assert_eq!(res, LeaseOfferResult::accept());
+
+    wait_until(Duration::from_secs(5), || async {
+        manager.telemetry().await.running_sessions == 0
+    })
+    .await;
+
+    let ok_res = ok_res_slot.lock().unwrap().clone().expect("ok result");
+    assert_eq!(ok_res.outcome, ToolCallOutcome::Ok);
+    assert_eq!(
+        ok_res.content,
+        Some(json!([{"type": "text", "text": "oversized ok output"}]))
+    );
+    assert_eq!(ok_res.structured_content, Some(json!({"count": 7})));
+    assert!(ok_res.result_blob.is_none());
+
+    let err_res = err_res_slot.lock().unwrap().clone().expect("err result");
+    assert_eq!(err_res.outcome, ToolCallOutcome::ToolError);
+    assert_eq!(
+        err_res.content,
+        Some(json!([{"type": "text", "text": "oversized tool error detail"}]))
+    );
+    assert!(err_res.structured_content.is_none());
+    assert!(err_res.result_blob.is_none());
+
+    assert!(
+        non_obj_err_slot
+            .lock()
+            .unwrap()
+            .as_deref()
+            .is_some_and(|m| m.contains("JSON object")),
+        "non-object resultBlob must return ForwardError, got {:?}",
+        *non_obj_err_slot.lock().unwrap()
+    );
+
+    // Confirm Value::Null was normalized to {} on tool.call, and blob.get used bumped epoch 2!
+    let tool_calls = peer.tool_calls.lock().unwrap();
+    let ok_call = tool_calls
+        .iter()
+        .find(|c| c.call_id == "call-ok-blob")
+        .expect("ok call recorded");
+    assert_eq!(ok_call.epoch, 1);
+    assert_eq!(ok_call.arguments, json!({}));
+
+    let blob_reqs = peer.blob_get_requests.lock().unwrap();
+    let ok_blob_req = blob_reqs
+        .iter()
+        .find(|r| r.sha256 == expected_ok_sha)
+        .expect("blob.get recorded for ok resultBlob");
+    assert_eq!(
+        ok_blob_req.epoch, 2,
+        "blob.get must re-read current_epoch and use bumped epoch 2"
+    );
+}
+
+#[tokio::test]
+async fn container_stop_failure_fails_closed_before_copy_and_retries_cleanup_on_teardown() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+
+    let (loadout, blobs) = valid_loadout_fixture();
+    let digest = loadout.digest.clone();
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    backend.stop_fail_once.store(true, Ordering::SeqCst);
+
+    let manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+    let res = manager
+        .handle_lease_offer(
+            sample_offer("lease-stop-fail", "sess-stop-fail", &digest),
+            link,
+        )
+        .await;
+    assert_eq!(res, LeaseOfferResult::accept());
+
+    wait_until(Duration::from_secs(5), || async {
+        manager.telemetry().await.running_sessions == 0
+            && peer
+                .state_updates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.state == "failed")
+    })
+    .await;
+
+    assert_eq!(
+        backend.copy_and_diff_calls.load(Ordering::SeqCst),
+        0,
+        "copy_and_diff_branch must never run when container stop fails"
+    );
+    assert_eq!(backend.pushed_branches.load(Ordering::SeqCst), 0);
+    assert!(peer.git_pushes.lock().unwrap().is_empty());
+    assert_eq!(
+        backend.stopped_containers.lock().unwrap().len(),
+        2,
+        "teardown must retry stop_and_remove_container after pre-copy stop failure"
+    );
+    assert!(
+        backend.labeled.lock().unwrap().is_empty(),
+        "retry cleanup must remove container on teardown"
+    );
+    assert!(
+        peer.state_updates.lock().unwrap().iter().any(|s| {
+            s.state == "failed"
+                && s.error_code.as_deref() == Some("CONTAINER_STOP_FAILED")
+                && s.error_category.as_deref() == Some("process_exit")
+        }),
+        "terminal state must report CONTAINER_STOP_FAILED with canonical category 'process_exit'"
+    );
+}
+
+#[test]
+fn map_backend_error_emits_only_canonical_factory_error_categories() {
+    const CANONICAL_CATEGORIES: &[&str] = &[
+        "startup",
+        "auth",
+        "timeout",
+        "stalled",
+        "process_exit",
+        "tool_error",
+        "permission_denied",
+        "validation",
+        "interrupted",
+        "unknown",
+    ];
+    let cases = [
+        (
+            BackendError::EngineUnavailable("down".to_owned()),
+            "startup",
+        ),
+        (
+            BackendError::WorkspaceDiverged("diverged".to_owned()),
+            "validation",
+        ),
+        (
+            BackendError::ForbiddenPathModified(".git/config".to_owned()),
+            "permission_denied",
+        ),
+        (BackendError::Git("exit 128".to_owned()), "process_exit"),
+        (BackendError::Runtime("crash".to_owned()), "process_exit"),
+        (BackendError::Aborted("revoked".to_owned()), "interrupted"),
+        (BackendError::TimedOut { secs: 60 }, "timeout"),
+    ];
+    for (err, expected_cat) in cases {
+        let failure = super::map_backend_error(err);
+        assert_eq!(failure.category, expected_cat);
+        assert!(
+            CANONICAL_CATEGORIES.contains(&failure.category),
+            "non-canonical category: {}",
+            failure.category
+        );
+    }
 }

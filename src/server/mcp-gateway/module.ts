@@ -4,6 +4,7 @@ import type { HttpTransport } from '../capabilities/mcp-listing.js';
 import type { McpServerStore } from '../capabilities/mcp-store.js';
 import { createGuardedTransport } from '../capabilities/network-guard.js';
 import type { BlobChunk, RunLoadoutRole, RunLoadoutStore } from '../capabilities/run-loadouts.js';
+import { ApiFailure } from '../http/problems.js';
 import {
   recordToolAudit,
   toAuditOutcome,
@@ -276,7 +277,20 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
       inFlightBySession.set(ctx.sessionRowId, inFlight + 1);
       try {
         // Step 6: Server transport & vault secret readiness check.
-        const server = servers.gatewayServerVersion(pinned.serverId, pinned.serverVersion);
+        let server;
+        try {
+          server = servers.gatewayServerVersion(pinned.serverId, pinned.serverVersion);
+        } catch (error) {
+          if (error instanceof ApiFailure && error.code === 'INVALID_SERVER') {
+            return finish(ctx, startedAt, requestBytes, pinned.serverId, {
+              callId: ctx.callId,
+              outcome: 'refused',
+              code: 'HEADER_INVALID',
+              message: 'Resolved MCP server header value is invalid.',
+            }, 0);
+          }
+          throw error;
+        }
         if (!server) {
           return finish(ctx, startedAt, requestBytes, pinned.serverId, {
             callId: ctx.callId,
@@ -440,7 +454,7 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
           ...(reply.structuredContent !== undefined && { structuredContent: reply.structuredContent }),
         }, responseBytes);
       } finally {
-        const remaining = inFlightBySession.get(ctx.sessionRowId)! - 1;
+        const remaining = (inFlightBySession.get(ctx.sessionRowId) ?? 0) - 1;
         if (remaining <= 0) inFlightBySession.delete(ctx.sessionRowId);
         else inFlightBySession.set(ctx.sessionRowId, remaining);
       }

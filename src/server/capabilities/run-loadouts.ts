@@ -408,7 +408,11 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
             name: item.delivered_name,
             description: def.description,
             inputSchema: def.inputSchema,
-            schemaHash: item.schema_hash!,
+            schemaHash: sha256Hex(Buffer.from(canonicalJson({
+              name: item.delivered_name,
+              description: def.description,
+              inputSchema: def.inputSchema,
+            }), 'utf8')),
           });
         } else if (item.item_kind === 'built_in_tool') {
           builtinTools.push(item.delivered_name);

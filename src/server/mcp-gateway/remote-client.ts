@@ -416,10 +416,11 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
       const expired = Promise.withResolvers<never>();
       const expiry = addAbortListener(controller.signal, () => expired.reject(controller.signal.reason));
       let timedOut = false;
+      const deadlineMs = Math.min(timeoutMs, callTimeoutMs);
       const timer = setTimeout(() => {
         timedOut = true;
         controller.abort(new ListingFailure('TIMEOUT'));
-      }, callTimeoutMs);
+      }, deadlineMs);
 
       try {
         const reply = await postJsonRpc(

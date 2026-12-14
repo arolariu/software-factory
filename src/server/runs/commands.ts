@@ -213,22 +213,40 @@ export function createRunCommands(deps: {
           }
         }
       } else if (run.resumeState === 'resolving_conflicts') {
+        let interruptedRunning = 0;
         for (const attempt of store.conflictAttempts(run.id)) {
           if (attempt.state === 'running') {
-            store.updateConflictAttempt(run.id, attempt.attempt, {
-              state: 'completed',
-              outcome: 'failed',
-              problemCode: 'RUNNER_LOST',
-              problemNote: 'Paired runner lost while conflict resolution was active.',
-            });
+            interruptedRunning += 1;
+            if (attempt.trigger === 'owner') {
+              store.updateConflictAttempt(run.id, attempt.attempt, {
+                state: 'requested',
+                outcome: null,
+                problemCode: null,
+                problemNote: null,
+              });
+            } else {
+              store.updateConflictAttempt(run.id, attempt.attempt, {
+                state: 'completed',
+                outcome: 'failed',
+                problemCode: 'RUNNER_LOST',
+                problemNote: 'Paired runner lost while conflict resolution was active.',
+              });
+            }
           }
         }
         const stage = store.conflictStage(run.id);
         const at = now();
-        if (stage && stage.deadlineAt <= at) {
-          store.updateConflictStage(run.id, {
-            deadlineAt: Math.max(stage.startedAt, at + runLimits.conflictStageMs),
-          });
+        if (stage) {
+          const patch: { attempts?: number; deadlineAt?: number } = {};
+          if (interruptedRunning > 0) {
+            patch.attempts = Math.max(0, stage.attempts - interruptedRunning);
+          }
+          if (stage.deadlineAt <= at) {
+            patch.deadlineAt = Math.max(stage.startedAt, at + runLimits.conflictStageMs);
+          }
+          if (patch.attempts !== undefined || patch.deadlineAt !== undefined) {
+            store.updateConflictStage(run.id, patch);
+          }
         }
       }
       store.resume(run.id);

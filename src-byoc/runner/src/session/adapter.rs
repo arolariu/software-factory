@@ -573,13 +573,17 @@ struct ShimTool {
 #[async_trait]
 impl ToolHandler for ShimTool {
     async fn call(&self, invocation: ToolInvocation) -> Result<ToolResult, copilot_sdk::Error> {
+        let arguments = match invocation.arguments {
+            Value::Null => Value::Object(serde_json::Map::new()),
+            other => other,
+        };
         match self
             .forwarder
             .call_tool(
                 &self.session_id,
                 &invocation.tool_call_id,
                 &self.name,
-                invocation.arguments,
+                arguments,
             )
             .await
         {

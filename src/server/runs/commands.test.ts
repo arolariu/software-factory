@@ -2448,5 +2448,69 @@ it('recovers BYOC RUNNER_LOST cleanly across working (implementing, revising, in
     outcome: 'failed',
     problemCode: 'RUNNER_LOST',
   });
+  expect(store.conflictStage(conflictRunId)!.attempts).toBe(0);
   expect(store.conflictStage(conflictRunId)!.deadlineAt).toBe(clock.now + runLimits.conflictStageMs);
+
+  // 5. resolving_conflicts on the final automatic attempt (attempts === maxAttempts):
+  //    recheck decrements attempts so the interrupted final attempt is not exhausted.
+  const finalConflictRunId = store.createRun(newRun(205, { workMode: 'byoc', runnerId: runnerA }));
+  store.setPull(finalConflictRunId, { number: 89, url: 'https://github.com/org/repo/pull/89', headSha: 'd'.repeat(40) });
+  store.transition(finalConflictRunId, ['planning'], 'resolving_conflicts');
+  const finalStage = store.startConflictStage(finalConflictRunId, 'd'.repeat(40));
+  const finalAttempt = store.addConflictAttempt({
+    runId: finalConflictRunId,
+    trigger: 'automatic',
+    guidance: null,
+    mergerModel: 'gpt-5',
+    expectedBaseSha: 'e'.repeat(40),
+    expectedHeadSha: 'd'.repeat(40),
+  });
+  store.updateConflictAttempt(finalConflictRunId, finalAttempt.attempt, { state: 'running' });
+  store.updateConflictStage(finalConflictRunId, { attempts: finalStage.maxAttempts });
+  store.transition(finalConflictRunId, ['resolving_conflicts'], 'needs_recovery', {
+    attentionCode: 'RUNNER_LOST',
+    attentionNote: 'Lost on final attempt',
+  });
+
+  byocCommands.act(alice, finalConflictRunId, { requestId: 'recheck-byoc-conflicts-final', action: 'recheck' });
+  expect(store.run(finalConflictRunId)).toMatchObject({ state: 'resolving_conflicts', runnerId: runnerB, attentionCode: null });
+  expect(store.conflictAttempts(finalConflictRunId)[0]).toMatchObject({
+    state: 'completed',
+    outcome: 'failed',
+    problemCode: 'RUNNER_LOST',
+  });
+  expect(store.conflictStage(finalConflictRunId)!.attempts).toBe(finalStage.maxAttempts - 1);
+
+  // 6. resolving_conflicts on an owner-triggered attempt:
+  //    recheck resets the owner attempt back to 'requested' and decrements stage.attempts so byocConflicts retries it.
+  const ownerConflictRunId = store.createRun(newRun(206, { workMode: 'byoc', runnerId: runnerA }));
+  store.setPull(ownerConflictRunId, { number: 90, url: 'https://github.com/org/repo/pull/90', headSha: 'f'.repeat(40) });
+  store.transition(ownerConflictRunId, ['planning'], 'resolving_conflicts');
+  const ownerStage = store.startConflictStage(ownerConflictRunId, 'f'.repeat(40));
+  const ownerAttempt = store.addConflictAttempt({
+    runId: ownerConflictRunId,
+    trigger: 'owner',
+    guidance: 'Keep both handlers.',
+    mergerModel: 'gpt-5',
+    expectedBaseSha: '1'.repeat(40),
+    expectedHeadSha: 'f'.repeat(40),
+  });
+  store.updateConflictAttempt(ownerConflictRunId, ownerAttempt.attempt, { state: 'running' });
+  store.updateConflictStage(ownerConflictRunId, { attempts: ownerStage.maxAttempts });
+  store.transition(ownerConflictRunId, ['resolving_conflicts'], 'needs_recovery', {
+    attentionCode: 'RUNNER_LOST',
+    attentionNote: 'Lost during owner retry',
+  });
+
+  byocCommands.act(alice, ownerConflictRunId, { requestId: 'recheck-byoc-conflicts-owner', action: 'recheck' });
+  expect(store.run(ownerConflictRunId)).toMatchObject({ state: 'resolving_conflicts', runnerId: runnerB, attentionCode: null });
+  expect(store.conflictAttempts(ownerConflictRunId)[0]).toMatchObject({
+    trigger: 'owner',
+    guidance: 'Keep both handlers.',
+    state: 'requested',
+    outcome: null,
+    problemCode: null,
+    problemNote: null,
+  });
+  expect(store.conflictStage(ownerConflictRunId)!.attempts).toBe(ownerStage.maxAttempts - 1);
 });

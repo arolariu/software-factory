@@ -589,4 +589,40 @@ describe('createRemoteMcpClient', () => {
       vi.useRealTimers();
     }
   });
+
+  it('caps callTool timeout with Math.min(timeoutMs, callTimeoutMs) matching initialization', async () => {
+    const { transport } = makeTransport((req, signal) => {
+      const method = req.body['method'];
+      const id = req.body['id'];
+      if (method === 'initialize') return jsonReply({ jsonrpc: '2.0', id, result: { protocolVersion: '2025-11-25' } });
+      if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+        return { status: 202, headers: {}, body: '' };
+      }
+      if (method === 'tools/list') return jsonReply({ jsonrpc: '2.0', id, result: { tools: [{ name: 'slow', inputSchema: {} }] } });
+      if (method === 'tools/call') {
+        return new Promise<HttpReply>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new ListingFailure('TIMEOUT')));
+        });
+      }
+      throw new Error(`Unexpected ${String(method)}`);
+    });
+
+    const client = createRemoteMcpClient({
+      url: 'https://mcp.acme.example/mcp',
+      headers: {},
+      secretValues: [],
+      timeoutMs: 35,
+      callTimeoutMs: 60_000,
+      transport,
+    });
+    await client.ensureInitialized();
+
+    const started = Date.now();
+    await expect(client.callTool('slow', {})).rejects.toMatchObject({
+      name: 'RemoteMcpError',
+      code: 'CALL_TIMEOUT',
+    });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    client.close();
+  });
 });
