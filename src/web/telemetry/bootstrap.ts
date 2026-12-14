@@ -985,7 +985,7 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
 
   const onVisibilityChange = (): void => {
     if (document.visibilityState === 'hidden') {
-      void batcher.flush({ keepalive: true });
+      void batcher.flush();
     }
   };
 

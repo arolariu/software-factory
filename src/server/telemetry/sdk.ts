@@ -1,5 +1,16 @@
 import { FastifyOtelInstrumentation } from '@fastify/otel';
-import { metrics, type Attributes, type ObservableResult, type Span } from '@opentelemetry/api';
+import {
+  createTraceState,
+  metrics,
+  trace,
+  TraceFlags,
+  type Attributes,
+  type Context,
+  type ObservableResult,
+  type Span,
+  type TextMapGetter,
+  type TextMapPropagator,
+} from '@opentelemetry/api';
 import { OTLPMetricExporter as GrpcMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
 import { OTLPMetricExporter as JsonMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { OTLPMetricExporter as ProtoMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
@@ -67,7 +78,15 @@ import {
 } from './exporters.js';
 import { isTelemetryExcludedPath } from './fastify.js';
 import { logEvent } from './logger.js';
-import { matchesSecretPattern, redactString, sanitizeAttributes, sanitizeSpanName } from './sanitize.js';
+import {
+  matchesSecretPattern,
+  redactString,
+  sanitizeAttributes,
+  sanitizeDeploymentEnvironment,
+  sanitizeResourceAttributes,
+  sanitizeServiceName,
+  sanitizeSpanName,
+} from './sanitize.js';
 import {
   createTelemetrySink,
   type TelemetryRecordInput,
@@ -77,10 +96,8 @@ import {
 
 export { isTelemetryExcludedPath, isTelemetryExcludedPath as isIgnoredTelemetryPath } from './fastify.js';
 
-const defaultSamplingRatio = 0.1;
+const defaultSamplingRatio = 1;
 const MAX_SANITIZED_EVENTS = 64;
-const MAX_SERVICE_NAME_LENGTH = 120;
-const MAX_DEPLOYMENT_ENVIRONMENT_LENGTH = 64;
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 1_000;
 const NDJSON_BATCH_DELAY_MS = 50;
 const NDJSON_BATCH_MAX_EXPORT_SIZE = 512;
@@ -93,15 +110,58 @@ const SERVER_HISTOGRAM_METERS = [
 ] as const;
 const sensitiveUrlAttributes = ['http.target', 'http.url', 'url.full', 'url.path', 'url.query'] as const;
 const SAFE_STRUCTURED_SPAN_EVENT = /^(?:[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+|[a-z][a-z0-9]*_[a-z0-9_]+|[A-Z][A-Z0-9_]{1,79})$/;
+const W3C_TRACEPARENT_PATTERN = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-(.+))?$/;
+const ZERO_TRACE_ID = '00000000000000000000000000000000';
+const ZERO_SPAN_ID = '0000000000000000';
 
-function sanitizeServiceName(raw: string): string {
-  const redacted = redactString(raw).slice(0, MAX_SERVICE_NAME_LENGTH);
-  return redacted.length > 0 && redacted !== '[REDACTED]' ? redacted : 'software-factory';
-}
+// ADR 0023: extract incoming W3C traceparent from the same-origin portal,
+// but never inject factory trace context onto outbound requests to untrusted platforms/MCP servers.
+export const extractOnlyW3cPropagator: TextMapPropagator = {
+  inject(): void {
+    // Intentionally no-op: outbound provider/MCP calls must not receive factory traceparent.
+  },
+  extract(ctx: Context, carrier: unknown, getter: TextMapGetter): Context {
+    const rawHeader = getter.get(carrier, 'traceparent');
+    const traceparent = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+    if (typeof traceparent !== 'string') return ctx;
+    const match = W3C_TRACEPARENT_PATTERN.exec(traceparent.trim().toLowerCase());
+    if (!match) return ctx;
+    const [, version, traceId, spanId, flagsHex, extra] = match;
+    if (!version || version === 'ff' || (version === '00' && extra !== undefined)) return ctx;
+    if (!traceId || !spanId || !flagsHex || traceId === ZERO_TRACE_ID || spanId === ZERO_SPAN_ID) {
+      return ctx;
+    }
+    const rawState = getter.get(carrier, 'tracestate');
+    const traceStateHeader = Array.isArray(rawState) ? rawState.join(',') : rawState;
+    const parsedFlags = Number.parseInt(flagsHex, 16);
+    const traceFlags = (parsedFlags & TraceFlags.SAMPLED) === TraceFlags.SAMPLED
+      ? TraceFlags.SAMPLED
+      : TraceFlags.NONE;
+    return trace.setSpanContext(ctx, {
+      traceId,
+      spanId,
+      isRemote: true,
+      traceFlags,
+      ...(typeof traceStateHeader === 'string' && traceStateHeader.length > 0
+        ? { traceState: createTraceState(traceStateHeader) }
+        : {}),
+    });
+  },
+  fields(): string[] {
+    return ['traceparent', 'tracestate'];
+  },
+};
 
-function sanitizeDeploymentEnvironment(raw: string): string {
-  const redacted = redactString(raw).slice(0, MAX_DEPLOYMENT_ENVIRONMENT_LENGTH);
-  return redacted.length > 0 && redacted !== '[REDACTED]' ? redacted : 'development';
+function createAlwaysOnParentBasedSampler(): Sampler {
+  // Preserve incoming parent correlation while ensuring an unsampled remote parent (flags 00)
+  // never disables local server diagnostic traces under the 100% default.
+  return new ParentBasedSampler({
+    root: new AlwaysOnSampler(),
+    remoteParentSampled: new AlwaysOnSampler(),
+    remoteParentNotSampled: new AlwaysOnSampler(),
+    localParentSampled: new AlwaysOnSampler(),
+    localParentNotSampled: new AlwaysOnSampler(),
+  });
 }
 
 export interface BackendTelemetryOverrides {
@@ -135,13 +195,13 @@ export function backendSampler(config: BackendTelemetryConfig): Sampler {
     case 'traceidratio':
       return new TraceIdRatioBasedSampler(ratio);
     case 'parentbased_always_on':
-      return new ParentBasedSampler({ root: new AlwaysOnSampler() });
+      return createAlwaysOnParentBasedSampler();
     case 'parentbased_always_off':
       return new ParentBasedSampler({ root: new AlwaysOffSampler() });
     case 'parentbased_traceidratio':
       return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(ratio) });
     default:
-      return new ParentBasedSampler({ root: new AlwaysOnSampler() });
+      return createAlwaysOnParentBasedSampler();
   }
 }
 
@@ -368,6 +428,7 @@ export function startBackendTelemetry(
     ...rawConfig,
     serviceName: sanitizeServiceName(rawConfig.serviceName),
     deploymentEnvironment: sanitizeDeploymentEnvironment(rawConfig.deploymentEnvironment),
+    resourceAttributes: sanitizeResourceAttributes(rawConfig.resourceAttributes),
   };
   if (config.disabled) {
     const noopSink = createNoopTelemetrySink();
@@ -535,12 +596,14 @@ export function startBackendTelemetry(
   const wrappedSpanProcessors = spanProcessors.map(privacyProcessor);
   const sdk = new NodeSDK({
     resource: resourceFromAttributes({
+      ...config.resourceAttributes,
       'service.name': config.serviceName,
       'service.version': config.serviceVersion,
-      'deployment.environment': config.deploymentEnvironment,
+      'deployment.environment.name': config.deploymentEnvironment,
     }),
     resourceDetectors: [],
     autoDetectResources: false,
+    textMapPropagator: extractOnlyW3cPropagator,
     sampler: backendSampler(config),
     spanProcessors: wrappedSpanProcessors,
     metricReaders,
@@ -578,6 +641,7 @@ export function startBackendTelemetry(
           serviceName: config.serviceName,
           serviceVersion: config.serviceVersion,
           deploymentEnvironment: config.deploymentEnvironment,
+          resourceAttributes: config.resourceAttributes,
         },
         {
           ...(otlpTraceExporter ? { trace: otlpTraceExporter } : {}),

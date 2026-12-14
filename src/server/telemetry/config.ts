@@ -1,4 +1,9 @@
 import { createRequire } from 'node:module';
+import {
+  sanitizeDeploymentEnvironment,
+  sanitizeResourceAttributes,
+  sanitizeServiceName,
+} from './sanitize.js';
 
 const require = createRequire(import.meta.url);
 const packageVersion = (require('../../../package.json') as { version?: unknown }).version;
@@ -10,6 +15,7 @@ export interface BackendTelemetryConfig {
   serviceName: string;
   serviceVersion: string;
   deploymentEnvironment: string;
+  resourceAttributes: Record<string, string>;
   traceEndpoint: string | null;
   metricEndpoint: string | null;
   logEndpoint: string | null;
@@ -93,14 +99,17 @@ export function parseBackendTelemetryConfig(
   version = telemetryServiceVersion(),
 ): BackendTelemetryConfig {
   const attributes = resourceAttributes(env['OTEL_RESOURCE_ATTRIBUTES']);
+  const rawServiceName = env['OTEL_SERVICE_NAME']?.trim() || attributes['service.name'] || 'software-factory';
+  const rawDeploymentEnvironment = attributes['deployment.environment.name']
+    ?? attributes['deployment.environment']
+    ?? env['NODE_ENV']?.trim()
+    ?? 'development';
   return {
     disabled: trueValue(env['OTEL_SDK_DISABLED']),
-    serviceName: env['OTEL_SERVICE_NAME']?.trim() || 'software-factory',
+    serviceName: sanitizeServiceName(rawServiceName),
     serviceVersion: version,
-    deploymentEnvironment: attributes['deployment.environment']
-      ?? attributes['deployment.environment.name']
-      ?? env['NODE_ENV']?.trim()
-      ?? 'development',
+    deploymentEnvironment: sanitizeDeploymentEnvironment(rawDeploymentEnvironment),
+    resourceAttributes: sanitizeResourceAttributes(attributes),
     traceEndpoint: endpoint(env, 'TRACES'),
     metricEndpoint: endpoint(env, 'METRICS'),
     logEndpoint: endpoint(env, 'LOGS'),

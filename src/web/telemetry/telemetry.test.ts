@@ -2443,4 +2443,43 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
       else delete (document as unknown as Record<string, unknown>)['visibilityState'];
     }
   });
+
+  it('requeues failed flushes triggered by visibilitychange:hidden instead of dropping them via keepalive', async () => {
+    let ingestAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-vis' });
+      if (url === '/api/telemetry/ingest') {
+        ingestAttempts += 1;
+        expect(init?.keepalive).toBeUndefined();
+        if (ingestAttempts === 1) return new Response(null, { status: 500 });
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const visDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+    try {
+      activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000, backoffBaseMs: 100 });
+      await activeHandle.ready;
+
+      activeHandle.recordLog({ level: 'info', event: 'TAB_HIDE_SURVIVES_500' });
+
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      await vi.waitFor(() => expect(ingestAttempts).toBe(1));
+      await new Promise((resolve) => setTimeout(resolve, 130));
+      await activeHandle.flush();
+      expect(ingestAttempts).toBe(2);
+
+      const records = allIngestedRecords(fetchMock.mock.calls.filter(([u]) => String(u) === '/api/telemetry/ingest').slice(1));
+      expect(records.some((r) => r.signal === 'log' && r.event === 'TAB_HIDE_SURVIVES_500')).toBe(true);
+    } finally {
+      if (visDescriptor) Object.defineProperty(document, 'visibilityState', visDescriptor);
+      else delete (document as unknown as Record<string, unknown>)['visibilityState'];
+    }
+  });
 });

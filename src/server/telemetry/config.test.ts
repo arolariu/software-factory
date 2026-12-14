@@ -16,6 +16,7 @@ it('uses safe defaults and the package version when OTLP is absent', () => {
     serviceName: 'software-factory',
     serviceVersion: telemetryServiceVersion(),
     deploymentEnvironment: 'development',
+    resourceAttributes: {},
     traceEndpoint: null,
     metricEndpoint: null,
     logEndpoint: null,
@@ -30,6 +31,29 @@ it('uses safe defaults and the package version when OTLP is absent', () => {
     samplerArgument: null,
     isTestRuntime: false,
   });
+});
+
+it('preserves sanitized OTEL_RESOURCE_ATTRIBUTES and prefers deployment.environment.name', () => {
+  const config = parseBackendTelemetryConfig({
+    OTEL_RESOURCE_ATTRIBUTES:
+      'service.namespace=factory,service.instance.id=node-01,deployment.environment=legacy,deployment.environment.name=staging,auth.token=ghp_1234567890abcdef,custom.conn=Server=db;Password=supersecret',
+  });
+  expect(config.deploymentEnvironment).toBe('staging');
+  expect(config.resourceAttributes).toEqual({
+    'service.namespace': 'factory',
+    'service.instance.id': 'node-01',
+  });
+});
+
+it('defaults missing or invalid OTEL_TRACES_SAMPLER_ARG to 1.0 per OTel SDK spec', () => {
+  const traceId = '0123456789abcdef0123456789abcdef';
+  const unsetRatio = backendSampler(parseBackendTelemetryConfig({ OTEL_TRACES_SAMPLER: 'traceidratio' }));
+  const invalidRatio = backendSampler(parseBackendTelemetryConfig({
+    OTEL_TRACES_SAMPLER: 'parentbased_traceidratio',
+    OTEL_TRACES_SAMPLER_ARG: 'not-a-number',
+  }));
+  expect(unsetRatio.shouldSample(ROOT_CONTEXT, traceId, 'op', 0, {}, []).decision).toBe(SamplingDecision.RECORD_AND_SAMPLED);
+  expect(invalidRatio.shouldSample(ROOT_CONTEXT, traceId, 'op', 0, {}, []).decision).toBe(SamplingDecision.RECORD_AND_SAMPLED);
 });
 
 it('falls back from blank signal endpoints and protocols to general settings', () => {

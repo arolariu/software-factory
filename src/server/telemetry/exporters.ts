@@ -31,6 +31,9 @@ import {
   normalizeError,
   redactString,
   sanitizeAttributes,
+  sanitizeDeploymentEnvironment,
+  sanitizeResourceAttributes,
+  sanitizeServiceName,
   sanitizeSpanName,
 } from './sanitize.js';
 import type { TelemetryRecordInput, TelemetrySink } from './sink.js';
@@ -615,6 +618,7 @@ export interface BrowserOtlpServiceConfig {
   serviceName: string;
   serviceVersion: string;
   deploymentEnvironment: string;
+  resourceAttributes?: Readonly<Record<string, string>>;
 }
 
 export interface BrowserOtlpExporters {
@@ -872,11 +876,15 @@ export function forwardBrowserRecordsToOtlp(
   exporters: BrowserOtlpExporters,
   metricAggregator: BrowserMetricAggregator = createBrowserMetricAggregator(),
 ): void {
-  const webServiceName = browserServiceName(serviceConfig.serviceName);
+  const webServiceName = browserServiceName(sanitizeServiceName(serviceConfig.serviceName));
+  const safeResourceAttributes = serviceConfig.resourceAttributes
+    ? sanitizeResourceAttributes(serviceConfig.resourceAttributes)
+    : {};
   const resource = resourceFromAttributes({
+    ...safeResourceAttributes,
     'service.name': webServiceName,
     'service.version': serviceConfig.serviceVersion,
-    'deployment.environment': serviceConfig.deploymentEnvironment,
+    'deployment.environment.name': sanitizeDeploymentEnvironment(serviceConfig.deploymentEnvironment),
   });
   const scope = { name: webServiceName, version: serviceConfig.serviceVersion };
 

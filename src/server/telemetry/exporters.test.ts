@@ -835,6 +835,7 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
         serviceName: 'software-factory',
         serviceVersion: '0.1.0',
         deploymentEnvironment: 'production',
+        resourceAttributes: { 'service.namespace': 'factory', 'service.instance.id': 'inst-1', 'auth.token': 'ghp_1234567890abcdef' },
       },
       {
         trace: mockTraceExporter,
@@ -848,7 +849,10 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
     const firstSpan = exportedSpans[0]!;
     expect(firstSpan.resource.attributes['service.name']).toBe('software-factory-web');
     expect(firstSpan.resource.attributes['service.version']).toBe('0.1.0');
-    expect(firstSpan.resource.attributes['deployment.environment']).toBe('production');
+    expect(firstSpan.resource.attributes['deployment.environment.name']).toBe('production');
+    expect(firstSpan.resource.attributes['service.namespace']).toBe('factory');
+    expect(firstSpan.resource.attributes['service.instance.id']).toBe('inst-1');
+    expect(firstSpan.resource.attributes['auth.token']).toBeUndefined();
     expect(firstSpan.spanContext().traceId).toBe(traceId);
     expect(firstSpan.spanContext().spanId).toBe(spanId);
     expect(firstSpan.parentSpanContext?.spanId).toBe(parentSpanId);

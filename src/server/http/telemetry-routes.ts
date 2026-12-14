@@ -16,6 +16,7 @@ import { assertInstanceOwner } from '../management/owner.js';
 import type { BackendTelemetryConfig } from '../telemetry/config.js';
 import { sanitizeBrowserIngestRecord } from '../telemetry/exporters.js';
 import { runWithTelemetrySuppressed } from '../telemetry/fastify.js';
+import { sanitizeDeploymentEnvironment, sanitizeServiceName } from '../telemetry/sanitize.js';
 import type { BackendTelemetry } from '../telemetry/sdk.js';
 import type { TelemetryRecordInput, TelemetrySinkFilter } from '../telemetry/sink.js';
 import type { ManagementRoutes } from './management-routes.js';
@@ -74,21 +75,22 @@ function resolveSamplingRatio(config: BackendTelemetryConfig): number {
       return 0;
     case 'traceidratio':
     case 'parentbased_traceidratio':
-      return config.samplerArgument ?? 0.1;
+      return config.samplerArgument ?? 1;
     default:
       return 1;
   }
 }
 
 function buildConfigResponse(config: BackendTelemetryConfig): TelemetryConfigResponse {
-  const serviceName = config.serviceName.endsWith('-web')
-    ? (config.serviceName.length <= 120 ? config.serviceName : `${config.serviceName.slice(0, 116)}-web`)
-    : `${config.serviceName.slice(0, 116)}-web`;
+  const safeServiceName = sanitizeServiceName(config.serviceName);
+  const serviceName = safeServiceName.endsWith('-web')
+    ? (safeServiceName.length <= 120 ? safeServiceName : `${safeServiceName.slice(0, 116)}-web`)
+    : `${safeServiceName.slice(0, 116)}-web`;
   return {
     enabled: !config.disabled,
     serviceName,
     serviceVersion: config.serviceVersion.slice(0, 64),
-    deploymentEnvironment: config.deploymentEnvironment.slice(0, 64),
+    deploymentEnvironment: sanitizeDeploymentEnvironment(config.deploymentEnvironment),
     samplingRatio: resolveSamplingRatio(config),
     ingestPath: INGEST_PATH,
     flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,

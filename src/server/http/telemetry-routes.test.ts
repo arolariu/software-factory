@@ -245,13 +245,34 @@ describe('GET /api/telemetry/config', () => {
       NODE_ENV: 'production',
       OTEL_TRACES_SAMPLER: 'traceidratio',
     });
-    expect((await ratioDefault.app.inject('/api/telemetry/config')).json().samplingRatio).toBe(0.1);
+    expect((await ratioDefault.app.inject('/api/telemetry/config')).json().samplingRatio).toBe(1);
 
     const alwaysOn = await createClaimedFixture({
       NODE_ENV: 'production',
       OTEL_TRACES_SAMPLER: 'always_on',
     });
     expect((await alwaysOn.app.inject('/api/telemetry/config')).json().samplingRatio).toBe(1);
+  });
+
+  it('redacts token-shaped or connection-string serviceName and deploymentEnvironment on unauthenticated /api/telemetry/config', async () => {
+    const tokenService = 'ghp_configLeakCanary123456';
+    const connEnv = 'Server=tcp:db.internal;Password=superSecretValue123';
+    const { app } = await createClaimedFixture({
+      NODE_ENV: 'production',
+      OTEL_SERVICE_NAME: tokenService,
+      OTEL_RESOURCE_ATTRIBUTES: `deployment.environment.name=${encodeURIComponent(connEnv)},service.namespace=ns-1,secret.key=Bearer%20rawSecret`,
+    });
+
+    const response = await app.inject('/api/telemetry/config');
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as Record<string, unknown>;
+    expect(body['serviceName']).toBe('software-factory-web');
+    expect(body['deploymentEnvironment']).toBe('development');
+    expect(body['resourceAttributes']).toBeUndefined();
+    const text = JSON.stringify(body);
+    expect(text).not.toContain(tokenService);
+    expect(text).not.toContain('superSecretValue123');
+    expect(text).not.toContain('rawSecret');
   });
 });
 

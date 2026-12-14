@@ -603,7 +603,7 @@ it('sets the required resource and exports a configured trace', async () => {
     expect(exporter.getFinishedSpans()[0]!.resource.attributes).toMatchObject({
       'service.name': 'factory-tests',
       'service.version': telemetry.config.serviceVersion,
-      'deployment.environment': 'test',
+      'deployment.environment.name': 'test',
     });
   } finally {
     await telemetry.shutdown();
@@ -946,15 +946,15 @@ it('sanitizes token-shaped OTEL_SERVICE_NAME and deployment.environment before r
     expect(telemetry.sink.query().length).toBeGreaterThan(0);
 
     expect(otlpSpans[0]!.resource.attributes['service.name']).toBe('software-factory');
-    expect(otlpSpans[0]!.resource.attributes['deployment.environment']).toBe('development');
+    expect(otlpSpans[0]!.resource.attributes['deployment.environment.name']).toBe('development');
     expect(otlpMetric.getMetrics()[0]!.resource.attributes['service.name']).toBe('software-factory');
-    expect(otlpMetric.getMetrics()[0]!.resource.attributes['deployment.environment']).toBe('development');
+    expect(otlpMetric.getMetrics()[0]!.resource.attributes['deployment.environment.name']).toBe('development');
     const serverLog = otlpLogs.find((l) => l.body === 'RESOURCE_SANITIZED_EVENT');
     const browserLog = otlpLogs.find((l) => l.body === 'UI_RESOURCE_TEST');
     expect(serverLog?.resource.attributes['service.name']).toBe('software-factory');
-    expect(serverLog?.resource.attributes['deployment.environment']).toBe('development');
+    expect(serverLog?.resource.attributes['deployment.environment.name']).toBe('development');
     expect(browserLog?.resource.attributes['service.name']).toBe('software-factory-web');
-    expect(browserLog?.resource.attributes['deployment.environment']).toBe('development');
+    expect(browserLog?.resource.attributes['deployment.environment.name']).toBe('development');
 
     const serialized = JSON.stringify({
       config: telemetry.config,
@@ -977,4 +977,112 @@ it('sanitizes token-shaped OTEL_SERVICE_NAME and deployment.environment before r
   }, { instrumentations: [] });
   expect(envTelemetry.config.deploymentEnvironment).toBe('development');
   expect(JSON.stringify(envTelemetry.config)).not.toContain('secret-node-env-token');
+});
+
+it('merges sanitized OTEL_RESOURCE_ATTRIBUTES and emits deployment.environment.name across server and browser OTLP', async () => {
+  const otlpSpans: ReadableSpan[] = [];
+  const otlpLogs: ReadableLogRecord[] = [];
+  const otlpTrace: SpanExporter = {
+    export: (spans, done) => { otlpSpans.push(...spans); done({ code: 0 }); },
+    shutdown: async () => undefined,
+  };
+  const otlpLog: LogRecordExporter = {
+    export: (records, done) => { otlpLogs.push(...records); done({ code: 0 }); },
+    forceFlush: async () => undefined,
+    shutdown: async () => undefined,
+  };
+
+  const telemetry = startBackendTelemetry({
+    OTEL_SERVICE_NAME: 'factory-prod',
+    OTEL_RESOURCE_ATTRIBUTES:
+      'service.namespace=control-plane,service.instance.id=inst-7,deployment.environment.name=production,secret.key=ghp_1234567890abcdef',
+    OTEL_TRACES_EXPORTER: 'otlp',
+    OTEL_LOGS_EXPORTER: 'otlp',
+  }, {
+    otlpTraceExporter: otlpTrace,
+    otlpLogExporter: otlpLog,
+    metricReaders: [],
+    instrumentations: [],
+  });
+  try {
+    trace.getTracer('software-factory').startSpan('server.startup').end();
+    telemetry.forwardBrowserRecords([{
+      signal: 'log',
+      ts: '2026-12-14T12:00:00.000Z',
+      level: 'info',
+      event: 'UI_RESOURCE_MERGE',
+      attrs: {},
+    }]);
+    await telemetry.shutdown();
+
+    expect(otlpSpans[0]!.resource.attributes).toMatchObject({
+      'service.name': 'factory-prod',
+      'service.namespace': 'control-plane',
+      'service.instance.id': 'inst-7',
+      'deployment.environment.name': 'production',
+    });
+    expect(otlpSpans[0]!.resource.attributes['secret.key']).toBeUndefined();
+    expect(otlpSpans[0]!.resource.attributes['deployment.environment']).toBeUndefined();
+
+    const browserLog = otlpLogs.find((l) => l.body === 'UI_RESOURCE_MERGE');
+    expect(browserLog?.resource.attributes).toMatchObject({
+      'service.name': 'factory-prod-web',
+      'service.namespace': 'control-plane',
+      'service.instance.id': 'inst-7',
+      'deployment.environment.name': 'production',
+    });
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('samples incoming requests with unsampled traceparent (00) under default parentbased_always_on while keeping parent correlation, and never injects traceparent on outbound HTTP/fetch', async () => {
+  let receivedHeaders: Record<string, string | string[] | undefined> = {};
+  const upstream = createServer((req, res) => {
+    receivedHeaders = { ...req.headers };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = (upstream.address() as { port: number }).port;
+
+  const telemetry = startBackendTelemetry({
+    OTEL_TRACES_SAMPLER: 'parentbased_always_on',
+  });
+  const { default: Fastify } = await import('fastify');
+  const app = Fastify({ logger: false });
+  app.get('/api/probe-outbound', async () => {
+    await fetch(`http://127.0.0.1:${upstreamPort}/provider`);
+    return { ok: true };
+  });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const appPort = (app.server.address() as { port: number }).port;
+
+  try {
+    const incomingTraceId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const incomingParentSpanId = 'bbbbbbbbbbbbbbbb';
+    const res = await fetch(`http://127.0.0.1:${appPort}/api/probe-outbound`, {
+      headers: { traceparent: `00-${incomingTraceId}-${incomingParentSpanId}-00` },
+    });
+    expect(res.status).toBe(200);
+    await telemetry.forceFlush();
+
+    // 1. Outbound provider call MUST NOT receive factory traceparent/tracestate (ADR 0023).
+    expect(receivedHeaders['traceparent']).toBeUndefined();
+    expect(receivedHeaders['tracestate']).toBeUndefined();
+
+    // 2. Incoming request with unsampled parent (00) MUST still be sampled & correlated under default 100% sampler.
+    const serverSpan = telemetry.sink.query({ signal: 'trace' }).find(
+      (r) => r.signal === 'trace' && r.name === 'GET /api/probe-outbound',
+    );
+    expect(serverSpan).toBeDefined();
+    if (serverSpan?.signal === 'trace') {
+      expect(serverSpan.traceId).toBe(incomingTraceId);
+      expect(serverSpan.parentSpanId).toBe(incomingParentSpanId);
+    }
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await telemetry.shutdown();
+  }
 });

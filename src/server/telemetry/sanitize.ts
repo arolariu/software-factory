@@ -202,6 +202,51 @@ export function matchesSecretPattern(value: string): boolean {
   return SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(value));
 }
 
+const RESOURCE_ATTR_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/;
+const CONNECTION_STRING_PATTERN = /(?:^|;)\s*(?:password|pwd|accountkey|sharedaccesskey|sharedaccesssignature|secret|token)\s*=\s*[^;\s]+/i;
+const MAX_RESOURCE_ATTR_VALUE_LENGTH = 120;
+const MAX_RESOURCE_ATTRS = 64;
+
+export function sanitizeServiceName(raw: string): string {
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!cleaned || CONNECTION_STRING_PATTERN.test(cleaned) || /[?#]/.test(cleaned)) {
+    return 'software-factory';
+  }
+  const redacted = redactString(cleaned).slice(0, MAX_RESOURCE_ATTR_VALUE_LENGTH);
+  return redacted.length > 0 && redacted !== REDACTED ? redacted : 'software-factory';
+}
+
+export function sanitizeDeploymentEnvironment(raw: string): string {
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!cleaned || CONNECTION_STRING_PATTERN.test(cleaned) || /[?#]/.test(cleaned)) {
+    return 'development';
+  }
+  const redacted = redactString(cleaned).slice(0, 64);
+  return redacted.length > 0 && redacted !== REDACTED ? redacted : 'development';
+}
+
+export function sanitizeResourceAttributes(raw: Readonly<Record<string, string>>): Record<string, string> {
+  const safe: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= MAX_RESOURCE_ATTRS) break;
+    if (!RESOURCE_ATTR_KEY_PATTERN.test(key)) continue;
+    if (key === 'deployment.environment' || key === 'deployment.environment.name'
+      || key === 'service.name' || key === 'service.version') {
+      continue;
+    }
+    if (isHardBlockedKey(key)) continue;
+    if (typeof value !== 'string') continue;
+    const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+    if (!cleaned || CONNECTION_STRING_PATTERN.test(cleaned) || /[?#]/.test(cleaned)) continue;
+    const redacted = redactString(cleaned);
+    if (redacted === REDACTED || redacted.length === 0) continue;
+    safe[key] = redacted.slice(0, MAX_RESOURCE_ATTR_VALUE_LENGTH);
+    count += 1;
+  }
+  return safe;
+}
+
 export function redactString(value: string): string {
   const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (matchesSecretPattern(value) || matchesSecretPattern(cleaned)) return REDACTED;
