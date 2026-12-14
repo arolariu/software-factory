@@ -3,6 +3,7 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { safeMarkdown } from '../markdown.js';
   import { PortalReadError, problemCode, readPortal } from '../portal-read.js';
+  import { trackAction } from '../telemetry/actions.js';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
 
@@ -118,11 +119,16 @@
     saving = true; error = '';
     let writeStarted = false;
     try {
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
-      writeStarted = true;
-      const result = await readPortal<ApiDto<'issueUpdated'>>(path, signal, {
-        method: 'PATCH', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: pending.id, expectedRevision: detail.edit.revision, changes }),
+      const result = await trackAction('ui.action.work.issue_edit', {
+        'ui.component': 'IssueEditDialog',
+        'connection.id': connectionId,
+      }, async () => {
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+        writeStarted = true;
+        return readPortal<ApiDto<'issueUpdated'>>(path, signal, {
+          method: 'PATCH', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: pending!.id, expectedRevision: detail!.edit.available ? detail!.edit.revision : '', changes }),
+        });
       });
       onSaved(result.issue, detail.edit.revision);
     } catch (e) {
@@ -143,10 +149,14 @@
     aiBusy = true; aiError = ''; aiStage = 0;
     const timers = [2_000, 5_000].map((delay, i) => setTimeout(() => { aiStage = i + 1; }, delay));
     try {
-      const result = await post<ApiDto<'draftedIssue'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft`, {
+      const result = await trackAction('ui.action.draft.generate', {
+        'ui.component': 'IssueEditDialog',
+        'connection.id': connectionId,
+        'operation.name': 'enhance',
+      }, () => post<ApiDto<'draftedIssue'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft`, {
         mode: 'enhance', ...(prompt.trim() && { prompt: prompt.trim() }), title: values.title.slice(0, 256),
         body: values.description.slice(0, 20_000), labels: values.labels.slice(0, 10),
-      }, combined);
+      }, combined));
       if (!result.title?.trim() || result.title.length > 256 || !result.body?.trim() || result.body.length > 20_000 ||
           !Array.isArray(result.labels) || (labelField?.name === 'labels' && result.labels.some((label) => !labelField.options.includes(label)))) {
         throw new Error('Invalid draft');
@@ -166,8 +176,12 @@
     candidate = null; fieldUndo = {};
   }
   async function generateField(field: Field, requestSignal?: AbortSignal) {
-    const result = await post<ApiDto<'draftedIssueField'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
-      { field, prompt: prompt.slice(0, 4000), ...fieldContext }, AbortSignal.any([signal, requestSignal!]));
+    const result = await trackAction('ui.action.draft.enhance_field', {
+      'ui.component': 'IssueEditDialog',
+      'connection.id': connectionId,
+      'operation.name': field,
+    }, () => post<ApiDto<'draftedIssueField'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
+      { field, prompt: prompt.slice(0, 4000), ...fieldContext }, AbortSignal.any([signal, requestSignal!])));
     if (result.field !== field) throw new Error('Invalid field');
     if (field === 'title' || field === 'description') {
       if (typeof result.value !== 'string' || !result.value.trim() || result.value.length > (field === 'title' ? 256 : 20_000)) throw new Error('Invalid value');

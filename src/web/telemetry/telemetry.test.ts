@@ -1,10 +1,23 @@
 import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import type { ApiDto } from '../../shared/api/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../shared/api/telemetry-schemas.js';
 import { readPortal } from '../portal-read.js';
 import { listJobs } from '../jobs/jobs-client.js';
+import { loadFactoryCatalogs } from '../jobs/jobs-model.js';
+import JobsPage from '../jobs/JobsPage.svelte';
 import { openRunConsoleStream } from '../runs/console-client.js';
+import RunLaunch from '../runs/RunLaunch.svelte';
+import { sendStore } from '../settings/capability-client.js';
+import { readRunners, updateByocSettings } from '../settings/runners-client.js';
+import RunnersPage from '../settings/RunnersPage.svelte';
+import { shellContext } from '../shell/context.js';
 import { createNavigation } from '../shell/navigation.svelte.js';
+import ScopePicker from '../shell/ScopePicker.svelte';
+import Workbench from '../Workbench.svelte';
+import InsightsPage from '../insights/InsightsPage.svelte';
 import { trackAction } from './actions.js';
 import { getBrowserTelemetry, initBrowserTelemetry, type BrowserTelemetryHandle } from './bootstrap.js';
 import { normalizeApiRoute, tracedFetch } from './fetch.js';
@@ -895,5 +908,432 @@ describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and 
     expect(delivered.some((r) => r.signal === 'trace' && r.name === 'ui.action.sync.now')).toBe(true);
     expect(delivered.some((r) => r.signal === 'trace' && r.name === 'ui.action.sync_prefixed')).toBe(true);
     expect(delivered.some((r) => r.signal === 'trace' && r.name === 'ui.raw.error' && r.error?.code === 'UI_SPAN_ERROR')).toBe(true);
+  });
+});
+
+describe('portal workflow action coverage & standalone fetch audit', () => {
+  const mounted: { app: ReturnType<typeof mount>; target: HTMLDivElement }[] = [];
+
+  function mountComponent<P extends Record<string, unknown>>(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    Component: any,
+    props: P,
+    ctx?: Map<unknown, unknown>,
+  ) {
+    const target = document.createElement('div');
+    document.body.append(target);
+    const app = mount(Component, { target, props, ...(ctx ? { context: ctx } : {}) });
+    mounted.push({ app, target });
+    return { app, target };
+  }
+
+  afterEach(async () => {
+    while (mounted.length > 0) {
+      const entry = mounted.pop()!;
+      await unmount(entry.app);
+      entry.target.remove();
+    }
+  });
+
+  it('routes standalone client fetches (capability-client, runners-client, jobs-model) through tracedFetch with traceparent', async () => {
+    const seen = new Map<string, string | null>();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-clients' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      seen.set(`${(init?.method ?? 'GET').toUpperCase()} ${url}`, new Headers(init?.headers).get('traceparent'));
+      if (url === '/api/settings/skills') return Response.json({ items: [{ name: 'audit-skill' }] });
+      if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'docs-mcp' }] });
+      if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
+      if (url === '/api/runners') {
+        return Response.json({
+          gateway: { state: 'ready', endpointId: 'ep-1', error: null },
+          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
+          runners: [],
+        });
+      }
+      if (url === '/api/settings/byoc' && init?.method === 'PATCH') {
+        return Response.json({ version: 2, relayMode: 'none', relayUrl: null, accountSessionLimit: 4 });
+      }
+      if (url === '/api/settings/skills/s-1' && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const controller = new AbortController();
+    await sendStore('/api/settings/skills/s-1', 'DELETE', undefined, controller.signal);
+    await readRunners(controller.signal);
+    await updateByocSettings({ version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 4 }, controller.signal);
+    await loadFactoryCatalogs(async () => ({ models: [] }), controller.signal);
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    expect(seen.get('DELETE /api/settings/skills/s-1')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(seen.get('GET /api/runners')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(seen.get('PATCH /api/settings/byoc')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(seen.get('GET /api/settings/skills')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(seen.get('GET /api/copilot/accounts')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+
+    const httpRoutes = records
+      .filter((r) => r.signal === 'trace' && r.name === 'ui.http.request')
+      .map((r) => `${String(r.attrs['http.request.method'])} ${String(r.attrs['http.route'])}`);
+    expect(httpRoutes).toContain('DELETE /api/settings/skills/:id');
+    expect(httpRoutes).toContain('GET /api/runners');
+    expect(httpRoutes).toContain('PATCH /api/settings/byoc');
+    expect(httpRoutes).toContain('GET /api/copilot/accounts');
+  });
+
+  it('wraps RunLaunch start in ui.action.run.launch linked to child POST /api/connections/:id/runs', async () => {
+    let runPostTraceparent: string | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-run' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/connections/conn-1/run-options') {
+        return Response.json({
+          copilotAccountId: 'copilot-1',
+          start: { available: true },
+          workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+          models: {
+            availability: { available: true },
+            items: [
+              { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+              { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+            ],
+          },
+          defaults: {
+            workMode: 'factory_managed',
+            planner: { model: 'gpt-5' },
+            implementer: { model: 'gpt-5' },
+            reviewer: { model: 'claude-sonnet-4.5' },
+            merger: { model: 'claude-sonnet-4.5' },
+          },
+          limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2, maxConflictAttempts: 3, conflictStageMs: 1_800_000 },
+        });
+      }
+      if (url === '/api/connections/conn-1/runs' && init?.method === 'POST') {
+        runPostTraceparent = new Headers(init.headers).get('traceparent');
+        return Response.json({ state: 'planning', runId: 'run-42' }, { status: 202 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const issue: ApiDto<'issue'>['issue'] = {
+      key: '42', title: 'Secret internal title should not leak', url: 'https://github.com/org/repo/issues/42',
+      state: 'open', author: null, createdAt: '2026-11-28T10:00:00.000Z', assignees: [],
+      revision: null, taskId: null, linkedPr: null, launch: { available: true }, run: null,
+    };
+    const onStarted = vi.fn();
+    mountComponent(
+      RunLaunch,
+      { issue, connectionId: 'conn-1', lifetime: new AbortController().signal, onStarted, onAccessLost: () => false },
+      shellContext({ showToast: vi.fn(), navigate: vi.fn() }),
+    );
+
+    const startBtn = page.getByRole('button', { name: 'Start run', exact: true });
+    await expect.element(startBtn).toBeEnabled();
+    await startBtn.click();
+    await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-42'));
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.run.launch');
+    expect(actionSpan).toBeDefined();
+    if (actionSpan?.signal === 'trace') {
+      expect(actionSpan.attrs['connection.id']).toBe('conn-1');
+      expect(actionSpan.attrs['run.mode']).toBe('factory_managed');
+      expect(runPostTraceparent).toMatch(new RegExp(`^00-${actionSpan.traceId}-[0-9a-f]{16}-01$`));
+      const childPost = records.find(
+        (r) =>
+          r.signal === 'trace' &&
+          r.name === 'ui.http.request' &&
+          r.attrs['http.request.method'] === 'POST' &&
+          r.attrs['http.route'] === '/api/connections/:id/runs' &&
+          r.traceId === actionSpan.traceId &&
+          r.parentSpanId === actionSpan.spanId,
+      );
+      expect(childPost).toBeDefined();
+    }
+    expect(JSON.stringify(records)).not.toContain('Secret internal title should not leak');
+  });
+
+  it('wraps RunnersPage BYOC settings save in ui.action.settings.save_byoc linked to PATCH /api/settings/byoc', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-byoc' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/runners') {
+        return Response.json({
+          gateway: { state: 'ready', reason: null, endpointId: 'ep-1', directAddresses: ['127.0.0.1:41234'], relayUrl: null },
+          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
+          runners: [],
+        });
+      }
+      if (url === '/api/settings/byoc' && init?.method === 'PATCH') {
+        return Response.json({ version: 2, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const showToast = vi.fn();
+    mountComponent(RunnersPage, {}, shellContext({ showToast, navigate: vi.fn() }));
+    const saveBtn = page.getByRole('button', { name: 'Save', exact: true });
+    await expect.element(saveBtn).toBeVisible();
+    await saveBtn.click();
+    await vi.waitFor(() => {
+      expect(showToast).toHaveBeenCalledWith('BYOC settings saved.');
+      expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/api/runners').length).toBeGreaterThanOrEqual(2);
+    });
+    // Wait for saveSettings' trackAction finally block to finish ending the span
+    await vi.waitFor(() => expect(saveBtn.element()).not.toBeDisabled());
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.settings.save_byoc');
+    expect(actionSpan).toBeDefined();
+    if (actionSpan?.signal === 'trace') {
+      const childPatch = records.find(
+        (r) =>
+          r.signal === 'trace' &&
+          r.name === 'ui.http.request' &&
+          r.attrs['http.request.method'] === 'PATCH' &&
+          r.attrs['http.route'] === '/api/settings/byoc' &&
+          r.traceId === actionSpan.traceId &&
+          r.parentSpanId === actionSpan.spanId,
+      );
+      expect(childPatch).toBeDefined();
+    }
+  });
+
+  it('wraps Workbench repo sync in ui.action.work.repo_sync linked to POST /api/connections/:id/sync', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-sync' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/connections') {
+        return Response.json({
+          items: [{
+            id: 'conn-1', repoId: 'repo-1', name: 'secret-owner/secret-repo', provider: 'github',
+            host: 'github.com', repositoryUrl: 'https://github.com/secret-owner/secret-repo',
+            accountLabel: 'owner', state: 'connected', access: 'checked',
+          }],
+        });
+      }
+      if (url.startsWith('/api/connections/conn-1/runs')) return Response.json({ items: [], nextCursor: null });
+      if (url.startsWith('/api/connections/conn-1/issues')) {
+        return Response.json({ items: [], nextCursor: null, freshness: 'fresh', fetchedAt: '2026-12-13T10:00:00.000Z' });
+      }
+      if (url === '/api/connections/conn-1/sync' && init?.method === 'POST') {
+        return Response.json({ operationId: 'op-1' }, { status: 202 });
+      }
+      if (url === '/api/operations/op-1') {
+        return Response.json({ operationId: 'op-1', state: 'completed' });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    mountComponent(Workbench, {}, shellContext({ scope: null, scopeName: null }));
+    const syncBtn = page.getByRole('button', { name: 'Sync', exact: true });
+    await expect.element(syncBtn).toBeEnabled();
+    await syncBtn.click();
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/operations/op-1')).toBe(true);
+    });
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.work.repo_sync');
+    expect(actionSpan).toBeDefined();
+    if (actionSpan?.signal === 'trace') {
+      expect(actionSpan.attrs['connection.id']).toBe('conn-1');
+      const childSync = records.find(
+        (r) =>
+          r.signal === 'trace' &&
+          r.name === 'ui.http.request' &&
+          r.attrs['http.request.method'] === 'POST' &&
+          r.attrs['http.route'] === '/api/connections/:id/sync' &&
+          r.traceId === actionSpan.traceId &&
+          r.parentSpanId === actionSpan.spanId,
+      );
+      expect(childSync).toBeDefined();
+    }
+    expect(JSON.stringify(records)).not.toContain('secret-repo');
+  });
+
+  it('wraps JobsPage job pause toggle in ui.action.job.toggle linked to POST /api/connections/:id/jobs/:jobId/status', async () => {
+    const jobFixture = {
+      id: 'job-1',
+      connectionId: 'conn-1',
+      targetRepo: 'org/repo',
+      name: 'nightly-triage',
+      description: 'Daily triage',
+      status: 'active',
+      currentVersion: 1,
+      updatedAt: '2026-12-13T10:00:00.000Z',
+      contract: {
+        cron: '30 7 * * 1-5', timezone: 'UTC', targetBranch: 'main', model: 'gpt-5',
+        reasoningEffort: 'medium', runtime: 'factory_managed', skills: [], mcpServers: [], outputPolicy: 'report_only',
+      },
+      versions: [{ version: 1, createdAt: '2026-12-13T10:00:00.000Z', note: 'Initial', instructions: '# Check' }],
+      executions: [],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-job' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/jobs') {
+        return Response.json({
+          items: [jobFixture],
+          repositories: [{
+            connectionId: 'conn-1', name: 'org/repo', provider: 'github',
+            artifactBranch: { state: 'ready', branchName: 'factory/artifacts', reasonCode: null },
+          }],
+        });
+      }
+      if (url === '/api/settings/skills' || url === '/api/settings/mcp-servers') return Response.json({ items: [] });
+      if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
+      if (url === '/api/connections/conn-1/jobs/job-1/status' && init?.method === 'POST') {
+        return Response.json({ ...jobFixture, status: 'paused', updatedAt: '2026-12-13T10:05:00.000Z' });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    mountComponent(JobsPage, {});
+    const pauseBtn = page.getByRole('button', { name: 'Pause' });
+    await expect.element(pauseBtn).toBeVisible();
+    await pauseBtn.click();
+    await expect.element(page.getByRole('button', { name: 'Resume' })).toBeVisible();
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.job.toggle');
+    expect(actionSpan).toBeDefined();
+    if (actionSpan?.signal === 'trace') {
+      expect(actionSpan.attrs['job.id']).toBe('job-1');
+      expect(actionSpan.attrs['connection.id']).toBe('conn-1');
+      const childPost = records.find(
+        (r) =>
+          r.signal === 'trace' &&
+          r.name === 'ui.http.request' &&
+          r.attrs['http.request.method'] === 'POST' &&
+          r.attrs['http.route'] === '/api/connections/:id/jobs/:jobId/status' &&
+          r.traceId === actionSpan.traceId &&
+          r.parentSpanId === actionSpan.spanId,
+      );
+      expect(childPost).toBeDefined();
+    }
+  });
+
+  it('wraps ScopePicker selection and InsightsPage range/drawer actions with safe attributes only', async () => {
+    const agg = {
+      runs: 1, measuredRuns: 1, sessions: 1, credits: 2.5, averageCreditsPerRun: 2.5,
+      premiumRequests: 1, unmeasuredRuns: 0, unmeasuredSessions: 0,
+    };
+    const insightsSummary = {
+      range: '7d',
+      repositories: [{ id: 'repo-1', connectionId: 'conn-1', name: 'org/private-repo', provider: 'github' }],
+      unchecked: [],
+      totals: agg,
+      models: [{ model: 'gpt-5', ...agg }],
+      stages: [{ stage: 'review', ...agg }],
+      modelStages: [{ model: 'gpt-5', stage: 'review', ...agg }],
+      costBuckets: [],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-ins' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url.startsWith('/api/insights?')) return Response.json(insightsSummary);
+      if (url.startsWith('/api/insights/runs?')) return Response.json({ items: [], nextCursor: null });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    // 1. ScopePicker selection
+    const onChoose = vi.fn();
+    mountComponent(ScopePicker, {
+      connections: [{
+        id: 'conn-1', repoId: 'repo-1', name: 'private-repo', provider: 'github', host: 'github.com',
+        repositoryUrl: 'https://github.com/org/private-repo', accountLabel: 'me', state: 'connected', access: 'checked',
+      }],
+      scope: null,
+      open: true,
+      onChoose,
+    });
+    await page.getByRole('button', { name: /private-repo/ }).click();
+    expect(onChoose).toHaveBeenCalledWith('repo-1');
+
+    // 2. InsightsPage range change + drawer open
+    mountComponent(InsightsPage, {}, shellContext({ scope: null, scopeName: null }));
+    const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
+    await expect.element(inspectBtn).toBeVisible();
+    await inspectBtn.click();
+    await expect.element(page.getByRole('heading', { name: /Matching runs/ })).toBeVisible();
+    await page.getByLabelText('Date range').selectOptions('30d');
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('range=30d'))).toBe(true);
+    });
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const scopeSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.scope.select');
+    expect(scopeSpan).toBeDefined();
+    if (scopeSpan?.signal === 'trace') {
+      expect(scopeSpan.attrs['ui.scope_kind']).toBe('repository');
+    }
+
+    const drawerSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.drawer_open');
+    expect(drawerSpan).toBeDefined();
+    if (drawerSpan?.signal === 'trace') {
+      const childRunsGet = records.find(
+        (r) =>
+          r.signal === 'trace' &&
+          r.name === 'ui.http.request' &&
+          r.attrs['http.route'] === '/api/insights/runs' &&
+          r.traceId === drawerSpan.traceId &&
+          r.parentSpanId === drawerSpan.spanId,
+      );
+      expect(childRunsGet).toBeDefined();
+    }
+
+    const rangeSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.range_change');
+    expect(rangeSpan).toBeDefined();
+    expect(JSON.stringify(records)).not.toContain('private-repo');
   });
 });

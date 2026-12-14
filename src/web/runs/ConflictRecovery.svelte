@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import { trackAction } from '../telemetry/actions.js';
 
   type Detail = ApiDto<'runDetail'>;
   let { detail, busy, pending, readonly = false, onretry }: {
@@ -26,7 +27,12 @@
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if ((!available && !pending) || busy) return;
-    onretry(guidance.trim(), cancel);
+    void trackAction('ui.action.run.conflict_recovery_submit', {
+      'ui.component': 'ConflictRecovery',
+      'run.id': detail.run.runId,
+    }, () => {
+      onretry(guidance.trim(), cancel);
+    });
   }
 </script>
 

@@ -7,6 +7,7 @@
   import { problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
     createPlugin, deletePlugin, deletePluginServerSecret, exportPluginUrl, formatByteCount, getPluginDetail,
@@ -171,7 +172,9 @@
   function handleSaveVersion(note: string): Promise<boolean> {
     if (!detail) return Promise.resolve(false);
     const current = detail;
-    return perform(async () => {
+    return perform(() => trackAction('ui.action.capability.plugin_edit', {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'edit', 'plugin.id': current.plugin.id,
+    }, async () => {
       const saved = await addPluginVersion(
         current.plugin.id,
         { baseVersion: current.plugin.latestVersion, files: draftFiles, ...(note ? { note } : {}) },
@@ -182,7 +185,7 @@
       statusNotice = saved.created
         ? `Saved ${saved.detail.plugin.name} v${saved.version}.`
         : `Nothing changed: ${saved.detail.plugin.name} v${saved.version} already has these files.`;
-    });
+    }));
   }
 
   function handleDiscard() {
@@ -195,25 +198,30 @@
   function handleArchiveToggle() {
     if (!detail) return;
     const current = detail.plugin;
-    void perform(async () => {
+    const action = current.archived ? 'restore' : 'archive';
+    void perform(() => trackAction(`ui.action.capability.plugin_${action}`, {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': action, 'plugin.id': current.id,
+    }, async () => {
       const updated = current.archived
         ? await restorePlugin(current.id, lifetime.signal)
         : await archivePlugin(current.id, lifetime.signal);
       statusNotice = updated.plugin.archived ? `Archived ${updated.plugin.name}.` : `Restored ${updated.plugin.name}.`;
       await loadList();
-    });
+    }));
   }
 
   function handleDeleteConfirm() {
     if (!detail) return;
     const target = detail.plugin;
     confirmingDelete = false;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.plugin_delete', {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete', 'plugin.id': target.id,
+    }, async () => {
       await deletePlugin(target.id, lifetime.signal);
       selectedId = null;
       statusNotice = `Deleted ${target.name}.`;
       await loadList();
-    });
+    }));
   }
 
   function handleCreateNew(event: SubmitEvent) {
@@ -226,7 +234,9 @@
     const files = starterPluginFiles(cleaned, newDescription, {
       agent: scafAgent, skill: scafSkill, mcp: scafMcp, doc: scafDoc,
     });
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.plugin_create', {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'create',
+    }, async () => {
       const saved = await createPlugin({
         name: cleaned,
         ...(newDescription.trim() ? { description: newDescription.trim() } : {}),
@@ -239,7 +249,7 @@
       await loadList();
       await loadPlugin(saved.detail.plugin.id);
       statusNotice = `Created ${saved.detail.plugin.name} v1.`;
-    });
+    }));
   }
 
   async function previewZip(zipBase64: string, name: string, pluginId: string) {
@@ -268,7 +278,10 @@
     if (!uploadZipBase64 || !uploadPreview) return;
     const matchedConflict = uploadPreview.conflict && (!uploadName.trim() || uploadName.trim() === uploadPreview.name);
     const targetId = uploadTargetId || (matchedConflict ? uploadPreview.targetPluginId ?? '' : '');
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.plugin_import', {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'import',
+      ...(targetId ? { 'plugin.id': targetId } : {}),
+    }, async () => {
       const result = await importPluginZip({
         zipBase64: uploadZipBase64,
         dryRun: false,
@@ -286,7 +299,7 @@
       statusNotice = result.created
         ? `Installed ${result.detail.plugin.name} v${result.version} from archive.`
         : `Nothing changed: ${result.detail.plugin.name} v${result.version} already matches this archive.`;
-    });
+    }));
   }
 
   function reloadCurrentAfterMcp(message: string) {
@@ -596,26 +609,36 @@
           onUpdateDraft={handleUpdateDraft}
           onSave={handleSaveVersion}
           onDiscard={handleDiscard}
-          onSaveSecret={(serverId, name, value) => void perform(async () => {
+          onSaveSecret={(serverId, name, value) => void perform(() => trackAction('ui.action.capability.mcp_save_secret', {
+            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'save_secret', 'mcp.id': serverId,
+          }, async () => {
             await setPluginServerSecret(serverId, name, value, lifetime.signal);
             await reloadCurrentAfterMcp(`Stored secret ${name} in the factory vault.`)();
-          })}
-          onDeleteSecret={(serverId, name) => void perform(async () => {
+          }))}
+          onDeleteSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
+            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
+          }, async () => {
             await deletePluginServerSecret(serverId, name, lifetime.signal);
             await reloadCurrentAfterMcp(`Cleared secret ${name}.`)();
-          })}
-          onConfirmSecret={(serverId, name) => void perform(async () => {
+          }))}
+          onConfirmSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_confirm_secret', {
+            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'confirm_secret', 'mcp.id': serverId,
+          }, async () => {
             await confirmPluginServerSecret(serverId, name, lifetime.signal);
             await reloadCurrentAfterMcp(`Confirmed secret ${name} for the current server target.`)();
-          })}
-          onListTools={(serverId) => void perform(async () => {
+          }))}
+          onListTools={(serverId) => void perform(() => trackAction('ui.action.capability.mcp_list_tools', {
+            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'list_tools', 'mcp.id': serverId,
+          }, async () => {
             await listPluginServerTools(serverId, lifetime.signal);
             await reloadCurrentAfterMcp('Listed tools from the MCP server. Review and accept the listing below.')();
-          })}
-          onAcceptListing={(serverId, listingId) => void perform(async () => {
+          }))}
+          onAcceptListing={(serverId, listingId) => void perform(() => trackAction('ui.action.capability.mcp_accept_listing', {
+            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'accept_listing', 'mcp.id': serverId,
+          }, async () => {
             await acceptPluginServerListing(serverId, listingId, lifetime.signal);
             await reloadCurrentAfterMcp('Accepted tool listing.')();
-          })}
+          }))}
         />
       {:else if loaded}
         <div class="state-panel">

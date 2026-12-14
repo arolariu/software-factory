@@ -14,6 +14,7 @@
   import { pageTitles } from '../shell/routes.js';
   import type { Status } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     cancelRunnerCopilotGrant,
     cancelRunnerPairing,
@@ -253,23 +254,27 @@
 
   async function beginCopilotGrant(runnerId: string) {
     clearCopilotError(runnerId);
-    await withRunner(runnerId, async () => {
+    await withRunner(runnerId, () => trackAction('ui.action.runner.grant_start', {
+      'ui.component': 'RunnersPage', 'runner.id': runnerId,
+    }, async () => {
       const flow = await startRunnerCopilotGrant(runnerId, lifetime.signal);
       copilotFlows = { ...copilotFlows, [runnerId]: flow };
       ensureCopilotPoll(runnerId, flow.flowId);
-    }, (error) => {
+    }), (error) => {
       setCopilotError(runnerId, messageFor(error, 'Could not start Copilot approval.'));
     });
   }
 
   async function handleCancelCopilotGrant(runnerId: string, flowId: string) {
     clearCopilotTimer(runnerId);
-    await withRunner(runnerId, async () => {
+    await withRunner(runnerId, () => trackAction('ui.action.runner.grant_cancel', {
+      'ui.component': 'RunnersPage', 'runner.id': runnerId, 'flow.id': flowId,
+    }, async () => {
       await cancelRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
       removeCopilotFlow(runnerId);
       clearCopilotError(runnerId);
       await refreshRunners();
-    }, (error) => {
+    }), (error) => {
       setCopilotError(runnerId, messageFor(error, 'Could not cancel Copilot approval.'));
     });
   }
@@ -316,7 +321,9 @@
     pairingError = '';
     copied = null;
     try {
-      await guarded(async () => {
+      await guarded(() => trackAction('ui.action.runner.pair_start', {
+        'ui.component': 'RunnersPage',
+      }, async () => {
         const created = await createRunnerPairing(lifetime.signal);
         stopPairingTimers();
         nowMs = Date.now();
@@ -332,7 +339,7 @@
         pairingTimer = setInterval(() => {
           void pollPairing(created.pairingId);
         }, 2_000);
-      }, (error) => {
+      }), (error) => {
         pairingError = messageFor(error, 'Could not create a pairing ticket.');
       });
     } finally {
@@ -344,11 +351,13 @@
     pairingBusy = true;
     pairingError = '';
     try {
-      await guarded(async () => {
+      await guarded(() => trackAction('ui.action.runner.pair_cancel', {
+        'ui.component': 'RunnersPage', 'pairing.id': current.pairingId,
+      }, async () => {
         if (!current.expired) await cancelRunnerPairing(current.pairingId, lifetime.signal);
         stopPairingTimers();
         activePairing = null;
-      }, (error) => {
+      }), (error) => {
         pairingError = messageFor(error, 'Could not cancel the pairing ticket.');
       });
     } finally {
@@ -373,7 +382,9 @@
     savingSettings = true;
     settingsError = '';
     try {
-      await guarded(async () => {
+      await guarded(() => trackAction('ui.action.settings.save_byoc', {
+        'ui.component': 'RunnersPage',
+      }, async () => {
         const updated = await updateByocSettings({
           version: draftSettingsVersion,
           relayMode,
@@ -388,7 +399,7 @@
         settingsDirty = false;
         shell.showToast('BYOC settings saved.');
         await refreshRunners();
-      }, (error) => {
+      }), (error) => {
         settingsError = messageFor(error, 'Could not save BYOC settings.');
       });
     } finally {
@@ -405,35 +416,41 @@
 
   async function submitRename(runnerId: string) {
     runnerError = '';
-    await withRunner(runnerId, async () => {
+    await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
+      'ui.component': 'RunnersPage', 'runner.id': runnerId, 'operation.name': 'rename',
+    }, async () => {
       await updateRunner(runnerId, { name: renameDraft.trim() }, lifetime.signal);
       renamingId = null;
       await refreshRunners();
-    }, (error) => {
+    }), (error) => {
       runnerError = messageFor(error, 'Could not rename runner.');
     });
   }
 
   async function setDefaultRunner(runnerId: string) {
     runnerError = '';
-    await withRunner(runnerId, async () => {
+    await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
+      'ui.component': 'RunnersPage', 'runner.id': runnerId, 'operation.name': 'set_default',
+    }, async () => {
       await updateRunner(runnerId, { isDefault: true }, lifetime.signal);
       await refreshRunners();
-    }, (error) => {
+    }), (error) => {
       runnerError = messageFor(error, 'Could not set default runner.');
     });
   }
 
   async function confirmUnpair(runnerId: string) {
     runnerError = '';
-    await withRunner(runnerId, async () => {
+    await withRunner(runnerId, () => trackAction('ui.action.runner.delete', {
+      'ui.component': 'RunnersPage', 'runner.id': runnerId,
+    }, async () => {
       await unpairRunner(runnerId, lifetime.signal);
       removeCopilotFlow(runnerId);
       confirmingUnpairId = null;
       await refreshRunners();
       shell.refreshSession?.();
       shell.showToast('Runner unpaired.');
-    }, (error) => {
+    }), (error) => {
       runnerError = messageFor(error, 'Could not unpair runner.');
     });
   }

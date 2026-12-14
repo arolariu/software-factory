@@ -26,6 +26,7 @@
   } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { logUiEvent } from '../telemetry/logger.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
 
@@ -287,7 +288,9 @@
     event.preventDefault();
     const body: DefaultLoadouts = { version: stored!.version, roles: $state.snapshot(chosen!) };
     sent = namesOf(body.roles, stored!.roles, preview!);
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.loadouts_save', {
+      'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'save',
+    }, async () => {
       let saved: DefaultLoadouts;
       try {
         saved = (await sendStore<DefaultLoadouts>(loadoutsUrl, 'PUT', body, lifetime.signal))!;
@@ -308,14 +311,16 @@
       } catch (error) {
         logUiEvent('error', 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
       }
-    }, true);
+    }), true);
   }
 
   function showPreview() {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.loadouts_preview', {
+      'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'preview',
+    }, async () => {
       preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
       previewing = true;
-    });
+    }));
   }
 </script>
 

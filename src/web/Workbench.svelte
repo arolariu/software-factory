@@ -14,6 +14,7 @@
   import { listKeys } from './shell/keys.js';
   import PageHeader from './shell/PageHeader.svelte';
   import { viewTitles } from './shell/routes.js';
+  import { trackAction } from './telemetry/actions.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
@@ -264,22 +265,27 @@
     syncing = true;
     syncNotes.set(repo.id, 'Sync requested.');
     try {
-      const { csrfToken } = await read<ApiDto<'csrf'>>('/api/auth/csrf');
-      const { operationId } = await read<ApiDto<'operationAccepted'>>(`/api${repoPath(repo.id)}/sync`, {
-        method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
-      });
-      for (let attempt = 0; attempt < 30; attempt++) {
-        const operation = await read<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`);
-        const note = syncStates[operation.state];
-        if (note) {
-          syncNotes.set(repo.id, note);
-          if (selected?.id === repo.id) await run(() => list(repo), repo);
-          return;
+      await trackAction('ui.action.work.repo_sync', {
+        'ui.component': 'Workbench',
+        'connection.id': repo.id,
+      }, async () => {
+        const { csrfToken } = await read<ApiDto<'csrf'>>('/api/auth/csrf');
+        const { operationId } = await read<ApiDto<'operationAccepted'>>(`/api${repoPath(repo.id)}/sync`, {
+          method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
+        });
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const operation = await read<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`);
+          const note = syncStates[operation.state];
+          if (note) {
+            syncNotes.set(repo.id, note);
+            if (selected?.id === repo.id) await run(() => list(repo), repo);
+            return;
+          }
+          await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+          lifetime.signal.throwIfAborted();
         }
-        await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-        lifetime.signal.throwIfAborted();
-      }
-      syncNotes.set(repo.id, 'Sync is still running. Refresh the list to check for new records.');
+        syncNotes.set(repo.id, 'Sync is still running. Refresh the list to check for new records.');
+      });
     } catch (error) {
       if (clearAccess(error, repo)) syncNotes.delete(repo.id);
       else syncNotes.set(repo.id, 'Sync could not be checked. Refresh the list or retry Sync.');

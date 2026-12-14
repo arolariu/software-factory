@@ -4,6 +4,7 @@
   import { problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, readStore, sendStore } from './capability-client.js';
   import { activeLifecycleStep, summarizeMcpFleet } from './mcp-infographic.js';
   import McpServerDetail from './McpServerDetail.svelte';
@@ -91,12 +92,14 @@
     source === 'none' ? 'No tools' : `${count} ${count === 1 ? 'tool' : 'tools'} · ${source}`;
 
   function create(body: object) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_create', {
+      'ui.component': 'McpServersPage', 'capability.kind': 'mcp', 'capability.action': 'create',
+    }, async () => {
       const { detail, version } = (await sendStore<McpServerSaved>('/api/settings/mcp-servers', 'POST', body, lifetime.signal))!;
       panel = undefined;
       status = `Saved ${detail.server.name} v${version}.`;
       await load();
-    });
+    }));
   }
 
   function closePanel() {
@@ -129,7 +132,9 @@
   function importServers() {
     const json = importJson;
     const keepPlain = kept;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_import', {
+      'ui.component': 'McpServersPage', 'capability.kind': 'mcp', 'capability.action': 'import',
+    }, async () => {
       let result: ImportResult;
       try {
         result = (await sendStore<ImportResult>(importUrl, 'POST', { json, dryRun: false, keepPlain }, lifetime.signal))!;
@@ -141,7 +146,7 @@
       closePanel();
       status = `Imported ${result.servers.map(({ name }) => name).join(', ')}.`;
       await load();
-    }, importProblems);
+    }), importProblems);
   }
 
   const isKept = (server: string, key: string) => kept.some((entry) => entry.server === server && entry.key === key);

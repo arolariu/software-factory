@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import type { CostBucketId } from '../../shared/analytics.js';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     formatCredits,
     formatCreditsCompact,
@@ -98,7 +99,12 @@
     } else {
       next[dimension] = selected;
     }
-    onSelectFilter(next);
+    void trackAction('ui.action.insights.filter_change', {
+      'ui.component': 'InsightsRunsDrawer',
+      'operation.name': String(dimension),
+    }, () => {
+      onSelectFilter(next);
+    });
   }
 
   async function removeDimension(dimension: keyof InsightsFilter | 'time'): Promise<void> {
@@ -110,7 +116,12 @@
     } else {
       delete next[dimension];
     }
-    onSelectFilter(next);
+    void trackAction('ui.action.insights.filter_change', {
+      'ui.component': 'InsightsRunsDrawer',
+      'operation.name': `remove_${String(dimension)}`,
+    }, () => {
+      onSelectFilter(next);
+    });
     await tick();
     const target = dimension === 'model' ? modelFilter : dimension === 'stage' ? stageFilter : dimension === 'bucket' ? bucketFilter : clearButton;
     target?.focus();

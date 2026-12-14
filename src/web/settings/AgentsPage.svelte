@@ -15,6 +15,7 @@
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     downloadTextFile,
     fieldMessage,
@@ -184,10 +185,12 @@
     conflict = undefined;
     let saved: AgentSaved;
     try {
-      saved = (await sendStore<AgentSaved>('/api/settings/agents', 'POST', {
+      saved = (await trackAction('ui.action.capability.agent_create', {
+        'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'create',
+      }, () => sendStore<AgentSaved>('/api/settings/agents', 'POST', {
         agentMd,
         ...(note ? { note } : {}),
-      }, lifetime.signal))!;
+      }, lifetime.signal)))!;
     } catch (error) {
       if (problemCode(error) !== 'AGENT_NAME_TAKEN') throw error;
       await offerUploadVersion((error as PortalReadError).existingId, agentMd, note);
@@ -198,7 +201,9 @@
 
   function commitUploadVersion(current: UploadConflict) {
     conflict = undefined;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_edit', {
+      'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'edit', 'agent.id': current.existing.id,
+    }, async () => {
       const saved = (await sendStore<AgentSaved>(
         `/api/settings/agents/${encodeURIComponent(current.existing.id)}/versions`,
         'POST',
@@ -210,7 +215,7 @@
         lifetime.signal,
       ))!;
       await finishSave(saved);
-    });
+    }));
   }
 
   function uploadAgentMd(input: HTMLInputElement) {
@@ -226,7 +231,9 @@
   function quickDuplicate(event: SubmitEvent, source: AgentRow) {
     event.preventDefault();
     const targetName = quickDupName.trim();
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_duplicate', {
+      'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'duplicate', 'agent.id': source.id,
+    }, async () => {
       if (!targetName || targetName.length > 64 || !agentNameRegex.test(targetName)) {
         alert = fieldMessage({ field: 'name', code: 'NAME_INVALID' });
         return;
@@ -239,17 +246,19 @@
       ))!;
       quickDupName = '';
       await finishSave(saved);
-    });
+    }));
   }
 
   function deleteSelected(agent: AgentRow) {
     confirmingDelete = false;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_delete', {
+      'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'delete', 'agent.id': agent.id,
+    }, async () => {
       await sendStore(`/api/settings/agents/${encodeURIComponent(agent.id)}`, 'DELETE', undefined, lifetime.signal);
       status = `Deleted ${agent.name} from ${agent.gitBranch}.`;
       selectedId = undefined;
       await load();
-    });
+    }));
   }
 
   function backFromDetail() {

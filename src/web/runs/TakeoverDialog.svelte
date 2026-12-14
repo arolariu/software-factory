@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { PortalReadError, problemCode } from '../portal-read.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { reasonText, workModeText } from './labels.js';
   import { readCopilotAccounts, readTakeoverPreview, takeoverRun } from './run-api.js';
 
@@ -137,14 +138,17 @@
       };
     pendingAttempt = attempt;
     try {
-      const detail = await takeoverRun(runId, {
+      const detail = await trackAction('ui.action.run.takeover', {
+        'ui.component': 'TakeoverDialog',
+        'run.id': runId,
+      }, () => takeoverRun(runId, {
         requestId: attempt.requestId,
         expectedEpoch: attempt.expectedEpoch,
         expectedBlobSha: attempt.expectedBlobSha,
         copilotAccountId: attempt.copilotAccountId,
         intent: 'resume',
         clearGuidance: attempt.clearGuidance,
-      }, lifetime);
+      }, lifetime));
       pendingAttempt = null;
       open = false;
       onTakenOver(detail);

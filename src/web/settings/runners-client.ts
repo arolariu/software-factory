@@ -11,6 +11,7 @@ import type {
   UpdateRunnerBody,
 } from '../../shared/api/byoc-schemas.js';
 import type { ApiDto, ApiProblem } from '../../shared/api/schemas.js';
+import { tracedFetch } from '../telemetry/fetch.js';
 
 export interface RunnerFieldProblem {
   field: string;
@@ -47,7 +48,7 @@ export class RunnerApiError extends Error {
 }
 
 async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, signal ? { signal } : undefined);
+  const response = await tracedFetch(url, signal ? { signal } : undefined);
   if (!response.ok) throw await RunnerApiError.from(response);
   return await response.json() as T;
 }
@@ -64,7 +65,7 @@ async function sendJson<T>(
   const init: RequestInit = { method, headers };
   if (body !== undefined) init.body = JSON.stringify(body);
   if (signal) init.signal = signal;
-  const response = await fetch(url, init);
+  const response = await tracedFetch(url, init);
   if (!response.ok) throw await RunnerApiError.from(response);
   if (response.status === 204) return undefined as T;
   return await response.json() as T;

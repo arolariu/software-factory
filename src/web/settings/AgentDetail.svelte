@@ -4,6 +4,7 @@
   import type { AgentDetail, AgentSaved, AgentVersionContent } from '../../shared/api/capability-schemas.js';
   import { safeMarkdown } from '../markdown.js';
   import { PortalReadError, problemCode, problemFields } from '../portal-read.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { downloadTextFile, fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import AgentEditor from './AgentEditor.svelte';
@@ -114,7 +115,9 @@
 
   function save(baseVersion: number, agentMd: string, note: string) {
     conflict = undefined;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_edit', {
+      'ui.component': 'AgentDetail', 'capability.kind': 'agent', 'capability.action': 'edit', 'agent.id': id,
+    }, async () => {
       let saved: AgentSaved;
       try {
         saved = (await sendStore<AgentSaved>(`${path}/versions`, 'POST', {
@@ -138,7 +141,7 @@
         ? `Committed ${saved.detail.agent.name} v${saved.version} to ${saved.detail.agent.gitBranch}.`
         : `Nothing changed: ${saved.detail.agent.name} v${saved.version} already matches this definition.`;
       onchanged?.();
-    });
+    }));
   }
 
   function cancelEdit() {
@@ -149,11 +152,13 @@
 
   function remove() {
     confirmingDelete = false;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_delete', {
+      'ui.component': 'AgentDetail', 'capability.kind': 'agent', 'capability.action': 'delete', 'agent.id': id,
+    }, async () => {
       await sendStore(path, 'DELETE', undefined, lifetime.signal);
       onchanged?.();
       onback();
-    });
+    }));
   }
 
   function cancelDelete() {
@@ -164,7 +169,9 @@
   function duplicate(event: SubmitEvent) {
     event.preventDefault();
     const nextName = copyName.trim();
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_duplicate', {
+      'ui.component': 'AgentDetail', 'capability.kind': 'agent', 'capability.action': 'duplicate', 'agent.id': id,
+    }, async () => {
       const nameInvalid = fieldMessage({ field: 'name', code: 'NAME_INVALID' });
       if (nextName.length > 64 || !agentNameRegex.test(nextName)) {
         alert = nameInvalid;
@@ -180,7 +187,7 @@
       }
       onchanged?.();
       onopen(saved.detail.agent.id);
-    });
+    }));
   }
 </script>
 

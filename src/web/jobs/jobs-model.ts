@@ -8,6 +8,7 @@ import type {
 } from '../../shared/api/job-schemas.js';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { JobContractDocument, JobRunDraft } from '../../shared/jobs-schema.js';
+import { tracedFetch } from '../telemetry/fetch.js';
 import type { CreateJobInput } from './jobs-client.js';
 
 export {
@@ -423,7 +424,7 @@ export interface FactoryCatalogs {
 }
 
 async function readNamedItems(url: string, signal: AbortSignal): Promise<string[] | null> {
-  const res = await fetch(url, { signal });
+  const res = await tracedFetch(url, { signal });
   if (!res.ok) return null;
   const body = await res.json() as { items?: Array<{ name?: string }> };
   const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
@@ -442,7 +443,7 @@ export async function loadFactoryCatalogs(
     readNamedItems('/api/settings/mcp-servers', signal).then((names) => {
       if (names) result.mcpServers = names;
     }),
-    fetch('/api/copilot/accounts', { signal }).then(async (res) => {
+    tracedFetch('/api/copilot/accounts', { signal }).then(async (res) => {
       if (!res.ok) return;
       const accounts = await res.json() as { defaultAccountId?: string | null; items?: Array<{ id: string; state: string }> };
       const items = accounts.items ?? [];

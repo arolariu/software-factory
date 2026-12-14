@@ -71,6 +71,7 @@ src/server/http/**
 !src/server/http/routes.test.ts
 !src/server/main.ts
 !src/server/main.test.ts
+!src/server/main-telemetry.test.ts
 !src/server/telemetry/
 !src/server/telemetry/**
 !src/server/provider-http.ts

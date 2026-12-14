@@ -4,6 +4,7 @@
     McpServerDetail, McpServerRow, McpServerSaved, McpServerVersion, ToolDto, ToolListing,
   } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import { rolePips } from './mcp-infographic.js';
@@ -141,14 +142,16 @@
   }
 
   function save(baseVersion: number, body: object) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_edit', {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'edit', 'mcp.id': id,
+    }, async () => {
       const saved = (await sendStore<McpServerSaved>(`${path}/versions`, 'POST', { baseVersion, ...body }, lifetime.signal))!;
       const { name } = saved.detail.server;
       editing = undefined;
       applyDetail(saved.detail);
       status = saved.created ? `Saved ${name} v${saved.version}.`
         : `Nothing changed: ${name} v${saved.version} already has these settings.`;
-    });
+    }));
   }
 
   // Reloads, so that a version saved elsewhere meanwhile shows up.
@@ -158,17 +161,21 @@
   }
 
   function setArchived(action: 'archive' | 'restore') {
-    void perform(async () => {
+    void perform(() => trackAction(`ui.action.capability.mcp_${action}`, {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': action, 'mcp.id': id,
+    }, async () => {
       applyDetail((await sendStore<McpServerDetail>(`${path}/${action}`, 'POST', undefined, lifetime.signal))!);
-    });
+    }));
   }
 
   function remove() {
     confirmingDelete = false;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_delete', {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'delete', 'mcp.id': id,
+    }, async () => {
       await sendStore(path, 'DELETE', undefined, lifetime.signal);
       onback();
-    });
+    }));
   }
 
   // Delete stays in place while the confirmation shows, so focus returns to it.
@@ -187,45 +194,55 @@
     const value = secretValue;
     // A value leaves the page as soon as it's sent, whether or not the server takes it.
     secretValue = '';
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_save_secret', {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'save_secret', 'mcp.id': id,
+    }, async () => {
       await sendStore(`${path}/secrets/${encodeURIComponent(name)}`, 'PUT', { value }, lifetime.signal);
       settingSecret = undefined;
       await load();
       status = `Saved ${name}. Its value won't be shown again.`;
-    }, explainSecret);
+    }), explainSecret);
   }
 
   function confirmSecret(name: string, target: string) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_confirm_secret', {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'confirm_secret', 'mcp.id': id,
+    }, async () => {
       await sendStore(`${path}/secrets/${encodeURIComponent(name)}/confirm`, 'POST', undefined, lifetime.signal);
       await load();
       status = `Confirmed ${name} for ${target}.`;
-    });
+    }));
   }
 
   function removeSecret(name: string) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'delete_secret', 'mcp.id': id,
+    }, async () => {
       await sendStore(`${path}/secrets/${encodeURIComponent(name)}`, 'DELETE', undefined, lifetime.signal);
       await load();
       status = `Removed ${name}.`;
-    });
+    }));
   }
 
   function listTools() {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_list_tools', {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'list_tools', 'mcp.id': id,
+    }, async () => {
       const listing = (await reloadingOn('SERVER_CHANGED',
         () => sendStore<ToolListing>(`${path}/tool-listing`, 'POST', undefined, lifetime.signal)))!;
       await load();
       status = listing.acceptedAt === null ? 'Review the listed tools, then accept them.' : 'The tools match the accepted listing.';
-    }, explainListing);
+    }), explainListing);
   }
 
   function accept(listingId: string) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.mcp_accept_listing', {
+      'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'accept_listing', 'mcp.id': id,
+    }, async () => {
       const url = `${path}/tool-listings/${encodeURIComponent(listingId)}/accept`;
       applyDetail((await reloadingOn('LISTING_SUPERSEDED', () => sendStore<McpServerDetail>(url, 'POST', undefined, lifetime.signal)))!);
       status = 'Accepted the listing. Loadouts can use these tools now.';
-    });
+    }));
   }
 
   // A schema comes from the server, so it only ever shows as text.

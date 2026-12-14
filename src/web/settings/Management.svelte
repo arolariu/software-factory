@@ -13,6 +13,8 @@
   import ShortcutSetting from '../shell/ShortcutSetting.svelte';
   import { useShell } from '../shell/context.js';
   import { pageTitles } from '../shell/routes.js';
+  import { trackAction } from '../telemetry/actions.js';
+  import { tracedFetch } from '../telemetry/fetch.js';
   import { logUiEvent } from '../telemetry/logger.js';
   import DefaultLoadouts, { type LoadoutRole, type LoadoutsSummary } from './DefaultLoadouts.svelte';
 
@@ -249,7 +251,10 @@
 
   function runArtifactBranchAction(connectionId: string, action: 'initialize' | 'recheck' | 'acknowledge-drift') {
     artifactPollAttempts = 0;
-    void perform(async () => {
+    const actionName = action === 'acknowledge-drift'
+      ? 'ui.action.artifact_branch.acknowledge_drift'
+      : `ui.action.artifact_branch.${action}`;
+    void perform(() => trackAction(actionName, { 'ui.component': 'Management', 'connection.id': connectionId }, async () => {
       try {
         await mutate(`/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`, 'POST');
       } finally {
@@ -259,7 +264,7 @@
           // Keep the original action error surfaced by perform().
         }
       }
-    });
+    }));
   }
 
   $effect(() => {
@@ -371,7 +376,7 @@
   );
 
   async function read<T>(url: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(url, { ...init, signal: lifetime.signal });
+    const response = await tracedFetch(url, { ...init, signal: lifetime.signal });
     if (!response.ok) throw new Error(`Factory request failed (${response.status}).`);
     return response.status === 204 ? undefined as T : await response.json() as T;
   }
@@ -408,7 +413,7 @@
 
   async function loadRunnersSummary() {
     try {
-      const response = await fetch('/api/runners', { signal: lifetime.signal });
+      const response = await tracedFetch('/api/runners', { signal: lifetime.signal });
       if (!response.ok) return;
       const body: unknown = await response.json();
       if (typeof body === 'object' && body !== null && 'runners' in body && Array.isArray(body.runners)
@@ -430,7 +435,7 @@
       const active = await read<{ flow: Flow | null }>('/api/authorization/flows');
       flow = active.flow ?? undefined;
     }
-    const identity = await fetch('/api/me', { signal: lifetime.signal });
+    const identity = await tracedFetch('/api/me', { signal: lifetime.signal });
     if (identity.status === 401) { me = undefined; return; }
     if (!identity.ok) throw new Error('Could not load identity.');
     me = await identity.json() as ApiDto<'me'>;
@@ -462,20 +467,26 @@
   });
 
   function pair() {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.auth.setup_pair', { 'ui.component': 'Management' }, async () => {
       const submitted = code.trim();
       code = '';
       await mutate('/api/setup/pair', 'POST', { code: submitted });
       paired = true;
-    });
+    }));
   }
 
   function start(intent: AuthorizationIntent) {
     copiedCode = false;
-    void perform(async () => {
+    const attrs: Record<string, string | number | boolean> = {
+      'ui.component': 'Management',
+      'auth.provider': 'github',
+      'operation.name': intent.intent,
+    };
+    if ('connectionId' in intent && intent.connectionId) attrs['connection.id'] = intent.connectionId;
+    void perform(() => trackAction('ui.action.auth.device_flow_start', attrs, async () => {
       flow = await mutate<Flow>('/api/authorization/flows', 'POST', intent);
       flowState = 'pending';
-    });
+    }));
   }
 
   async function copyDeviceCode(userCode: string) {
@@ -488,7 +499,10 @@
   }
 
   function check(current: Flow) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.auth.device_flow_complete', {
+      'ui.component': 'Management',
+      'flow.id': current.flowId,
+    }, async () => {
       const path = `/api/authorization/flows/${current.flowId}`;
       const { state } = await read<FlowStatus>(path);
       flowState = state;
@@ -500,23 +514,29 @@
         await load();
         shell.refreshSession?.();
       }
-    });
+    }));
   }
 
   function cancel(current: Flow) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.auth.device_flow_cancel', {
+      'ui.component': 'Management',
+      'flow.id': current.flowId,
+    }, async () => {
       await mutate(`/api/authorization/flows/${current.flowId}`, 'DELETE');
       flow = undefined;
       if (!me) await loadSetup();
-    });
+    }));
   }
 
   function toggle(previous: InstanceSettings) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.settings.save_instance', {
+      'ui.component': 'Management',
+      'operation.name': 'toggle_repository_auth',
+    }, async () => {
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
         version: previous.version, repositoryEnabled: !previous.repositoryEnabled,
       });
-    });
+    }));
   }
 
   function showTeamRuns(current: InstanceSettings) {
@@ -527,7 +547,10 @@
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.settings.save_instance', {
+      'ui.component': 'Management',
+      'operation.name': 'team_runs',
+    }, async () => {
       const trimmedDeviceLabel = deviceLabel.trim();
       const clampedConcurrency = Math.min(8, Math.max(1, Math.round(Number(factoryManagedMaxConcurrent) || 2)));
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
@@ -540,28 +563,28 @@
       });
       showTeamRuns(settings);
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
-    }, true);
+    }), true);
   }
 
   function checkCatalog(accountId: string) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.settings.check_copilot_catalog', { 'ui.component': 'Management' }, async () => {
       catalog = undefined;
       const data = await mutate<ApiDto<'copilotCatalog'>>(`/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`, 'POST');
       catalog = { accountId, data, checkedAt: Date.now() };
-    });
+    }));
   }
 
   function setDefaultCopilotAccount(accountId: string | null) {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.settings.set_default_copilot', { 'ui.component': 'Management' }, async () => {
       await mutate('/api/copilot/accounts/default', 'PUT', { accountId });
       defaultCopilotAccount = accountId;
       shell.refreshSession?.();
-    });
+    }));
   }
 
   async function loadRunDefaults() {
     try {
-      const response = await fetch('/api/copilot/run-defaults', { signal: lifetime.signal });
+      const response = await tracedFetch('/api/copilot/run-defaults', { signal: lifetime.signal });
       // 409 means this Factory doesn't offer team runs, so there are no run defaults to set.
       if (response.status === 409) return;
       if (!response.ok) throw new Error(`Factory request failed (${response.status}).`);
@@ -583,13 +606,16 @@
   }
 
   function saveRunDefaults() {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.settings.save_run_defaults', {
+      'ui.component': 'Management',
+      ...(runWorkMode ? { 'run.mode': runWorkMode } : {}),
+    }, async () => {
       showRunDefaults(await mutate<RunDefaults>('/api/copilot/run-defaults', 'PUT', {
         workMode: runWorkMode || null, plannerModel: plannerModel || null, implementerModel: implementerModel || null,
         reviewerModel: reviewerModel || null, mergerModel: mergerModel || null,
       }));
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
-    }, true);
+    }), true);
   }
 
   // Not through perform: the catalog takes a few seconds, and the rest of Settings stays usable meanwhile.
@@ -727,11 +753,11 @@
               <div class="controls">
                 <button class="policy" type="button" disabled={busy}
                   onclick={() => toggle(currentSettings)}>{settings.repositoryEnabled ? 'Disable repository authorization' : 'Enable repository authorization'}</button>
-                <button type="button" disabled={busy} onclick={() => void perform(async () => {
+                <button type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.auth.logout', { 'ui.component': 'Management' }, async () => {
                   await mutate('/api/auth/logout', 'POST');
                   await load();
                   shell.refreshSession?.();
-                })}>Sign out</button>
+                }))}>Sign out</button>
               </div>
             </div>
             <div class="owner-strip">
@@ -768,11 +794,11 @@
                       <div class="controls">
                         <button type="button" disabled={busy || !settings.repositoryEnabled}
                           onclick={() => start({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
-                        <button class="danger-action" type="button" disabled={busy} onclick={() => void perform(async () => {
+                        <button class="danger-action" type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.settings.disconnect_repo', { 'ui.component': 'Management', 'connection.id': connection.id }, async () => {
                           await mutate(`/api/connections/${encodeURIComponent(connection.id)}/authorization`, 'DELETE');
                           await load();
                           shell.refreshSession?.();
-                        })}>{`Disconnect ${connection.name}`}</button>
+                        }))}>{`Disconnect ${connection.name}`}</button>
                       </div>
                     </div>
                     {#if connection.provider === 'github'}

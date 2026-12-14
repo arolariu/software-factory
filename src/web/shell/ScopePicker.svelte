@@ -1,6 +1,7 @@
 <script lang="ts">
   import { icons } from './icons.js';
   import { repositoryLabel, type Connection } from './scope.js';
+  import { trackAction } from '../telemetry/actions.js';
 
   let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null }: {
     connections: readonly Connection[] | null;
@@ -29,7 +30,12 @@
   }
 
   function choose(repoId: string | null) {
-    onChoose(repoId);
+    void trackAction('ui.action.scope.select', {
+      'ui.component': 'ScopePicker',
+      'ui.scope_kind': repoId === null ? 'all' : 'repository',
+    }, () => {
+      onChoose(repoId);
+    });
     close();
   }
 

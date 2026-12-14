@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { trackAction } from '../telemetry/actions.js';
 
   interface Props {
     mode: 'whole' | 'field';
@@ -32,12 +33,21 @@
   let controller: AbortController | undefined;
   let generation = 0;
 
-  function cancel() {
+  function abortGeneration() {
     generation++;
     controller?.abort();
     controller = undefined;
     localBusy = false;
     onBusyChange?.(false);
+  }
+
+  function cancel() {
+    void trackAction('ui.action.draft.abort', {
+      'ui.component': 'AiAssistance',
+      'operation.name': field || mode,
+    }, () => {
+      abortGeneration();
+    });
   }
 
   async function generate() {
@@ -47,7 +57,10 @@
       controller = new AbortController();
       localBusy = true;
       try {
-        const result = await onGenerate(controller.signal, context);
+        const result = await trackAction('ui.action.draft.assist', {
+          'ui.component': 'AiAssistance',
+          'operation.name': field || 'whole',
+        }, () => onGenerate(controller!.signal, context));
         if (ticket === generation && !controller.signal.aborted && result !== undefined) onResult?.(result);
       } finally {
         if (ticket === generation) {
@@ -64,7 +77,10 @@
     localError = '';
     onBusyChange?.(true);
     try {
-      const result = await onGenerate(controller.signal, context);
+      const result = await trackAction('ui.action.draft.assist', {
+        'ui.component': 'AiAssistance',
+        'operation.name': field || 'field',
+      }, () => onGenerate(controller!.signal, context));
       if (options && (!Array.isArray(result) || result.some((value) => typeof value !== 'string' || !options.includes(value)))) {
         throw new Error('Invalid choice');
       }
@@ -80,7 +96,7 @@
     }
   }
 
-  onMount(() => () => { if (controller) cancel(); });
+  onMount(() => () => { if (controller) abortGeneration(); });
 </script>
 
 {#if mode === 'whole'}

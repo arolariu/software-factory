@@ -4,6 +4,7 @@
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
     type PickedFile,
@@ -115,7 +116,9 @@
     conflict = undefined;
     let saved: SkillSaved;
     try {
-      saved = (await sendStore<SkillSaved>('/api/settings/skills', 'POST', { files, ...noted(note) }, lifetime.signal))!;
+      saved = (await trackAction('ui.action.capability.skill_create', {
+        'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'create',
+      }, () => sendStore<SkillSaved>('/api/settings/skills', 'POST', { files, ...noted(note) }, lifetime.signal)))!;
     } catch (error) {
       if (problemCode(error) !== 'SKILL_NAME_TAKEN') throw error;
       return offerVersion((error as PortalReadError).existingId, files, note);
@@ -125,12 +128,14 @@
 
   function addVersion({ skill, files, note }: Conflict) {
     conflict = undefined;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.skill_edit', {
+      'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': skill.id,
+    }, async () => {
       sent = files;
       const body = { baseVersion: skill.latestVersion, files, ...noted(note) };
       await finish((await sendStore<SkillSaved>(`/api/settings/skills/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
         lifetime.signal))!);
-    });
+    }));
   }
 
   // A selection over the skill limits is refused as the server would refuse it, before any file is read.

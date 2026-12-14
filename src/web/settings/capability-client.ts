@@ -1,6 +1,7 @@
 import type { SkillFile } from '../../shared/api/capability-schemas.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { PortalReadError, readPortal } from '../portal-read.js';
+import { tracedFetch } from '../telemetry/fetch.js';
 
 export interface SelectedFile {
   path: string;
@@ -41,7 +42,7 @@ export async function sendStore<T>(
   url: string, method: 'POST' | 'PUT' | 'DELETE', body: object | undefined, signal: AbortSignal,
 ): Promise<T | undefined> {
   const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
-  const response = await fetch(url, {
+  const response = await tracedFetch(url, {
     method, signal,
     headers: { 'X-CSRF-Token': csrfToken, ...(body && { 'Content-Type': 'application/json' }) },
     ...(body && { body: JSON.stringify(body) }),
