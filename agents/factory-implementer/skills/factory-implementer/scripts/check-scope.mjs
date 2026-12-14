@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 
@@ -198,14 +198,56 @@ function parseNullPathList(output) {
   return paths;
 }
 
-function resolveDanglingTarget(workspaceCanonical, linkPath) {
-  try {
-    const target = readlinkSync(linkPath);
-    const candidate = isAbsolute(target) ? resolve(target) : resolve(dirname(linkPath), target);
-    return !isStrictlyInside(workspaceCanonical, candidate);
-  } catch {
-    return true;
+function resolveCanonicalEvenIfMissing(targetPath, depth = 0) {
+  if (depth > 40) return null;
+  let current = resolve(targetPath);
+  const missingTail = [];
+  while (true) {
+    let st;
+    try {
+      st = lstatSync(current);
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') return null;
+      const parent = dirname(current);
+      if (parent === current) return null;
+      missingTail.unshift(basename(current));
+      current = parent;
+      continue;
+    }
+
+    if (st.isSymbolicLink()) {
+      let real = null;
+      try {
+        real = realpathSync(current);
+      } catch {
+        // Dangling symlink in ancestor or target chain: resolve its target recursively.
+        let linkTarget;
+        try {
+          linkTarget = readlinkSync(current);
+        } catch {
+          return null;
+        }
+        const nextBase = isAbsolute(linkTarget) ? resolve(linkTarget) : resolve(dirname(current), linkTarget);
+        real = resolveCanonicalEvenIfMissing(nextBase, depth + 1);
+      }
+      if (real === null) return null;
+      return missingTail.length === 0 ? real : resolve(real, ...missingTail);
+    }
+
+    let real;
+    try {
+      real = realpathSync(current);
+    } catch {
+      return null;
+    }
+    return missingTail.length === 0 ? real : resolve(real, ...missingTail);
   }
+}
+
+function resolveDanglingTarget(workspaceCanonical, linkPath) {
+  const resolved = resolveCanonicalEvenIfMissing(linkPath, 0);
+  if (resolved === null) return true;
+  return !isStrictlyInside(workspaceCanonical, resolved);
 }
 
 function escapesWorkspace(workspaceCanonical, relPath) {
@@ -524,12 +566,14 @@ function main() {
     }
   }
 
-  const changedFiles = [...changed].filter((p) => !isVisualEvidenceStagingPath(p)).sort();
+  const changedFiles = [...changed].sort();
+  // Exempt ONLY untracked visual-evidence staging files; staged or committed evidence files are forbidden.
   const untrackedFiles = [...untracked].filter((p) => !isVisualEvidenceStagingPath(p)).sort();
   const evaluatedPaths = [...new Set([...changedFiles, ...untrackedFiles])].sort();
 
   const forbiddenPaths = [...new Set([
     ...evaluatedPaths.filter((p) => isForbiddenPath(p)),
+    ...changedFiles.filter((p) => isVisualEvidenceStagingPath(p)),
     ...gitMetaCheck.forbidden,
   ])].sort();
   for (const forbidden of forbiddenPaths) {

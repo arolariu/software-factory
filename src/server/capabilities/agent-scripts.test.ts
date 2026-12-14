@@ -739,6 +739,54 @@ describe('check-scope.mjs', () => {
     expect(mergeRes.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config'] });
     expect(existsSync(canaryPath)).toBe(false);
   }, 20_000);
+
+  it('rejects tracked/committed visual-evidence files as forbidden and catches dangling symlinks through escaping bridge symlinks', () => {
+    const dir = makeDir();
+    const baseSha = initGitRepo(dir);
+
+    // 1. Staged or committed .software-factory/visual-evidence/** alongside a valid edit MUST fail as forbidden.
+    writeFileSync(join(dir, 'src', 'app.ts'), 'export const value = 3;\n', 'utf8');
+    mkdirSync(join(dir, '.software-factory', 'visual-evidence'), { recursive: true });
+    writeFileSync(join(dir, '.software-factory', 'visual-evidence', 'before.png'), makeMinimalPng());
+    git(dir, ['add', 'src/app.ts', '.software-factory/visual-evidence/before.png']);
+    const stagedRes = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
+    expect(stagedRes.exitCode).toBe(1);
+    expect(stagedRes.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.software-factory/visual-evidence/before.png'],
+    });
+
+    gitCommit(dir, 'accidentally commit visual evidence');
+    const committedRes = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
+    expect(committedRes.exitCode).toBe(1);
+    expect(committedRes.json).toMatchObject({
+      ok: false,
+      forbiddenPaths: ['.software-factory/visual-evidence/before.png'],
+    });
+
+    // 2. Dangling symlink pointing through an escaping bridge symlink must be rejected.
+    const dir2 = makeDir();
+    const outsideDir = makeDir();
+    initGitRepo(dir2);
+    writeFileSync(join(dir2, 'src', 'app.ts'), 'export const value = 4;\n', 'utf8');
+    let symlinksOk = false;
+    try {
+      symlinkSync(outsideDir, join(dir2, 'src', 'bridge'));
+      symlinkSync('bridge/missing.txt', join(dir2, 'src', 'dangling-via-bridge.txt'));
+      symlinksOk = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'EACCES') throw error;
+    }
+    if (symlinksOk) {
+      const bridgeRes = runScript(CHECK_SCOPE, ['--workspace', dir2]);
+      expect(bridgeRes.exitCode).toBe(1);
+      expect(bridgeRes.json).toMatchObject({
+        ok: false,
+        escapingSymlinks: expect.arrayContaining(['src/dangling-via-bridge.txt']),
+      });
+    }
+  }, 20_000);
 });
 
 describe('stage-evidence.mjs', () => {
