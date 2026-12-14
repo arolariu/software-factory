@@ -16,7 +16,7 @@
   import {
     failureCategoryText, formatDurationMs, mergeReasonText, passKindText, pullStatus, reasonText, workModeText,
   } from './labels.js';
-  import SessionConsole from './SessionConsole.svelte';
+  import RunActivityTab from './RunActivityTab.svelte';
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
   import TakeoverDialog from './TakeoverDialog.svelte';
@@ -28,7 +28,7 @@
 
   const { runId }: { runId: string } = $props();
 
-  type TabId = 'pieces' | 'plan' | 'sessions' | 'console' | 'activity' | 'cost';
+  type TabId = 'pieces' | 'plan' | 'sessions' | 'activity' | 'cost';
   type MergeMethod = 'squash' | 'merge' | 'rebase';
 
   const shell = useShell();
@@ -41,9 +41,7 @@
   let tabChosen = $state(false);
   let expandedPieceId = $state<string | null>(null);
   let expandedSessionId = $state<string | null>(null);
-  let consoleSessionId = $state<string | null>(null);
-  let activityPieceFilter = $state<string>('');
-  let activityKindFilter = $state<string>('');
+  let activitySessionId = $state<string | null>(null);
   let livePull = $state<LivePull | null>(null);
   let pullError = $state('');
   let activeDoc = $state<'plan' | 'adr'>('plan');
@@ -251,9 +249,9 @@
     activeTab = tab;
   }
 
-  function openSessionConsole(sessionRowId: string) {
-    consoleSessionId = sessionRowId;
-    selectTab('console');
+  function inspectSessionActivity(sessionRowId: string) {
+    activitySessionId = sessionRowId;
+    selectTab('activity');
   }
 
   onMount(() => {
@@ -294,9 +292,6 @@
     {@const roleCosts = roleCostBreakdown(detail.sessions, detail.costs, detail.costTotals)}
     {@const sortedSessions = sortSessionsForRun(detail.sessions)}
     {@const activePieceSummary = activePieceProgress(detail.pieces)}
-    {@const filteredActivity = detail.activity.filter((entry) =>
-      (!activityPieceFilter || entry.pieceId === activityPieceFilter)
-      && (!activityKindFilter || entry.kind === activityKindFilter))}
     <nav class="breadcrumb" aria-label="Breadcrumb">
       <a href="/runs">Runs</a>
       <span aria-hidden="true">/</span>
@@ -654,11 +649,8 @@
       <button type="button" role="tab" aria-selected={activeTab === 'sessions'} onclick={() => selectTab('sessions')}>
         Sessions <span class="tab-count" data-numeric>{detail.sessions.length}</span>
       </button>
-      <button type="button" role="tab" aria-selected={activeTab === 'console'} onclick={() => selectTab('console')}>
-        Console
-      </button>
       <button type="button" role="tab" aria-selected={activeTab === 'activity'} onclick={() => selectTab('activity')}>
-        Activity <span class="tab-count" data-numeric>{detail.activity.length}</span>
+        Activity
       </button>
       <button type="button" role="tab" aria-selected={activeTab === 'cost'} onclick={() => selectTab('cost')}>
         Cost
@@ -980,7 +972,16 @@
                         <td>{s.usage?.aiCredits !== undefined && s.usage.aiCredits !== null ? fmt.format(s.usage.aiCredits) : '—'}</td>
                         <td>
                           {#if s.url}
-                            <a href={s.url} target="_blank" rel="noreferrer">Open task</a>
+                            <div class="session-actions">
+                              <a href={s.url} target="_blank" rel="noreferrer">Open task</a>
+                              <button
+                                type="button"
+                                class="text-btn"
+                                onclick={() => inspectSessionActivity(s.id)}
+                              >
+                                Inspect activity
+                              </button>
+                            </div>
                           {:else if local}
                             <div class="session-actions">
                               <button
@@ -994,15 +995,30 @@
                               <button
                                 type="button"
                                 class="text-btn"
-                                onclick={() => openSessionConsole(s.id)}
+                                onclick={() => inspectSessionActivity(s.id)}
                               >
-                                View in Console →
+                                Inspect activity
                               </button>
                             </div>
                           {:else if run.workMode === 'factory_managed'}
-                            <span class="chip">Local SDK</span>
+                            <div class="session-actions">
+                              <span class="chip">Local SDK</span>
+                              <button
+                                type="button"
+                                class="text-btn"
+                                onclick={() => inspectSessionActivity(s.id)}
+                              >
+                                Inspect activity
+                              </button>
+                            </div>
                           {:else}
-                            <span class="muted">—</span>
+                            <button
+                              type="button"
+                              class="text-btn"
+                              onclick={() => inspectSessionActivity(s.id)}
+                            >
+                              Inspect activity
+                            </button>
                           {/if}
                         </td>
                       </tr>
@@ -1064,50 +1080,17 @@
               </div>
             {/if}
           </section>
-        {:else if activeTab === 'console'}
-          <SessionConsole
+        {:else if activeTab === 'activity'}
+          <RunActivityTab
             {runId}
             runState={run.state}
             workMode={run.workMode}
+            mirrored={mirroredActive}
+            pieces={detail.pieces}
             sessions={sortedSessions}
-            selectedSessionId={consoleSessionId}
-            onSelectSession={(id) => { consoleSessionId = id; }}
+            selectedSessionId={activitySessionId}
+            onSelectSession={(id) => { activitySessionId = id; }}
           />
-        {:else if activeTab === 'activity'}
-          <section class="sheet" aria-label="Run activity">
-            <div class="card-head">
-              <h2>Activity</h2>
-              <div class="activity-filters">
-                <select aria-label="Filter activity by piece" bind:value={activityPieceFilter}>
-                  <option value="">All pieces</option>
-                  {#each detail.pieces as piece (piece.id)}
-                    <option value={piece.id}>{`Piece ${piece.ordinal}: ${piece.title}`}</option>
-                  {/each}
-                </select>
-                <select aria-label="Filter activity by kind" bind:value={activityKindFilter}>
-                  <option value="">All kinds</option>
-                  <option value="state">State</option>
-                  <option value="effect">Effect</option>
-                  <option value="note">Note</option>
-                  <option value="turn_started">Turn started</option>
-                  <option value="turn_ended">Turn ended</option>
-                </select>
-              </div>
-            </div>
-            {#if filteredActivity.length === 0}
-              <div class="state-panel"><p class="muted">No activity entries match this filter.</p></div>
-            {:else}
-              <ul class="activity-list" data-numeric>
-                {#each filteredActivity as entry, idx (`${entry.at}:${idx}`)}
-                  <li id={`event-${idx}`}>
-                    <span class="mono time-col"><When at={entry.at} /></span>
-                    <span class="kind-col muted">{entry.pieceId ? `${entry.kind} · ${entry.pieceId}` : entry.kind}</span>
-                    <span>{entry.label}</span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
         {:else}
           <section class="sheet" aria-label="Run cost breakdown">
             <div class="card-head">
@@ -1351,7 +1334,6 @@
   .md-preview :global(pre) { padding: var(--space-3); border-radius: var(--radius); background: var(--quiet); overflow-x: auto; font-size: var(--text-label); }
   .pr-files { display: grid; gap: var(--space-1); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
 
-  .activity-filters { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .activity-list { margin: 0; padding: 0; list-style: none; }
   .activity-list li {
     display: grid;

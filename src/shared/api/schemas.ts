@@ -364,10 +364,6 @@ const localPassKind = names(
   'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence',
 );
 const localTurnStatus = names('queued', 'running', 'completed', 'failed', 'timed_out', 'aborted');
-const localSessionEventKind = names(
-  'status', 'prompt', 'assistant_message', 'tool_start', 'tool_result',
-  'permission', 'retry', 'usage', 'error', 'truncated',
-);
 const localTurnStatusTransition = object({
   status: nonempty,
   at,
@@ -392,43 +388,8 @@ const localSessionDetail = object({
   lastOutputExcerpt: nullable(text),
   statusHistory: Type.Array(localTurnStatusTransition, { maxItems: 64 }),
 });
-const runConsoleEvent = object({
-  seq: count,
-  sessionRowId: id,
-  kind: localSessionEventKind,
-  occurredAt: at,
-  payload: Type.Record(Type.String(), Type.Unknown()),
-});
-const consoleLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
-const consoleAfterSeq = Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0,14})$' }));
-const runConsoleQuery = object({
-  sessionId: Type.Optional(id),
-  afterSeq: consoleAfterSeq,
-  beforeSeq: consoleAfterSeq,
-  tail: Type.Optional(names('1', 'true')),
-  limit: consoleLimit,
-});
-const runConsole = object({
-  runId: id,
-  live: Type.Boolean(),
-  sessions: Type.Array(object({
-    id,
-    sessionId: nullable(nonempty),
-    role: sessionRole,
-    pieceId: nullable(id),
-    model: modelName,
-    passKind: nullable(localPassKind),
-    state: nullable(agentState),
-    failureCategory: nullable(localFailureCategory),
-    startedAt: nullable(at),
-    endedAt: nullable(at),
-  })),
-  events: Type.Array(runConsoleEvent, { maxItems: 500 }),
-  firstSeq: Type.Optional(nullable(count)),
-  nextSeq: nullable(count),
-  hasEarlier: Type.Optional(Type.Boolean()),
-  hasMore: Type.Boolean(),
-});
+const activityLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
+const activitySeq = Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0,14})$' }));
 const runActivityLevel = Type.Enum(['error', 'warn', 'info', 'debug', 'trace']);
 const runActivityCategory = Type.Enum([
   'lifecycle', 'tool', 'subagent', 'skill', 'message', 'reasoning',
@@ -445,10 +406,10 @@ const runActivityQuery = object({
   })),
   sessionId: Type.Optional(id),
   pieceId: Type.Optional(id),
-  afterSeq: consoleAfterSeq,
-  beforeSeq: consoleAfterSeq,
+  afterSeq: activitySeq,
+  beforeSeq: activitySeq,
   tail: Type.Optional(names('1', 'true')),
-  limit: consoleLimit,
+  limit: activityLimit,
 });
 const runActivityEvent = object({
   seq: count,
@@ -891,9 +852,6 @@ export const ApiSchemas = {
     object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
   ]),
   mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
-  runConsoleQuery,
-  runConsoleEvent,
-  runConsole,
   runActivityLevel,
   runActivityCategory,
   runActivityStatus,

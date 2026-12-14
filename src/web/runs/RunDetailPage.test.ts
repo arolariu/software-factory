@@ -399,9 +399,51 @@ it('displays the durable premium total without attributing unknown stage costs',
 });
 
 it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
+  class StubEventSource {
+    addEventListener() {}
+    close() {}
+  }
+  vi.stubGlobal('EventSource', StubEventSource);
   const posts: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.startsWith('/api/runs/run-43/activity')) {
+      const pieceFiltered = url.includes('pieceId=p1');
+      const categoryFiltered = url.includes('categories=error');
+      return Response.json({
+        runId: 'run-43',
+        workMode: 'github_managed',
+        live: true,
+        finalized: false,
+        mirrored: false,
+        sessions: [],
+        levelCounts: { error: 0, warn: 0, info: 2, debug: 0, trace: 0 },
+        events: categoryFiltered
+          ? []
+          : pieceFiltered
+            ? [{
+                seq: 2, eventId: 'eng:2', parentEventId: null, pieceId: 'p1', sessionRowId: null,
+                runtimeSource: 'engine', sdkType: 'engine.state', category: 'lifecycle', level: 'info',
+                status: 'info', title: 'Working', occurredAt: '2026-12-03T11:55:00.000Z', payload: {},
+              }]
+            : [
+                {
+                  seq: 1, eventId: 'eng:1', parentEventId: null, pieceId: null, sessionRowId: null,
+                  runtimeSource: 'engine', sdkType: 'engine.note', category: 'lifecycle', level: 'info',
+                  status: 'info', title: 'Plan v2 ready', occurredAt: '2026-12-03T11:30:00.000Z', payload: {},
+                },
+                {
+                  seq: 2, eventId: 'eng:2', parentEventId: null, pieceId: 'p1', sessionRowId: null,
+                  runtimeSource: 'engine', sdkType: 'engine.state', category: 'lifecycle', level: 'info',
+                  status: 'info', title: 'Working', occurredAt: '2026-12-03T11:55:00.000Z', payload: {},
+                },
+              ],
+        firstSeq: categoryFiltered ? null : 1,
+        nextSeq: categoryFiltered ? null : 2,
+        hasEarlier: false,
+        hasMore: false,
+      });
+    }
     if (init?.method === 'POST') {
       posts.push({ url, body: JSON.parse(String(init.body)) });
       return Response.json({ operationId: 'op-1' }, { status: 202 });
@@ -414,6 +456,14 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
   await expect.element(page.getByRole('heading', { name: /#43 Retry stalled imports/ })).toBeVisible();
   await expect.element(page.getByText('Resolve conflicts', { exact: true })).toBeVisible();
   await expect.element(page.getByText(/This pull request also changes 1 file outside the plan documents/)).toBeVisible();
+
+  // No Console tab exists; tab bar has exactly 5 tabs: Pieces | Plan | Sessions | Activity | Cost
+  expect(page.getByRole('tab', { name: /Console/ }).query()).toBeNull();
+  expect(page.getByRole('tab').elements()).toHaveLength(5);
+
+  // Pieces tab still renders detail.activity.slice(0, 5) summary
+  await expect.element(page.getByRole('heading', { name: 'Latest activity' })).toBeVisible();
+  await expect.element(page.getByText('Plan v2 ready')).toBeVisible();
 
   // Expand piece 1 in place, then collapse, then expand piece 2 (dependsOn)
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
@@ -462,16 +512,15 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
   await page.getByRole('button', { name: 'Confirm reject' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/plan-decisions' && (p.body as { decision: string }).decision === 'reject')).toBe(true));
 
-  // Retry piece from Pieces tab + Activity filters
+  // Retry piece from Pieces tab + unified Activity tab filters
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Retry piece' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/actions' && (p.body as { action: string }).action === 'retry_piece')).toBe(true));
   await page.getByRole('button', { name: 'All activity →' }).click();
   await page.getByLabelText('Filter activity by piece').selectOptions('p1');
-  await page.getByLabelText('Filter activity by kind').selectOptions('state');
   await expect.element(page.getByText('Working')).toBeVisible();
-  await page.getByLabelText('Filter activity by kind').selectOptions('effect');
-  await expect.element(page.getByText('No activity entries match this filter.')).toBeVisible();
+  await page.getByRole('button', { name: 'Errors', exact: true }).click();
+  await expect.element(page.getByText('No activity events match the active filters.')).toBeVisible();
 });
 
 it('shows read-only notice and hides mutating controls on an active mirrored run', async () => {
@@ -1376,7 +1425,7 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
 });
 
-it('renders Console tab, expandable local Sessions diagnostics with View in Console deep link, Factory-managed copy, and keeps Activity tab intact', async () => {
+it('renders unified Activity tab without Console tab, expandable local Sessions diagnostics with Inspect activity deep link, and Factory-managed copy', async () => {
   class StubEventSource {
     addEventListener() {}
     close() {}
@@ -1427,20 +1476,36 @@ it('renders Console tab, expandable local Sessions diagnostics with View in Cons
     activity: [{ at: '2026-12-12T10:00:00.000Z', kind: 'state', label: 'Planning started', pieceId: null }],
   };
 
+  const activityUrls: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.startsWith('/api/runs/run-43/console')) {
+    if (url.startsWith('/api/runs/run-43/activity')) {
+      activityUrls.push(url);
       return Response.json({
         runId: 'run-43',
+        workMode: 'factory_managed',
         live: true,
+        finalized: false,
+        mirrored: false,
         sessions: [],
+        levelCounts: { error: 1, warn: 0, info: 1, debug: 0, trace: 0 },
         events: [{
           seq: 1,
+          eventId: 'tool:tc-err',
+          parentEventId: null,
+          pieceId: null,
           sessionRowId: 'sess-local-1',
-          kind: 'error',
+          runtimeSource: 'factory_managed',
+          sdkType: 'tool.execution_complete',
+          category: 'tool',
+          level: 'error',
+          status: 'failed',
+          title: 'Tool view failed 5 times',
           occurredAt: '2026-12-12T10:05:00.000Z',
           payload: { summary: 'Tool view failed 5 times' },
         }],
+        firstSeq: 1,
         nextSeq: 1,
+        hasEarlier: false,
         hasMore: false,
       });
     }
@@ -1449,15 +1514,12 @@ it('renders Console tab, expandable local Sessions diagnostics with View in Cons
 
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
 
-  // Factory-managed copy in header (not GitHub-managed wording)
+  // Factory-managed copy in header (not GitHub-managed wording) and no Console tab
   await expect.element(page.getByText('Running local Copilot SDK planner')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Refresh run' })).toBeVisible();
+  expect(page.getByRole('tab', { name: /Console/ }).query()).toBeNull();
 
-  // Activity tab remains completely intact
-  await page.getByRole('tab', { name: /Activity/ }).click();
-  await expect.element(page.getByText('Planning started')).toBeVisible();
-
-  // Sessions tab shows rich expandable local diagnostics + "View in Console →" deep link
+  // Sessions tab shows rich expandable local diagnostics + "Inspect activity" deep link
   await page.getByRole('tab', { name: /Sessions/ }).click();
   await expect.element(page.getByText('Tool error')).toBeVisible();
   await page.getByRole('button', { name: /Details/ }).click();
@@ -1465,9 +1527,11 @@ it('renders Console tab, expandable local Sessions diagnostics with View in Cons
   await expect.element(page.getByText(/Create implementation plan for issue #43/)).toBeVisible();
   await expect.element(page.getByText('code 137 · SIGKILL')).toBeVisible();
   await page.getByRole('button', { name: /Hide details/ }).click();
-  await page.getByRole('button', { name: /View in Console/ }).click();
+  await page.getByRole('button', { name: 'Inspect activity' }).click();
 
-  // Clicking "View in Console →" switches to the Console tab and displays the session's events
-  await expect.element(page.getByRole('tab', { name: 'Console', selected: true })).toBeVisible();
+  // Clicking "Inspect activity" switches to the Activity tab pre-filtered to that session
+  await expect.element(page.getByRole('tab', { name: /Activity/, selected: true })).toBeVisible();
   await expect.element(page.getByText('Tool view failed 5 times')).toBeVisible();
+  await expect.element(page.getByLabelText('Filter activity by session')).toHaveValue('sess-local-1');
+  expect(activityUrls.some((u) => u.includes('sessionId=sess-local-1'))).toBe(true);
 });
