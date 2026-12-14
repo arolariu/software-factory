@@ -3,10 +3,13 @@ import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { buildApp } from './build-app.js';
 import { migrate } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
+import { startBackendTelemetry } from './telemetry/sdk.js';
 
 let directory: string;
 let db: ReturnType<typeof openDatabase>;
@@ -52,6 +55,200 @@ function seedConnections() {
 }
 
 describe('Fastify foundation', () => {
+  it('records unhandled route errors on non-excluded paths and skips excluded telemetry paths', async () => {
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+    const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      app = await buildApp({
+        db,
+        staticRoot: directory,
+        build,
+        telemetry,
+        isDraining: () => { throw new TypeError('healthz-canary'); },
+        allowRequest: (request) => {
+          if (request.url === '/api/build' || request.url === '/api/telemetry/config') {
+            throw new TypeError('token-canary cookie-canary prompt-canary');
+          }
+          return true;
+        },
+      });
+      // Excluded paths (/healthz, /api/telemetry/*) return 500 without emitting telemetry
+      expect((await app.inject('/healthz')).statusCode).toBe(500);
+      expect((await app.inject('/api/telemetry/config')).statusCode).toBe(500);
+      await telemetry.forceFlush();
+      expect(telemetry.sink.query({ signal: 'trace' })).toHaveLength(0);
+      expect(telemetry.sink.query({ signal: 'log' })).toHaveLength(0);
+
+      const response = await app.inject('/api/build');
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toEqual({ statusCode: 500, error: 'Internal Server Error', message: 'Internal Server Error' });
+      expect(output).not.toHaveBeenCalled();
+      await telemetry.forceFlush();
+      const recordedLogs = telemetry.sink.query({ signal: 'log' });
+      const recordedTraces = telemetry.sink.query({ signal: 'trace' });
+      const errLog = recordedLogs.find((r) => r.signal === 'log' && r.error?.code === 'UNHANDLED_HTTP_ERROR');
+      expect(errLog).toBeDefined();
+      if (errLog?.signal !== 'log') throw new Error('expected log');
+      expect(errLog.error?.type).toBe('TypeError');
+      expect(errLog.error?.frames?.some((f) => f.includes('src/server/build-app.test.ts:'))).toBe(true);
+      const errTrace = recordedTraces.find((r) => r.signal === 'trace' && r.error?.code === 'UNHANDLED_HTTP_ERROR');
+      expect(errTrace).toBeDefined();
+      if (errTrace?.signal !== 'trace') throw new Error('expected trace');
+      expect(errTrace.error?.type).toBe('TypeError');
+      const serialized = JSON.stringify({ recordedLogs, recordedTraces });
+      expect(serialized).not.toContain('token-canary');
+      expect(serialized).not.toContain('cookie-canary');
+      expect(serialized).not.toContain('prompt-canary');
+    } finally {
+      output.mockRestore();
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('emits correlated HTTP_CLIENT_PROBLEM warn logs without marking spans ERROR for 4xx errors in root error handler, while 500 still records UNHANDLED_HTTP_ERROR and SpanStatusCode.ERROR', async () => {
+    const spanExporter = new InMemorySpanExporter();
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test', OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+      instrumentations: [],
+    });
+    let thrown: unknown;
+    try {
+      app = await buildApp({
+        db,
+        staticRoot: directory,
+        build,
+        telemetry,
+        allowRequest: (request) => {
+          if (request.url === '/api/build') throw thrown;
+          return true;
+        },
+      });
+      const tracer = trace.getTracer('build-app-test');
+
+      for (const statusCode of [400, 404] as const) {
+        thrown = Object.assign(new Error(`client-${statusCode}`), { statusCode });
+        let spanId = '';
+        let traceId = '';
+        const res = await tracer.startActiveSpan(`client-${statusCode}`, async (span) => {
+          spanId = span.spanContext().spanId;
+          traceId = span.spanContext().traceId;
+          try {
+            return await app!.inject('/api/build');
+          } finally {
+            span.end();
+          }
+        });
+        expect(res.statusCode).toBe(statusCode);
+
+        const clientLog = telemetry.sink.query({ signal: 'log' }).find(
+          (r) => r.signal === 'log' && r.event === 'HTTP_CLIENT_PROBLEM' && r.spanId === spanId,
+        );
+        expect(clientLog).toBeDefined();
+        if (clientLog?.signal !== 'log') throw new Error('expected log');
+        expect(clientLog.level).toBe('warn');
+        expect(clientLog.traceId).toBe(traceId);
+        expect(clientLog.attrs).toMatchObject({
+          'http.response.status_code': statusCode,
+          'error.code': 'INVALID_REQUEST',
+          'reason.code': 'INVALID_REQUEST',
+        });
+
+        const exportedSpan = spanExporter.getFinishedSpans().find((s) => s.spanContext().spanId === spanId);
+        expect(exportedSpan).toBeDefined();
+        expect(exportedSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+        expect(telemetry.sink.query({ signal: 'log' }).some(
+          (r) => r.signal === 'log' && r.spanId === spanId && r.error?.code === 'UNHANDLED_HTTP_ERROR',
+        )).toBe(false);
+      }
+
+      thrown = new TypeError('server-boom');
+      let errSpanId = '';
+      const res500 = await tracer.startActiveSpan('server-500', async (span) => {
+        errSpanId = span.spanContext().spanId;
+        try {
+          return await app!.inject('/api/build');
+        } finally {
+          span.end();
+        }
+      });
+      expect(res500.statusCode).toBe(500);
+
+      const errLog = telemetry.sink.query({ signal: 'log' }).find(
+        (r) => r.signal === 'log' && r.spanId === errSpanId && r.error?.code === 'UNHANDLED_HTTP_ERROR',
+      );
+      expect(errLog).toBeDefined();
+      const errSpan = spanExporter.getFinishedSpans().find((s) => s.spanContext().spanId === errSpanId);
+      expect(errSpan?.status.code).toBe(SpanStatusCode.ERROR);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('preserves 4xx and explicit 5xx status codes in the error handler and handles non-object throws', async () => {
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+    let thrown: unknown = Object.assign(new Error('bad input'), { statusCode: 422 });
+    try {
+      app = await buildApp({
+        db,
+        staticRoot: directory,
+        build,
+        telemetry,
+        isDraining: () => { throw thrown; },
+      });
+
+      const res422 = await app.inject('/healthz');
+      expect(res422.statusCode).toBe(422);
+
+      thrown = Object.assign(new Error('upstream down'), { statusCode: 502 });
+      const res502 = await app.inject('/healthz');
+      expect(res502.statusCode).toBe(502);
+
+      thrown = 'raw-non-object-error';
+      const res500 = await app.inject('/healthz');
+      expect(res500.statusCode).toBe(500);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('registers telemetry routes with disabled fallback when telemetry is omitted and closes tracked streams on app close', async () => {
+    const server = await makeApp();
+    const configRes = await server.inject('/api/telemetry/config');
+    expect(configRes.statusCode).toBe(200);
+    expect(configRes.json()).toMatchObject({ enabled: false, ingestPath: '/api/telemetry/ingest' });
+
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+    const closedStream = vi.fn();
+    telemetry.sink.trackStream(closedStream);
+    const appWithTelemetry = await buildApp({ db, staticRoot: directory, build, telemetry });
+    try {
+      await appWithTelemetry.close();
+      expect(closedStream).toHaveBeenCalledOnce();
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
   it('reports healthy only after migration and stops reporting readiness during drain', async () => {
     let draining = false;
     const server = await makeApp(() => draining);

@@ -2,6 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
 import { migrate } from '../persistence/migrations.js';
@@ -563,32 +565,42 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       method: 'POST', url: `/api/connections/${world.connection.id}/issues/draft`, headers: world.headers,
       payload: { prompt: 'Add a webhook' },
     });
-    const firstResponse = await send();
-    expect(firstResponse.statusCode, JSON.stringify(firstResponse.json())).toBe(200);
-    expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/adr/webhook.md']);
-    const groundedPrompt = sendAndWait.mock.calls[0]![0].prompt;
-    expect(groundedPrompt).toContain('<untrusted-data source="repository-documents">');
-    expect(groundedPrompt).toContain('Use the outbox for webhook delivery.');
-    expect(documentation.index).toHaveBeenCalledWith(
-      { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String), expect.any(AbortSignal));
-    expect(info).toHaveBeenCalledWith({
-      connectionId: world.connection.id, cache: 'miss', paths: ['docs/adr/webhook.md'],
-      characters: text.length, durationMs: expect.any(Number),
-    }, 'Repository documentation retrieval');
+    const docLogExporter = new InMemoryLogRecordExporter();
+    logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: docLogExporter })] }));
+    try {
+      const firstResponse = await send();
+      expect(firstResponse.statusCode, JSON.stringify(firstResponse.json())).toBe(200);
+      expect(draft.mock.calls[0]![1].repositoryDocuments?.map(({ path }) => path)).toEqual(['docs/adr/webhook.md']);
+      const groundedPrompt = sendAndWait.mock.calls[0]![0].prompt;
+      expect(groundedPrompt).toContain('<untrusted-data source="repository-documents">');
+      expect(groundedPrompt).toContain('Use the outbox for webhook delivery.');
+      expect(documentation.index).toHaveBeenCalledWith(
+        { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String), expect.any(AbortSignal));
+      expect(docLogExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'INFO',
+        body: 'REPOSITORY_DOCUMENTATION_RETRIEVED',
+        attributes: expect.objectContaining({ cache: 'miss', characters: text.length }),
+      }));
 
-    missing = true;
-    expect((await send()).statusCode).toBe(200);
-    const ideaOnlyPrompt = sendAndWait.mock.calls[1]![0].prompt;
-    expect(ideaOnlyPrompt).not.toContain('source="repository-documents"');
-    expect(ideaOnlyPrompt).toContain('Add a webhook');
+      missing = true;
+      expect((await send()).statusCode).toBe(200);
+      const ideaOnlyPrompt = sendAndWait.mock.calls[1]![0].prompt;
+      expect(ideaOnlyPrompt).not.toContain('source="repository-documents"');
+      expect(ideaOnlyPrompt).toContain('Add a webhook');
 
-    documentation.index.mockRejectedValueOnce(new Error('unavailable'));
-    expect((await send()).statusCode).toBe(200);
-    expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
-    expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
-    expect(info).toHaveBeenLastCalledWith({
-      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0, durationMs: expect.any(Number),
-    }, 'Repository documentation retrieval');
+      documentation.index.mockRejectedValueOnce(new Error('unavailable'));
+      expect((await send()).statusCode).toBe(200);
+      expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
+      expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
+      const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
+      expect(docLogs.at(-1)).toMatchObject({
+        severityText: 'INFO',
+        body: 'REPOSITORY_DOCUMENTATION_RETRIEVED',
+        attributes: expect.objectContaining({ cache: 'unavailable', characters: 0 }),
+      });
+    } finally {
+      logs.disable();
+    }
     expect(JSON.stringify(info.mock.calls)).not.toContain('Add a webhook');
     expect(JSON.stringify(info.mock.calls)).not.toContain('Use the outbox for webhook delivery.');
   } finally {
@@ -656,7 +668,8 @@ it('does not wait for an unresponsive label request after cancellation', async (
 
 it('measures retrieval latency and drafts without documents when retrieval is unavailable', async () => {
   const draft = vi.fn<WorkItemDrafter>(async () => ({ title: 'Title', body: 'Body', labels: [] }));
-  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
   documentation.index.mockImplementationOnce(async () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -669,15 +682,14 @@ it('measures retrieval latency and drafts without documents when retrieval is un
     });
     expect(response.statusCode, JSON.stringify(response.json())).toBe(200);
     expect(draft.mock.calls[0]![1].repositoryDocuments).toEqual([]);
-    expect(info.mock.calls[0]![0]).toMatchObject({
-      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0,
-    });
-    expect(info.mock.calls[0]![0].durationMs).toBeGreaterThanOrEqual(20);
-    expect(JSON.stringify(info.mock.calls)).not.toContain('A private idea');
+    const log = exporter.getFinishedLogRecords().find((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
+    expect(log?.attributes).toMatchObject({ cache: 'unavailable', characters: 0 });
+    expect(Number(log?.attributes['durationMs'])).toBeGreaterThanOrEqual(20);
+    expect(JSON.stringify(exporter.getFinishedLogRecords())).not.toContain('A private idea');
   } finally {
     await world.close();
     documentation.index.mockReset();
-    info.mockRestore();
+    logs.disable();
   }
 });
 
@@ -804,10 +816,15 @@ it('advances team runs on the worker loop', async () => {
     expect(reads.map(([, init]) => new Headers(init?.headers).get('authorization'))).toEqual(['Bearer ghu_repository']);
     const signal = reads[0]?.[1]?.signal;
     expect(signal?.aborted).toBe(false);
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exporter = new InMemoryLogRecordExporter();
+    logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
     data.close();
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Team run worker failed.'), { timeout: 3000 });
-    expect(errors.mock.calls.every((call) => call.length === 1)).toBe(true);
+    await vi.waitFor(() => expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'TEAM_RUN_WORKER_FAILED' }),
+    })), { timeout: 3000 });
+    logs.disable();
     auth.stop();
     // The worker's abort signal reached the run's GitHub read.
     expect(signal?.aborted).toBe(true);
@@ -1579,9 +1596,16 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
 
     pendingFetch.reject(new Error('abort'));
     await vi.advanceTimersByTimeAsync(0);
+    const exporter = new InMemoryLogRecordExporter();
+    logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
     data.close();
     await vi.advanceTimersByTimeAsync(500);
-    expect(errors).toHaveBeenCalledWith('Supervised task worker failed.');
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'SUPERVISED_TASK_WORKER_FAILED' }),
+    }));
+    logs.disable();
   } finally {
     vi.useRealTimers();
     errors.mockRestore();
@@ -1682,24 +1706,32 @@ it('hydrates run session costs inside the worker signal scope and logs hydration
       }
       return baseTransport ? baseTransport(url, init) : new Response('', { status: 404 });
     });
+    const hydrateLogs = new InMemoryLogRecordExporter();
+    logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: hydrateLogs })] }));
     world.auth.start();
-    await vi.waitFor(() => expect(info).toHaveBeenCalledWith(
-      'Cost hydration completed.',
-      expect.objectContaining({ selected: 1 }),
-    ), { timeout: 3000 });
+    await vi.waitFor(() => expect(hydrateLogs.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'INFO',
+      body: 'COST_HYDRATION_COMPLETED',
+      attributes: expect.objectContaining({ selected: 1 }),
+    })), { timeout: 3000 });
   } finally {
+    logs.disable();
     await world.close();
   }
 
   const failing = await teamRunPortal(() => ({ mode: 'all' }));
+  const failLogs = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: failLogs })] }));
   try {
     failing.auth.start();
     failing.data.close();
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(
-      'Cost hydration failed.',
-      { code: 'HYDRATION_FAILED' },
-    ), { timeout: 3000 });
+    await vi.waitFor(() => expect(failLogs.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'HYDRATION_FAILED' }),
+    })), { timeout: 3000 });
   } finally {
+    logs.disable();
     info.mockRestore();
     errors.mockRestore();
     await failing.close();
@@ -3046,6 +3078,8 @@ it('still returns 201 from createIssue when recordCreatedWorkItem throws, withou
       throw new Error('database busy');
     });
 
+    const provLogs = new InMemoryLogRecordExporter();
+    logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: provLogs })] }));
     const created = await server.inject({
       method: 'POST',
       url: `/api/connections/${connection.id}/issues`,
@@ -3054,13 +3088,15 @@ it('still returns 201 from createIssue when recordCreatedWorkItem throws, withou
     });
     expect(created.statusCode).toBe(201);
     expect(created.json().issue).toMatchObject({ key: '101', title: 'Sensitive Issue Title', createdInFactory: true });
-    expect(errorSpy).toHaveBeenCalledWith('Work-item provenance capture failed.', {
-      connectionId: connection.id,
-      workItemKey: '101',
-    });
-    const serializedLogs = JSON.stringify(errorSpy.mock.calls);
+    expect(provLogs.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'WORK_ITEM_PROVENANCE_CAPTURE_FAILED' }),
+    }));
+    const serializedLogs = JSON.stringify(provLogs.getFinishedLogRecords());
     expect(serializedLogs).not.toContain('Sensitive Issue');
     expect(serializedLogs).not.toContain('ghu_');
+    logs.disable();
   } finally {
     errorSpy.mockRestore();
     await world.close();
@@ -3867,7 +3903,8 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
 
     // 5. 503 outage on artifact branch ref check -> logs bounded warning (zero tokens) and fails open so merge still completes.
     mergeCalls.length = 0;
-    warnSpy.mockClear();
+    const outageLogs = new InMemoryLogRecordExporter();
+    logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: outageLogs })] }));
     refMode = 'outage_503';
     const failOpenMerge = await server.inject({
       method: 'POST', url: `/api/runs/${runFailOpenMerge}/merge`, headers,
@@ -3875,8 +3912,9 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
     });
     expect(failOpenMerge.statusCode).toBe(200);
     expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/203/merge']);
-    expect(warnSpy).toHaveBeenCalled();
-    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('ghu_');
+    expect(outageLogs.getFinishedLogRecords().some((r) => r.severityText === 'WARN')).toBe(true);
+    expect(JSON.stringify(outageLogs.getFinishedLogRecords())).not.toContain('ghu_');
+    logs.disable();
 
     // 6. A drifted branch cannot verify ownership, so no merge is attempted.
     data.prepare("UPDATE artifact_branches SET state = 'drifted', reason_code = 'EXTERNAL_COMMITS_DETECTED' WHERE connection_id = ?")

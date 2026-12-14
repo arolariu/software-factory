@@ -1,7 +1,12 @@
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunStore, type NewRun } from '../../persistence/run-store.js';
+import { domainOperation } from '../../telemetry/domain.js';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './bus.js';
 import { createActivityIngest, DEFAULT_ACTIVITY_TIER_CAPS } from './ingest.js';
 import type { ActivityEventInput, ActivityLevel } from './types.js';
@@ -431,5 +436,78 @@ describe('createActivityIngest', () => {
     expect(withBlankSdkType).not.toBeNull();
     expect(withBlankSdkType!.sdkType).toBe('unknown');
     expect(withBlankSdkType!.title).toBe('Activity event');
+  });
+
+  it('emits OTel factory.activity.events/capped counters, active traceId correlation, and high-signal span events', async () => {
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+
+    const spans = new InMemorySpanExporter();
+    const reader = new PeriodicExportingMetricReader({
+      exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+      exportIntervalMillis: 60_000,
+    });
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+      metricReaders: [reader],
+      instrumentations: [],
+    });
+
+    try {
+      const { store, bus, runId } = createFixture();
+      const ingest = createActivityIngest({ store, bus, caps: { trace: 1 } });
+
+      let activeTraceId = '';
+      await domainOperation('run.session', { 'run.id': runId }, async () => {
+        activeTraceId = trace.getActiveSpan()!.spanContext().traceId;
+        const subEv = ingest.record(
+          makeEventInput(runId, {
+            eventId: 'subagent:sa-otel',
+            sdkType: 'subagent.started',
+            category: 'subagent',
+            level: 3,
+            title: 'Sub-agent started · Explore',
+          }),
+        );
+        expect(subEv?.payload['traceId']).toBe(activeTraceId);
+
+        // Trigger trace tier cap (cap=1 -> 2nd trace event emits factory.activity.capped)
+        ingest.record(makeEventInput(runId, { eventId: 'tr-1', level: 5, sdkType: 'session.idle' }));
+        ingest.record(makeEventInput(runId, { eventId: 'tr-2', level: 5, sdkType: 'session.idle' }));
+      });
+
+      const finished = spans.getFinishedSpans().find((s) => s.name === 'run.session');
+      expect(finished).toBeDefined();
+      const subSpanEvent = finished?.events.find((e) => e.name === 'activity.subagent.started');
+      expect(subSpanEvent?.attributes).toMatchObject({
+        'run.id': runId,
+        'activity.category': 'subagent',
+        'activity.level': 'info',
+        'activity.runtime_source': 'factory_managed',
+        'activity.sdk_type': 'subagent.started',
+      });
+
+      const collected = await reader.collect();
+      const allMetrics = collected.resourceMetrics.scopeMetrics.flatMap((sm) => sm.metrics);
+      const eventsCounter = allMetrics.find((m) => m.descriptor.name === 'factory.activity.events');
+      const cappedCounter = allMetrics.find((m) => m.descriptor.name === 'factory.activity.capped');
+      expect(eventsCounter).toBeDefined();
+      expect(cappedCounter).toBeDefined();
+      expect(
+        cappedCounter?.dataPoints.some(
+          (dp) => dp.attributes['activity.tier'] === 'trace' && dp.value === 1,
+        ),
+      ).toBe(true);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
   });
 });

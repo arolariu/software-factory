@@ -1,3 +1,5 @@
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -192,16 +194,23 @@ it('seeds built-ins once per content change, keeps them read-only and duplicates
 });
 
 it('seeds all built-ins in one transaction, skipping a name an owner skill holds', () => {
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const store = createSkillStore(db, { clock: () => 1, newId: ids() });
-  const broken = { name: 'broken', files: [{ path: 'SKILL.md', text: 'No frontmatter.' }] };
-  expect(() => store.seedBuiltIns([...builtInSkills, broken], 'rev-1')).toThrow(SkillInvalid);
-  expect(store.latestVersions().size).toBe(0);
-  const id = store.create(owner, { files: md('pdf-tools', 'Mine.') }).detail.skill.id;
-  store.seedBuiltIns([{ name: 'pdf-tools', files: md('pdf-tools', 'Built in.') }, ...builtInSkills], 'rev-1');
-  expect(warn).toHaveBeenCalledExactlyOnceWith('Built-in skill pdf-tools was not installed: the name is in use.');
-  expect(store.detail(owner, id).skill).toMatchObject({ origin: 'owner', latestVersion: 1, description: 'Mine.' });
-  expect(store.latestVersions().size).toBe(5);
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    const store = createSkillStore(db, { clock: () => 1, newId: ids() });
+    const broken = { name: 'broken', files: [{ path: 'SKILL.md', text: 'No frontmatter.' }] };
+    expect(() => store.seedBuiltIns([...builtInSkills, broken], 'rev-1')).toThrow(SkillInvalid);
+    expect(store.latestVersions().size).toBe(0);
+    const id = store.create(owner, { files: md('pdf-tools', 'Mine.') }).detail.skill.id;
+    store.seedBuiltIns([{ name: 'pdf-tools', files: md('pdf-tools', 'Built in.') }, ...builtInSkills], 'rev-1');
+    const warns = exporter.getFinishedLogRecords().filter((r) => r.body === 'BUILT_IN_SKILL_NAME_IN_USE');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]?.severityText).toBe('WARN');
+    expect(store.detail(owner, id).skill).toMatchObject({ origin: 'owner', latestVersion: 1, description: 'Mine.' });
+    expect(store.latestVersions().size).toBe(5);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('validates a duplicate\'s name before writing it into SKILL.md', () => {

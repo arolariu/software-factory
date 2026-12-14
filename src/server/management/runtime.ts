@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { recordSafeFailure } from '../telemetry/errors.js';
 import { createHmac } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
@@ -145,7 +146,6 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         artifacts: configured.artifactGitHub,
         ...(options.gatewaySpawn !== undefined ? { spawn: options.gatewaySpawn } : {}),
         fetcher: fetchWhileOpen,
-        onLog: (level, message) => { console[level](`[byoc] ${message}`); },
       });
     })() : undefined;
     const generateSkill = configured ? createSkillGenerator({
@@ -180,7 +180,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         byoc?.start();
         if (authorization) timer = setInterval(() => {
           if (pending) return;
-          pending = authorization.pollNext().catch(() => console.error('Authorization worker failed.'))
+          pending = authorization.pollNext().catch(() => { recordSafeFailure('AUTHORIZATION_WORKER_FAILED'); })
             .finally(() => { pending = undefined; });
         }, 1_000).unref();
       },

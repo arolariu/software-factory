@@ -1,5 +1,12 @@
 import { ApiFailure } from '../http/problems.js';
-import { bearerHeaders, rateLimitFailure, record } from '../provider-http.js';
+import {
+  bearerHeaders,
+  classifyProviderOperation,
+  rateLimitFailure,
+  record,
+  recordProviderResponse,
+} from '../provider-http.js';
+import { domainOperation } from '../telemetry/domain.js';
 import type { IssueRow, PullRequestRow } from './provider.js';
 
 export type RecordValue = Record<string, unknown>;
@@ -49,12 +56,21 @@ interface GetOptions {
   query?: string;
 }
 
-export function createProviderClient(origin: string, token: string, fetcher: typeof fetch) {
-  async function request(path: string, {
-    method = 'GET', body, headers = {}, conflictIsChanged = false,
-  }: {
-    method?: string; body?: unknown; headers?: Record<string, string>; conflictIsChanged?: boolean;
-  } = {}) {
+export function createProviderClient(
+  origin: string,
+  token: string,
+  fetcher: typeof fetch,
+  provider?: 'github' | 'azure_devops',
+) {
+  async function performRequest(
+    path: string,
+    {
+      method = 'GET', body, headers = {}, conflictIsChanged = false,
+    }: {
+      method?: string; body?: unknown; headers?: Record<string, string>; conflictIsChanged?: boolean;
+    } = {},
+    operation?: string,
+  ) {
     let response: Response;
     try {
       response = await fetcher(`${origin}${path}`, {
@@ -67,6 +83,9 @@ export function createProviderClient(origin: string, token: string, fetcher: typ
       throw invalid();
     }
     const limited = rateLimitFailure(response);
+    if (provider !== undefined && operation !== undefined) {
+      recordProviderResponse(provider, operation, response.status, limited !== undefined, limited?.retryAfter);
+    }
     if (limited) throw limited;
     if (response.status === 401 || response.status === 403) {
       throw new ApiFailure('ACCESS_DENIED');
@@ -81,6 +100,21 @@ export function createProviderClient(origin: string, token: string, fetcher: typ
     } catch {
       throw invalid();
     }
+  }
+
+  async function request(path: string, options: {
+    method?: string; body?: unknown; headers?: Record<string, string>; conflictIsChanged?: boolean;
+  } = {}) {
+    if (provider === undefined) {
+      return performRequest(path, options);
+    }
+    const operation = classifyProviderOperation(options.method ?? 'GET', `${origin}${path}`);
+    const spanName = provider === 'github' ? 'provider.github.request' : 'provider.azure.request';
+    return domainOperation(
+      spanName,
+      { 'provider.name': provider, 'provider.operation': operation },
+      () => performRequest(path, options, operation),
+    );
   }
 
   function get(path: string, { query }: GetOptions = {}) {

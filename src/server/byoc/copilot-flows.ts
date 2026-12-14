@@ -6,6 +6,8 @@ import { ApiFailure } from '../http/problems.js';
 import type { Tokens } from '../identity/credentials.js';
 import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { sessionHash, type SetupStore } from '../management/setup.js';
+import { domainOperation, domainSyncOperation, recordAuthFlow } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { ByocStore, RunnerCopilotFlowRecord, RunnerRecord } from './store.js';
 
 export type RunnerFlowStart = Static<typeof FlowStart>;
@@ -85,6 +87,7 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
       });
       await response.body?.cancel();
     } catch {
+      logEvent('warn', 'BYOC_TOKEN_ROTATION_FAILED', { 'byoc.event': 'token_rotation' });
       onLog?.('warn', 'Best-effort runner Copilot token rotation failed');
     }
   }
@@ -109,38 +112,44 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
 
   return {
     async start(requester, sessionId, runnerId): Promise<RunnerFlowStart> {
-      const runner = store.getRunner(requester.id, runnerId);
-      if (!runner) throw new ApiFailure('NOT_FOUND');
-      const allowed =
-        runner.state === 'needs_copilot'
-        || (runner.state === 'paired' && runner.copilotGrantState === 'needs_reauth');
-      if (!allowed) throw new ApiFailure('ACTION_UNAVAILABLE');
+      return domainOperation('byoc.copilot_grant', {
+        'runner.id': runnerId,
+        'byoc.event': 'grant_start',
+      }, async () => {
+        const runner = store.getRunner(requester.id, runnerId);
+        if (!runner) throw new ApiFailure('NOT_FOUND');
+        const allowed =
+          runner.state === 'needs_copilot'
+          || (runner.state === 'paired' && runner.copilotGrantState === 'needs_reauth');
+        if (!allowed) throw new ApiFailure('ACTION_UNAVAILABLE');
 
-      const currentSessionHash = sessionHash(sessionId);
-      const active = store.getActiveCopilotFlowForRunner(runnerId);
-      if (active && active.flow.sessionHash === currentSessionHash) {
-        throw new ApiFailure('AUTH_FLOW_ACTIVE');
-      }
+        const currentSessionHash = sessionHash(sessionId);
+        const active = store.getActiveCopilotFlowForRunner(runnerId);
+        if (active && active.flow.sessionHash === currentSessionHash) {
+          throw new ApiFailure('AUTH_FLOW_ACTIVE');
+        }
 
-      const grant = await device.start(githubClientId);
-      const flowId = randomUUID();
-      const { replacedTokens } = store.createCopilotFlow({
-        id: flowId,
-        runnerId,
-        userId: requester.id,
-        sessionHash: currentSessionHash,
-        expiresAt: grant.expiresAt,
-        nextPoll: now() + grant.intervalMs,
-        intervalMs: grant.intervalMs,
-        secret: { userCode: grant.userCode, deviceCode: grant.deviceCode },
+        const grant = await device.start(githubClientId);
+        const flowId = randomUUID();
+        const { replacedTokens } = store.createCopilotFlow({
+          id: flowId,
+          runnerId,
+          userId: requester.id,
+          sessionHash: currentSessionHash,
+          expiresAt: grant.expiresAt,
+          nextPoll: now() + grant.intervalMs,
+          intervalMs: grant.intervalMs,
+          secret: { userCode: grant.userCode, deviceCode: grant.deviceCode },
+        });
+        scheduleRotation(replacedTokens);
+        recordAuthFlow('github_byoc', 'started');
+
+        return {
+          flowId,
+          expiresAt: grant.expiresAt,
+          browserInstructions: { url: githubDeviceApproval, userCode: grant.userCode },
+        };
       });
-      scheduleRotation(replacedTokens);
-
-      return {
-        flowId,
-        expiresAt: grant.expiresAt,
-        browserInstructions: { url: githubDeviceApproval, userCode: grant.userCode },
-      };
     },
 
     status(requester, sessionId, runnerId, flowId): FlowStatus {
@@ -149,48 +158,55 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
     },
 
     complete(requester, sessionId, runnerId, flowId): RunnerRecord {
-      const flow = readSessionFlow(requester, sessionId, runnerId, flowId);
-      if (flow.state !== 'ready' || flow.expiresAt <= now() || !flow.credentialRef) {
-        throw new ApiFailure('AUTH_FLOW_NOT_READY');
-      }
-      const readySecret = store.readRunnerCopilotFlowSecret(
-        flow.id,
-        flow.credentialRef,
-      ) as ReadyCopilotFlowSecret | null;
-      if (!readySecret?.tokens || !readySecret.identity) {
-        throw new ApiFailure('AUTH_FLOW_NOT_READY');
-      }
-      if (!isRotatableGrant(readySecret.tokens)) {
-        const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
-        scheduleRotation(orphanedTokens ?? readySecret.tokens);
-        throw new ApiFailure('AUTH_FLOW_NOT_READY');
-      }
+      return domainSyncOperation('byoc.copilot_grant', {
+        'runner.id': runnerId,
+        'flow.id': flowId,
+        'byoc.event': 'grant_complete',
+      }, () => {
+        const flow = readSessionFlow(requester, sessionId, runnerId, flowId);
+        if (flow.state !== 'ready' || flow.expiresAt <= now() || !flow.credentialRef) {
+          throw new ApiFailure('AUTH_FLOW_NOT_READY');
+        }
+        const readySecret = store.readRunnerCopilotFlowSecret(
+          flow.id,
+          flow.credentialRef,
+        ) as ReadyCopilotFlowSecret | null;
+        if (!readySecret?.tokens || !readySecret.identity) {
+          throw new ApiFailure('AUTH_FLOW_NOT_READY');
+        }
+        if (!isRotatableGrant(readySecret.tokens)) {
+          const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
+          scheduleRotation(orphanedTokens ?? readySecret.tokens);
+          throw new ApiFailure('AUTH_FLOW_NOT_READY');
+        }
 
-      const owner = setup.owner();
-      if (!owner || readySecret.identity.subject !== owner.subject || readySecret.identity.host !== owner.host) {
-        const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
-        scheduleRotation(orphanedTokens ?? readySecret.tokens);
-        throw new ApiFailure('ACCESS_DENIED');
-      }
+        const owner = setup.owner();
+        if (!owner || readySecret.identity.subject !== owner.subject || readySecret.identity.host !== owner.host) {
+          const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
+          scheduleRotation(orphanedTokens ?? readySecret.tokens);
+          throw new ApiFailure('ACCESS_DENIED');
+        }
 
-      const identityId = resolveIdentityId(requester.id, hostId, readySecret.identity.subject);
-      if (!identityId) {
-        const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
-        scheduleRotation(orphanedTokens ?? readySecret.tokens);
-        throw new ApiFailure('ACCESS_DENIED');
-      }
+        const identityId = resolveIdentityId(requester.id, hostId, readySecret.identity.subject);
+        if (!identityId) {
+          const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
+          scheduleRotation(orphanedTokens ?? readySecret.tokens);
+          throw new ApiFailure('ACCESS_DENIED');
+        }
 
-      const runner = store.completeCopilotGrant({
-        userId: requester.id,
-        runnerId,
-        flowId: flow.id,
-        identityId,
-        hostId,
-        registrationBinding,
-        tokens: readySecret.tokens,
+        const runner = store.completeCopilotGrant({
+          userId: requester.id,
+          runnerId,
+          flowId: flow.id,
+          identityId,
+          hostId,
+          registrationBinding,
+          tokens: readySecret.tokens,
+        });
+        recordAuthFlow('github_byoc', 'completed');
+        onPaired?.(runner);
+        return runner;
       });
-      onPaired?.(runner);
-      return runner;
     },
 
     cancel(requester, sessionId, runnerId, flowId): void {
@@ -237,6 +253,12 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
           if (!isRotatableGrant(tokens)) {
             const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
             scheduleRotation(orphanedTokens ?? tokens);
+            recordAuthFlow('github_byoc', 'failed');
+            logEvent('warn', 'BYOC_COPILOT_GRANT_NON_ROTATABLE', {
+              'runner.id': flow.runnerId,
+              'flow.id': flow.id,
+              'byoc.event': 'grant_poll',
+            });
             onLog?.('warn', 'Runner Copilot grant requires an expiring rotatable token');
             return;
           }
@@ -270,6 +292,13 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
           return;
         }
         const code = error instanceof ApiFailure ? error.code : 'UNEXPECTED';
+        recordAuthFlow('github_byoc', 'failed');
+        logEvent('warn', 'BYOC_COPILOT_POLL_FAILED', {
+          'runner.id': flow.runnerId,
+          'flow.id': flow.id,
+          'byoc.event': 'grant_poll',
+          'error.code': code,
+        });
         onLog?.('warn', `Runner Copilot authorization poll failed (flowId=${flow.id}, code=${code})`);
         const { orphanedTokens } = store.finishCopilotFlow(flow.id, 'failed');
         scheduleRotation(orphanedTokens ?? issuedTokens);

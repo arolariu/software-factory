@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import SQLite from 'better-sqlite3';
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import Value from 'typebox/value';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
 import { JobExecutionDto } from '../../shared/api/job-schemas.js';
 import {
@@ -26,6 +29,8 @@ import type { GitHubManagedJobExecutor } from './github-managed.js';
 import { createJobScheduler } from './scheduler.js';
 import { createJobStore } from './store.js';
 import { createJobSyncService, type JobConnectionInfo } from './sync.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
+import * as domainTelemetry from '../telemetry/domain.js';
 
 const sha = (ch: string) => ch.repeat(40);
 const gitBlobSha = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -693,6 +698,8 @@ describe('createJobScheduler', () => {
     });
 
     it('executes manual runNow asynchronously, validates JobExecutionDto, enforces idempotency, and records execution failures', async () => {
+      const operations = vi.spyOn(domainTelemetry, 'domainOperation');
+      onTestFinished(() => operations.mockRestore());
       let currentMs = Date.parse('2026-12-10T09:00:05.000Z');
       const gate = deferred<FactoryManagedJobResult>();
       const execute = vi.fn(() => gate.promise);
@@ -723,6 +730,7 @@ describe('createJobScheduler', () => {
       // Replaying the same requestId for the same job returns the same execution without double-claiming.
       const replayed = await scheduler.runNow(requester, 'c1', 'manual-job', { requestId: 'req-man-1' });
       expect(replayed.runKey).toBe(execution.runKey);
+      expect(operations.mock.calls.filter(([name]) => name === 'job.schedule')).toHaveLength(1);
 
       // Reusing the same requestId for a different job fails with REQUEST_ID_REUSED.
       await expect(
@@ -789,7 +797,18 @@ describe('createJobScheduler', () => {
       await scheduler.close();
     });
 
-    it('launches github_managed runs, persists externalRef, and polls to terminal outcome across ticks', async () => {
+    it('launches github_managed runs, persists externalRef, and polls to terminal outcome across ticks with linked job.execute spans', async () => {
+      const spans = new InMemorySpanExporter();
+      const logExporter = new InMemoryLogRecordExporter();
+      const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        instrumentations: [],
+      });
+      onTestFinished(async () => {
+        await telemetry.shutdown();
+        trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+      });
       let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
       const branch = new InMemoryArtifactBranch();
       const job = makeJobDoc('gh-pr-job', { contract: githubContract });
@@ -798,37 +817,45 @@ describe('createJobScheduler', () => {
       let pollCount = 0;
       const githubManaged: GitHubManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
-        launch: vi.fn(async () => ({
-          issueNumber: 88,
-          issueUrl: 'https://github.com/org/repo-one/issues/88',
-        })),
+        launch: vi.fn(async () => {
+          return trace.getTracer('test').startActiveSpan('provider.github.request', (child) => {
+            child.end();
+            return {
+              issueNumber: 88,
+              issueUrl: 'https://github.com/org/repo-one/issues/88',
+            };
+          });
+        }),
         reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => {
-          pollCount += 1;
-          if (pollCount === 1) {
+          return trace.getTracer('test').startActiveSpan('provider.github.request', (child) => {
+            child.end();
+            pollCount += 1;
+            if (pollCount === 1) {
+              return {
+                done: false as const,
+                externalRef: {
+                  ...externalRef,
+                  taskId: 'task-900',
+                  taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+                },
+              };
+            }
             return {
-              done: false as const,
+              done: true as const,
+              outcome: 'succeeded' as const,
+              summary: 'Copilot opened draft PR #99.',
+              credits: 3.5,
+              errorDetail: null,
               externalRef: {
                 ...externalRef,
                 taskId: 'task-900',
                 taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+                pullNumber: 99,
+                pullUrl: 'https://github.com/org/repo-one/pull/99',
               },
             };
-          }
-          return {
-            done: true as const,
-            outcome: 'succeeded' as const,
-            summary: 'Copilot opened draft PR #99.',
-            credits: 3.5,
-            errorDetail: null,
-            externalRef: {
-              ...externalRef,
-              taskId: 'task-900',
-              taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
-              pullNumber: 99,
-              pullUrl: 'https://github.com/org/repo-one/pull/99',
-            },
-          };
+          });
         }),
       };
 
@@ -866,6 +893,113 @@ describe('createJobScheduler', () => {
           pullUrl: 'https://github.com/org/repo-one/pull/99',
         },
       });
+      const finished = spans.getFinishedSpans();
+      const executions = finished.filter((span) => span.name === 'job.execute');
+      expect(executions).toHaveLength(3);
+      const [launchExec, pollExec1, pollExec2] = executions;
+      expect(launchExec?.attributes).toMatchObject({
+        'job.runtime': 'github_managed',
+        'job.id': 'gh-pr-job',
+        'execution.id': 'sched-20261210T0730Z',
+        'connection.id': 'c1',
+        'job.trigger': 'schedule',
+        'session.model': githubContract.model,
+        'operation.outcome': 'success',
+      });
+      // Launch and poll provider calls are real child spans of their respective job.execute spans.
+      const providerSpans = finished.filter((span) => span.name === 'provider.github.request');
+      expect(providerSpans).toHaveLength(3);
+      expect(providerSpans[0]?.parentSpanContext?.spanId).toBe(launchExec?.spanContext().spanId);
+      expect(providerSpans[1]?.parentSpanContext?.spanId).toBe(pollExec1?.spanContext().spanId);
+      expect(providerSpans[2]?.parentSpanContext?.spanId).toBe(pollExec2?.spanContext().spanId);
+      // Cross-tick span links connect poll spans back to the launch span.
+      expect(pollExec1?.links).toEqual([
+        expect.objectContaining({
+          context: expect.objectContaining({
+            traceId: launchExec?.spanContext().traceId,
+            spanId: launchExec?.spanContext().spanId,
+          }),
+        }),
+      ]);
+      expect(pollExec2?.links).toEqual([
+        expect.objectContaining({
+          context: expect.objectContaining({
+            traceId: launchExec?.spanContext().traceId,
+            spanId: launchExec?.spanContext().spanId,
+          }),
+        }),
+      ]);
+      expect(pollExec2?.attributes).toMatchObject({
+        'job.runtime': 'github_managed',
+        'job.outcome': 'succeeded',
+        'operation.outcome': 'success',
+      });
+      // Subsequent idle tick emits no extra job.execute span.
+      await scheduler.tick(requester);
+      expect(spans.getFinishedSpans().filter((span) => span.name === 'job.execute')).toHaveLength(3);
+      await scheduler.close();
+    });
+
+    it('records safe exception and correlated JOB_EXECUTION_FAILED log on failed github_managed poll span', async () => {
+      const spans = new InMemorySpanExporter();
+      const logExporter = new InMemoryLogRecordExporter();
+      const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        instrumentations: [],
+      });
+      onTestFinished(async () => {
+        await telemetry.shutdown();
+        trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+      });
+      let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('gh-fail-job', { contract: githubContract });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({
+          issueNumber: 91,
+          issueUrl: 'https://github.com/org/repo-one/issues/91',
+        })),
+        reconcileMarkerIssue: vi.fn(async () => null),
+        poll: vi.fn(async ({ externalRef }) => ({
+          done: true as const,
+          outcome: 'failed' as const,
+          summary: 'GitHub task failed.',
+          credits: null,
+          errorDetail: 'Task failed',
+          externalRef,
+        })),
+      };
+
+      const { scheduler } = createHarness({ branch, now: () => currentMs, githubManaged });
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('gh-fail-job', 'sched-20261210T0730Z')?.externalRef?.issueNumber).toBe(91);
+      });
+
+      currentMs = Date.parse('2026-12-10T07:32:00.000Z');
+      await scheduler.tick(requester);
+
+      const executions = spans.getFinishedSpans().filter((span) => span.name === 'job.execute');
+      expect(executions).toHaveLength(2);
+      const [launchExec, failPollExec] = executions;
+      expect(failPollExec?.links[0]?.context.spanId).toBe(launchExec?.spanContext().spanId);
+      expect(failPollExec?.status).toMatchObject({ code: SpanStatusCode.ERROR, message: 'JOB_EXECUTION_FAILED' });
+      expect(failPollExec?.events.some((e) => e.name === 'exception' && e.attributes?.['exception.message'] === 'JOB_EXECUTION_FAILED')).toBe(true);
+      expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'ERROR',
+        body: 'JOB_EXECUTION_FAILED',
+        attributes: expect.objectContaining({
+          'job.id': 'gh-fail-job',
+          'execution.id': 'sched-20261210T0730Z',
+          'connection.id': 'c1',
+          trace_id: failPollExec?.spanContext().traceId,
+          span_id: failPollExec?.spanContext().spanId,
+        }),
+      }));
       await scheduler.close();
     });
   });
@@ -1263,6 +1397,8 @@ describe('createJobScheduler', () => {
         githubManaged,
       });
 
+      const logExporter = new InMemoryLogRecordExporter();
+      logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: logExporter })] }));
       const origCommit = artifacts.commitArtifacts;
       let failedLaunchCommitOnce = false;
       vi.spyOn(artifacts, 'commitArtifacts').mockImplementation(async (req, connId, input) => {
@@ -1276,9 +1412,11 @@ describe('createJobScheduler', () => {
       // Tick 1: claims run, launches tracking issue #201, then fails transiently when committing externalRef.
       await scheduler.tick(requester);
       await vi.waitFor(() => {
-        expect(warnSpy).toHaveBeenCalledWith(
-          'Failed to record GitHub-managed job tracking issue; will retry on next tick.',
-        );
+        expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+          severityText: 'WARN',
+          body: 'GITHUB_JOB_TRACKING_FAILED',
+          attributes: expect.objectContaining({ 'reason.code': 'GITHUB_JOB_TRACKING_FAILED' }),
+        }));
       });
 
       const afterFirstTick = branch.readRun('gh-record-retry', 'sched-20261210T0730Z');
@@ -1301,6 +1439,7 @@ describe('createJobScheduler', () => {
         pullUrl: null,
       });
       expect(createdIssueCount).toBe(1);
+      logs.disable();
       warnSpy.mockRestore();
       await scheduler.close();
     });
@@ -1308,6 +1447,17 @@ describe('createJobScheduler', () => {
     it('keeps github_managed run running on uncertain launch error and reconciles on next tick instead of failing immediately', async () => {
       let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const logExporter = new InMemoryLogRecordExporter();
+      const spanExporter = new InMemorySpanExporter();
+      const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        instrumentations: [],
+      });
+      onTestFinished(async () => {
+        await telemetry.shutdown();
+        trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+      });
       const branch = new InMemoryArtifactBranch();
       const job = makeJobDoc('gh-uncertain-launch', { contract: githubContract });
       branch.seedJob(job, makeVersionDoc(job));
@@ -1332,13 +1482,25 @@ describe('createJobScheduler', () => {
         githubManaged,
       });
 
-      // Tick 1: launch throws transient PROVIDER_ERROR -> must stay running (not failed).
+      // Tick 1: launch throws transient PROVIDER_ERROR -> must stay running (not failed) and emit correlated warn without ERROR span.
       await scheduler.tick(requester);
       await vi.waitFor(() => {
-        expect(warnSpy).toHaveBeenCalledWith(
-          'GitHub-managed job launch result was uncertain; will reconcile on next tick.',
-        );
+        expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+          severityText: 'WARN',
+          body: 'GITHUB_JOB_LAUNCH_UNCERTAIN',
+          attributes: expect.objectContaining({ 'reason.code': 'GITHUB_JOB_LAUNCH_UNCERTAIN' }),
+        }));
       });
+      const launchSpan = spanExporter.getFinishedSpans().find((s) => s.name === 'job.execute');
+      expect(launchSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+      expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'WARN',
+        body: 'GITHUB_JOB_LAUNCH_UNCERTAIN',
+        attributes: expect.objectContaining({
+          trace_id: launchSpan?.spanContext().traceId,
+          span_id: launchSpan?.spanContext().spanId,
+        }),
+      }));
       expect(branch.readRun('gh-uncertain-launch', 'sched-20261210T0730Z')).toMatchObject({
         outcome: 'running',
         externalRef: null,
@@ -2824,11 +2986,14 @@ describe('createJobScheduler', () => {
       });
 
       // Tick 1: availability fails -> sanitized warning + lastScheduleProblem persisted in SQLite!
+      const logExporter = new InMemoryLogRecordExporter();
+      logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: logExporter })] }));
       await scheduler.tick(requester);
-      expect(warnSpy).toHaveBeenCalledWith(
-        { connectionId: 'c1', jobId: 'diag-job', code: 'COPILOT_REAUTH_REQUIRED' },
-        'Scheduled job slot skipped',
-      );
+      expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'WARN',
+        body: 'SCHEDULED_JOB_SLOT_SKIPPED',
+        attributes: expect.objectContaining({ reasonCode: 'COPILOT_REAUTH_REQUIRED' }),
+      }));
       expect(store.getJob(requester.id, 'c1', 'diag-job')?.lastScheduleProblem).toEqual({
         code: 'COPILOT_REAUTH_REQUIRED',
         at: '2026-12-10T07:31:00.000Z',
@@ -2843,6 +3008,7 @@ describe('createJobScheduler', () => {
       });
       expect(store.getJob(requester.id, 'c1', 'diag-job')?.lastScheduleProblem).toBeNull();
 
+      logs.disable();
       warnSpy.mockRestore();
       await scheduler.close();
     });

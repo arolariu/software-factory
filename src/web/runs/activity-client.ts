@@ -1,5 +1,8 @@
+import { context, SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { PortalReadError, readPortal } from '../portal-read.js';
+import { BROWSER_TRACER_NAME, getBrowserTelemetry, setSpanSafeError } from '../telemetry/bootstrap.js';
+import { logUiEvent } from '../telemetry/logger.js';
 
 export type ActivityConnectionState = 'connecting' | 'live' | 'reconnecting' | 'polling' | 'closed';
 
@@ -101,14 +104,104 @@ export function openRunActivityStream(
   let polling = false;
   let consecutiveErrors = 0;
   let consecutivePollErrors = 0;
+  let reconnects = 0;
+  let doneState: string | null = null;
+  let terminalError = false;
+  let spanEnded = false;
+  const startedAt = performance.now();
   let lastSeq = options.afterSeq ?? 0;
   let lastCountSeq = options.afterSeq ?? 0;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let stableOpenTimer: ReturnType<typeof setTimeout> | undefined;
   let pollController: AbortController | null = null;
 
+  const telemetry = getBrowserTelemetry();
+  const span: Span | null = telemetry?.enabled
+    ? trace.getTracer(BROWSER_TRACER_NAME).startSpan(
+        'ui.sse.activity',
+        {
+          kind: SpanKind.CLIENT,
+          attributes: {
+            'run.id': runId,
+            'ui.sse.state': 'connecting',
+            'ui.sse.reconnects': 0,
+          },
+        },
+        context.active(),
+      )
+    : null;
+
+  const endStreamSpan = (): void => {
+    if (!span || spanEnded) return;
+    spanEnded = true;
+    const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 1_000) / 1_000);
+    const outcome = terminalError ? 'error' : doneState ? 'done' : 'closed';
+    const opOutcome = terminalError ? 'failure' : 'success';
+    span.setAttribute('ui.sse.state', 'closed');
+    span.setAttribute('ui.sse.reconnects', reconnects);
+    span.setAttribute('duration_ms', durationMs);
+    span.setAttribute('outcome', outcome);
+    span.setAttribute('operation.outcome', opOutcome);
+    if (doneState) {
+      span.setAttribute('run.state', doneState);
+    }
+    span.addEvent('ui.sse.closed', {
+      'ui.sse.state': 'closed',
+      'ui.sse.reconnects': reconnects,
+      duration_ms: durationMs,
+      outcome,
+      'operation.outcome': opOutcome,
+    });
+    if (terminalError) {
+      span.setStatus({ code: SpanStatusCode.ERROR });
+      span.setAttribute('error.code', 'SSE_STREAM_ERROR');
+      setSpanSafeError(span, { type: 'EventSourceError', code: 'SSE_STREAM_ERROR' });
+    } else {
+      span.setStatus({ code: SpanStatusCode.OK });
+    }
+    span.end();
+    getBrowserTelemetry()?.recordMetric({
+      name: 'ui.sse.activity.duration',
+      kind: 'histogram',
+      unit: 'ms',
+      attrs: {
+        'ui.sse.state': 'closed',
+        outcome,
+        'operation.outcome': opOutcome,
+        ...(doneState ? { 'run.state': doneState } : {}),
+      },
+      value: durationMs,
+      count: 1,
+      sum: durationMs,
+      min: durationMs,
+      max: durationMs,
+    });
+  };
+
   const setState = (state: ActivityConnectionState): void => {
+    if (state === 'reconnecting') {
+      reconnects += 1;
+      getBrowserTelemetry()?.recordMetric({
+        name: 'ui.sse.reconnects',
+        kind: 'counter',
+        attrs: { 'ui.sse.state': 'reconnecting' },
+        value: 1,
+      });
+    }
+    if (span && !spanEnded) {
+      span.setAttribute('ui.sse.state', state);
+      span.setAttribute('ui.sse.reconnects', reconnects);
+      if (state !== 'closed') {
+        span.addEvent(`ui.sse.${state}`, {
+          'ui.sse.state': state,
+          'ui.sse.reconnects': reconnects,
+        });
+      }
+    }
     options.onStateChange?.(state);
+    if (state === 'closed') {
+      endStreamSpan();
+    }
   };
 
   const clearStableOpenTimer = (): void => {
@@ -193,6 +286,7 @@ export function openRunActivityStream(
     } catch (error) {
       if (closed) return;
       if (isNonRetryablePollError(error)) {
+        terminalError = true;
         close();
         options.onError?.(error);
         return;
@@ -247,7 +341,7 @@ export function openRunActivityStream(
       }
       emitEvent(parsed);
     } catch {
-      // Ignore malformed SSE frames.
+      logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
     }
   });
 
@@ -265,7 +359,7 @@ export function openRunActivityStream(
       if (parsed.seq > lastCountSeq) lastCountSeq = parsed.seq;
       options.onLevelCounts?.(parsed.levelCounts, parsed.seq);
     } catch {
-      // Ignore malformed SSE frames.
+      logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
     }
   });
 
@@ -279,7 +373,7 @@ export function openRunActivityStream(
       lastCountSeq = parsed.seq;
       options.onLevelCount?.({ seq: parsed.seq, level: parsed.level as ApiDto<'runActivityLevel'> });
     } catch {
-      // Ignore malformed SSE frames.
+      logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
     }
   });
 
@@ -290,7 +384,11 @@ export function openRunActivityStream(
       const parsed = JSON.parse(String(raw.data)) as { state?: unknown };
       if (typeof parsed.state === 'string') state = parsed.state;
     } catch {
-      // Keep null terminal state on malformed payload.
+      logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
+    }
+    doneState = state;
+    if (span && !spanEnded) {
+      span.addEvent('ui.sse.done', state ? { 'run.state': state } : {});
     }
     options.onDone?.(state);
     close();

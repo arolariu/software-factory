@@ -197,10 +197,10 @@ const currentPiece = ({ run, store }: PhaseContext) =>
 // Ends a request without its work. The piece waits for the requester's retry, which is offered once the request's row is
 // retired, and the round the request belonged to fails.
 function block(ctx: PhaseContext, piece: PieceRecord, patch: PiecePatch,
-  ended: { row?: SessionRecord; round?: number; note?: string }): void {
+  ended: { row?: SessionRecord; round?: number; note?: string; observedFailure?: boolean }): void {
   const { run, store } = ctx;
   store.atomic(() => {
-    if (ended.row !== undefined) retire(ctx, ended.row);
+    if (ended.row !== undefined) retire(ctx, ended.row, ended.observedFailure ? 'failure' : undefined);
     if (ended.round !== undefined) store.updateRound(run.id, piece.pieceId, ended.round, { state: 'failed' });
     store.updatePiece(run.id, piece.pieceId, patch);
     if (ended.note !== undefined) store.addActivity(run.id, 'note', ended.note, piece.pieceId);
@@ -264,15 +264,15 @@ async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: Pu
     round.state === 'followed_up' && round.apiReviewStatus === 'completed' &&
     (round.apiReviewFindingCount ?? 0) > 0 &&
     (row === undefined || isApiFixSubject(piece, round, pull.number, row.pendingTurnId)));
-  const failRemediation = () => block(ctx, piece, { state: 'in_review', blocker: 'reviewer_failed' }, {
-    ...(row && { row }), round: remediation!.attempt, note: 'Copilot remediation: failed; retry review.',
+  const failRemediation = (observedFailure = false) => block(ctx, piece, { state: 'in_review', blocker: 'reviewer_failed' }, {
+    ...(row && { row }), round: remediation!.attempt, note: 'Copilot remediation: failed; retry review.', observedFailure,
   });
   if (remediation && !row) return failRemediation();
   // The piece's request always has an active row here. Without one, nothing is left to follow, so Retry piece asks again.
   if (row === undefined) return block(ctx, piece, { blocker: 'implementer_failed' }, {});
   const progress = await observe(ctx, piece, row, pull);
-  if (progress.kind === 'failed') return remediation ? failRemediation()
-    : block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note });
+  if (progress.kind === 'failed') return remediation ? failRemediation(true)
+    : block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note, observedFailure: true });
   if (progress.kind !== 'ended') return;
   if (remediation) {
     const current = await ctx.ports.github.pull(pull.number);
@@ -381,9 +381,10 @@ async function followReviewer(ctx: PhaseContext, piece: PieceRecord, round: Roun
   const row = store.sessions(run.id).find(({ id }) => id === round.reviewerSession) as SessionRecord;
   // A round under way always has its request's active row. Without it, nothing is left to follow, so Retry review asks again.
   if (!row.active) return block(ctx, piece, { blocker: 'reviewer_failed' }, { round: round.attempt });
-  const fail = (note: string) => block(ctx, piece, { blocker: 'reviewer_failed' }, { row, round: round.attempt, note });
+  const fail = (note: string, observedFailure = false) =>
+    block(ctx, piece, { blocker: 'reviewer_failed' }, { row, round: round.attempt, note, observedFailure });
   const progress = await observe(ctx, piece, row, pull);
-  if (progress.kind === 'failed') return fail(progress.note);
+  if (progress.kind === 'failed') return fail(progress.note, true);
   if (progress.kind !== 'ended') return;
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
   const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);

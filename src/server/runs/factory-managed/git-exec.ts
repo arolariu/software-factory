@@ -1,4 +1,6 @@
+import { metrics, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { execFile, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
+import { recordSafeFailure } from '../../telemetry/errors.js';
 
 export interface GitProbeResult {
   available: boolean;
@@ -30,6 +32,7 @@ export class GitExecError extends Error {
   }
 }
 
+const GIT_SCOPE = 'software-factory.git';
 const DEFAULT_GIT_TIMEOUT_MS = 120_000;
 const PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_PROBE_TTL_MS = 60_000;
@@ -37,8 +40,30 @@ const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const ALLOWED_PARENT_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'PATHEXT'] as const;
 const GIT_VERSION_PATTERN = /\bgit version (\d+)\.(\d+)([^\s]*)/i;
 const BASIC_AUTH_PATTERN = /Authorization:\s*Basic\s+[A-Za-z0-9+/=]+/gi;
+const GIT_FLAGS_WITH_VALUE = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env']);
+const ALLOWED_GIT_SUBCOMMANDS = new Set([
+  'add', 'branch', 'cat-file', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'config',
+  'diff', 'fetch', 'for-each-ref', 'fsck', 'gc', 'hash-object', 'init', 'log', 'ls-remote',
+  'merge', 'merge-base', 'merge-tree', 'mv', 'other', 'probe', 'pull', 'push', 'rebase', 'remote',
+  'reset', 'rev-list', 'rev-parse', 'rm', 'show', 'stash', 'status', 'symbolic-ref', 'tag',
+  'update-ref', 'version', 'worktree',
+]);
 
 let cachedProbe: { expiresAt: number; result: GitProbeResult } | null = null;
+
+function extractGitSubcommand(args: readonly string[]): string {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (GIT_FLAGS_WITH_VALUE.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('-')) continue;
+    const candidate = arg.toLowerCase();
+    return ALLOWED_GIT_SUBCOMMANDS.has(candidate) ? candidate : 'other';
+  }
+  return 'other';
+}
 
 export function getNullHooksPath(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? 'NUL' : '/dev/null';
@@ -135,44 +160,78 @@ export async function probeGit(options?: {
   now?: () => number;
   force?: boolean;
 }): Promise<GitProbeResult> {
-  const now = options?.now ?? Date.now;
-  const ttlMs = options?.ttlMs ?? DEFAULT_PROBE_TTL_MS;
-  const useDefaultCache = options?.exec === undefined;
+  return trace.getTracer(GIT_SCOPE).startActiveSpan(
+    'git.probe',
+    { kind: SpanKind.CLIENT, attributes: { 'git.subcommand': 'probe' } },
+    async (span) => {
+      const now = options?.now ?? Date.now;
+      const ttlMs = options?.ttlMs ?? DEFAULT_PROBE_TTL_MS;
+      const useDefaultCache = options?.exec === undefined;
 
-  if (useDefaultCache && options?.force !== true && cachedProbe !== null && now() < cachedProbe.expiresAt) {
-    return cachedProbe.result;
-  }
+      try {
+        if (useDefaultCache && options?.force !== true && cachedProbe !== null && now() < cachedProbe.expiresAt) {
+          const cached = cachedProbe.result;
+          span.setAttribute('cache', 'hit');
+          span.setAttribute('operation.outcome', cached.available ? 'success' : 'failure');
+          if (cached.reasonCode) span.setAttribute('reason.code', cached.reasonCode);
+          span.setStatus(
+            cached.available
+              ? { code: SpanStatusCode.OK }
+              : { code: SpanStatusCode.ERROR, message: cached.reasonCode ?? 'GIT_UNAVAILABLE' },
+          );
+          return cached;
+        }
 
-  const runner = options?.exec ?? defaultGitRunner;
-  let result: GitProbeResult;
-  try {
-    const { stdout } = await runner(['--version'], {
-      env: buildGitEnv(),
-      timeoutMs: PROBE_TIMEOUT_MS,
-    });
-    const match = GIT_VERSION_PATTERN.exec(stdout);
-    if (match === null) {
-      result = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
-    } else {
-      const majorStr = match[1]!;
-      const minorStr = match[2]!;
-      const suffix = match[3]!;
-      const major = Number.parseInt(majorStr, 10);
-      const minor = Number.parseInt(minorStr, 10);
-      const version = `${majorStr}.${minorStr}${suffix}`;
-      const supported = major > 2 || (major === 2 && minor >= 38);
-      result = supported
-        ? { available: true, version, reasonCode: null }
-        : { available: false, version, reasonCode: 'GIT_UNAVAILABLE' };
-    }
-  } catch {
-    result = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
-  }
+        span.setAttribute('cache', 'miss');
+        const start = performance.now();
+        const runner = options?.exec ?? defaultGitRunner;
+        let result: GitProbeResult;
+        try {
+          const { stdout } = await runner(['--version'], {
+            env: buildGitEnv(),
+            timeoutMs: PROBE_TIMEOUT_MS,
+          });
+          const match = GIT_VERSION_PATTERN.exec(stdout);
+          if (match === null) {
+            result = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
+          } else {
+            const majorStr = match[1]!;
+            const minorStr = match[2]!;
+            const suffix = match[3]!;
+            const major = Number.parseInt(majorStr, 10);
+            const minor = Number.parseInt(minorStr, 10);
+            const version = `${majorStr}.${minorStr}${suffix}`;
+            const supported = major > 2 || (major === 2 && minor >= 38);
+            result = supported
+              ? { available: true, version, reasonCode: null }
+              : { available: false, version, reasonCode: 'GIT_UNAVAILABLE' };
+          }
+        } catch {
+          result = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
+        }
 
-  if (useDefaultCache) {
-    cachedProbe = { expiresAt: now() + ttlMs, result };
-  }
-  return result;
+        const outcome = result.available ? 'success' : 'failure';
+        span.setAttribute('operation.outcome', outcome);
+        if (result.reasonCode) span.setAttribute('reason.code', result.reasonCode);
+        span.setStatus(
+          result.available
+            ? { code: SpanStatusCode.OK }
+            : { code: SpanStatusCode.ERROR, message: result.reasonCode ?? 'GIT_UNAVAILABLE' },
+        );
+        const meter = metrics.getMeter(GIT_SCOPE);
+        const labels = { 'git.subcommand': 'probe', 'operation.outcome': outcome };
+        meter.createCounter('factory.git.exec.count').add(1, labels);
+        meter.createHistogram('factory.git.exec.duration', { unit: 's' }).record((performance.now() - start) / 1_000, labels);
+
+        if (useDefaultCache) {
+          cachedProbe = { expiresAt: now() + ttlMs, result };
+        }
+        return result;
+      } finally {
+        span.end();
+      }
+    },
+  );
 }
 
 export async function runGit(
@@ -185,35 +244,98 @@ export async function runGit(
     timeoutMs?: number;
     signal?: AbortSignal;
     exec?: GitRunner;
+    expectedExitCodes?: readonly number[];
   },
 ): Promise<{ stdout: string; stderr: string }> {
-  const runner = options.exec ?? defaultGitRunner;
-  const hooksPath = options.hooksPath ?? nullHooksPath;
-  const fullArgs: readonly string[] = [
-    '-c',
-    `core.hooksPath=${hooksPath}`,
-    '-c',
-    'submodule.recurse=false',
-    ...args,
-  ];
-  const env = buildGitEnv(options.env, options.auth);
-  const runnerOptions: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal } = {
-    cwd: options.cwd,
-    env,
-    timeoutMs: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
-  };
-  if (options.signal !== undefined) {
-    runnerOptions.signal = options.signal;
-  }
+  const subcommand = extractGitSubcommand(args);
+  return trace.getTracer(GIT_SCOPE).startActiveSpan(
+    `git.exec.${subcommand}`,
+    { kind: SpanKind.CLIENT, attributes: { 'git.subcommand': subcommand } },
+    async (span) => {
+      const start = performance.now();
+      let outcome: 'success' | 'failure' = 'success';
+      let timedOut = false;
+      let errorCode: string | undefined;
 
-  try {
-    return await runner(fullArgs, runnerOptions);
-  } catch (error) {
-    const details = extractErrorDetails(error);
-    throw new GitExecError(redactText(details.message, options.auth), {
-      code: details.code,
-      stdout: redactText(details.stdout, options.auth),
-      stderr: redactText(details.stderr, options.auth),
-    });
-  }
+      const runner = options.exec ?? defaultGitRunner;
+      const hooksPath = options.hooksPath ?? nullHooksPath;
+      const fullArgs: readonly string[] = [
+        '-c',
+        `core.hooksPath=${hooksPath}`,
+        '-c',
+        'submodule.recurse=false',
+        ...args,
+      ];
+      const env = buildGitEnv(options.env, options.auth);
+      const runnerOptions: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal } = {
+        cwd: options.cwd,
+        env,
+        timeoutMs: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
+      };
+      if (options.signal !== undefined) {
+        runnerOptions.signal = options.signal;
+      }
+
+      try {
+        const output = await runner(fullArgs, runnerOptions);
+        span.setAttribute('git.exit_code', 0);
+        span.setAttribute('operation.outcome', 'success');
+        span.setStatus({ code: SpanStatusCode.OK });
+        return output;
+      } catch (error) {
+        const details = extractErrorDetails(error);
+        const killed = error instanceof Error && (error as Error & { killed?: unknown }).killed === true;
+        timedOut = killed || details.code === 'ETIMEDOUT' || options.signal?.aborted === true;
+
+        const gitError = new GitExecError(redactText(details.message, options.auth), {
+          code: details.code,
+          stdout: redactText(details.stdout, options.auth),
+          stderr: redactText(details.stderr, options.auth),
+        });
+
+        const isNumericExitCode = typeof details.code === 'number' && Number.isInteger(details.code);
+        if (isNumericExitCode) {
+          span.setAttribute('git.exit_code', details.code as number);
+        }
+
+        const isExpectedExit =
+          !timedOut &&
+          isNumericExitCode &&
+          options.expectedExitCodes !== undefined &&
+          options.expectedExitCodes.includes(details.code as number);
+
+        if (isExpectedExit) {
+          outcome = 'success';
+          span.setAttribute('operation.outcome', 'success');
+          span.setStatus({ code: SpanStatusCode.OK });
+          throw gitError;
+        }
+
+        outcome = 'failure';
+        const failAttrs: Record<string, unknown> = { 'git.subcommand': subcommand };
+        if (isNumericExitCode) {
+          failAttrs['git.exit_code'] = details.code;
+        }
+        if (timedOut) {
+          span.setAttribute('git.timed_out', true);
+          failAttrs['git.timed_out'] = true;
+        }
+        span.setAttribute('operation.outcome', 'failure');
+        const recorded = recordSafeFailure(gitError, 'error', failAttrs);
+        errorCode = recorded.code;
+        throw gitError;
+      } finally {
+        const meter = metrics.getMeter(GIT_SCOPE);
+        const labels = {
+          'git.subcommand': subcommand,
+          'operation.outcome': outcome,
+          ...(timedOut ? { 'git.timed_out': true } : {}),
+          ...(errorCode !== undefined ? { 'error.code': errorCode } : {}),
+        };
+        meter.createCounter('factory.git.exec.count').add(1, labels);
+        meter.createHistogram('factory.git.exec.duration', { unit: 's' }).record((performance.now() - start) / 1_000, labels);
+        span.end();
+      }
+    },
+  );
 }

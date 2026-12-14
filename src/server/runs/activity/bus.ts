@@ -1,4 +1,23 @@
+import { metrics } from '@opentelemetry/api';
 import type { ActivityEventRecord } from './types.js';
+
+const SSE_SCOPE = 'software-factory.sse';
+const activeBuses = new Set<ActivityEventBus>();
+const registeredMeters = new WeakSet<object>();
+
+function ensureSseGaugeRegistered(): void {
+  const meter = metrics.getMeter(SSE_SCOPE);
+  if (registeredMeters.has(meter)) return;
+  registeredMeters.add(meter);
+  const gauge = meter.createObservableGauge('factory.sse.streams.active', {
+    description: 'Active run activity SSE streams',
+  });
+  gauge.addCallback((result) => {
+    let total = 0;
+    for (const bus of activeBuses) total += bus.activeStreamCount();
+    result.observe(total);
+  });
+}
 
 export type ActivityStreamMessage =
   | { type: 'event'; event: ActivityEventRecord }
@@ -14,6 +33,7 @@ export interface ActivityEventBus {
 }
 
 export function createActivityEventBus(): ActivityEventBus {
+  ensureSseGaugeRegistered();
   const listenersByRun = new Map<string, Set<(msg: ActivityStreamMessage) => void>>();
   const streams = new Set<() => void>();
 
@@ -29,7 +49,7 @@ export function createActivityEventBus(): ActivityEventBus {
     }
   }
 
-  return {
+  const bus: ActivityEventBus = {
     publish(event: ActivityEventRecord): void {
       dispatch(event.runId, { type: 'event', event });
     },
@@ -51,9 +71,12 @@ export function createActivityEventBus(): ActivityEventBus {
       };
     },
     trackStream(closeFn: () => void): () => void {
+      ensureSseGaugeRegistered();
       streams.add(closeFn);
+      activeBuses.add(bus);
       return () => {
         streams.delete(closeFn);
+        if (streams.size === 0) activeBuses.delete(bus);
       };
     },
     closeAllStreams(): void {
@@ -65,9 +88,12 @@ export function createActivityEventBus(): ActivityEventBus {
           // Best-effort close on shutdown.
         }
       }
+      activeBuses.delete(bus);
     },
     activeStreamCount(): number {
       return streams.size;
     },
   };
+
+  return bus;
 }

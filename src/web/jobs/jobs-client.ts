@@ -1,4 +1,6 @@
+import { context, type Context } from '@opentelemetry/api';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
+import { tracedFetch } from '../telemetry/fetch.js';
 import type {
   ArtifactBranchDriftResponse,
   CreateJobRequest,
@@ -38,15 +40,17 @@ function newRequestId(): string {
   return crypto.randomUUID();
 }
 
-async function fetchCsrfToken(signal?: AbortSignal): Promise<string> {
-  const response = await fetch('/api/auth/csrf', signal ? { signal } : undefined);
+async function fetchCsrfToken(signal?: AbortSignal, traceContext?: Context): Promise<string> {
+  const parentCtx = traceContext ?? context.active();
+  const response = await tracedFetch('/api/auth/csrf', signal ? { signal } : undefined, parentCtx);
   if (!response.ok) throw await JobsApiError.from(response);
   const body = await response.json() as { csrfToken: string };
   return body.csrfToken;
 }
 
-async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, signal ? { signal } : undefined);
+async function readJson<T>(url: string, signal?: AbortSignal, traceContext?: Context): Promise<T> {
+  const parentCtx = traceContext ?? context.active();
+  const response = await tracedFetch(url, signal ? { signal } : undefined, parentCtx);
   if (!response.ok) throw await JobsApiError.from(response);
   return await response.json() as T;
 }
@@ -56,16 +60,18 @@ async function mutateJson<T>(
   method: 'POST' | 'PATCH' | 'DELETE',
   body?: object,
   signal?: AbortSignal,
+  traceContext?: Context,
 ): Promise<T> {
-  const csrfToken = await fetchCsrfToken(signal);
+  const parentCtx = traceContext ?? context.active();
+  const csrfToken = await fetchCsrfToken(signal, parentCtx);
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(url, {
+  const response = await tracedFetch(url, {
     method,
     headers,
     ...(signal ? { signal } : {}),
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
+  }, parentCtx);
   if (!response.ok) throw await JobsApiError.from(response);
   return await response.json() as T;
 }
@@ -73,16 +79,21 @@ async function mutateJson<T>(
 const connPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
 const jobPath = (connectionId: string, jobId: string) => `${connPath(connectionId)}/jobs/${encodeURIComponent(jobId)}`;
 
-export function listJobs(signal?: AbortSignal): Promise<JobsListResponse> {
-  return readJson<JobsListResponse>('/api/jobs', signal);
+export function listJobs(signal?: AbortSignal, traceContext?: Context): Promise<JobsListResponse> {
+  return readJson<JobsListResponse>('/api/jobs', signal, traceContext);
 }
 
-export function syncJobs(connectionId?: string, signal?: AbortSignal): Promise<JobsSyncResponse> {
+export function syncJobs(
+  connectionId?: string,
+  signal?: AbortSignal,
+  traceContext?: Context,
+): Promise<JobsSyncResponse> {
   return mutateJson<JobsSyncResponse>(
     '/api/jobs/sync',
     'POST',
     connectionId ? { connectionId } : {},
     signal,
+    traceContext,
   );
 }
 

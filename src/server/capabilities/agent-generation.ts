@@ -5,6 +5,7 @@ import type { CloudEvent } from '../tasks/cloud-launch.js';
 import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../identity/copilot-runtime.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { domainOperation, recordCapabilityOperation } from '../telemetry/domain.js';
 import { stripSkillMarkdownFence } from './skill-generation.js';
 
 type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
@@ -98,39 +99,49 @@ export function createAgentGenerator(options: {
   timeoutMs?: number;
 }): AgentGenerator {
   const { token, create = createGenerationSdk, timeoutMs = 65_000 } = options;
-  return async (requester, description, parent) => {
-    const deadline = AbortSignal.timeout(timeoutMs);
-    const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
-    try {
-      const credential = await waitFor(token(requester), signal);
-      return await withCopilotRuntime(credential, create, async (client) => {
-        const status = await client.getAuthStatus();
-        if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
-        const turnId = randomUUID();
-        const session = await client.createSession({
-          availableTools: [],
-          onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
-        });
-        const output = await finalReply(session, buildAgentGenerationPrompt(description), turnId, signal);
-        const agentMd = stripSkillMarkdownFence(output);
+  return async (requester, description, parent) =>
+    domainOperation(
+      'capability.ai_generate',
+      { 'capability.kind': 'agent', 'capability.action': 'ai_generate' },
+      async () => {
+        const deadline = AbortSignal.timeout(timeoutMs);
+        const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
         try {
-          parseAgentMd(agentMd);
+          const credential = await waitFor(token(requester), signal);
+          const result = await withCopilotRuntime(credential, create, async (client) => {
+            const status = await client.getAuthStatus();
+            if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+            const turnId = randomUUID();
+            const session = await client.createSession({
+              availableTools: [],
+              onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
+            });
+            const output = await finalReply(session, buildAgentGenerationPrompt(description), turnId, signal);
+            const agentMd = stripSkillMarkdownFence(output);
+            try {
+              parseAgentMd(agentMd);
+            } catch (error) {
+              if (error instanceof AgentInvalid) throw new ApiFailure('INVALID_AGENT', undefined, error.fields);
+              throw error;
+            }
+            return agentMd;
+          }, timeoutMs, Math.min(20_000, timeoutMs), signal);
+          recordCapabilityOperation('agent', 'ai_generate', 'success');
+          return result;
         } catch (error) {
-          if (error instanceof AgentInvalid) throw new ApiFailure('INVALID_AGENT', undefined, error.fields);
-          throw error;
+          recordCapabilityOperation('agent', 'ai_generate', 'failure');
+          if (error instanceof CopilotAgentGenerationError) throw new ApiFailure(error.code);
+          if (error instanceof ApiFailure) throw error;
+          if (parent?.aborted) throw parent.reason;
+          if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+            throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+          }
+          throw new ApiFailure('PROVIDER_ERROR');
         }
-        return agentMd;
-      }, timeoutMs, Math.min(20_000, timeoutMs), signal);
-    } catch (error) {
-      if (error instanceof CopilotAgentGenerationError) throw new ApiFailure(error.code);
-      if (error instanceof ApiFailure) throw error;
-      if (parent?.aborted) throw parent.reason;
-      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-        throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
-      }
-      throw new ApiFailure('PROVIDER_ERROR');
-    }
-  };
+      },
+      () => false,
+      false,
+    );
 }
 
 function waitFor<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {

@@ -85,8 +85,8 @@ if (import.meta.main) {
     clientId: process.env['FACTORY_GITHUB_CLIENT_ID'], terminal,
     repository: process.argv.length === 5 ? repository : undefined, repositoryId, userId,
   }, {
-    show: console.log,
-    report: console.error,
+    show: (message) => { process.stdout.write(`${message}\n`); },
+    report: (message) => { process.stderr.write(`${message}\n`); },
     async confirm(label) {
       const shell = createInterface({ input: process.stdin, output: process.stdout });
       try {

@@ -1,5 +1,9 @@
 import * as fs from 'node:fs';
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -142,12 +146,53 @@ it('warns without failing when forceStop or temp directory removal throws', asyn
   });
   const client = runtime();
   vi.mocked(client.forceStop).mockRejectedValueOnce(new Error('stop failed'));
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  const spanExporter = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter })],
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+    instrumentations: [],
+  });
   try {
-    await expect(withCopilotRuntime('fixture', async () => client, async () => 'done')).resolves.toBe('done');
-    expect(warn).toHaveBeenCalledWith('Copilot runtime cleanup could not be confirmed.');
-    expect(warn).toHaveBeenCalledWith('Copilot runtime temporary directory could not be removed.');
-  } finally { warn.mockRestore(); }
+    let parentTraceId = '';
+    let parentSpanId = '';
+    await trace.getTracer('test').startActiveSpan('copilot.catalog', async (span) => {
+      parentTraceId = span.spanContext().traceId;
+      parentSpanId = span.spanContext().spanId;
+      try {
+        await expect(withCopilotRuntime('fixture', async () => client, async () => 'done')).resolves.toBe('done');
+      } finally {
+        span.end();
+      }
+    });
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'COPILOT_RUNTIME_CLEANUP_UNCONFIRMED',
+      attributes: expect.objectContaining({
+        'reason.code': 'COPILOT_RUNTIME_CLEANUP_UNCONFIRMED',
+        trace_id: parentTraceId,
+        span_id: parentSpanId,
+      }),
+    }));
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED',
+      attributes: expect.objectContaining({
+        'reason.code': 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED',
+        trace_id: parentTraceId,
+        span_id: parentSpanId,
+      }),
+    }));
+    const finishedSpan = spanExporter.getFinishedSpans().find((s) => s.spanContext().spanId === parentSpanId);
+    expect(finishedSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+  } finally {
+    await telemetry.shutdown();
+    logs.disable();
+    trace.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
 });
 
 it('swallows a late rejection when aborted synchronously before deadline attaches', async () => {

@@ -12,6 +12,7 @@
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import StatusChip from '../status/StatusChip.svelte';
   import type { Status } from '../status/families.js';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,
@@ -134,7 +135,12 @@
     syncing = true;
     syncNote = '';
     try {
-      syncNote = await syncConnections(scopeParts.checked, loader.signal);
+      const targets = scopeParts.checked;
+      syncNote = await trackAction('ui.action.work.repo_sync', {
+        'ui.component': 'PullRequestsPage',
+        count: targets.length,
+        ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
+      }, () => syncConnections(targets, loader.signal));
       await loader.load();
     } catch {
       syncNote = 'Sync could not be started. Try again.';
@@ -146,7 +152,10 @@
   function switchState(next: 'active' | 'closed') {
     if (stateFilter === next) return;
     stateFilter = next;
-    void loader.load();
+    void trackAction('ui.action.work.filter_change', {
+      'ui.component': 'PullRequestsPage',
+      'operation.name': next,
+    }, () => loader.load());
   }
 </script>
 

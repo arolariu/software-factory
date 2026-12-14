@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events';
+import { domainOperation } from '../telemetry/domain.js';
 import type { ListedToolInput } from './tool-definitions.js';
 
 // Header names are in lower case.
@@ -84,63 +85,75 @@ function messageFor(reply: HttpReply, id: number): Record<string, unknown> {
 export async function listRemoteTools(
   endpoint: { url: string; headers: Record<string, string>; timeoutMs: number },
   transport: HttpTransport,
-  options: { deadlineMs?: number; maxPages?: number; maxTools?: number } = {},
+  options: { deadlineMs?: number; maxPages?: number; maxTools?: number; serverId?: string } = {},
 ): Promise<ListedToolInput[]> {
-  const { deadlineMs = listingLimits.deadlineMs, maxPages = listingLimits.maxPages, maxTools = listingLimits.maxTools } = options;
-  // One deadline covers the whole listing. Every request gets its signal, and a request still pending at the deadline is
-  // abandoned, even by a transport that ignores the signal.
-  const deadline = new AbortController();
-  const { signal } = deadline;
-  const expired = Promise.withResolvers<never>();
-  const expiry = addAbortListener(signal, () => expired.reject(signal.reason));
-  const timer = setTimeout(() => deadline.abort(new ListingFailure('TIMEOUT')), Math.min(endpoint.timeoutMs, deadlineMs));
-  let sessionHeaders: Record<string, string> = {};
-  let lastId = 0;
+  return domainOperation(
+    'mcp.list_tools',
+    {
+      'capability.kind': 'mcp',
+      'capability.action': 'list_tools',
+      ...(options.serverId ? { 'mcp.id': options.serverId } : {}),
+    },
+    async () => {
+      const { deadlineMs = listingLimits.deadlineMs, maxPages = listingLimits.maxPages, maxTools = listingLimits.maxTools } = options;
+      // One deadline covers the whole listing. Every request gets its signal, and a request still pending at the deadline is
+      // abandoned, even by a transport that ignores the signal.
+      const deadline = new AbortController();
+      const { signal } = deadline;
+      const expired = Promise.withResolvers<never>();
+      const expiry = addAbortListener(signal, () => expired.reject(signal.reason));
+      const timer = setTimeout(() => deadline.abort(new ListingFailure('TIMEOUT')), Math.min(endpoint.timeoutMs, deadlineMs));
+      let sessionHeaders: Record<string, string> = {};
+      let lastId = 0;
 
-  const post = async (message: Record<string, unknown>) => {
-    const headers = {
-      ...endpoint.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...sessionHeaders,
-    };
-    const body = JSON.stringify({ jsonrpc: '2.0', ...message });
-    const reply = await Promise.race([
-      transport({ url: endpoint.url, headers, body, signal, maxBytes: listingLimits.replyBytes }), expired.promise,
-    ]);
-    refuseStatus(reply.status);
-    return reply;
-  };
-  const call = async (method: string, params?: Record<string, unknown>) => {
-    const id = ++lastId;
-    const reply = await post({ id, method, ...(params && { params }) });
-    const message = messageFor(reply, id);
-    if ('error' in message) throw new ListingFailure('SERVER_ERROR');
-    const result = message['result'];
-    if (!isRecord(result)) throw new ListingFailure('MALFORMED_RESPONSE');
-    return { reply, result };
-  };
+      const post = async (message: Record<string, unknown>) => {
+        const headers = {
+          ...endpoint.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...sessionHeaders,
+        };
+        const body = JSON.stringify({ jsonrpc: '2.0', ...message });
+        const reply = await Promise.race([
+          transport({ url: endpoint.url, headers, body, signal, maxBytes: listingLimits.replyBytes }), expired.promise,
+        ]);
+        refuseStatus(reply.status);
+        return reply;
+      };
+      const call = async (method: string, params?: Record<string, unknown>) => {
+        const id = ++lastId;
+        const reply = await post({ id, method, ...(params && { params }) });
+        const message = messageFor(reply, id);
+        if ('error' in message) throw new ListingFailure('SERVER_ERROR');
+        const result = message['result'];
+        if (!isRecord(result)) throw new ListingFailure('MALFORMED_RESPONSE');
+        return { reply, result };
+      };
 
-  try {
-    const initialized = await call('initialize', { protocolVersion: supportedProtocolVersions[0], capabilities: {}, clientInfo });
-    const version = initialized.result['protocolVersion'];
-    if (!isSupported(version)) throw new ListingFailure('UNSUPPORTED_PROTOCOL');
-    const sessionId = initialized.reply.headers['mcp-session-id'];
-    sessionHeaders = { ...(sessionId && { 'Mcp-Session-Id': sessionId }), 'MCP-Protocol-Version': version };
-    await post({ method: 'notifications/initialized' });
-    // The tools are untrusted: recording the listing checks each one.
-    const tools: unknown[] = [];
-    let cursor: string | undefined;
-    for (let page = 1; ; page++) {
-      const { result } = await call('tools/list', cursor === undefined ? undefined : { cursor });
-      const listed = result['tools'];
-      if (!Array.isArray(listed)) throw new ListingFailure('MALFORMED_RESPONSE');
-      if (tools.length + listed.length > maxTools) throw new ListingFailure('TOO_MANY_TOOLS');
-      tools.push(...listed);
-      const next = result['nextCursor'];
-      if (typeof next !== 'string') return tools as ListedToolInput[];
-      if (page >= maxPages) throw new ListingFailure('TOO_MANY_TOOLS');
-      cursor = next;
-    }
-  } finally {
-    clearTimeout(timer);
-    expiry[Symbol.dispose]();
-  }
+      try {
+        const initialized = await call('initialize', { protocolVersion: supportedProtocolVersions[0], capabilities: {}, clientInfo });
+        const version = initialized.result['protocolVersion'];
+        if (!isSupported(version)) throw new ListingFailure('UNSUPPORTED_PROTOCOL');
+        const sessionId = initialized.reply.headers['mcp-session-id'];
+        sessionHeaders = { ...(sessionId && { 'Mcp-Session-Id': sessionId }), 'MCP-Protocol-Version': version };
+        await post({ method: 'notifications/initialized' });
+        // The tools are untrusted: recording the listing checks each one.
+        const tools: unknown[] = [];
+        let cursor: string | undefined;
+        for (let page = 1; ; page++) {
+          const { result } = await call('tools/list', cursor === undefined ? undefined : { cursor });
+          const listed = result['tools'];
+          if (!Array.isArray(listed)) throw new ListingFailure('MALFORMED_RESPONSE');
+          if (tools.length + listed.length > maxTools) throw new ListingFailure('TOO_MANY_TOOLS');
+          tools.push(...listed);
+          const next = result['nextCursor'];
+          if (typeof next !== 'string') return tools as ListedToolInput[];
+          if (page >= maxPages) throw new ListingFailure('TOO_MANY_TOOLS');
+          cursor = next;
+        }
+      } finally {
+        clearTimeout(timer);
+        expiry[Symbol.dispose]();
+      }
+    },
+    () => false,
+    false,
+  );
 }

@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import When from '../format/When.svelte';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     openRunActivityStream,
     readRunActivity,
@@ -307,17 +308,22 @@
     loadingEarlier = true;
     earlierError = '';
     try {
-      const page = await readRunActivity(
-        runId,
-        {
-          minLevel,
-          categories: selectedCategories.length > 0 ? selectedCategories : undefined,
-          sessionId: activeSessionFilter,
-          pieceId: pieceFilter,
-          beforeSeq: oldest,
-          limit: Math.min(200, maxEvents),
-        },
-        ac.signal,
+      const page = await trackAction(
+        'ui.action.activity.load_earlier',
+        { 'ui.component': 'RunActivityTab', 'run.id': runId },
+        () =>
+          readRunActivity(
+            runId,
+            {
+              minLevel,
+              categories: selectedCategories.length > 0 ? selectedCategories : undefined,
+              sessionId: activeSessionFilter,
+              pieceId: pieceFilter,
+              beforeSeq: oldest,
+              limit: Math.min(200, maxEvents),
+            },
+            ac.signal,
+          ),
       );
       if (gen !== loadGeneration || ac.signal.aborted) return;
       const existing = new Set(events.map((e) => e.seq));

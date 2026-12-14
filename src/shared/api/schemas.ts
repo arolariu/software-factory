@@ -28,6 +28,7 @@ import { opaqueIdSegment } from './opaque-id.js';
 
 export { opaqueIdSegment } from './opaque-id.js';
 export * from './job-schemas.js';
+export * from './telemetry-schemas.js';
 
 export const strictObject = <P extends Record<string, TSchema>>(properties: P) =>
   Type.Object(properties, { additionalProperties: false });

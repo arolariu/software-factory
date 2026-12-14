@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import SQLite from 'better-sqlite3';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { AGENT_GIT_BRANCH, serializeAgentMd } from '../../shared/agent-format.js';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
@@ -166,7 +168,9 @@ describe('agent-store', () => {
 
   it('rejects reserved built-in names before seeding, invalid duplicates, and warns if an owner holds a built-in name', () => {
     const db = setupDb();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const exporter = new InMemoryLogRecordExporter();
+    logs.disable();
+    logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
     try {
       const store = createAgentStore(db);
       try {
@@ -203,9 +207,13 @@ describe('agent-store', () => {
         VALUES ('o1', 1, '${'a'.repeat(64)}', 'Custom', 'planning', NULL, '[]', '[]', '---\nname: planner\ndescription: Custom\n---\n',
         0, 'owner', NULL, NULL, 'software-factory/agents', 'agents/planner.agent.md', NULL, 1)`).run();
       store.seedBuiltIns(builtInAgents, 'rel-1');
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Built-in agent planner was not installed'));
+      expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+        severityText: 'WARN',
+        body: 'BUILT_IN_AGENT_NAME_IN_USE',
+        attributes: expect.objectContaining({ 'capability.kind': 'agent', 'capability.action': 'seed' }),
+      }));
     } finally {
-      warn.mockRestore();
+      logs.disable();
       db.close();
     }
   });

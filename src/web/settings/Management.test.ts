@@ -3,15 +3,41 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import AppShell from '../AppShell.svelte';
+import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
 
 type Accounts = ApiDto<'copilotAccounts'>;
 type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];
 
 let cleanup: (() => Promise<void>) | undefined;
 
+async function enableTelemetryLogSpy() {
+  const handle = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      return new Response(null, { status: 204 });
+    }),
+  });
+  await handle.ready;
+  return vi.spyOn(handle, 'recordLog');
+}
+
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  await getBrowserTelemetry()?.shutdown();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -505,7 +531,7 @@ it("lists enabled models in run defaults and saves each role independently", asy
 });
 
 it('reports a team-runs error response without showing save success', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   const wire = signedInOwner();
   const original = wire.getMockImplementation()!;
   wire.mockImplementation(async (url, init) => {
@@ -519,12 +545,16 @@ it('reports a team-runs error response without showing save success', async () =
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'Management' },
+  }));
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
 });
 
 it('reports a rejected team-runs save without showing save success', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   const wire = signedInOwner();
   const original = wire.getMockImplementation()!;
   wire.mockImplementation(async (url, init) => {
@@ -538,13 +568,17 @@ it('reports a rejected team-runs save without showing save success', async () =>
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'Management' },
+  }));
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
 });
 
 it('ignores a repeated run-default save while the PUT is pending and reports rejection', async () => {
   const pending = Promise.withResolvers<Response>();
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   const wire = signedInOwner((init) => init?.method === 'PUT' ? pending.promise : json({
     workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null,
   }), {
@@ -564,12 +598,16 @@ it('ignores a repeated run-default save while the PUT is pending and reports rej
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'Management' },
+  }));
   await expect.element(button).toBeEnabled();
 });
 
 it('reports a run-default error response without showing save success', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   signedInOwner((init) => init?.method === 'PUT' ? new Response(null, { status: 503 }) : json({
     workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null,
   }), {
@@ -584,7 +622,11 @@ it('reports a run-default error response without showing save success', async ()
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'Management' },
+  }));
   await expect.element(button).toBeEnabled();
 });
 

@@ -19,6 +19,7 @@ import {
   type Availability,
 } from './states.js';
 import { runStates, type PieceRecord, type RunRecord, type RunState } from './types.js';
+import { recordSessionFinished, recordSessionStarted } from '../telemetry/domain.js';
 
 export interface RemoteRunSnapshot {
   snapshot: RunBranchSnapshot;
@@ -162,7 +163,18 @@ export function createRunCommands(deps: {
 
   function deactivatePlanner(runId: string): void {
     const planner = store.activeSession(runId, 'planner', null);
-    if (planner) store.updateSession(planner.id, { active: false });
+    if (!planner) return;
+    store.updateSession(planner.id, { active: false });
+    const run = store.run(runId);
+    if (!run || run.workMode !== 'github_managed') return;
+    const state = planner.providerState;
+    const outcome = planner.turnEndedAt !== null || state === 'completed' || state === 'idle'
+      ? 'success'
+      : state === 'failed' || state === 'timed_out' ? 'failure' : 'cancelled';
+    queueMicrotask(() => {
+      const persisted = store.sessions(runId).find(({ id }) => id === planner.id);
+      if (persisted && !persisted.active) recordSessionFinished(planner.role, outcome, run.workMode);
+    });
   }
 
   function recheck(run: RunRecord, pieces: readonly PieceRecord[]): void {
@@ -275,12 +287,18 @@ export function createRunCommands(deps: {
           || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false)),
       ).length + 1
       : effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
-    store.addSession({
+    const session = store.addSession({
       runId: run.id, pieceId: null, role: 'resolver', workMode: run.workMode,
       model: run.workMode === 'factory_managed' ? run.implementer.model : 'auto',
       reasoningEffort: run.workMode === 'factory_managed' ? run.implementer.reasoningEffort : null,
       sessionId: null, headSha: pull.headSha, pendingTurnId: `${prefix}${nextAttempt}`,
     });
+    if (run.workMode === 'github_managed') {
+      queueMicrotask(() => {
+        const persisted = store.sessions(run.id).find(({ id }) => id === session.id);
+        if (persisted?.active) recordSessionStarted(session.role, run.workMode);
+      });
+    }
     store.addActivity(run.id, 'note', `Requested Copilot visual-evidence retry ${nextAttempt}`);
   }
 

@@ -1,4 +1,8 @@
+import { isSpanContextValid, trace } from '@opentelemetry/api';
 import type { RunStore } from '../../persistence/run-store.js';
+import { recordActivityEvent, recordActivityTierCapped } from '../../telemetry/domain.js';
+import { logEvent } from '../../telemetry/logger.js';
+import { sanitizeAttributes } from '../../telemetry/sanitize.js';
 import type { ActivityEventBus } from './bus.js';
 import { fitActivityPayload, redactSecrets } from './redact.js';
 import {
@@ -8,6 +12,16 @@ import {
   type ActivityIngestPort,
   type ActivityLevel,
 } from './types.js';
+
+const SPAN_MIRRORED_SDK_TYPES = new Set([
+  'subagent.started',
+  'subagent.completed',
+  'subagent.failed',
+  'skill.invoked',
+  'session.skills_loaded',
+  'session.compaction_start',
+  'session.compaction_complete',
+]);
 
 type CappedActivityLevel = 3 | 4 | 5;
 export type CappedActivityLevelName = 'info' | 'debug' | 'trace';
@@ -117,6 +131,14 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
             occurredAt: at,
           });
           if (cappedRecord !== null) {
+            recordActivityTierCapped(tierName, input.runtimeSource);
+            logEvent('warn', 'ACTIVITY_TIER_CAPPED', {
+              'run.id': input.runId,
+              'session.row_id': sessionRowId,
+              'activity.tier': tierName,
+              'activity.runtime_source': input.runtimeSource,
+              count: cap,
+            });
             scheduleAfterCommit(() => bus.publish(cappedRecord));
           }
         }
@@ -130,6 +152,14 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
     const safeTitle = (redactedTitle || trimmedSdkType || 'Activity event').slice(0, 300);
     const safeSdkType = (trimmedSdkType || 'unknown').slice(0, 128);
 
+    const activeSpan = trace.getActiveSpan();
+    const spanCtx = activeSpan?.spanContext();
+    const activeTraceId = spanCtx && isSpanContextValid(spanCtx) ? spanCtx.traceId : undefined;
+    const payloadWithTrace =
+      activeTraceId !== undefined && input.payload['traceId'] === undefined
+        ? { ...input.payload, traceId: activeTraceId }
+        : input.payload;
+
     const saved = store.appendActivityEvent({
       ...input,
       pieceId: input.pieceId ?? null,
@@ -138,13 +168,29 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
       parentEventId: input.parentEventId ?? null,
       sdkType: safeSdkType,
       title: safeTitle,
-      payload: fitActivityPayload(input.payload),
+      payload: fitActivityPayload(payloadWithTrace),
       occurredAt: at,
     });
     if (saved === null) return null;
 
     if (cappedTier !== undefined) {
       cappedTier.state.counts[cappedTier.level] += 1;
+    }
+
+    const levelName = numberToLevel(saved.level);
+    recordActivityEvent(saved.category, levelName, saved.runtimeSource);
+    if (activeSpan && SPAN_MIRRORED_SDK_TYPES.has(saved.sdkType)) {
+      activeSpan.addEvent(
+        `activity.${saved.sdkType}`,
+        sanitizeAttributes({
+          'run.id': saved.runId,
+          ...(saved.sessionRowId ? { 'session.row_id': saved.sessionRowId } : {}),
+          'activity.category': saved.category,
+          'activity.level': levelName,
+          'activity.runtime_source': saved.runtimeSource,
+          'activity.sdk_type': saved.sdkType,
+        }),
+      );
     }
 
     scheduleAfterCommit(() => bus.publish(saved));

@@ -20,6 +20,8 @@ import type { RunnerCopilotGrantStore } from '../identity/runner-grants.js';
 import { sessionHash, type SetupStore } from '../management/setup.js';
 import type { ArtifactBranchStore } from '../repositories/artifact-branch-store.js';
 import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
+import { domainSyncOperation, observeByocRunners } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 import { createRunnerCopilotFlows, type RunnerFlowStart } from './copilot-flows.js';
 import { createGatewaySupervisor, type GatewaySpawnFn } from './gateway-supervisor.js';
 import {
@@ -226,6 +228,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
 
   let started = false;
   let lastAllowPairing = false;
+  let stopObservingRunners: (() => void) | null = null;
   let pairingSweepTimer: ReturnType<typeof setInterval> | null = null;
   let copilotPollTimer: ReturnType<typeof setInterval> | null = null;
   let artifactRetryTimer: ReturnType<typeof setInterval> | null = null;
@@ -349,7 +352,12 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     if (pendingCloses.has(connId)) return;
     try {
       processFrame(connId, line);
-    } catch {
+    } catch (error) {
+      const conn = activeConnections.get(connId);
+      logEvent('error', 'BYOC_FRAME_FAILED', {
+        'byoc.event': 'frame_error',
+        ...(conn?.runnerId ? { 'runner.id': conn.runnerId } : {}),
+      }, error);
       onLog?.('error', 'Failed to handle runner frame');
       scheduleClose(connId, false);
     }
@@ -370,63 +378,70 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
 
     switch (parsed.method) {
       case 'pair.claim': {
-        if (!parsed.params.protocolVersions.includes(PROTOCOL_VERSION)) {
-          gateway.send(
-            connId,
-            jsonRpcError(parsed.id, RPC_UNSUPPORTED_PROTOCOL, 'Unsupported protocol version', {
-              code: 'UNSUPPORTED_PROTOCOL',
-            }),
-          );
-          scheduleClose(connId, false);
-          return;
-        }
-        const claimed = store.claimPairing({
-          secretHash: sha256Hex(parsed.params.secret),
-          publicKey: conn.remoteKey,
-          name: sanitizeRunnerName(parsed.params.runnerName),
-          platform: parsed.params.platform,
-          arch: parsed.params.arch,
-          version: sanitizeVersion(parsed.params.version),
-          protocolVersion: PROTOCOL_VERSION,
-        });
-        if (claimed.kind === 'already_claimed') {
+        domainSyncOperation('byoc.pairing', { 'byoc.event': 'pair_claim' }, () => {
+          if (!parsed.params.protocolVersions.includes(PROTOCOL_VERSION)) {
+            gateway.send(
+              connId,
+              jsonRpcError(parsed.id, RPC_UNSUPPORTED_PROTOCOL, 'Unsupported protocol version', {
+                code: 'UNSUPPORTED_PROTOCOL',
+              }),
+            );
+            scheduleClose(connId, false);
+            return;
+          }
+          const claimed = store.claimPairing({
+            secretHash: sha256Hex(parsed.params.secret),
+            publicKey: conn.remoteKey,
+            name: sanitizeRunnerName(parsed.params.runnerName),
+            platform: parsed.params.platform,
+            arch: parsed.params.arch,
+            version: sanitizeVersion(parsed.params.version),
+            protocolVersion: PROTOCOL_VERSION,
+          });
+          if (claimed.kind === 'already_claimed') {
+            gateway.send(
+              connId,
+              jsonRpcResult(parsed.id, {
+                instanceName,
+                runnerId: claimed.runner.id,
+                state: claimed.runner.state,
+              }),
+            );
+            if (!conn.authenticated) {
+              scheduleClose(connId, false);
+            }
+            return;
+          }
+          if (conn.authenticated) {
+            gateway.send(connId, jsonRpcError(parsed.id, RPC_INVALID_PAIRING, 'Already paired'));
+            return;
+          }
+          if (claimed.kind === 'revoked_key') {
+            gateway.closeConnection(connId, true);
+            return;
+          }
+          if (claimed.kind === 'duplicate_key' || claimed.kind === 'invalid_or_expired') {
+            gateway.send(connId, jsonRpcError(parsed.id, RPC_INVALID_PAIRING, 'Pairing ticket is invalid or expired'));
+            scheduleClose(connId, false);
+            return;
+          }
+          pushPolicy();
+          logEvent('info', 'BYOC_RUNNER_PAIRED', {
+            'runner.id': claimed.runner.id,
+            'byoc.event': 'pair_claimed',
+            'byoc.state': 'needs_copilot',
+          });
           gateway.send(
             connId,
             jsonRpcResult(parsed.id, {
               instanceName,
               runnerId: claimed.runner.id,
-              state: claimed.runner.state,
+              state: 'needs_copilot',
             }),
           );
-          if (!conn.authenticated) {
-            scheduleClose(connId, false);
-          }
-          return;
-        }
-        if (conn.authenticated) {
-          gateway.send(connId, jsonRpcError(parsed.id, RPC_INVALID_PAIRING, 'Already paired'));
-          return;
-        }
-        if (claimed.kind === 'revoked_key') {
-          gateway.closeConnection(connId, true);
-          return;
-        }
-        if (claimed.kind === 'duplicate_key' || claimed.kind === 'invalid_or_expired') {
-          gateway.send(connId, jsonRpcError(parsed.id, RPC_INVALID_PAIRING, 'Pairing ticket is invalid or expired'));
           scheduleClose(connId, false);
-          return;
-        }
-        pushPolicy();
-        gateway.send(
-          connId,
-          jsonRpcResult(parsed.id, {
-            instanceName,
-            runnerId: claimed.runner.id,
-            state: 'needs_copilot',
-          }),
-        );
-        scheduleClose(connId, false);
-        publishRunnerAsync({ id: claimed.runner.userId }, claimed.runner);
+          publishRunnerAsync({ id: claimed.runner.userId }, claimed.runner);
+        });
         return;
       }
 
@@ -650,14 +665,16 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     let ownerUserId: string | null;
     try {
       ownerUserId = resolveOwnerUserId();
-    } catch {
+    } catch (error) {
+      logEvent('warn', 'BYOC_ARTIFACT_OWNER_UNRESOLVED', { 'byoc.event': 'artifact_retry' }, error);
       onLog?.('warn', 'Runner artifact retry could not resolve owner');
       return;
     }
     if (!ownerUserId) return;
     artifactRetryPending = workerArtifacts
       .publishPending({ id: ownerUserId }, gateway.status().endpointId)
-      .catch(() => {
+      .catch((error: unknown) => {
+        logEvent('warn', 'BYOC_ARTIFACT_RETRY_FAILED', { 'byoc.event': 'artifact_retry' }, error);
         onLog?.('warn', 'Runner artifact retry worker failed');
       })
       .finally(() => {
@@ -667,6 +684,8 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
 
   function stop(): void {
     started = false;
+    stopObservingRunners?.();
+    stopObservingRunners = null;
     if (pairingSweepTimer !== null) {
       clearInterval(pairingSweepTimer);
       pairingSweepTimer = null;
@@ -686,6 +705,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     start(): void {
       if (started) return;
       started = true;
+      stopObservingRunners = observeByocRunners(() => runnerConnections.size);
       gateway.start();
 
       pairingSweepTimer = setInterval(() => {
@@ -697,7 +717,8 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         if (pollPending) return;
         pollPending = copilotFlows
           .pollNext()
-          .catch(() => {
+          .catch((error: unknown) => {
+            logEvent('warn', 'BYOC_COPILOT_POLLER_FAILED', { 'byoc.event': 'copilot_poll' }, error);
             onLog?.('warn', 'Runner Copilot flow poller failed');
           })
           .finally(() => {
@@ -739,30 +760,37 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     },
 
     createPairing(requester): PairingCreatedDto {
-      const addr = gateway.ticketAddresses();
-      if (!addr) {
-        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      }
-      const secret = randomBytes(32).toString('base64url');
-      let ticket: string;
-      try {
-        ticket = encodePairingTicket({
-          v: 1,
-          gateway: addr,
-          secret,
-          instanceName,
+      return domainSyncOperation('byoc.pairing', { 'byoc.event': 'create_pairing' }, () => {
+        const addr = gateway.ticketAddresses();
+        if (!addr) {
+          throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        }
+        const secret = randomBytes(32).toString('base64url');
+        let ticket: string;
+        try {
+          ticket = encodePairingTicket({
+            v: 1,
+            gateway: addr,
+            secret,
+            instanceName,
+          });
+        } catch {
+          throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        }
+        const expiresAt = now() + PAIRING_TTL_MS;
+        const pairing = store.createPairing(requester.id, sha256Hex(secret), expiresAt);
+        pushPolicy();
+        logEvent('info', 'BYOC_PAIRING_CREATED', {
+          'pairing.id': pairing.id,
+          'byoc.event': 'create_pairing',
+          'byoc.state': 'pending',
         });
-      } catch {
-        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      }
-      const expiresAt = now() + PAIRING_TTL_MS;
-      const pairing = store.createPairing(requester.id, sha256Hex(secret), expiresAt);
-      pushPolicy();
-      return {
-        pairingId: pairing.id,
-        ticket,
-        expiresAt: pairing.expiresAt,
-      };
+        return {
+          pairingId: pairing.id,
+          ticket,
+          expiresAt: pairing.expiresAt,
+        };
+      });
     },
 
     getPairing(requester, pairingId): PairingStatusDto {

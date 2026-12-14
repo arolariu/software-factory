@@ -24,6 +24,8 @@ src/shared/api/**
 !src/shared/api/plugin-schemas.ts
 !src/shared/api/job-schemas.ts
 !src/shared/api/job-schemas.test.ts
+!src/shared/api/telemetry-schemas.ts
+!src/shared/api/telemetry-schemas.test.ts
 !src/shared/api/schemas.test.ts
 !src/shared/agent-format.ts
 !src/shared/agent-format.test.ts
@@ -45,6 +47,7 @@ src/shared/api/**
 !src/shared/line-diff.test.ts
 !src/server/
 src/server/**
+!src/server/bootstrap.ts
 !src/server/build-app.ts
 !src/server/build-app.test.ts
 !src/server/digest.ts
@@ -63,9 +66,14 @@ src/server/http/**
 !src/server/http/capability-routes.test.ts
 !src/server/http/job-routes.ts
 !src/server/http/job-routes.test.ts
+!src/server/http/telemetry-routes.ts
+!src/server/http/telemetry-routes.test.ts
 !src/server/http/routes.test.ts
 !src/server/main.ts
 !src/server/main.test.ts
+!src/server/main-telemetry.test.ts
+!src/server/telemetry/
+!src/server/telemetry/**
 !src/server/provider-http.ts
 !src/server/persistence/
 src/server/persistence/**
@@ -648,6 +656,14 @@ src/web/jobs/**
 !src/web/jobs/JobsPage.svelte
 !src/web/jobs/JobsPage.test.ts
 !src/web/jobs/JobsPage.e2e.test.ts
+!src/web/telemetry/
+src/web/telemetry/**
+!src/web/telemetry/bootstrap.ts
+!src/web/telemetry/fetch.ts
+!src/web/telemetry/actions.ts
+!src/web/telemetry/logger.ts
+!src/web/telemetry/telemetry.test.ts
+!src/web/telemetry/telemetry.e2e.test.ts
 !src-byoc/
 src-byoc/**
 !src-byoc/Cargo.toml

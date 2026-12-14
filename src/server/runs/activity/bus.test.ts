@@ -1,4 +1,7 @@
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { describe, expect, it, vi } from 'vitest';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import type { ActivityEventRecord } from './types.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './bus.js';
 
@@ -116,5 +119,45 @@ describe('createActivityEventBus', () => {
     expect(bus.activeStreamCount()).toBe(0);
     bus.closeAllStreams();
     expect(close3).not.toHaveBeenCalled();
+  });
+
+  it('observes factory.sse.streams.active across active buses without leaking after close', async () => {
+    const reader = new PeriodicExportingMetricReader({
+      exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+      exportIntervalMillis: 60_000,
+    });
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      metricReaders: [reader],
+      instrumentations: [],
+    });
+
+    const bus1 = createActivityEventBus();
+    const bus2 = createActivityEventBus();
+    try {
+      const u1 = bus1.trackStream(() => {});
+      const u2 = bus2.trackStream(() => {});
+      const readGauge = async () => {
+        const collected = await reader.collect();
+        return collected.resourceMetrics.scopeMetrics
+          .flatMap((sm) => sm.metrics)
+          .find((m) => m.descriptor.name === 'factory.sse.streams.active')
+          ?.dataPoints[0]?.value;
+      };
+      expect(await readGauge()).toBe(2);
+      u1();
+      expect(await readGauge()).toBe(1);
+      bus2.closeAllStreams();
+      u2();
+      expect(await readGauge()).toBe(0);
+    } finally {
+      bus1.closeAllStreams();
+      bus2.closeAllStreams();
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
   });
 });

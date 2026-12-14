@@ -1,6 +1,8 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { context, logs, metrics, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
@@ -8,6 +10,7 @@ import { migrate } from '../../persistence/migrations.js';
 import { createRunStore, type NewRun, type RunStore } from '../../persistence/run-store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
 import { createActivityIngest } from '../activity/ingest.js';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
@@ -2080,5 +2083,77 @@ describe('createLocalSessionSupervisor', () => {
     expect(supQ.recoverInterrupted()).toBe(1);
     expect(store.activityEvents(tOrphan.runId, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.error' && e.payload['errorCode'] === 'LOCAL_SESSION_INTERRUPTED')).toBe(true);
     expect(store.localSessionEvents(tOrphan.runId)).toEqual([]);
+  });
+
+  it('restores each queued turn enqueue-time parent trace context when pump() starts the next turn', async () => {
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+
+    const spanExporter = new InMemorySpanExporter();
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+      instrumentations: [],
+    });
+
+    try {
+      const { store, clock } = createTestStore();
+      const { factory, handles } = createFakeClientFactory();
+      const sup = createLocalSessionSupervisor({
+        store,
+        createClient: factory,
+        maxConcurrent: 1,
+        now: () => (clock.now += 10),
+      });
+
+      const turnA = seedTurn(store, 991);
+      const turnB = seedTurn(store, 992);
+
+      const tracer = trace.getTracer('local-sessions-test');
+      const spanA = tracer.startSpan('test.enqueue_run_a', {}, ROOT_CONTEXT);
+      const spanB = tracer.startSpan('test.enqueue_run_b', {}, ROOT_CONTEXT);
+
+      context.with(trace.setSpan(ROOT_CONTEXT, spanA), () => {
+        sup.enqueue(turnA);
+      });
+      await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+      context.with(trace.setSpan(ROOT_CONTEXT, spanB), () => {
+        sup.enqueue(turnB);
+      });
+      // Turn B is queued while concurrency=1 slot is held by Turn A
+      expect(handles).toHaveLength(1);
+
+      handles[0]!.finish();
+      await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+      handles[1]!.finish();
+      await waitFor(() => !sup.isLive(turnA.sessionRowId) && !sup.isLive(turnB.sessionRowId));
+
+      spanA.end();
+      spanB.end();
+
+      const sessionSpans = spanExporter.getFinishedSpans().filter((s) => s.name === 'run.session');
+      const sessionSpanA = sessionSpans.find((s) => s.attributes['run.id'] === turnA.runId);
+      const sessionSpanB = sessionSpans.find((s) => s.attributes['run.id'] === turnB.runId);
+      expect(sessionSpanA).toBeDefined();
+      expect(sessionSpanB).toBeDefined();
+
+      expect(sessionSpanA!.spanContext().traceId).toBe(spanA.spanContext().traceId);
+      expect(sessionSpanA!.parentSpanContext?.spanId).toBe(spanA.spanContext().spanId);
+
+      expect(sessionSpanB!.spanContext().traceId).toBe(spanB.spanContext().traceId);
+      expect(sessionSpanB!.spanContext().traceId).not.toBe(spanA.spanContext().traceId);
+      expect(sessionSpanB!.parentSpanContext?.spanId).toBe(spanB.spanContext().spanId);
+      expect(sessionSpanB!.parentSpanContext?.spanId).not.toBe(sessionSpanA!.spanContext().spanId);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
   });
 });

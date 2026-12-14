@@ -1,6 +1,8 @@
+import { context, type Context } from '@opentelemetry/api';
 import type { SkillFile } from '../../shared/api/capability-schemas.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { PortalReadError, readPortal } from '../portal-read.js';
+import { tracedFetch } from '../telemetry/fetch.js';
 
 export interface SelectedFile {
   path: string;
@@ -32,26 +34,32 @@ interface Sent {
   readonly roles?: LoadoutNames;
 }
 
-export function readStore<T>(url: string, signal: AbortSignal): Promise<T> {
-  return readPortal<T>(url, signal);
+export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
+  return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
 }
 
 // Every write carries the session's CSRF token. A 204 has no body, so it gives undefined.
 export async function sendStore<T>(
-  url: string, method: 'POST' | 'PUT' | 'DELETE', body: object | undefined, signal: AbortSignal,
+  url: string,
+  method: 'POST' | 'PUT' | 'DELETE',
+  body: object | undefined,
+  signal: AbortSignal,
+  traceContext?: Context,
 ): Promise<T | undefined> {
-  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
-  const response = await fetch(url, {
+  const parentCtx = traceContext ?? context.active();
+  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, parentCtx);
+  const response = await tracedFetch(url, {
     method, signal,
     headers: { 'X-CSRF-Token': csrfToken, ...(body && { 'Content-Type': 'application/json' }) },
     ...(body && { body: JSON.stringify(body) }),
-  });
+  }, parentCtx);
   if (!response.ok) throw await PortalReadError.from(response);
   return response.status === 204 ? undefined : await response.json() as T;
 }
 
-export async function generateSkill(description: string, signal: AbortSignal): Promise<string> {
-  const result = await sendStore<unknown>('/api/settings/skills/generate', 'POST', { description }, signal);
+export async function generateSkill(description: string, signal: AbortSignal, traceContext?: Context): Promise<string> {
+  const parentCtx = traceContext ?? context.active();
+  const result = await sendStore<unknown>('/api/settings/skills/generate', 'POST', { description }, signal, parentCtx);
   if (typeof result !== 'object' || result === null || Object.keys(result).length !== 1 || !('skillMd' in result) ||
     typeof result.skillMd !== 'string' || !result.skillMd.trim() || result.skillMd.length > 262_144) {
     throw new PortalReadError('GENERATION_RESPONSE_INVALID', 502);
@@ -59,8 +67,9 @@ export async function generateSkill(description: string, signal: AbortSignal): P
   return result.skillMd;
 }
 
-export async function generateAgent(description: string, signal: AbortSignal): Promise<string> {
-  const result = await sendStore<unknown>('/api/settings/agents/generate', 'POST', { description }, signal);
+export async function generateAgent(description: string, signal: AbortSignal, traceContext?: Context): Promise<string> {
+  const parentCtx = traceContext ?? context.active();
+  const result = await sendStore<unknown>('/api/settings/agents/generate', 'POST', { description }, signal, parentCtx);
   if (typeof result !== 'object' || result === null || Object.keys(result).length !== 1 || !('agentMd' in result) ||
     typeof result.agentMd !== 'string' || !result.agentMd.trim() || result.agentMd.length > 262_144) {
     throw new PortalReadError('GENERATION_RESPONSE_INVALID', 502);

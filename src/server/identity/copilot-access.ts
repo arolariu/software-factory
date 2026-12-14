@@ -59,6 +59,9 @@ export async function runCopilotAccessCheck(
 
 if (import.meta.main) {
   process.exitCode = await runCopilotAccessCheck(
-    process.env['FACTORY_GITHUB_CLIENT_ID'], process.stdout.isTTY === true, console.log, console.error,
+    process.env['FACTORY_GITHUB_CLIENT_ID'],
+    process.stdout.isTTY === true,
+    (message) => { process.stdout.write(`${message}\n`); },
+    (message) => { process.stderr.write(`${message}\n`); },
   );
 }

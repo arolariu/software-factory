@@ -354,12 +354,18 @@ export function createGitWorkspacePort(options: {
   function git(
     cwd: string,
     args: readonly string[],
-    opts: { auth?: GitAuth; env?: Record<string, string>; signal?: AbortSignal | undefined } = {},
+    opts: {
+      auth?: GitAuth;
+      env?: Record<string, string>;
+      signal?: AbortSignal | undefined;
+      expectedExitCodes?: readonly number[];
+    } = {},
   ): Promise<{ stdout: string; stderr: string }> {
     const runOpts: Parameters<typeof runGit>[1] = { cwd };
     if (opts.auth !== undefined) runOpts.auth = opts.auth;
     if (opts.env !== undefined) runOpts.env = opts.env;
     if (opts.signal !== undefined) runOpts.signal = opts.signal;
+    if (opts.expectedExitCodes !== undefined) runOpts.expectedExitCodes = opts.expectedExitCodes;
     if (options.exec !== undefined) runOpts.exec = options.exec;
     return runGit(args, runOpts);
   }
@@ -400,7 +406,10 @@ export function createGitWorkspacePort(options: {
     signal?: AbortSignal,
   ): Promise<boolean> {
     try {
-      await git(workspacePath, ['merge-base', '--is-ancestor', ancestorSha, descendantSha], { signal });
+      await git(workspacePath, ['merge-base', '--is-ancestor', ancestorSha, descendantSha], {
+        signal,
+        expectedExitCodes: [1],
+      });
       return true;
     } catch (error) {
       if (error instanceof GitExecError && (error.code === 1 || error.code === 128)) {
@@ -564,7 +573,10 @@ export function createGitWorkspacePort(options: {
     signal?: AbortSignal,
   ): Promise<string | null> {
     try {
-      const { stdout } = await git(workspacePath, ['config', '--local', '--get', key], { signal });
+      const { stdout } = await git(workspacePath, ['config', '--local', '--get', key], {
+        signal,
+        expectedExitCodes: [1],
+      });
       return stdout.trim();
     } catch (error) {
       if (error instanceof GitExecError && error.code === 1) {
@@ -580,7 +592,10 @@ export function createGitWorkspacePort(options: {
     signal?: AbortSignal,
   ): Promise<string | null> {
     try {
-      const { stdout } = await git(workspacePath, ['rev-parse', '--verify', '--quiet', spec], { signal });
+      const { stdout } = await git(workspacePath, ['rev-parse', '--verify', '--quiet', spec], {
+        signal,
+        expectedExitCodes: [1],
+      });
       return stdout.trim();
     } catch (error) {
       if (error instanceof GitExecError && (error.code === 1 || error.code === 128)) {
@@ -884,7 +899,7 @@ export function createGitWorkspacePort(options: {
       await git(
         input.workspacePath,
         ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', 'HEAD', baseRef],
-        { signal: input.signal },
+        { signal: input.signal, expectedExitCodes: [1] },
       );
       return { baseSha, headSha, behindCount, hasConflicts: false, conflictedFiles: [] };
     } catch (error) {
@@ -923,6 +938,7 @@ export function createGitWorkspacePort(options: {
           GIT_COMMITTER_EMAIL: author.email,
         },
         signal: input.signal,
+        expectedExitCodes: [1],
       });
     } catch (error) {
       if (!(error instanceof GitExecError && error.code === 1)) {

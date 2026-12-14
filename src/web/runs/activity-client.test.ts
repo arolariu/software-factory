@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import type { BrowserIngestRecord } from '../../shared/api/telemetry-schemas.js';
+import { initBrowserTelemetry } from '../telemetry/bootstrap.js';
 import {
   openRunActivityStream,
   readRunActivity,
@@ -709,5 +711,84 @@ describe('openRunActivityStream', () => {
     expect(events.map((e) => e.seq)).toEqual([31]);
     expect(doneStates).toEqual([null]);
     expect(states.at(-1)).toBe('closed');
+  });
+
+  it('records ui.sse.activity spans (OK on done/close, ERROR on non-retryable poll failure), reconnects, duration histogram, and malformed frame warnings', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    const ingested: BrowserIngestRecord[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-act-otel' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { records?: BrowserIngestRecord[] };
+        ingested.push(...(body.records ?? []));
+        return new Response(null, { status: 204 });
+      }
+      return new Response(
+        JSON.stringify({ type: 'about:blank', title: 'Unauthorized', status: 401, code: 'AUTH_REQUIRED', requestId: 'r1' }),
+        { status: 401, headers: { 'content-type': 'application/problem+json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const telemetry = initBrowserTelemetry({ flushIntervalMs: 60_000, fetchFn: fetchMock });
+    await telemetry.ready;
+
+    try {
+      // 1. Terminal poll error after SSE CLOSED marks span ERROR
+      openRunActivityStream('run-otel-err', { onEvent: () => {}, onError: () => {} });
+      const esErr = FakeEventSource.instances[0]!;
+      esErr.readyState = FakeEventSource.CLOSED;
+      esErr.onerror?.();
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 2. Normal done + malformed frame warning + reconnect metric
+      openRunActivityStream('run-otel-done', { onEvent: () => {}, onDone: () => {} });
+      const esDone = FakeEventSource.instances[1]!;
+      esDone.onopen?.();
+      esDone.onerror?.();
+      esDone.emit('activity', 'bad-json');
+      esDone.emit('counts', 'bad-counts');
+      esDone.emit('count', 'bad-count');
+      esDone.emit('done', { state: 'completed' });
+
+      await telemetry.flush();
+
+      const sseSpans = ingested.filter(
+        (r): r is Extract<BrowserIngestRecord, { signal: 'trace' }> =>
+          r.signal === 'trace' && r.name === 'ui.sse.activity',
+      );
+      const errSpan = sseSpans.find((s) => s.attrs['run.id'] === 'run-otel-err');
+      expect(errSpan?.status).toBe('error');
+      expect(errSpan?.attrs['outcome']).toBe('error');
+      expect(errSpan?.attrs['error.code']).toBe('SSE_STREAM_ERROR');
+
+      const doneSpan = sseSpans.find((s) => s.attrs['run.id'] === 'run-otel-done');
+      expect(doneSpan?.status).toBe('ok');
+      expect(doneSpan?.attrs['outcome']).toBe('done');
+      expect(doneSpan?.attrs['run.state']).toBe('completed');
+
+      expect(ingested.some((r) => r.signal === 'metric' && r.name === 'ui.sse.reconnects')).toBe(true);
+      expect(ingested.some((r) => r.signal === 'metric' && r.name === 'ui.sse.activity.duration')).toBe(true);
+      expect(
+        ingested.filter((r) => r.signal === 'log' && r.event === 'UI_SSE_MALFORMED_FRAME').length,
+      ).toBeGreaterThanOrEqual(3);
+    } finally {
+      await telemetry.shutdown();
+    }
   });
 });

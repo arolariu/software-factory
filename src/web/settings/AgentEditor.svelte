@@ -9,6 +9,7 @@
   } from '../../shared/agent-format.js';
   import { safeMarkdown } from '../markdown.js';
   import { problemCode, problemFields } from '../portal-read.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, generateAgent } from './capability-client.js';
 
   const {
@@ -182,7 +183,9 @@
     generationError = '';
     generationFields = [];
     try {
-      const proposal = await generateAgent(aiPrompt, controller.signal);
+      const proposal = await trackAction('ui.action.capability.agent_ai_generate', {
+        'ui.component': 'AgentEditor', 'capability.kind': 'agent', 'capability.action': 'ai_generate',
+      }, () => generateAgent(aiPrompt, controller.signal));
       if (controller.signal.aborted || destroyed) return;
       previousDraft = {
         mode, rawMd, name, description, phase, modelMode, customModel, skillsText, toolsText, body, note,

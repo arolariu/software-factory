@@ -21,6 +21,7 @@ import {
 import type { ArtifactGitHubService } from './artifact-github.js';
 import { validateAttachmentImage } from './attachment-image-validation.js';
 import type { RepositoryAccess } from './provider.js';
+import { domainOperation } from '../telemetry/domain.js';
 
 export interface ArtifactAttachmentServiceOptions {
   artifacts: Pick<
@@ -174,15 +175,28 @@ export function createArtifactAttachmentService({
     connectionId: string,
     input: UploadInput,
   ): Promise<AttachmentUploadResponse> {
-    try {
-      return await uploadImpl(requester, connectionId, input);
-    } catch (error) {
-      if (error instanceof AttachmentValidationError) throw new ApiFailure(error.code);
-      if (error instanceof ArtifactRequestIdReuseError) {
-        throw new ApiFailure('REQUEST_ID_REUSED', undefined, undefined, error.effectId);
-      }
-      throw error;
-    }
+    return domainOperation(
+      'attachment.upload',
+      {
+        'connection.id': connectionId,
+        ...(input && typeof input === 'object' && typeof input.requestId === 'string'
+          ? { 'request.id': input.requestId }
+          : {}),
+      },
+      async () => {
+        try {
+          return await uploadImpl(requester, connectionId, input);
+        } catch (error) {
+          if (error instanceof AttachmentValidationError) throw new ApiFailure(error.code);
+          if (error instanceof ArtifactRequestIdReuseError) {
+            throw new ApiFailure('REQUEST_ID_REUSED', undefined, undefined, error.effectId);
+          }
+          throw error;
+        }
+      },
+      () => false,
+      false,
+    );
   }
 
   async function recheck(
@@ -190,9 +204,17 @@ export function createArtifactAttachmentService({
     connectionId: string,
     attachmentId: string,
   ): Promise<AttachmentUploadResponse> {
-    ownedAttachment(requester, connectionId, attachmentId);
-    const { effect, connection } = await artifacts.recheckEffect(requester, connectionId, attachmentId);
-    return toReceipt(effect, connection);
+    return domainOperation(
+      'attachment.recheck',
+      { 'connection.id': connectionId, 'attachment.key': attachmentId },
+      async () => {
+        ownedAttachment(requester, connectionId, attachmentId);
+        const { effect, connection } = await artifacts.recheckEffect(requester, connectionId, attachmentId);
+        return toReceipt(effect, connection);
+      },
+      () => false,
+      false,
+    );
   }
 
   async function cancel(requester: Requester, connectionId: string, attachmentId: string): Promise<void> {
