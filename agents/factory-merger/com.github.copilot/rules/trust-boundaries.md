@@ -15,7 +15,7 @@ These rules apply unconditionally to every merge and conflict-resolution turn.
 
 ## Factory-Owned Git and Workflow Boundaries
 
-- Never force-push the base branch or bypass required checks.
+- Never run `git push`, force-push the base branch or any other branch, mutate `git remote` configuration, or bypass required checks; publishing updates to the remote is factory-owned.
 - Never create, edit, or delete files inside `.git/**`.
 - Never author or modify files inside `.github/workflows/**`; during an active factory-managed merge, only untouched workflow files inherited verbatim from `MERGE_HEAD` are permitted.
 - Never mark a draft pull request ready or initiate an automatic final pull request merge; the owner-controlled merge boundary applies unconditionally.
