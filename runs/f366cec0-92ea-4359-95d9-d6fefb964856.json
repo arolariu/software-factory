@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T19:46:33.018Z"
+    "lastHeartbeatAt": "2026-12-14T19:46:47.071Z"
   },
-  "snapshotVersion": 422,
+  "snapshotVersion": 430,
   "updatedAt": "2026-12-14T19:46:32.420Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -471,6 +471,28 @@
       },
       "createdAt": "2026-12-14T19:35:07.397Z",
       "updatedAt": "2026-12-14T19:45:29.934Z"
+    },
+    {
+      "id": "4b69f867-7cf8-45f9-b4ae-6e7b03c02448",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": null,
+      "sessionId": "e8da1e36-5094-4c0e-a9ec-8253b37b08c8",
+      "sessionUrl": null,
+      "headSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
+      "pendingTurnId": "resolve_conflicts",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-14T19:46:46.186Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-14T19:46:45.011Z",
+      "updatedAt": "2026-12-14T19:46:46.186Z"
     }
   ],
   "reviewRounds": [
@@ -818,9 +840,9 @@
   ],
   "conflictStage": {
     "outcome": "running",
-    "attempts": 0,
+    "attempts": 1,
     "maxAttempts": 3,
-    "expectedBaseSha": null,
+    "expectedBaseSha": "2acbd1c1b03c1585ebee5ba6135facbb79a11494",
     "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
     "testMergeBaseSha": null,
     "testMergeSha": null,
@@ -828,9 +850,25 @@
     "deadlineAt": "2026-12-14T20:16:32.419Z",
     "problemCode": null,
     "manualRecheck": false,
-    "updatedAt": "2026-12-14T19:46:32.419Z"
+    "updatedAt": "2026-12-14T19:46:45.010Z"
   },
-  "conflictAttempts": [],
+  "conflictAttempts": [
+    {
+      "attempt": 1,
+      "trigger": "automatic",
+      "guidance": null,
+      "mergerModel": "mai-code-2",
+      "observedModel": null,
+      "expectedBaseSha": "2acbd1c1b03c1585ebee5ba6135facbb79a11494",
+      "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
+      "state": "running",
+      "outcome": null,
+      "problemCode": null,
+      "problemNote": null,
+      "createdAt": "2026-12-14T19:46:45.009Z",
+      "updatedAt": "2026-12-14T19:46:45.010Z"
+    }
+  ],
   "effects": [
     {
       "id": "c5f68091-3db3-4d0e-89de-7e071c43f602",
@@ -930,12 +968,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T12:57:21.695Z"
-    },
     {
       "pieceId": "add-runtime-controls",
       "kind": "tool",
@@ -1529,6 +1561,12 @@
       "kind": "state",
       "label": "Resolving conflicts",
       "occurredAt": "2026-12-14T19:46:32.421Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-14T19:46:45.010Z"
     }
   ]
 }
