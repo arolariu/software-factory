@@ -128,9 +128,10 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
 
   const maxHttpReplyBytes = maxResultBytes + ENVELOPE_OVERHEAD_BYTES;
 
-  const scrub = (text: string) => sanitizeErrorMessage(text, secretValues);
+  const scrub = (text: string, secrets: readonly string[]) => sanitizeErrorMessage(text, secrets);
 
   function resetIdleTimer(): void {
+    if (closed) return;
     lastUsedAt = now();
     if (idleTimer !== null) {
       clearTimeout(idleTimer);
@@ -143,7 +144,7 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
     idleTimer.unref();
   }
 
-  function mapError(error: unknown): RemoteMcpError {
+  function mapError(error: unknown, secrets: readonly string[]): RemoteMcpError {
     if (error instanceof RemoteMcpError) return error;
     if (error instanceof ListingFailure) {
       switch (error.reason) {
@@ -158,14 +159,14 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
         case 'TIMEOUT':
           return new RemoteMcpError('SERVER_FAILED', 'MCP server handshake or listing timed out.');
         default:
-          return new RemoteMcpError('SERVER_FAILED', scrub(error.message));
+          return new RemoteMcpError('SERVER_FAILED', scrub(error.message, secrets));
       }
     }
     const raw = error instanceof Error && error.message.length > 0 ? error.message : 'MCP server request failed.';
-    return new RemoteMcpError('SERVER_FAILED', scrub(raw));
+    return new RemoteMcpError('SERVER_FAILED', scrub(raw, secrets));
   }
 
-  function assertHttpStatus(reply: HttpReply): void {
+  function assertHttpStatus(reply: HttpReply, secrets: readonly string[]): void {
     if (reply.status >= 300 && reply.status < 400) {
       throw new RemoteMcpError('REDIRECT_REFUSED', 'MCP server returned a redirect, which is refused.');
     }
@@ -173,12 +174,17 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
       throw new RemoteMcpError('SERVER_AUTH_FAILED', 'MCP server rejected authentication credentials.');
     }
     if (reply.status < 200 || reply.status >= 300) {
-      const detail = reply.body.trim().length > 0 ? `: ${reply.body.slice(0, 300)}` : '';
-      throw new RemoteMcpError('SERVER_FAILED', scrub(`MCP server returned HTTP ${reply.status}${detail}`));
+      const scrubbed = sanitizeErrorMessage(reply.body, secrets, 300);
+      const detail = scrubbed.length > 0 ? `: ${scrubbed}` : '';
+      throw new RemoteMcpError('SERVER_FAILED', `MCP server returned HTTP ${reply.status}${detail}`);
     }
   }
 
-  function parseResponseMessage(reply: HttpReply, id: number): Record<string, unknown> {
+  function parseResponseMessage(
+    reply: HttpReply,
+    id: number,
+    secrets: readonly string[],
+  ): Record<string, unknown> {
     if (Buffer.byteLength(reply.body, 'utf8') > maxHttpReplyBytes) {
       throw new RemoteMcpError('RESULT_TOO_LARGE', 'MCP server response exceeded the 1 MiB limit.');
     }
@@ -204,7 +210,7 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
       const errMsg = isRecord(errObj) && typeof errObj['message'] === 'string'
         ? errObj['message']
         : 'MCP server returned an error.';
-      throw new RemoteMcpError('SERVER_FAILED', scrub(errMsg));
+      throw new RemoteMcpError('SERVER_FAILED', scrub(errMsg, secrets));
     }
     return message;
   }
@@ -213,6 +219,7 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
     message: Record<string, unknown>,
     signal: AbortSignal,
     expiredPromise: Promise<never>,
+    secrets: readonly string[],
   ): Promise<HttpReply> {
     const headers: Record<string, string> = {
       ...authHeaders,
@@ -225,13 +232,14 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
       transport({ url, headers, body, signal, maxBytes: maxHttpReplyBytes }),
       expiredPromise,
     ]);
-    assertHttpStatus(reply);
+    assertHttpStatus(reply, secrets);
     return reply;
   }
 
   async function fetchToolsList(
     signal: AbortSignal,
     expiredPromise: Promise<never>,
+    secrets: readonly string[],
   ): Promise<void> {
     const rawTools: ListedToolInput[] = [];
     const definitions = new Map<string, ToolDefinition>();
@@ -243,8 +251,9 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
         { id, method: 'tools/list', ...(cursor !== undefined && { params: { cursor } }) },
         signal,
         expiredPromise,
+        secrets,
       );
-      const message = parseResponseMessage(reply, id);
+      const message = parseResponseMessage(reply, id, secrets);
       const result = message['result'];
       if (!isRecord(result) || !Array.isArray(result['tools'])) {
         throw new RemoteMcpError('SERVER_FAILED', 'Malformed MCP tools/list response.');
@@ -280,6 +289,7 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
   }
 
   async function runInitializeOrRefresh(): Promise<void> {
+    const secrets = secretValues;
     const controller = new AbortController();
     activeControllers.add(controller);
     const expired = Promise.withResolvers<never>();
@@ -298,8 +308,9 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
           },
           controller.signal,
           expired.promise,
+          secrets,
         );
-        const initMsg = parseResponseMessage(initReply, id);
+        const initMsg = parseResponseMessage(initReply, id, secrets);
         const result = initMsg['result'];
         const version = isRecord(result) ? result['protocolVersion'] : undefined;
         if (!isSupportedProtocol(version)) {
@@ -310,13 +321,13 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
           ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
           'MCP-Protocol-Version': version,
         };
-        await postJsonRpc({ method: 'notifications/initialized' }, controller.signal, expired.promise);
+        await postJsonRpc({ method: 'notifications/initialized' }, controller.signal, expired.promise, secrets);
         initialized = true;
       }
-      await fetchToolsList(controller.signal, expired.promise);
+      await fetchToolsList(controller.signal, expired.promise, secrets);
       resetIdleTimer();
     } catch (error) {
-      throw mapError(error);
+      throw mapError(error, secrets);
     } finally {
       clearTimeout(timer);
       expiry[Symbol.dispose]();
@@ -398,6 +409,7 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
       if (closed) throw new RemoteMcpError('SERVER_FAILED', 'MCP client is closed.');
       resetIdleTimer();
 
+      const secrets = secretValues;
       const requestId = ++lastId;
       const controller = new AbortController();
       activeControllers.add(controller);
@@ -414,8 +426,9 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
           { id: requestId, method: 'tools/call', params: { name: toolName, arguments: args } },
           controller.signal,
           expired.promise,
+          secrets,
         );
-        const message = parseResponseMessage(reply, requestId);
+        const message = parseResponseMessage(reply, requestId, secrets);
         const result = message['result'];
         if (!isRecord(result)) {
           throw new RemoteMcpError('SERVER_FAILED', 'Malformed MCP tools/call response.');
@@ -433,7 +446,7 @@ export function createRemoteMcpClient(options: RemoteMcpClientOptions): RemoteMc
           await sendCancellation(requestId);
           throw new RemoteMcpError('CALL_TIMEOUT', 'MCP tool call timed out.');
         }
-        throw mapError(error);
+        throw mapError(error, secrets);
       } finally {
         clearTimeout(timer);
         expiry[Symbol.dispose]();

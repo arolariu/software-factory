@@ -825,4 +825,53 @@ describe('createMcpGateway', () => {
       vi.useRealTimers();
     }
   });
+
+  it('prunes seenCallIds entries belonging to closed runs without affecting other runs', async () => {
+    const { transport } = makeMcpTransport({ tools: [fx.pinnedTool] });
+    const gw = createMcpGateway({
+      runLoadouts: fx.runLoadouts,
+      servers: fx.servers,
+      isRunActive: () => true,
+      transport,
+    });
+
+    const r1First = await gw.callTool({
+      runId: 'run-1', sessionRowId: 'sess-1', leaseId: 'lease-1', role: 'implementer',
+      callId: 'shared-call-id', tool: 'acme__create_ticket', arguments: { title: 'A' },
+    });
+    expect(r1First.outcome).toBe('ok');
+
+    // Record a callId for a different run/session as well.
+    const r2First = await gw.callTool({
+      runId: 'run-other', sessionRowId: 'sess-other', leaseId: 'lease-other', role: 'implementer',
+      callId: 'shared-call-id', tool: 'acme__create_ticket', arguments: { title: 'B' },
+    });
+    expect(r2First).toMatchObject({ outcome: 'refused', code: 'TOOL_NOT_ALLOWED' });
+
+    // Both sessions reject duplicate callIds before closeForRun.
+    expect(await gw.callTool({
+      runId: 'run-1', sessionRowId: 'sess-1', leaseId: 'lease-1', role: 'implementer',
+      callId: 'shared-call-id', tool: 'acme__create_ticket', arguments: { title: 'A' },
+    })).toMatchObject({ outcome: 'refused', code: 'DUPLICATE_CALL' });
+    expect(await gw.callTool({
+      runId: 'run-other', sessionRowId: 'sess-other', leaseId: 'lease-other', role: 'implementer',
+      callId: 'shared-call-id', tool: 'acme__create_ticket', arguments: { title: 'B' },
+    })).toMatchObject({ outcome: 'refused', code: 'DUPLICATE_CALL' });
+
+    // Closing run-1 prunes run-1's seenCallIds but preserves run-other's.
+    gw.closeForRun('run-1');
+
+    expect(await gw.callTool({
+      runId: 'run-other', sessionRowId: 'sess-other', leaseId: 'lease-other', role: 'implementer',
+      callId: 'shared-call-id', tool: 'acme__create_ticket', arguments: { title: 'B' },
+    })).toMatchObject({ outcome: 'refused', code: 'DUPLICATE_CALL' });
+
+    const r1AfterClose = await gw.callTool({
+      runId: 'run-1', sessionRowId: 'sess-1', leaseId: 'lease-1', role: 'implementer',
+      callId: 'shared-call-id', tool: 'acme__create_ticket', arguments: { title: 'A2' },
+    });
+    expect(r1AfterClose.outcome).toBe('ok');
+
+    gw.closeAll();
+  });
 });

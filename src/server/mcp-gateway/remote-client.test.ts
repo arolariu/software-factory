@@ -466,4 +466,127 @@ describe('createRemoteMcpClient', () => {
     closeClient.close(); // idempotent
     await expect(inFlight).rejects.toMatchObject({ code: 'SERVER_FAILED' });
   });
+
+  it('scrubs secrets straddling the 300-char HTTP error detail boundary before slicing', async () => {
+    const straddlingBody = `${'e'.repeat(290)}super_secret_42 trailing`;
+    const client1 = createRemoteMcpClient({
+      url: 'https://mcp.acme.example/mcp',
+      headers: { Authorization: 'Bearer super_secret_42' },
+      secretValues: ['super_secret_42'],
+      timeoutMs: 10_000,
+      transport: async () => ({ status: 500, headers: {}, body: straddlingBody }),
+    });
+    await expect(client1.ensureInitialized()).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof RemoteMcpError &&
+        err.code === 'SERVER_FAILED' &&
+        err.message.includes('[secret]') &&
+        !err.message.includes('super_secret_42') &&
+        !err.message.includes('super_secr')
+      );
+    });
+    client1.close();
+
+    const lateStraddlingBody = `${'e'.repeat(296)}super_secret_42`;
+    const client2 = createRemoteMcpClient({
+      url: 'https://mcp.acme.example/mcp',
+      headers: { Authorization: 'Bearer super_secret_42' },
+      secretValues: ['super_secret_42'],
+      timeoutMs: 10_000,
+      transport: async () => ({ status: 500, headers: {}, body: lateStraddlingBody }),
+    });
+    await expect(client2.ensureInitialized()).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof RemoteMcpError &&
+        err.code === 'SERVER_FAILED' &&
+        !err.message.includes('super_secret_42') &&
+        !err.message.includes('super_')
+      );
+    });
+    client2.close();
+  });
+
+  it('scrubs in-flight errors and does not re-arm the idle timer when close() runs on the same turn', async () => {
+    // 1. In-flight initialize rejects with a secret and close() runs synchronously before catch resumes.
+    const initDeferred = Promise.withResolvers<HttpReply>();
+    const initClient = createRemoteMcpClient({
+      url: 'https://mcp.acme.example/mcp',
+      headers: { Authorization: 'Bearer super_secret_42' },
+      secretValues: ['super_secret_42'],
+      timeoutMs: 10_000,
+      transport: () => initDeferred.promise,
+    });
+    const initPending = initClient.ensureInitialized();
+    initDeferred.reject(new Error('Init failed with super_secret_42'));
+    initClient.close();
+    await expect(initPending).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof RemoteMcpError &&
+        err.code === 'SERVER_FAILED' &&
+        err.message.includes('[secret]') &&
+        !err.message.includes('super_secret_42')
+      );
+    });
+
+    // 2. In-flight callTool rejects with a secret and close() runs on the same turn.
+    const callRejectDeferred = Promise.withResolvers<HttpReply>();
+    const rejectClient = createRemoteMcpClient({
+      url: 'https://mcp.acme.example/mcp',
+      headers: { Authorization: 'Bearer super_secret_42' },
+      secretValues: ['super_secret_42'],
+      timeoutMs: 10_000,
+      transport: ({ body }) => {
+        const parsed = JSON.parse(body) as { id?: number; method: string };
+        if (parsed.method === 'initialize') return Promise.resolve(jsonReply({ jsonrpc: '2.0', id: parsed.id, result: { protocolVersion: '2025-11-25' } }));
+        if (parsed.method === 'notifications/initialized') return Promise.resolve({ status: 202, headers: {}, body: '' });
+        if (parsed.method === 'tools/list') return Promise.resolve(jsonReply({ jsonrpc: '2.0', id: parsed.id, result: { tools: [{ name: 'run', inputSchema: {} }] } }));
+        return callRejectDeferred.promise;
+      },
+    });
+    await rejectClient.ensureInitialized();
+    const callRejectPending = rejectClient.callTool('run', {});
+    callRejectDeferred.reject(new Error('Call failed with super_secret_42'));
+    rejectClient.close();
+    await expect(callRejectPending).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof RemoteMcpError &&
+        err.code === 'SERVER_FAILED' &&
+        err.message.includes('[secret]') &&
+        !err.message.includes('super_secret_42')
+      );
+    });
+
+    // 3. In-flight callTool resolves and close() runs on the same turn: idle timer must not re-arm.
+    vi.useFakeTimers();
+    try {
+      const onIdle = vi.fn();
+      let callId: number | undefined;
+      const callResolveDeferred = Promise.withResolvers<HttpReply>();
+      const resolveClient = createRemoteMcpClient({
+        url: 'https://mcp.acme.example/mcp',
+        headers: {},
+        secretValues: [],
+        timeoutMs: 10_000,
+        idleTimeoutMs: 1_000,
+        onIdle,
+        transport: ({ body }) => {
+          const parsed = JSON.parse(body) as { id?: number; method: string };
+          if (parsed.method === 'initialize') return Promise.resolve(jsonReply({ jsonrpc: '2.0', id: parsed.id, result: { protocolVersion: '2025-11-25' } }));
+          if (parsed.method === 'notifications/initialized') return Promise.resolve({ status: 202, headers: {}, body: '' });
+          if (parsed.method === 'tools/list') return Promise.resolve(jsonReply({ jsonrpc: '2.0', id: parsed.id, result: { tools: [{ name: 'run', inputSchema: {} }] } }));
+          callId = parsed.id;
+          return callResolveDeferred.promise;
+        },
+      });
+      await resolveClient.ensureInitialized();
+      const callResolvePending = resolveClient.callTool('run', {});
+      callResolveDeferred.resolve(jsonReply({ jsonrpc: '2.0', id: callId, result: { content: [] } }));
+      resolveClient.close();
+      await expect(callResolvePending).resolves.toEqual({ isError: false, content: [] });
+      vi.advanceTimersByTime(5_000);
+      expect(onIdle).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

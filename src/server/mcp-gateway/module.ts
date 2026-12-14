@@ -128,7 +128,7 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
   } = deps;
   const limits = resolveLimits(deps.limits);
 
-  const seenCallIds = new Map<string, Map<string, number>>();
+  const seenCallIds = new Map<string, { runId: string; calls: Map<string, number> }>();
   const inFlightBySession = new Map<string, number>();
   const runCallTimestamps = new Map<string, number[]>();
   const clients = new Map<string, { runId: string; client: RemoteMcpClient }>();
@@ -186,17 +186,17 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
     return { sha256, size: content.length };
   }
 
-  function checkAndRecordCallId(sessionRowId: string, callId: string, at: number): boolean {
-    let seen = seenCallIds.get(sessionRowId);
-    if (!seen) {
-      seen = new Map<string, number>();
-      seenCallIds.set(sessionRowId, seen);
+  function checkAndRecordCallId(runId: string, sessionRowId: string, callId: string, at: number): boolean {
+    let entry = seenCallIds.get(sessionRowId);
+    if (!entry) {
+      entry = { runId, calls: new Map<string, number>() };
+      seenCallIds.set(sessionRowId, entry);
     }
-    for (const [existingId, ts] of seen) {
-      if (at - ts >= limits.callIdTtlMs) seen.delete(existingId);
+    for (const [existingId, ts] of entry.calls) {
+      if (at - ts >= limits.callIdTtlMs) entry.calls.delete(existingId);
     }
-    if (seen.has(callId)) return false;
-    seen.set(callId, at);
+    if (entry.calls.has(callId)) return false;
+    entry.calls.set(callId, at);
     return true;
   }
 
@@ -234,7 +234,7 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
       }
 
       // Step 3: callId deduplication per session (10-minute window).
-      if (!checkAndRecordCallId(ctx.sessionRowId, ctx.callId, startedAt)) {
+      if (!checkAndRecordCallId(ctx.runId, ctx.sessionRowId, ctx.callId, startedAt)) {
         return finish(ctx, startedAt, requestBytes, 'unknown', {
           callId: ctx.callId,
           outcome: 'refused',
@@ -469,6 +469,9 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
     closeForRun(runId: string): void {
       for (const [key, entry] of [...clients]) {
         if (entry.runId === runId) evictClient(key);
+      }
+      for (const [sessionRowId, entry] of [...seenCallIds]) {
+        if (entry.runId === runId) seenCallIds.delete(sessionRowId);
       }
       runCallTimestamps.delete(runId);
       const prefix = `${runId}:`;
