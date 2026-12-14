@@ -404,6 +404,35 @@ describe('validate-plan.mjs', () => {
     expect(res.json).toMatchObject({ ok: false });
     expect((res.json as { problems: unknown[] }).problems.length).toBeGreaterThanOrEqual(1_800);
   });
+
+  it('measures JSON block byte length without normalizing CRLF line endings', () => {
+    const dir = makeDir();
+    const planFile = join(dir, 'plan.md');
+    const adrFile = join(dir, 'adr.md');
+    writeFileSync(adrFile, renderAdrMd({ crlf: true }), 'utf8');
+
+    const lfJson = JSON.stringify(makePlanJson(), null, 2);
+    const padLines = 100;
+    const baseWithoutPad = `${lfJson}\n`;
+    const neededPadding = 32_768 - Buffer.byteLength(baseWithoutPad, 'utf8') - (padLines + 20);
+    const paddedLfJson = `${lfJson}${'\n'.repeat(padLines)}${' '.repeat(Math.max(0, neededPadding))}\n`;
+    const crlfJson = paddedLfJson.replace(/\n/g, '\r\n');
+    expect(Buffer.byteLength(paddedLfJson, 'utf8')).toBeLessThanOrEqual(32_768);
+    expect(Buffer.byteLength(crlfJson, 'utf8')).toBeGreaterThan(32_768);
+
+    const planDoc = renderPlanMd(makePlanJson(), { crlf: true }).replace(
+      /```json\r\n[\s\S]*\r\n```/,
+      `\`\`\`json\r\n${crlfJson}\`\`\``,
+    );
+    writeFileSync(planFile, planDoc, 'utf8');
+
+    const res = runScript(VALIDATE_PLAN, ['--plan', planFile, '--adr', adrFile, '--issue', '7']);
+    expect(res.exitCode).toBe(1);
+    expect(res.json).toMatchObject({
+      ok: false,
+      problems: expect.arrayContaining([expect.objectContaining({ code: 'PLAN_TOO_LARGE' })]),
+    });
+  });
 });
 
 describe('factory-planner Open Plugin package', () => {
@@ -1151,6 +1180,22 @@ describe('validate-verdict.mjs', () => {
     const tooLarge = runScript(VALIDATE_VERDICT, baseArgs);
     expect(tooLarge.exitCode).toBe(1);
     expect(tooLarge.json).toMatchObject({
+      ok: false,
+      problems: expect.arrayContaining([expect.objectContaining({ code: 'VERDICT_TOO_LARGE' })]),
+    });
+
+    // CRLF block <= 32,768 bytes under LF but > 32,768 raw UTF-8 bytes -> VERDICT_TOO_LARGE
+    const lfVerdictJson = JSON.stringify(makeApproveVerdict(), null, 2);
+    const padLines = 100;
+    const neededPadding = 32_768 - Buffer.byteLength(`${lfVerdictJson}\n`, 'utf8') - (padLines + 20);
+    const paddedLfVerdict = `${lfVerdictJson}${'\n'.repeat(padLines)}${' '.repeat(Math.max(0, neededPadding))}`;
+    const crlfVerdict = paddedLfVerdict.replace(/\n/g, '\r\n');
+    expect(Buffer.byteLength(paddedLfVerdict, 'utf8')).toBeLessThanOrEqual(32_768);
+    expect(Buffer.byteLength(crlfVerdict, 'utf8')).toBeGreaterThan(32_768);
+    writeFileSync(reviewFile, renderReviewMd(null, { rawJson: crlfVerdict, crlf: true }), 'utf8');
+    const tooLargeCrlf = runScript(VALIDATE_VERDICT, baseArgs);
+    expect(tooLargeCrlf.exitCode).toBe(1);
+    expect(tooLargeCrlf.json).toMatchObject({
       ok: false,
       problems: expect.arrayContaining([expect.objectContaining({ code: 'VERDICT_TOO_LARGE' })]),
     });

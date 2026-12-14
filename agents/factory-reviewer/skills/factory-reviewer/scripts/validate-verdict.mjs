@@ -151,7 +151,7 @@ function parseCli(argv) {
 function readOptionalText(filePath) {
   try {
     const raw = readFileSync(filePath, 'utf8');
-    return raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    return raw.replace(/^\uFEFF/, '');
   } catch {
     return null;
   }
