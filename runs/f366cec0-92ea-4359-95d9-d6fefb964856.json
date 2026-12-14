@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-14T22:05:26.115Z"
+    "lastHeartbeatAt": "2026-12-14T22:05:38.157Z"
   },
-  "snapshotVersion": 487,
+  "snapshotVersion": 494,
   "updatedAt": "2026-12-14T22:05:25.054Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -521,6 +521,28 @@
       },
       "createdAt": "2026-12-14T19:53:55.753Z",
       "updatedAt": "2026-12-14T20:06:24.863Z"
+    },
+    {
+      "id": "45896304-4064-435e-aba4-398aa4552420",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": null,
+      "sessionId": "ea352deb-1d9e-4b3e-9012-5d31e22d491c",
+      "sessionUrl": null,
+      "headSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
+      "pendingTurnId": "resolve_conflicts",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-14T22:05:37.771Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-14T22:05:36.667Z",
+      "updatedAt": "2026-12-14T22:05:37.772Z"
     }
   ],
   "reviewRounds": [
@@ -902,9 +924,9 @@
   ],
   "conflictStage": {
     "outcome": "running",
-    "attempts": 0,
+    "attempts": 1,
     "maxAttempts": 3,
-    "expectedBaseSha": null,
+    "expectedBaseSha": "636c39b21f31fabf607d36c17e8235161fe9c522",
     "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
     "testMergeBaseSha": null,
     "testMergeSha": null,
@@ -912,7 +934,7 @@
     "deadlineAt": "2026-12-14T22:35:25.054Z",
     "problemCode": null,
     "manualRecheck": false,
-    "updatedAt": "2026-12-14T22:05:25.054Z"
+    "updatedAt": "2026-12-14T22:05:36.666Z"
   },
   "conflictAttempts": [
     {
@@ -951,14 +973,14 @@
       "guidance": "Pull latest main and see if there are any merge conflicts. Then, address them and run the full test and type check suites. All should be green now.",
       "mergerModel": "mai-code-2",
       "observedModel": null,
-      "expectedBaseSha": "2acbd1c1b03c1585ebee5ba6135facbb79a11494",
+      "expectedBaseSha": "636c39b21f31fabf607d36c17e8235161fe9c522",
       "expectedHeadSha": "81914bdcacba7279d57b689fa1e723ef8e21464a",
-      "state": "requested",
+      "state": "running",
       "outcome": null,
       "problemCode": null,
       "problemNote": null,
       "createdAt": "2026-12-14T22:05:25.053Z",
-      "updatedAt": "2026-12-14T22:05:25.053Z"
+      "updatedAt": "2026-12-14T22:05:36.665Z"
     }
   ],
   "effects": [
@@ -1060,12 +1082,6 @@
     }
   ],
   "activity": [
-    {
-      "pieceId": "add-runtime-controls",
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T13:07:13.942Z"
-    },
     {
       "pieceId": "add-runtime-controls",
       "kind": "tool",
@@ -1659,6 +1675,12 @@
       "kind": "note",
       "label": "Conflict resolution retry 3 requested with owner guidance",
       "occurredAt": "2026-12-14T22:05:25.056Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-14T22:05:36.666Z"
     }
   ]
 }
