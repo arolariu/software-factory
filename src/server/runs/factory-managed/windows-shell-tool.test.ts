@@ -189,4 +189,78 @@ describe('createWindowsHeadlessPowerShellTool', () => {
     expect(failResult.textResultForLlm).toContain('ERR_LINE');
     expect(failResult.textResultForLlm).toContain('code 3');
   });
+
+  it('maps every hidden-desktop result variant and fallback path cross-platform', async () => {
+    const ws = makeTempDir('factory-win-hidden-mock-');
+    const permissionGuard = createPermissionGuard(ws);
+    const results: Array<Awaited<ReturnType<typeof import('./windows-hidden-desktop.js').runOnWindowsHiddenDesktop>>> = [
+      { exitCode: null, output: '', truncated: false, timedOut: false, aborted: false, error: 'CreateProcessW failed' },
+      { exitCode: 1, output: 'part', truncated: true, timedOut: true, aborted: false },
+      { exitCode: 1, output: '', truncated: false, timedOut: true, aborted: false },
+      { exitCode: 1, output: 'ab-out', truncated: false, timedOut: false, aborted: true },
+      { exitCode: 1, output: '', truncated: false, timedOut: false, aborted: true },
+      { exitCode: 0, output: '', truncated: false, timedOut: false, aborted: false },
+      { exitCode: 0, output: 'ok-out', truncated: false, timedOut: false, aborted: false },
+      { exitCode: null, output: '', truncated: false, timedOut: false, aborted: false },
+      { exitCode: 7, output: 'bad', truncated: false, timedOut: false, aborted: false },
+    ];
+
+    vi.resetModules();
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.doMock('./windows-hidden-desktop.js', () => ({
+      runOnWindowsHiddenDesktop: vi.fn(async () => results.shift() ?? null),
+    }));
+    try {
+      const mod = await import('./windows-shell-tool.js');
+      const tool = mod.createWindowsHeadlessPowerShellTool({
+        workspacePath: ws,
+        env: { Path: `"" ; ${ws}` },
+        permissionGuard,
+        shellExecutable: 'powershell.exe',
+        defaultTimeoutMs: 5_000,
+      });
+
+      expect(await tool.handler({ command: 'echo 1' })).toMatchObject({ resultType: 'failure', error: 'CreateProcessW failed' });
+      expect((await tool.handler({ command: 'echo 2' })).textResultForLlm).toContain('[output truncated]');
+      expect(await tool.handler({ command: 'echo 3' })).toMatchObject({ resultType: 'timeout', textResultForLlm: 'Command timed out after 5000ms.' });
+      expect(await tool.handler({ command: 'echo 4' })).toMatchObject({ resultType: 'failure', textResultForLlm: 'ab-out\nCommand aborted.' });
+      expect(await tool.handler({ command: 'echo 5' })).toMatchObject({ resultType: 'failure', textResultForLlm: 'Command aborted.' });
+      expect(await tool.handler({ command: 'echo 6' })).toEqual({ resultType: 'success', textResultForLlm: '(no output)' });
+      expect(await tool.handler({ command: 'echo 7' })).toEqual({ resultType: 'success', textResultForLlm: 'ok-out' });
+      expect(await tool.handler({ command: 'echo 8' })).toMatchObject({ resultType: 'failure', error: 'Command exited with code unknown.' });
+      expect(await tool.handler({ command: 'echo 9' })).toMatchObject({ resultType: 'failure', textResultForLlm: 'bad\nCommand exited with code 7.' });
+    } finally {
+      vi.restoreAllMocks();
+      vi.doUnmock('./windows-hidden-desktop.js');
+      vi.resetModules();
+    }
+  });
+
+  it('handles taskkill spawn throw and child.kill throw cleanly on win32 abort', async () => {
+    const ws = makeTempDir('factory-win-kill-');
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const child = createFakeChild();
+    child.kill.mockImplementation(() => { throw new Error('already exited'); });
+    const spawnFn = vi.fn((cmd: string) => {
+      if (cmd === 'taskkill.exe') throw new Error('no taskkill');
+      return child as unknown as ChildProcess;
+    }) as unknown as typeof spawn;
+
+    try {
+      const tool = createWindowsHeadlessPowerShellTool({
+        workspacePath: ws,
+        env: {},
+        permissionGuard: createPermissionGuard(ws),
+        shellExecutable: 'powershell.exe',
+        spawnFn,
+      });
+      const ac = new AbortController();
+      const pending = tool.handler({ command: 'Start-Sleep 5' }, { signal: ac.signal });
+      ac.abort();
+      child.emit('close', null);
+      expect(await pending).toMatchObject({ resultType: 'failure', error: 'Command aborted.' });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

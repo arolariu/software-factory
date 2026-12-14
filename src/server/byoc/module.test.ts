@@ -1285,10 +1285,10 @@ describe('createByocModule', () => {
       expect(mod.list(owner).runners[0]!.online).toBe(false);
 
       // Pending close cleared by stop() / close() and overlapping poll timer skipped + awaited on close()
-      child.emitStdout({ type: 'conn_opened', connId: 'pending-at-stop', remoteKey: '7'.repeat(64), path: 'direct', authenticated: false });
-      child.emitStdout({ type: 'frame', connId: 'pending-at-stop', line: '{bad' });
       await mod.startCopilotGrant(owner, 'sess-def', runnerId);
       await wait(35); // triggers pollNext (blocked on pollGate) AND a second timer tick that skips while pollPending
+      child.emitStdout({ type: 'conn_opened', connId: 'pending-at-stop', remoteKey: '7'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({ type: 'frame', connId: 'pending-at-stop', line: '{bad' });
       const closing = mod.close();
       releasePoll();
       await closing;
