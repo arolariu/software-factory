@@ -129,41 +129,35 @@ const POWERSHELL_VALUE_FLAGS = new Set([
   '-settingsfile',
 ]);
 
-const MUTATING_SHELL_COMMANDS = new Set([
-  'tee',
-  'tee-object',
-  'rm',
-  'mv',
-  'cp',
-  'copy',
-  'move',
-  'ren',
-  'rename',
-  'chmod',
-  'chown',
-  'touch',
-  'mkdir',
-  'rmdir',
-  'rd',
-  'del',
-  'erase',
-  'set-content',
-  'add-content',
-  'clear-content',
-  'out-file',
-  'remove-item',
-  'move-item',
-  'copy-item',
-  'new-item',
-  'rename-item',
-  'ri',
-  'mi',
-  'cpi',
-  'ni',
-  'ac',
-  'sc',
-  'clc',
-  'rni',
+const READ_ONLY_SHELL_COMMANDS = new Set([
+  'cat',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'wc',
+  'ls',
+  'dir',
+  'stat',
+  'file',
+  'grep',
+  'rg',
+  'type',
+  'get-content',
+  'gc',
+  'get-childitem',
+  'gci',
+  'get-item',
+  'gi',
+  'test-path',
+  'select-string',
+  'sls',
+]);
+
+const SAFE_NODE_FLAGS = new Set([
+  '--no-warnings',
+  '--experimental-strip-types',
+  '--enable-source-maps',
 ]);
 
 interface AllowedReadRoots {
@@ -460,8 +454,28 @@ function candidateTargetsReadRoot(raw: string, readRoots: AllowedReadRoots, shel
   return canonical !== null && matchAllowedReadRoot(canonical, readRoots) !== null;
 }
 
+function tokenMentionsReadRootPrefix(token: string, readRoots: AllowedReadRoots): boolean {
+  const normalized = process.platform === 'win32'
+    ? token.replace(/\\/g, '/').toLowerCase()
+    : token.replace(/\\/g, '/');
+  for (const prefix of readRoots.normalizedPrefixes) {
+    let searchFrom = 0;
+    while (searchFrom <= normalized.length - prefix.length) {
+      const idx = normalized.indexOf(prefix, searchFrom);
+      if (idx === -1) break;
+      const after = normalized[idx + prefix.length];
+      if (after === undefined || !/[A-Za-z0-9._-]/.test(after)) {
+        return true;
+      }
+      searchFrom = idx + 1;
+    }
+  }
+  return false;
+}
+
 function tokenTargetsReadRoot(token: string, readRoots: AllowedReadRoots, shellBaseDir: string): boolean {
   if (candidateTargetsReadRoot(token, readRoots, shellBaseDir)) return true;
+  if (tokenMentionsReadRootPrefix(token, readRoots)) return true;
   if (token.startsWith('-')) {
     const sep = token.search(/[=:]/);
     if (sep > 1 && candidateTargetsReadRoot(token.slice(sep + 1), readRoots, shellBaseDir)) {
@@ -565,66 +579,164 @@ function findShellWrapperTailIndex(segment: readonly string[], cmdIdx: number, w
   return idx;
 }
 
-function inspectMutatingSegment(
+function isBundledHelperScript(token: string, readRoots: AllowedReadRoots, shellBaseDir: string): boolean {
+  const canonical = resolveCanonicalTarget(token, shellBaseDir);
+  if (canonical === null) return false;
+  const segments = matchAllowedReadRoot(canonical, readRoots);
+  if (segments === null) return false;
+  return (
+    segments.length === 4 &&
+    segments[0]!.toLowerCase() === 'skills' &&
+    segments[2]!.toLowerCase() === 'scripts' &&
+    segments[3]!.toLowerCase().endsWith('.mjs')
+  );
+}
+
+function isVerifiedBundledNodeInvocation(
+  segment: readonly string[],
+  cmdIdx: number,
+  readRoots: AllowedReadRoots,
+  shellBaseDir: string,
+): boolean {
+  if (normalizedCommandName(segment[cmdIdx]!) !== 'node') return false;
+  let scriptIdx = -1;
+  for (let k = cmdIdx + 1; k < segment.length; k += 1) {
+    const token = segment[k]!;
+    if (ALL_REDIRECT_TOKENS.has(token)) {
+      k += 1;
+      continue;
+    }
+    if (/^(?:\d+|\*)$/.test(token) && k + 1 < segment.length && ALL_REDIRECT_TOKENS.has(segment[k + 1]!)) {
+      k += 2;
+      continue;
+    }
+    if (scriptIdx === -1) {
+      if (token.startsWith('-')) {
+        if (!SAFE_NODE_FLAGS.has(token)) return false;
+        continue;
+      }
+      if (!isBundledHelperScript(token, readRoots, shellBaseDir)) return false;
+      scriptIdx = k;
+      continue;
+    }
+    // Helper scripts take workspace paths/flags only; disallow additional args targeting readRoots.
+    if (tokenTargetsReadRoot(token, readRoots, shellBaseDir)) return false;
+  }
+  return scriptIdx !== -1;
+}
+
+function hasPrefixReadRootReference(
+  segment: readonly string[],
+  cmdIdx: number,
+  readRoots: AllowedReadRoots,
+  shellBaseDir: string,
+  allowInputRedirect: boolean,
+): boolean {
+  for (let i = 0; i < cmdIdx; i += 1) {
+    const token = segment[i]!;
+    if (tokenTargetsReadRoot(token, readRoots, shellBaseDir)) {
+      const prev = i > 0 ? segment[i - 1] : undefined;
+      if (allowInputRedirect && prev !== undefined && INPUT_REDIRECT_TOKENS.has(prev)) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function inspectReadRootSegment(
   segment: readonly string[],
   readRoots: AllowedReadRoots,
   shellBaseDir: string,
   depth: number,
-): boolean {
+  requireVerified: boolean,
+): { disallowed: boolean; referencedReadRoot: boolean } {
   for (let i = 0; i < segment.length; i += 1) {
     if (REDIRECT_TOKENS.has(segment[i]!)) {
       const target = segment[i + 1];
       if (target !== undefined && tokenTargetsReadRoot(target, readRoots, shellBaseDir)) {
-        return true;
+        return { disallowed: true, referencedReadRoot: true };
       }
     }
   }
 
+  const referencedReadRoot = segment.some((token) => tokenTargetsReadRoot(token, readRoots, shellBaseDir));
   const cmdIdx = findCommandIndex(segment);
-  if (cmdIdx < 0) return false;
+  if (cmdIdx < 0) {
+    return { disallowed: referencedReadRoot || requireVerified, referencedReadRoot };
+  }
+
   const rawExe = executableName(segment[cmdIdx]!);
   const cmdName = normalizedCommandName(segment[cmdIdx]!);
 
-  if (MUTATING_SHELL_COMMANDS.has(cmdName)) {
-    for (let k = cmdIdx + 1; k < segment.length; k += 1) {
-      if (tokenTargetsReadRoot(segment[k]!, readRoots, shellBaseDir)) {
-        return true;
-      }
-    }
-  }
-
-  if (depth < 2 && SHELL_WRAPPERS.has(rawExe)) {
-    for (let k = cmdIdx + 1; k < segment.length; k += 1) {
-      if (hasMutatingReadRootCommand(segment[k]!, readRoots, shellBaseDir, depth + 1)) {
-        return true;
-      }
+  if (SHELL_WRAPPERS.has(rawExe)) {
+    if (depth >= 2) {
+      return { disallowed: referencedReadRoot || requireVerified, referencedReadRoot };
     }
     const tailIdx = findShellWrapperTailIndex(segment, cmdIdx, cmdName);
-    if (tailIdx < segment.length) {
-      if (inspectMutatingSegment(segment.slice(tailIdx), readRoots, shellBaseDir, depth + 1)) {
-        return true;
+    for (let i = 0; i < Math.min(tailIdx, segment.length); i += 1) {
+      if (tokenTargetsReadRoot(segment[i]!, readRoots, shellBaseDir)) {
+        return { disallowed: true, referencedReadRoot: true };
       }
     }
+    if (tailIdx >= segment.length) {
+      return { disallowed: referencedReadRoot || requireVerified, referencedReadRoot };
+    }
+    if (tailIdx === segment.length - 1) {
+      const nested = inspectReadRootCommand(segment[tailIdx]!, readRoots, shellBaseDir, depth + 1, requireVerified);
+      return {
+        disallowed: nested.disallowed,
+        referencedReadRoot: referencedReadRoot || nested.referencedReadRoot,
+      };
+    }
+    let nestedRef = referencedReadRoot;
+    if (/[\s;|&<>]/.test(segment[tailIdx]!)) {
+      const nested = inspectReadRootCommand(segment[tailIdx]!, readRoots, shellBaseDir, depth + 1, requireVerified);
+      if (nested.referencedReadRoot) nestedRef = true;
+      if (nested.disallowed) return { disallowed: true, referencedReadRoot: true };
+    }
+    const tail = inspectReadRootSegment(segment.slice(tailIdx), readRoots, shellBaseDir, depth + 1, requireVerified);
+    return {
+      disallowed: tail.disallowed,
+      referencedReadRoot: nestedRef || tail.referencedReadRoot,
+    };
   }
 
-  return false;
+  if (!referencedReadRoot && !requireVerified) {
+    return { disallowed: false, referencedReadRoot: false };
+  }
+
+  const isReadOnly = READ_ONLY_SHELL_COMMANDS.has(cmdName);
+  const isBundledNode = !isReadOnly && isVerifiedBundledNodeInvocation(segment, cmdIdx, readRoots, shellBaseDir);
+  if (!isReadOnly && !isBundledNode) {
+    return { disallowed: true, referencedReadRoot };
+  }
+
+  if (hasPrefixReadRootReference(segment, cmdIdx, readRoots, shellBaseDir, isReadOnly)) {
+    return { disallowed: true, referencedReadRoot: true };
+  }
+
+  return { disallowed: false, referencedReadRoot };
 }
 
-function hasMutatingReadRootCommand(
+function inspectReadRootCommand(
   text: string,
   readRoots: AllowedReadRoots,
   shellBaseDir: string,
   depth = 0,
-): boolean {
-  if (readRoots.canonical.length === 0) return false;
+  requireVerified = false,
+): { disallowed: boolean; referencedReadRoot: boolean } {
+  if (readRoots.canonical.length === 0) return { disallowed: false, referencedReadRoot: false };
+  let referencedReadRoot = false;
   for (const literalBackslashInDoubleQuotes of TOKENIZER_MODES) {
     for (const segment of tokenizeShellSegments(text, literalBackslashInDoubleQuotes)) {
-      if (inspectMutatingSegment(segment, readRoots, shellBaseDir, depth)) {
-        return true;
-      }
+      const result = inspectReadRootSegment(segment, readRoots, shellBaseDir, depth, requireVerified);
+      if (result.referencedReadRoot) referencedReadRoot = true;
+      if (result.disallowed) return { disallowed: true, referencedReadRoot };
     }
   }
-  return false;
+  return { disallowed: false, referencedReadRoot };
 }
 
 function isAllowedShellPath(
@@ -632,15 +744,21 @@ function isAllowedShellPath(
   canonicalRoot: string,
   readRoots: AllowedReadRoots,
   baseDir = canonicalRoot,
-): boolean {
+): { allowed: boolean; inReadRoot: boolean } {
   const canonical = resolveCanonicalTarget(candidate, baseDir);
-  if (canonical === null) return false;
+  if (canonical === null) return { allowed: false, inReadRoot: false };
   const workspaceSegments = relativeSegments(canonicalRoot, canonical);
   if (workspaceSegments !== null) {
-    return !isGitPath(workspaceSegments) && !isWorkflowsPath(workspaceSegments);
+    return {
+      allowed: !isGitPath(workspaceSegments) && !isWorkflowsPath(workspaceSegments),
+      inReadRoot: false,
+    };
   }
   const readRootSegments = matchAllowedReadRoot(canonical, readRoots);
-  return readRootSegments !== null && !isGitPath(readRootSegments);
+  return {
+    allowed: readRootSegments !== null && !isGitPath(readRootSegments),
+    inReadRoot: readRootSegments !== null,
+  };
 }
 
 function checkFileRequest(
@@ -689,10 +807,14 @@ function checkShellRequest(
     shellBaseDir = canonicalCwd;
   }
 
+  let touchesReadRootInMetadata = false;
+
   if (request.possiblePaths !== undefined) {
     if (!Array.isArray(request.possiblePaths)) return DENY_SHELL_POLICY;
     for (const candidate of request.possiblePaths) {
-      if (!isAllowedShellPath(candidate, canonicalRoot, readRoots, shellBaseDir)) return DENY_SHELL_POLICY;
+      const check = isAllowedShellPath(candidate, canonicalRoot, readRoots, shellBaseDir);
+      if (!check.allowed) return DENY_SHELL_POLICY;
+      if (check.inReadRoot) touchesReadRootInMetadata = true;
     }
   }
 
@@ -700,12 +822,16 @@ function checkShellRequest(
     if (request.resolvedPaths === null || typeof request.resolvedPaths !== 'object') return DENY_SHELL_POLICY;
     if (Array.isArray(request.resolvedPaths)) {
       for (const candidate of request.resolvedPaths) {
-        if (!isAllowedShellPath(candidate, canonicalRoot, readRoots)) return DENY_SHELL_POLICY;
+        const check = isAllowedShellPath(candidate, canonicalRoot, readRoots);
+        if (!check.allowed) return DENY_SHELL_POLICY;
+        if (check.inReadRoot) touchesReadRootInMetadata = true;
       }
     } else {
       for (const [key, value] of Object.entries(request.resolvedPaths)) {
         const candidate: unknown = value === undefined ? key : value;
-        if (!isAllowedShellPath(candidate, canonicalRoot, readRoots)) return DENY_SHELL_POLICY;
+        const check = isAllowedShellPath(candidate, canonicalRoot, readRoots);
+        if (!check.allowed) return DENY_SHELL_POLICY;
+        if (check.inReadRoot) touchesReadRootInMetadata = true;
       }
     }
   }
@@ -734,10 +860,23 @@ function checkShellRequest(
   }
   if (commandTexts.length === 0) return DENY_SHELL_POLICY;
 
+  let lexicallyReferencedReadRoot = false;
   for (const text of commandTexts) {
     if (DENIED_SHELL_PATTERNS.some((pattern) => pattern.test(text))) return DENY_SHELL_POLICY;
     if (hasDeniedGitCommand(text)) return DENY_SHELL_POLICY;
-    if (hasMutatingReadRootCommand(text, readRoots, shellBaseDir)) return DENY_SHELL_POLICY;
+    const readRootCheck = inspectReadRootCommand(text, readRoots, shellBaseDir);
+    if (readRootCheck.disallowed) return DENY_SHELL_POLICY;
+    if (readRootCheck.referencedReadRoot) lexicallyReferencedReadRoot = true;
+  }
+
+  // If SDK metadata resolved a read-root path that wasn't spelled out lexically (e.g. via shell variable),
+  // require every command text to be a verified read-only command or bundled node script invocation.
+  if (touchesReadRootInMetadata && !lexicallyReferencedReadRoot) {
+    for (const text of commandTexts) {
+      if (inspectReadRootCommand(text, readRoots, shellBaseDir, 0, true).disallowed) {
+        return DENY_SHELL_POLICY;
+      }
+    }
   }
 
   return APPROVED;

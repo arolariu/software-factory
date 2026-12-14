@@ -871,6 +871,22 @@ describe('createPermissionGuard', () => {
       `ni "${join(pluginDir, 'alias-new.md')}"`,
       `ac "${skillPath}" "pwn"`,
       `sc "${skillPath}" "pwn"`,
+      // PR #148 Thread #3: allowlist blocks sed -i, interpreters, eval node flags, cd/Set-Location bypasses, and prefix chdir
+      `sed -i 's/a/b/' "${slashSkill}"`,
+      `perl -pi -e 's/a/b/' "${slashSkill}"`,
+      `python -c "open('${slashSkill}', 'w').write('x')"`,
+      `node -e "require('fs').writeFileSync('${slashSkill}', 'x')"`,
+      `node --require ./evil.cjs "${scriptPath}" --plan plan.md`,
+      `node "${skillPath}"`,
+      `node "${scriptPath}" --out "${skillPath}"`,
+      `Set-Location '${pluginDir}'; Remove-Item 'skills/factory-planner/SKILL.md'`,
+      `Push-Location '${pluginDir}'; Remove-Item 'skills/factory-planner/SKILL.md'`,
+      `cd "${pluginDir}" && rm skills/factory-planner/SKILL.md`,
+      `env -C "${pluginDir}" rm skills/factory-planner/SKILL.md`,
+      `P="${pluginDir}" cat README.md`,
+      `powershell -File "${scriptPath}"`,
+      `bash -c "sed -i 's/a/b/' '${slashSkill}'" _ arg1`,
+      `bash -c "bash -c 'bash -c \\"cat ${slashSkill}\\"'"`,
     ];
     for (const fullCommandText of mutatingCommands) {
       expect(
@@ -878,5 +894,30 @@ describe('createPermissionGuard', () => {
         `Expected rejection for: ${fullCommandText}`,
       ).toEqual(denied);
     }
+
+    // Verified read-only inspection and safe node flags remain approved
+    expect(guard({ kind: 'shell', fullCommandText: `cat "${slashSkill}"`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `Get-Content "${skillPath}"`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `< "${slashSkill}" cat`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `node --no-warnings "${scriptPath}" --plan plan.md`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `bash -c 'cat "${slashSkill}"'`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+
+    // Indirect read-root access via SDK-resolved possiblePaths (unexpanded shell var) blocks non-read-only commands
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'sed -i s/a/b/ "$TARGET"',
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [skillPath],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat "$TARGET"',
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [skillPath],
+      }),
+    ).toEqual(approved);
   });
 });
