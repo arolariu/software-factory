@@ -1964,13 +1964,35 @@ describe('createByocModule', () => {
       });
       expect(closeCommandsFor(child1, 'c-auth')).toEqual([]);
 
-      // Runner reply (response/error_response) to factory->runner request is accepted without echoing an error
+      // Runner reply (response/error_response) to factory->runner request is accepted without echoing an error or closing
       child1.emitStdout({
         type: 'frame',
         connId: 'c-auth',
         line: JSON.stringify({ jsonrpc: '2.0', id: 77, result: { accepted: true } }),
       });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-auth',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 78, error: { code: -32601, message: 'Method not found' } }),
+      });
       expect(sendCommandsFor(child1, 'c-auth')).toHaveLength(2);
+      expect(closeCommandsFor(child1, 'c-auth')).toEqual([]);
+
+      // Unauthenticated peer sending JSON-RPC response or error_response is closed without echoing a reply
+      child1.emitStdout({ type: 'conn_opened', connId: 'c-unauth-res', remoteKey: 'f'.repeat(64), path: 'direct', authenticated: false });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-unauth-res',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 77, result: { accepted: true } }),
+      });
+      child1.emitStdout({ type: 'conn_opened', connId: 'c-unauth-err-res', remoteKey: 'f'.repeat(64), path: 'direct', authenticated: false });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-unauth-err-res',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 78, error: { code: -32601, message: 'Method not found' } }),
+      });
+      expect(sendCommandsFor(child1, 'c-unauth-res')).toEqual([]);
+      expect(sendCommandsFor(child1, 'c-unauth-err-res')).toEqual([]);
 
       // Unauthenticated session RPC returns RPC_METHOD_NOT_FOUND and schedules graceful close
       child1.emitStdout({ type: 'conn_opened', connId: 'c-unauth-rpc', remoteKey: 'f'.repeat(64), path: 'direct', authenticated: false });
@@ -1990,6 +2012,8 @@ describe('createByocModule', () => {
         error: { code: RPC_METHOD_NOT_FOUND, message: 'Method not found' },
       });
       await wait(30);
+      expect(closeCommandsFor(child1, 'c-unauth-res')).toEqual([{ type: 'close', connId: 'c-unauth-res', refused: false }]);
+      expect(closeCommandsFor(child1, 'c-unauth-err-res')).toEqual([{ type: 'close', connId: 'c-unauth-err-res', refused: false }]);
       expect(closeCommandsFor(child1, 'c-unauth-rpc')).toEqual([{ type: 'close', connId: 'c-unauth-rpc', refused: false }]);
 
       // Switching relayMode to explicit 'url' pushes gateway.relay_updated BEFORE gateway restart/shutdown
@@ -2062,6 +2086,84 @@ describe('createByocModule', () => {
       relayHarness.vault.close();
       relayHarness.db.close();
       rmSync(relayHarness.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('waits closeDelayMs before restarting gateway when gateway.relay_updated notifies a connected runner, and restarts immediately when no runner is notified', async () => {
+    const delayHarness = createHarness({ closeDelayMs: 60 });
+    try {
+      delayHarness.module.start();
+      const child1 = delayHarness.latestChild();
+      child1.emitStdout({
+        type: 'ready',
+        boundPort: 49900,
+        addr: { id: 'gw-delay', direct: ['127.0.0.1:49900'], relay: null },
+      });
+
+      const pairing = delayHarness.module.createPairing(owner);
+      const secret = decodePairingTicket(pairing.ticket).secret;
+      const runnerKey = 'd'.repeat(64);
+      child1.emitStdout({ type: 'conn_opened', connId: 'c-p', remoteKey: runnerKey, path: 'direct', authenticated: false });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-p',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'pair.claim',
+          params: { secret, runnerName: 'Delay Box', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId = (sendCommandsFor(child1, 'c-p')[0]!['result'] as { runnerId: string }).runnerId;
+
+      child1.emitStdout({ type: 'conn_opened', connId: 'c-live', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child1.emitStdout({
+        type: 'frame',
+        connId: 'c-live',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'hello',
+          params: { runnerId, version: '0.2.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2 },
+        }),
+      });
+
+      // Notify connected runner -> gateway.relay_updated sent immediately, shutdown delayed by closeDelayMs
+      const updateUrl = delayHarness.module.updateSettings(owner, {
+        version: 0,
+        relayMode: 'url',
+        relayUrl: 'https://flush-test.relay.example',
+      });
+      expect(
+        child1.commands.some(
+          (c) => c['type'] === 'send' && c['connId'] === 'c-live' && String(c['line']).includes('gateway.relay_updated'),
+        ),
+      ).toBe(true);
+      expect(child1.commands.some((c) => c['type'] === 'shutdown')).toBe(false);
+      expect(delayHarness.module.list(owner).runners[0]!.online).toBe(false);
+
+      await wait(20);
+      expect(child1.commands.some((c) => c['type'] === 'shutdown')).toBe(false);
+
+      await updateUrl;
+      expect(child1.commands.some((c) => c['type'] === 'shutdown')).toBe(true);
+      expect(delayHarness.children).toHaveLength(2);
+
+      // No runner connected -> gateway restarts immediately without waiting closeDelayMs
+      const child2 = delayHarness.latestChild();
+      child2.emitStdout({
+        type: 'ready',
+        boundPort: 49901,
+        addr: { id: 'gw-delay', direct: ['127.0.0.1:49901'], relay: 'https://flush-test.relay.example' },
+      });
+      const updateNone = delayHarness.module.updateSettings(owner, { version: 1, relayMode: 'none' });
+      expect(child2.commands.some((c) => c['type'] === 'shutdown')).toBe(true);
+      await updateNone;
+    } finally {
+      await delayHarness.module.close();
+      delayHarness.vault.close();
+      delayHarness.db.close();
+      rmSync(delayHarness.dir, { recursive: true, force: true });
     }
   });
 });

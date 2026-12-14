@@ -370,6 +370,9 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     }
 
     if (parsed.kind === 'response' || parsed.kind === 'error_response') {
+      if (!conn.authenticated) {
+        scheduleClose(connId, false);
+      }
       return;
     }
 
@@ -858,15 +861,23 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         ...omitUndefined({ accountSessionLimit: input.accountSessionLimit }),
       });
       if (updated.relayMode !== before.relayMode || updated.relayUrl !== before.relayUrl) {
+        let notified = false;
         if (updated.relayMode === 'url' || updated.relayMode === 'none') {
           const notification = jsonRpcNotification('gateway.relay_updated', {
             relay: updated.relayMode === 'url' ? updated.relayUrl : null,
           });
           for (const connId of runnerConnections.values()) {
             gateway.send(connId, notification);
+            notified = true;
           }
         }
         resetConnections();
+        if (notified && closeDelayMs > 0) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, closeDelayMs);
+            timer.unref();
+          });
+        }
         await gateway.restart();
       }
       return toSettingsDto(updated);

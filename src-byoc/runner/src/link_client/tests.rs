@@ -1941,3 +1941,109 @@ async fn worker_updates_pairing_on_welcome_gateway_addr_and_relay_updated_notifi
         .unwrap();
     gw_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn worker_keeps_pending_claim_error_when_welcome_updates_gateway_addr_without_runner_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_adapter = MemoryKeyring::default();
+    let key_store =
+        KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let runner_secret = Zeroizing::new(generate_secret());
+    key_store.store(&runner_secret).unwrap();
+    let runner_pub = public_id_from_secret(&runner_secret);
+
+    PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: String::new(),
+        instance_name: "Factory".to_owned(),
+        runner_name: "workstation".to_owned(),
+        gateway: gateway_addr.clone(),
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::PendingClaim,
+    }
+    .save(dir.path())
+    .unwrap();
+
+    let updated_addr = LinkAddr {
+        id: gateway_addr.id.clone(),
+        direct: gateway_addr.direct.clone(),
+        relay: Some("https://updated-relay.example.com".to_owned()),
+    };
+    let updated_addr_for_gw = updated_addr.clone();
+
+    let (welcomed_tx, welcomed_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_pub;
+        let conn = gateway.accept(&allow).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        if let Some(JsonRpcMessage::Request { id, .. }) = read_frame(&mut reader).await.unwrap() {
+            let welcome = JsonRpcMessage::response(
+                id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 30,
+                    runner_id: None,
+                    capabilities: None,
+                    gateway_addr: Some(updated_addr_for_gw),
+                },
+            )
+            .unwrap();
+            write_frame(&mut send, &welcome).await.unwrap();
+            let _ = welcomed_tx.send(());
+        }
+        sleep(Duration::from_millis(150)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    timeout(Duration::from_secs(5), welcomed_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    let still_pending = PairingRecord::load(dir.path()).unwrap().unwrap();
+    assert_eq!(still_pending.state, PairingState::PendingClaim);
+    assert!(
+        still_pending.runner_id.is_empty(),
+        "runner_id must remain empty when welcome omits runnerId"
+    );
+    assert_eq!(
+        still_pending.gateway, updated_addr,
+        "welcome.gatewayAddr update should still be persisted"
+    );
+    let last_error = status.read().await.last_error.clone();
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("runnerId")),
+        "expected pending-claim runnerId error to be preserved after saving gatewayAddr, got: {last_error:?}"
+    );
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    gw_task.await.unwrap();
+}

@@ -1011,10 +1011,10 @@ async fn run_stream_protocol(
         pairing.gateway = next_addr;
         changed = true;
     }
-    if changed {
-        save_error = save_pairing_locked(data_dir, key_store, active_secret, pairing)
-            .await
-            .err();
+    if changed
+        && let Err(err) = save_pairing_locked(data_dir, key_store, active_secret, pairing).await
+    {
+        save_error = Some(err);
     }
 
     let Some((first_heartbeat_at, heartbeat_interval, heartbeat_ack_timeout)) =
