@@ -1,5 +1,5 @@
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 export type GuardPermissionFileEdit = {
   before?: { path?: string; [key: string]: unknown };
@@ -592,13 +592,61 @@ function isBundledHelperScript(token: string, readRoots: AllowedReadRoots, shell
   );
 }
 
+const TRUSTED_POSIX_BIN_PREFIXES = ['/bin/', '/usr/bin/', '/usr/local/bin/'];
+const TRUSTED_WIN_BIN_PREFIXES = ['c:/windows/system32/', 'c:/program files/git/usr/bin/'];
+const WIN_SHADOW_EXTENSIONS = ['', '.exe', '.cmd', '.bat', '.com', '.ps1'];
+const CANONICAL_NODE_EXEC_PATH = (() => {
+  try {
+    return normalizePathForPrefixMatch(realpathSync(process.execPath));
+  } catch {
+    return normalizePathForPrefixMatch(resolve(process.execPath));
+  }
+})();
+
+function hasWorkspaceShadowedExecutable(rawCmd: string, canonicalRoot: string, shellBaseDir: string): boolean {
+  const dirs = shellBaseDir === canonicalRoot ? [canonicalRoot] : [shellBaseDir, canonicalRoot];
+  const exts = process.platform === 'win32' ? WIN_SHADOW_EXTENSIONS : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = join(dir, rawCmd.endsWith(ext) ? rawCmd : `${rawCmd}${ext}`);
+      if (existsSync(candidate)) return true;
+    }
+  }
+  return false;
+}
+
+function isTrustedReadRootExecutable(
+  rawCmd: string,
+  cmdName: string,
+  canonicalRoot: string,
+  shellBaseDir: string,
+): boolean {
+  if (!rawCmd.includes('/') && !rawCmd.includes('\\')) {
+    return !hasWorkspaceShadowedExecutable(rawCmd, canonicalRoot, shellBaseDir);
+  }
+  if (!isAbsolute(rawCmd)) return false;
+  const canonical = resolveCanonicalTarget(rawCmd, shellBaseDir);
+  if (canonical === null) return false;
+  // Never trust an executable located inside the writable workspace.
+  if (relativeSegments(canonicalRoot, canonical) !== null) return false;
+  const normalized = normalizePathForPrefixMatch(canonical);
+  if (cmdName === 'node') {
+    return normalized === CANONICAL_NODE_EXEC_PATH;
+  }
+  const trustedPrefixes = process.platform === 'win32' ? TRUSTED_WIN_BIN_PREFIXES : TRUSTED_POSIX_BIN_PREFIXES;
+  return trustedPrefixes.some((prefix) => normalized.startsWith(prefix));
+}
+
 function isVerifiedBundledNodeInvocation(
   segment: readonly string[],
   cmdIdx: number,
+  canonicalRoot: string,
   readRoots: AllowedReadRoots,
   shellBaseDir: string,
 ): boolean {
-  if (normalizedCommandName(segment[cmdIdx]!) !== 'node') return false;
+  const rawCmd = segment[cmdIdx]!;
+  if (normalizedCommandName(rawCmd) !== 'node') return false;
+  if (!isTrustedReadRootExecutable(rawCmd, 'node', canonicalRoot, shellBaseDir)) return false;
   let scriptIdx = -1;
   for (let k = cmdIdx + 1; k < segment.length; k += 1) {
     const token = segment[k]!;
@@ -625,7 +673,7 @@ function isVerifiedBundledNodeInvocation(
   return scriptIdx !== -1;
 }
 
-function hasPrefixReadRootReference(
+function hasDisallowedReadRootPrefix(
   segment: readonly string[],
   cmdIdx: number,
   readRoots: AllowedReadRoots,
@@ -634,11 +682,20 @@ function hasPrefixReadRootReference(
 ): boolean {
   for (let i = 0; i < cmdIdx; i += 1) {
     const token = segment[i]!;
+    // Reject ALL environment variable assignments (e.g. NODE_OPTIONS=--require=..., PATH=..., LD_PRELOAD=...)
+    // before verified read-root helpers or read-only commands.
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      return true;
+    }
     if (tokenTargetsReadRoot(token, readRoots, shellBaseDir)) {
       const prev = i > 0 ? segment[i - 1] : undefined;
       if (allowInputRedirect && prev !== undefined && INPUT_REDIRECT_TOKENS.has(prev)) {
         continue;
       }
+      return true;
+    }
+    // Reject env/sudo flags that alter cwd, argv0, or search paths before a read-root command.
+    if (token === '-C' || token === '--chdir' || token === '-S' || token === '--split-string' || token === '-P') {
       return true;
     }
   }
@@ -647,6 +704,7 @@ function hasPrefixReadRootReference(
 
 function inspectReadRootSegment(
   segment: readonly string[],
+  canonicalRoot: string,
   readRoots: AllowedReadRoots,
   shellBaseDir: string,
   depth: number,
@@ -667,8 +725,9 @@ function inspectReadRootSegment(
     return { disallowed: referencedReadRoot || requireVerified, referencedReadRoot };
   }
 
-  const rawExe = executableName(segment[cmdIdx]!);
-  const cmdName = normalizedCommandName(segment[cmdIdx]!);
+  const rawCmd = segment[cmdIdx]!;
+  const rawExe = executableName(rawCmd);
+  const cmdName = normalizedCommandName(rawCmd);
 
   if (SHELL_WRAPPERS.has(rawExe)) {
     if (depth >= 2) {
@@ -683,23 +742,51 @@ function inspectReadRootSegment(
     if (tailIdx >= segment.length) {
       return { disallowed: referencedReadRoot || requireVerified, referencedReadRoot };
     }
+    const checkWrapperPrefixAndExe = (wrapperTouchesReadRoot: boolean): boolean => {
+      if (!wrapperTouchesReadRoot && !requireVerified) return false;
+      if (!isTrustedReadRootExecutable(rawCmd, cmdName, canonicalRoot, shellBaseDir)) return true;
+      return hasDisallowedReadRootPrefix(segment, cmdIdx, readRoots, shellBaseDir, false);
+    };
     if (tailIdx === segment.length - 1) {
-      const nested = inspectReadRootCommand(segment[tailIdx]!, readRoots, shellBaseDir, depth + 1, requireVerified);
+      const nested = inspectReadRootCommand(
+        segment[tailIdx]!,
+        canonicalRoot,
+        readRoots,
+        shellBaseDir,
+        depth + 1,
+        requireVerified,
+      );
+      const touches = referencedReadRoot || nested.referencedReadRoot;
       return {
-        disallowed: nested.disallowed,
-        referencedReadRoot: referencedReadRoot || nested.referencedReadRoot,
+        disallowed: nested.disallowed || checkWrapperPrefixAndExe(touches),
+        referencedReadRoot: touches,
       };
     }
     let nestedRef = referencedReadRoot;
     if (/[\s;|&<>]/.test(segment[tailIdx]!)) {
-      const nested = inspectReadRootCommand(segment[tailIdx]!, readRoots, shellBaseDir, depth + 1, requireVerified);
+      const nested = inspectReadRootCommand(
+        segment[tailIdx]!,
+        canonicalRoot,
+        readRoots,
+        shellBaseDir,
+        depth + 1,
+        requireVerified,
+      );
       if (nested.referencedReadRoot) nestedRef = true;
       if (nested.disallowed) return { disallowed: true, referencedReadRoot: true };
     }
-    const tail = inspectReadRootSegment(segment.slice(tailIdx), readRoots, shellBaseDir, depth + 1, requireVerified);
+    const tail = inspectReadRootSegment(
+      segment.slice(tailIdx),
+      canonicalRoot,
+      readRoots,
+      shellBaseDir,
+      depth + 1,
+      requireVerified,
+    );
+    const touches = nestedRef || tail.referencedReadRoot;
     return {
-      disallowed: tail.disallowed,
-      referencedReadRoot: nestedRef || tail.referencedReadRoot,
+      disallowed: tail.disallowed || checkWrapperPrefixAndExe(touches),
+      referencedReadRoot: touches,
     };
   }
 
@@ -707,13 +794,16 @@ function inspectReadRootSegment(
     return { disallowed: false, referencedReadRoot: false };
   }
 
-  const isReadOnly = READ_ONLY_SHELL_COMMANDS.has(cmdName);
-  const isBundledNode = !isReadOnly && isVerifiedBundledNodeInvocation(segment, cmdIdx, readRoots, shellBaseDir);
+  const isReadOnly =
+    READ_ONLY_SHELL_COMMANDS.has(cmdName) &&
+    isTrustedReadRootExecutable(rawCmd, cmdName, canonicalRoot, shellBaseDir);
+  const isBundledNode =
+    !isReadOnly && isVerifiedBundledNodeInvocation(segment, cmdIdx, canonicalRoot, readRoots, shellBaseDir);
   if (!isReadOnly && !isBundledNode) {
     return { disallowed: true, referencedReadRoot };
   }
 
-  if (hasPrefixReadRootReference(segment, cmdIdx, readRoots, shellBaseDir, isReadOnly)) {
+  if (hasDisallowedReadRootPrefix(segment, cmdIdx, readRoots, shellBaseDir, isReadOnly)) {
     return { disallowed: true, referencedReadRoot: true };
   }
 
@@ -722,6 +812,7 @@ function inspectReadRootSegment(
 
 function inspectReadRootCommand(
   text: string,
+  canonicalRoot: string,
   readRoots: AllowedReadRoots,
   shellBaseDir: string,
   depth = 0,
@@ -731,7 +822,7 @@ function inspectReadRootCommand(
   let referencedReadRoot = false;
   for (const literalBackslashInDoubleQuotes of TOKENIZER_MODES) {
     for (const segment of tokenizeShellSegments(text, literalBackslashInDoubleQuotes)) {
-      const result = inspectReadRootSegment(segment, readRoots, shellBaseDir, depth, requireVerified);
+      const result = inspectReadRootSegment(segment, canonicalRoot, readRoots, shellBaseDir, depth, requireVerified);
       if (result.referencedReadRoot) referencedReadRoot = true;
       if (result.disallowed) return { disallowed: true, referencedReadRoot };
     }
@@ -860,23 +951,21 @@ function checkShellRequest(
   }
   if (commandTexts.length === 0) return DENY_SHELL_POLICY;
 
-  let lexicallyReferencedReadRoot = false;
+  // Whenever SDK metadata resolves any path inside allowedReadRoots, fail closed by requiring EVERY segment
+  // to be a verified read-only command or bundled helper invocation so a safe literal read in one segment
+  // can never authorize a subsequent unverified mutation segment.
   for (const text of commandTexts) {
     if (DENIED_SHELL_PATTERNS.some((pattern) => pattern.test(text))) return DENY_SHELL_POLICY;
     if (hasDeniedGitCommand(text)) return DENY_SHELL_POLICY;
-    const readRootCheck = inspectReadRootCommand(text, readRoots, shellBaseDir);
+    const readRootCheck = inspectReadRootCommand(
+      text,
+      canonicalRoot,
+      readRoots,
+      shellBaseDir,
+      0,
+      touchesReadRootInMetadata,
+    );
     if (readRootCheck.disallowed) return DENY_SHELL_POLICY;
-    if (readRootCheck.referencedReadRoot) lexicallyReferencedReadRoot = true;
-  }
-
-  // If SDK metadata resolved a read-root path that wasn't spelled out lexically (e.g. via shell variable),
-  // require every command text to be a verified read-only command or bundled node script invocation.
-  if (touchesReadRootInMetadata && !lexicallyReferencedReadRoot) {
-    for (const text of commandTexts) {
-      if (inspectReadRootCommand(text, readRoots, shellBaseDir, 0, true).disallowed) {
-        return DENY_SHELL_POLICY;
-      }
-    }
   }
 
   return APPROVED;

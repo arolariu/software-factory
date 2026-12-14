@@ -887,6 +887,15 @@ describe('createPermissionGuard', () => {
       `powershell -File "${scriptPath}"`,
       `bash -c "sed -i 's/a/b/' '${slashSkill}'" _ arg1`,
       `bash -c "bash -c 'bash -c \\"cat ${slashSkill}\\"'"`,
+      // PR #148 Threads #3 & #4: reject env/loader overrides and untrusted/relative/workspace executables
+      `NODE_OPTIONS=--require=./preload.cjs node "${scriptPath}" --plan plan.md`,
+      `env NODE_OPTIONS=--require=./preload.cjs node "${scriptPath}" --plan plan.md`,
+      `NODE_OPTIONS=--require=./preload.cjs bash -c 'node "${scriptPath.replace(/\\/g, '/')}" --plan plan.md'`,
+      `PATH=.:$PATH cat "${slashSkill}"`,
+      `./cat "${slashSkill}"`,
+      `./node "${scriptPath}" --plan plan.md`,
+      `./bash -c 'cat "${slashSkill}"'`,
+      `"${join(workspace, 'cat')}" "${slashSkill}"`,
     ];
     for (const fullCommandText of mutatingCommands) {
       expect(
@@ -895,14 +904,29 @@ describe('createPermissionGuard', () => {
       ).toEqual(denied);
     }
 
-    // Verified read-only inspection and safe node flags remain approved
+    // Verified read-only inspection, absolute host node binary, and safe node flags remain approved
     expect(guard({ kind: 'shell', fullCommandText: `cat "${slashSkill}"`, resolvedWorkingDirectory: workspace })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: `Get-Content "${skillPath}"`, resolvedWorkingDirectory: workspace })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: `< "${slashSkill}" cat`, resolvedWorkingDirectory: workspace })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: `node --no-warnings "${scriptPath}" --plan plan.md`, resolvedWorkingDirectory: workspace })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: `"${process.execPath}" "${scriptPath}" --plan plan.md`, resolvedWorkingDirectory: workspace })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: `bash -c 'cat "${slashSkill}"'`, resolvedWorkingDirectory: workspace })).toEqual(approved);
 
-    // Indirect read-root access via SDK-resolved possiblePaths (unexpanded shell var) blocks non-read-only commands
+    // PR #148 Thread #4: workspace-planted executable shadowing bare command name is rejected
+    const shadowCat = join(workspace, process.platform === 'win32' ? 'cat.exe' : 'cat');
+    writeFileSync(shadowCat, 'fake-binary', 'utf8');
+    expect(guard({ kind: 'shell', fullCommandText: `cat "${slashSkill}"`, resolvedWorkingDirectory: workspace })).toEqual(denied);
+    rmSync(shadowCat, { force: true });
+
+    // PR #148 Thread #5: harmless literal read in segment 1 must NOT disable verification for segment 2 when possiblePaths hits a read root
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `cat "${slashSkill}"; sed -i s/a/b/ "$TARGET"`,
+        resolvedWorkingDirectory: workspace,
+        possiblePaths: [skillPath],
+      }),
+    ).toEqual(denied);
     expect(
       guard({
         kind: 'shell',
