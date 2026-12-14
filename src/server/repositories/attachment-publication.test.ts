@@ -291,6 +291,24 @@ describe('publication attachment binding', () => {
       batchId: undefined,
       receiptIds: undefined,
     }],
+    ['protocol-relative //github.com attachments URL without receipt', {
+      body: `<img src="//github.com/octo/repo/raw/${sha}/attachments/${artifactUuid}.png">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['relative attachments URL with query string', {
+      body: `<img src="attachments/${artifactUuid}.png?v=1">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['deeply nested image syntax (>64 depth)', {
+      body: `${'!['.repeat(66)}alt${']'.repeat(66)}(${url})`,
+    }],
+    ['other-scheme URL and trailing-whitespace HTML tag', {
+      body: `<img src="data:image/png;base64,AA=="   ><img src="${url}">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
     ['HTML unquoted spoofed raw.githubusercontent.com img', {
       body: '<img src=https://raw.githubusercontent.com/octo/repo/main/attachments/a.png>',
       batchId: undefined,

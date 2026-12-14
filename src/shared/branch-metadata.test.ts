@@ -386,6 +386,22 @@ describe('branch metadata schemas and parsers', () => {
     )).toThrow('not a valid JSON Schema');
     expect(() => parseBranchMetadataSchemaArtifact(
       workItem.repositoryPath,
+      new TextEncoder().encode('null'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"object","properties":[]}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"object","additionalProperties":{"unknownKeyword":true}}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"anyOf":"not-an-array"}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
       new TextEncoder().encode('{"type":"string"}'),
     )).toThrow(`does not match ${workItem.source}`);
     expect(() => parseBranchMetadataSchemaArtifact(

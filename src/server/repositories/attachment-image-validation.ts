@@ -28,19 +28,19 @@ function has(bytes: Uint8Array, offset: number, expected: readonly number[]): bo
 }
 
 function uint32(bytes: Uint8Array, offset: number): number {
-  return (bytes[offset] ?? 0) * 0x1000000 + (bytes[offset + 1] ?? 0) * 0x10000 +
-    (bytes[offset + 2] ?? 0) * 0x100 + (bytes[offset + 3] ?? 0);
+  return bytes[offset]! * 0x1000000 + bytes[offset + 1]! * 0x10000 +
+    bytes[offset + 2]! * 0x100 + bytes[offset + 3]!;
 }
 
 function uint32Le(bytes: Uint8Array, offset: number): number {
-  return (bytes[offset] ?? 0) + (bytes[offset + 1] ?? 0) * 0x100 +
-    (bytes[offset + 2] ?? 0) * 0x10000 + (bytes[offset + 3] ?? 0) * 0x1000000;
+  return bytes[offset]! + bytes[offset + 1]! * 0x100 +
+    bytes[offset + 2]! * 0x10000 + bytes[offset + 3]! * 0x1000000;
 }
 
 function crc32(bytes: Uint8Array, start: number, end: number): number {
   let crc = 0xffffffff;
   for (let offset = start; offset < end; offset += 1) {
-    crc ^= bytes[offset] ?? 0;
+    crc ^= bytes[offset]!;
     for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
   }
   return (crc ^ 0xffffffff) >>> 0;
@@ -50,10 +50,10 @@ async function validPng(bytes: Uint8Array): Promise<boolean> {
   if (bytes.length < 45 || uint32(bytes, 8) !== 13 || !has(bytes, 12, [73, 72, 68, 82])) return false;
   const width = uint32(bytes, 16);
   const height = uint32(bytes, 20);
-  const bitDepth = bytes[24] ?? 0;
-  const colorType = bytes[25] ?? 0;
+  const bitDepth = bytes[24]!;
+  const colorType = bytes[25]!;
   if (!width || !height || width > 0x7fffffff || height > 0x7fffffff || width * height > MAX_IMAGE_PIXELS ||
-    bytes[26] !== 0 || bytes[27] !== 0 || (bytes[28] ?? 2) > 1) return false;
+    bytes[26] !== 0 || bytes[27] !== 0 || bytes[28]! > 1) return false;
   const depths: Record<number, readonly number[]> = {
     0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16],
   };
@@ -72,9 +72,9 @@ async function validPng(bytes: Uint8Array): Promise<boolean> {
     const end = dataStart + length;
     const chunkEnd = end + 4;
     if (chunkEnd > bytes.length) return false;
-    const type = String.fromCharCode(bytes[offset + 4] ?? 0, bytes[offset + 5] ?? 0,
-      bytes[offset + 6] ?? 0, bytes[offset + 7] ?? 0);
-    if (!/^[A-Za-z]{4}$/.test(type) || ((bytes[offset + 6] ?? 0) & 32) !== 0 ||
+    const type = String.fromCharCode(bytes[offset + 4]!, bytes[offset + 5]!,
+      bytes[offset + 6]!, bytes[offset + 7]!);
+    if (!/^[A-Za-z]{4}$/.test(type) || (bytes[offset + 6]! & 32) !== 0 ||
       crc32(bytes, offset + 4, end) !== uint32(bytes, end)) return false;
     if (!sawHeader) {
       if (offset !== 8 || type !== 'IHDR') return false;
@@ -93,17 +93,16 @@ async function validPng(bytes: Uint8Array): Promise<boolean> {
       if (length !== 0 || chunkEnd !== bytes.length) return false;
       sawEnd = true;
       break;
-    } else if (type !== 'IHDR' && (bytes[offset + 4] ?? 0) < 97) {
+    } else if (type !== 'IHDR' && bytes[offset + 4]! < 97) {
       return false;
     }
     if (sawImageData && type !== 'IDAT') idatEnded = true;
-    if (type === 'IEND') break;
     offset = chunkEnd;
   }
   if (!sawEnd || !sawImageData || colorType === 3 && !sawPalette) return false;
 
-  const bitsPerPixel = (channels[colorType] ?? 0) * bitDepth;
-  const interlace = bytes[28] ?? 0;
+  const bitsPerPixel = channels[colorType]! * bitDepth;
+  const interlace = bytes[28]!;
   const passStarts = interlace === 0
     ? [{ x: 0, y: 0, dx: 1, dy: 1 }]
     : [
@@ -188,7 +187,7 @@ function jpegHuffman(bytes: Uint8Array, start: number, length: number): Map<numb
   const end = start + length;
   let offset = start;
   while (offset < end) {
-    const id = bytes[offset++] ?? 0;
+    const id = bytes[offset++]!;
     if ((id >> 4) > 1 || (id & 15) > 3 || offset + 16 > end) return undefined;
     const counts = bytes.subarray(offset, offset + 16);
     offset += 16;
@@ -198,9 +197,9 @@ function jpegHuffman(bytes: Uint8Array, start: number, length: number): Map<numb
     let code = 0;
     let symbolOffset = offset;
     for (let size = 1; size <= 16; size += 1) {
-      for (let count = counts[size - 1] ?? 0; count > 0; count -= 1) {
+      for (let count = counts[size - 1]!; count > 0; count -= 1) {
         if (code >= 2 ** size) return undefined;
-        table.set(code * 0x100 + size, bytes[symbolOffset++] ?? 0);
+        table.set(code * 0x100 + size, bytes[symbolOffset++]!);
         code += 1;
       }
       code *= 2;
@@ -214,7 +213,7 @@ function jpegHuffman(bytes: Uint8Array, start: number, length: number): Map<numb
 
 function jpegMarkerEnd(bytes: Uint8Array, markerOffset: number): number {
   if (markerOffset + 4 > bytes.length) return -1;
-  const length = (bytes[markerOffset + 2] ?? 0) * 0x100 + (bytes[markerOffset + 3] ?? 0);
+  const length = bytes[markerOffset + 2]! * 0x100 + bytes[markerOffset + 3]!;
   const end = markerOffset + 2 + length;
   return length >= 2 && end <= bytes.length ? end : -1;
 }
@@ -223,7 +222,7 @@ function jpegReceive(data: Uint8Array, bit: number, count: number): number | und
   if (count < 0 || count > 11 || bit + count > data.length * 8) return undefined;
   let value = 0;
   for (let index = 0; index < count; index += 1) value = value * 2 +
-    ((data[(bit + index) >> 3] ?? 0) >> (7 - ((bit + index) & 7)) & 1);
+    (data[(bit + index) >> 3]! >> (7 - ((bit + index) & 7)) & 1);
   return value;
 }
 
@@ -231,7 +230,7 @@ function jpegSymbol(data: Uint8Array, state: { bit: number }, table: Map<number,
   let code = 0;
   for (let length = 1; length <= 16; length += 1) {
     if (state.bit >= data.length * 8) return undefined;
-    code = code * 2 + ((data[state.bit >> 3] ?? 0) >> (7 - (state.bit & 7)) & 1);
+    code = code * 2 + (data[state.bit >> 3]! >> (7 - (state.bit & 7)) & 1);
     state.bit += 1;
     const symbol = table.get(code * 0x100 + length);
     if (symbol !== undefined) return symbol;
@@ -292,7 +291,7 @@ function validJpegEntropy(
     }
   }
   while (state.bit < entropy.length * 8) {
-    if (((entropy[state.bit >> 3] ?? 0) >> (7 - (state.bit & 7)) & 1) === 0) return false;
+    if ((entropy[state.bit >> 3]! >> (7 - (state.bit & 7)) & 1) === 0) return false;
     state.bit += 1;
   }
   return true;
@@ -311,7 +310,8 @@ function validJpeg(bytes: Uint8Array): boolean {
   while (offset < bytes.length) {
     if (bytes[offset] !== 0xff) return false;
     while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
-    const marker = bytes[offset++] ?? 0;
+    if (offset >= bytes.length) return false;
+    const marker = bytes[offset++]!;
     if (marker === 0xd9) return sawScan && offset === bytes.length && frameComponents.size > 0;
     if (marker === 0x00 || marker === 0x01 || marker >= 0xd0 && marker <= 0xd7) return false;
     const markerEnd = jpegMarkerEnd(bytes, offset - 2);
@@ -319,12 +319,12 @@ function validJpeg(bytes: Uint8Array): boolean {
     const data = offset + 2;
     if (marker === 0xda) {
       if (!height || !width || data + 2 > markerEnd) return false;
-      const count = bytes[data] ?? 0;
+      const count = bytes[data]!;
       if (count === 0 || count > 4 || data + 1 + count * 2 + 3 !== markerEnd) return false;
       const scan: JpegComponent[] = [];
       for (let index = 0; index < count; index += 1) {
-        const component = frameComponents.get(bytes[data + 1 + index * 2] ?? 0);
-        const selector = bytes[data + 2 + index * 2] ?? 0;
+        const component = frameComponents.get(bytes[data + 1 + index * 2]!);
+        const selector = bytes[data + 2 + index * 2]!;
         if (!component || (selector >> 4) > 3 || (selector & 15) > 3) return false;
         if (!progressive) {
           if (!dcTables.has(selector >> 4) || !acTables.has(selector & 15)) return false;
@@ -340,12 +340,13 @@ function validJpeg(bytes: Uint8Array): boolean {
       while (offset < bytes.length) {
         if (bytes[offset] !== 0xff) { offset += 1; continue; }
         entropyChunks.push(bytes.subarray(plainStart, offset));
-        if (bytes[offset + 1] === 0x00) {
+        const nextByte = bytes[offset + 1];
+        if (nextByte === 0x00) {
           entropyChunks.push(Uint8Array.of(0xff));
           offset += 2;
-        } else if (bytes[offset + 1] === 0xff) {
+        } else if (nextByte === 0xff) {
           offset += 1;
-        } else if ((bytes[offset + 1] ?? 0) >= 0xd0 && (bytes[offset + 1] ?? 0) <= 0xd7) {
+        } else if (nextByte !== undefined && nextByte >= 0xd0 && nextByte <= 0xd7) {
           offset += 2;
         } else {
           plainStart = offset;
@@ -368,7 +369,7 @@ function validJpeg(bytes: Uint8Array): boolean {
     if (marker === 0xdb) {
       let tableOffset = data;
       while (tableOffset < markerEnd) {
-        const info = bytes[tableOffset++] ?? 0;
+        const info = bytes[tableOffset++]!;
         const precision = info >> 4;
         const id = info & 15;
         if (precision > 1 || id > 3 || quantTables.has(id) || tableOffset + 64 * (precision + 1) > markerEnd) return false;
@@ -387,15 +388,15 @@ function validJpeg(bytes: Uint8Array): boolean {
     } else if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
       if (![0xc0, 0xc1, 0xc2].includes(marker) || frameComponents.size || markerEnd - data < 6) return false;
       progressive = marker === 0xc2;
-      height = (bytes[data + 1] ?? 0) * 256 + (bytes[data + 2] ?? 0);
-      width = (bytes[data + 3] ?? 0) * 256 + (bytes[data + 4] ?? 0);
+      height = bytes[data + 1]! * 256 + bytes[data + 2]!;
+      width = bytes[data + 3]! * 256 + bytes[data + 4]!;
       if (bytes[data] !== 8 || height === 0 || width === 0 || width * height > 64 * 1024 * 1024) return false;
-      const count = bytes[data + 5] ?? 0;
+      const count = bytes[data + 5]!;
       if (!count || count > 4 || data + 6 + count * 3 !== markerEnd) return false;
       for (let index = 0; index < count; index += 1) {
-        const identifier = bytes[data + 6 + index * 3] ?? 0;
-        const sampling = bytes[data + 7 + index * 3] ?? 0;
-        const table = bytes[data + 8 + index * 3] ?? 0;
+        const identifier = bytes[data + 6 + index * 3]!;
+        const sampling = bytes[data + 7 + index * 3]!;
+        const table = bytes[data + 8 + index * 3]!;
         if (frameComponents.has(identifier) || !((sampling >> 4) >= 1 && (sampling >> 4) <= 4) ||
           !(sampling & 15) || (sampling & 15) > 4 || !quantTables.has(table)) return false;
         frameComponents.set(identifier, { h: sampling >> 4, v: sampling & 15, dc: 0, ac: 0, table });
@@ -413,7 +414,7 @@ function readGifSubBlocks(bytes: Uint8Array, offset: number): { end: number; dat
   let length = 0;
   for (;;) {
     if (offset >= bytes.length) return undefined;
-    const size = bytes[offset++] ?? 0;
+    const size = bytes[offset++]!;
     if (size === 0) break;
     if (offset + size > bytes.length) return undefined;
     blocks.push(bytes.subarray(offset, offset + size));
@@ -441,7 +442,7 @@ function validGifLzw(data: Uint8Array, minimumCodeSize: number, expectedPixels: 
   for (let code = 0; code < clear; code += 1) lengths[code] = 1;
   while (bit + codeSize <= data.length * 8) {
     let code = 0;
-    for (let index = 0; index < codeSize; index += 1) code |= ((data[(bit + index) >> 3] ?? 0) >> ((bit + index) & 7) & 1) << index;
+    for (let index = 0; index < codeSize; index += 1) code |= (data[(bit + index) >> 3]! >> ((bit + index) & 7) & 1) << index;
     bit += codeSize;
     if (code === clear) {
       next = end + 1;
@@ -453,7 +454,7 @@ function validGifLzw(data: Uint8Array, minimumCodeSize: number, expectedPixels: 
     }
     if (code === end) return sawClear && pixels === expectedPixels;
     if (!sawClear || code > next) return false;
-    const outputLength = code < clear ? 1 : code < next ? (lengths[code] ?? 0) :
+    const outputLength = code < clear ? 1 : code < next ? lengths[code]! :
       code === next && previousCode !== undefined ? previousLength + 1 : 0;
     if (outputLength === 0) return false;
     pixels += outputLength;
@@ -471,19 +472,19 @@ function validGifLzw(data: Uint8Array, minimumCodeSize: number, expectedPixels: 
 
 function validGif(bytes: Uint8Array): boolean {
   if (bytes.length < 14) return false;
-  const width = (bytes[6] ?? 0) + (bytes[7] ?? 0) * 256;
-  const height = (bytes[8] ?? 0) + (bytes[9] ?? 0) * 256;
+  const width = bytes[6]! + bytes[7]! * 256;
+  const height = bytes[8]! + bytes[9]! * 256;
   if (!width || !height) return false;
   let offset = 13;
   let hasPalette = false;
-  if ((bytes[10] ?? 0) & 0x80) {
+  if (bytes[10]! & 0x80) {
     hasPalette = true;
-    offset += 3 * (1 << (((bytes[10] ?? 0) & 7) + 1));
+    offset += 3 * (1 << ((bytes[10]! & 7) + 1));
   }
   if (offset > bytes.length) return false;
   let sawImage = false;
   while (offset < bytes.length) {
-    const introducer = bytes[offset++] ?? 0;
+    const introducer = bytes[offset++]!;
     if (introducer === 0x3b) return sawImage && offset === bytes.length;
     if (introducer === 0x21) {
       if (offset >= bytes.length) return false;
@@ -493,18 +494,18 @@ function validGif(bytes: Uint8Array): boolean {
       offset = blocks.end;
     } else if (introducer === 0x2c) {
       if (offset + 9 > bytes.length) return false;
-      const left = (bytes[offset] ?? 0) + (bytes[offset + 1] ?? 0) * 256;
-      const top = (bytes[offset + 2] ?? 0) + (bytes[offset + 3] ?? 0) * 256;
-      const imageWidth = (bytes[offset + 4] ?? 0) + (bytes[offset + 5] ?? 0) * 256;
-      const imageHeight = (bytes[offset + 6] ?? 0) + (bytes[offset + 7] ?? 0) * 256;
-      const packed = bytes[offset + 8] ?? 0;
+      const left = bytes[offset]! + bytes[offset + 1]! * 256;
+      const top = bytes[offset + 2]! + bytes[offset + 3]! * 256;
+      const imageWidth = bytes[offset + 4]! + bytes[offset + 5]! * 256;
+      const imageHeight = bytes[offset + 6]! + bytes[offset + 7]! * 256;
+      const packed = bytes[offset + 8]!;
       offset += 9;
       if (!imageWidth || !imageHeight || left + imageWidth > width || top + imageHeight > height) return false;
       const hasLocalPalette = (packed & 0x80) !== 0;
       if (hasLocalPalette) offset += 3 * (1 << ((packed & 7) + 1));
       if (!hasPalette && !hasLocalPalette) return false;
       if (offset >= bytes.length) return false;
-      const minimumCodeSize = bytes[offset++] ?? 0;
+      const minimumCodeSize = bytes[offset++]!;
       const blocks = readGifSubBlocks(bytes, offset);
       if (!blocks || !validGifLzw(blocks.data, minimumCodeSize, imageWidth * imageHeight)) return false;
       offset = blocks.end;
@@ -515,7 +516,7 @@ function validGif(bytes: Uint8Array): boolean {
 }
 
 function uint24Le(bytes: Uint8Array, offset: number): number {
-  return (bytes[offset] ?? 0) + (bytes[offset + 1] ?? 0) * 0x100 + (bytes[offset + 2] ?? 0) * 0x10000;
+  return bytes[offset]! + bytes[offset + 1]! * 0x100 + bytes[offset + 2]! * 0x10000;
 }
 
 function validWebpAnmfFrame(
@@ -531,14 +532,14 @@ function validWebpAnmfFrame(
   const frameWidth = uint24Le(bytes, dataStart + 6) + 1;
   const frameHeight = uint24Le(bytes, dataStart + 9) + 1;
   if (frameX + frameWidth > canvasWidth || frameY + frameHeight > canvasHeight) return undefined;
-  if (((bytes[dataStart + 15] ?? 0) & 0xfc) !== 0) return undefined;
+  if ((bytes[dataStart + 15]! & 0xfc) !== 0) return undefined;
   let offset = dataStart + 16;
   const frameEnd = dataStart + length;
   let sawAlpha = false;
   let imageChunks = 0;
   while (offset + 8 <= frameEnd) {
-    const subType = String.fromCharCode(bytes[offset] ?? 0, bytes[offset + 1] ?? 0,
-      bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0);
+    const subType = String.fromCharCode(bytes[offset]!, bytes[offset + 1]!,
+      bytes[offset + 2]!, bytes[offset + 3]!);
     const subLen = uint32Le(bytes, offset + 4);
     const subStart = offset + 8;
     const subEnd = subStart + subLen;
@@ -576,8 +577,8 @@ function validWebp(bytes: Uint8Array): boolean {
   let canvasWidth = 0;
   let canvasHeight = 0;
   while (offset + 8 <= bytes.length) {
-    const type = String.fromCharCode(bytes[offset] ?? 0, bytes[offset + 1] ?? 0,
-      bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0);
+    const type = String.fromCharCode(bytes[offset]!, bytes[offset + 1]!,
+      bytes[offset + 2]!, bytes[offset + 3]!);
     const length = uint32Le(bytes, offset + 4);
     const dataStart = offset + 8;
     const end = dataStart + length;
@@ -586,10 +587,10 @@ function validWebp(bytes: Uint8Array): boolean {
       end > bytes.length || paddedEnd > bytes.length || length === 0) return false;
     if (length & 1 && bytes[end] !== 0) return false;
     if (type === 'VP8X') {
-      if (offset !== 12 || sawExtended || length !== 10 || ((bytes[dataStart] ?? 0) & 0xc1) !== 0) return false;
+      if (offset !== 12 || sawExtended || length !== 10 || (bytes[dataStart]! & 0xc1) !== 0) return false;
       sawExtended = true;
-      alphaRequired = ((bytes[dataStart] ?? 0) & 0x10) !== 0;
-      animationRequired = ((bytes[dataStart] ?? 0) & 0x02) !== 0;
+      alphaRequired = (bytes[dataStart]! & 0x10) !== 0;
+      animationRequired = (bytes[dataStart]! & 0x02) !== 0;
       canvasWidth = uint24Le(bytes, dataStart + 4) + 1;
       canvasHeight = uint24Le(bytes, dataStart + 7) + 1;
       if (canvasWidth * canvasHeight > MAX_IMAGE_PIXELS) return false;
