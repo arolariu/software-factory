@@ -632,10 +632,11 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
             let status = Arc::clone(&status);
             let adapter = adapter.clone();
             async move {
+                if status.read().await.state != LinkState::Unpaired {
+                    return false;
+                }
                 let store = KeyStore::with_adapter(&dir_path, true, false, Box::new(adapter));
-                PairingRecord::load(&dir_path).unwrap().is_none()
-                    && store.load().unwrap().is_none()
-                    && status.read().await.state == LinkState::Unpaired
+                PairingRecord::load(&dir_path).unwrap().is_none() && store.load().unwrap().is_none()
             }
         })
         .await;
@@ -684,10 +685,11 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
             let status = Arc::clone(&status);
             let adapter = adapter.clone();
             async move {
+                if status.read().await.state != LinkState::Unpaired {
+                    return false;
+                }
                 let store = KeyStore::with_adapter(&dir_path, true, false, Box::new(adapter));
-                PairingRecord::load(&dir_path).unwrap().is_none()
-                    && store.load().unwrap().is_none()
-                    && status.read().await.state == LinkState::Unpaired
+                PairingRecord::load(&dir_path).unwrap().is_none() && store.load().unwrap().is_none()
             }
         })
         .await;
