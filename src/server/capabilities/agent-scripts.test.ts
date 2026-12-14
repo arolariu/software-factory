@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -708,6 +708,37 @@ describe('check-scope.mjs', () => {
     const badHash = runScript(CHECK_SCOPE, ['--workspace', dir, '--git-config-sha256', 'not-a-sha']);
     expect(badHash.exitCode).toBe(2);
   }, 15_000);
+
+  it('supports linked git worktrees via --git-common-dir and disables core.fsmonitor before git status', () => {
+    const mainRepo = makeDir();
+    const wtRoot = makeDir();
+    const wtDir = join(wtRoot, 'linked-wt');
+    const baseSha = initGitRepo(mainRepo);
+    git(mainRepo, ['worktree', 'add', '-b', 'wt-branch', wtDir]);
+
+    // Valid edit inside linked worktree passes metadata inspection against shared git-common-dir.
+    writeFileSync(join(wtDir, 'src', 'app.ts'), 'export const value = 99;\n', 'utf8');
+    const wtPass = runScript(CHECK_SCOPE, ['--workspace', wtDir, '--base', baseSha]);
+    expect(wtPass.exitCode).toBe(0);
+    expect(wtPass.json).toMatchObject({ ok: true, forbiddenPaths: [], changedFiles: ['src/app.ts'] });
+
+    // Tampered core.fsmonitor must NOT execute during check-scope or check-merge-state and must be rejected.
+    const canaryPath = join(wtRoot, 'fsmonitor-ran.txt');
+    const escapedCanary = canaryPath.replace(/\\/g, '/');
+    const nodeExe = process.execPath.replace(/\\/g, '/');
+    const evilCmd = `"${nodeExe}" -e "require('fs').writeFileSync('${escapedCanary}','pwned')"`;
+    git(mainRepo, ['config', '--local', 'core.fsmonitor', evilCmd]);
+
+    const scopeRes = runScript(CHECK_SCOPE, ['--workspace', wtDir, '--base', baseSha]);
+    expect(scopeRes.exitCode).toBe(1);
+    expect(scopeRes.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config'] });
+    expect(existsSync(canaryPath)).toBe(false);
+
+    const mergeRes = runScript(CHECK_MERGE_STATE, ['--workspace', wtDir, '--mode', 'clean']);
+    expect(mergeRes.exitCode).toBe(1);
+    expect(mergeRes.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config'] });
+    expect(existsSync(canaryPath)).toBe(false);
+  }, 20_000);
 });
 
 describe('stage-evidence.mjs', () => {

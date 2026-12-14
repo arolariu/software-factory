@@ -89,8 +89,14 @@ function isWorkflowPath(relPath) {
   return lower === '.github/workflows' || lower.startsWith('.github/workflows/');
 }
 
+const SAFE_GIT_FLAGS = [
+  '-c', `core.hooksPath=${NULL_HOOKS_PATH}`,
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.quotepath=false',
+];
+
 function runGit(cwd, args) {
-  return execFileSync('git', ['-c', `core.hooksPath=${NULL_HOOKS_PATH}`, '-c', 'core.quotepath=false', ...args], {
+  return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -100,7 +106,7 @@ function runGit(cwd, args) {
 
 function runGitBufferOrNull(cwd, args) {
   try {
-    return execFileSync('git', ['-c', `core.hooksPath=${NULL_HOOKS_PATH}`, '-c', 'core.quotepath=false', ...args], {
+    return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
       cwd,
       encoding: null,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -349,11 +355,11 @@ function isSafeNullHooksPath(value) {
   return trimmed === '/dev/null';
 }
 
-function inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigSha256, diagnostics) {
+function inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics) {
   const forbidden = new Set();
   let inspectionFailed = false;
 
-  const configPath = join(gitDir, 'config');
+  const configPath = join(gitCommonDir, 'config');
   let configBytes = null;
   try {
     configBytes = readFileSync(configPath);
@@ -373,7 +379,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigS
     } else {
       let configList;
       try {
-        configList = execFileSync('git', ['config', '--local', '--list', '-z'], {
+        configList = execFileSync('git', ['config', '--file', configPath, '--list', '-z'], {
           cwd: workspaceCanonical,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -414,7 +420,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigS
     }
   }
 
-  const hooksDir = join(gitDir, 'hooks');
+  const hooksDir = join(gitCommonDir, 'hooks');
   let hooksStat = null;
   try {
     hooksStat = lstatSync(hooksDir);
@@ -542,12 +548,13 @@ function main() {
   }
 
   let gitDir;
+  let gitCommonDir;
   let headSha = null;
   let baseSha = null;
   let baseRefUnresolved = false;
 
-  // Fast path: resolve --git-dir, HEAD, and optional --base-ref in one git invocation.
-  const revParseArgs = ['rev-parse', '--git-dir', 'HEAD'];
+  // Fast path: resolve --git-dir, --git-common-dir, HEAD, and optional --base-ref in one git invocation.
+  const revParseArgs = ['rev-parse', '--git-dir', '--git-common-dir', 'HEAD'];
   if (baseRef !== null) {
     revParseArgs.push(`${baseRef}^{commit}`);
   }
@@ -556,9 +563,10 @@ function main() {
     const lines = runGit(workspaceCanonical, revParseArgs).trim().split(/\r?\n/);
     if (lines.length === revParseArgs.length - 1) {
       gitDir = resolve(workspaceCanonical, lines[0]);
-      headSha = lines[1].toLowerCase();
+      gitCommonDir = resolve(workspaceCanonical, lines[1]);
+      headSha = lines[2].toLowerCase();
       if (baseRef !== null) {
-        baseSha = lines[2].toLowerCase();
+        baseSha = lines[3].toLowerCase();
       }
       fastRevParsed = true;
     }
@@ -568,8 +576,9 @@ function main() {
 
   if (!fastRevParsed) {
     try {
-      const gitDirRaw = runGit(workspaceCanonical, ['rev-parse', '--git-dir']).trim();
-      gitDir = resolve(workspaceCanonical, gitDirRaw);
+      const dirs = runGit(workspaceCanonical, ['rev-parse', '--git-dir', '--git-common-dir']).trim().split(/\r?\n/);
+      gitDir = resolve(workspaceCanonical, dirs[0]);
+      gitCommonDir = resolve(workspaceCanonical, dirs[1] ?? dirs[0]);
     } catch {
       emit(emptyPayload(mode, ['Workspace is not a readable git repository.']), 1);
     }
@@ -588,6 +597,13 @@ function main() {
         diagnostics.push(`Could not resolve --base-ref "${baseRef}".`);
       }
     }
+  }
+
+  let inspectionFailed = false;
+  // Inspect protected git metadata (from shared --git-common-dir) BEFORE git diff / git status.
+  const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics);
+  if (gitMetaCheck.inspectionFailed) {
+    inspectionFailed = true;
   }
 
   const hasMergeHead = existsSync(join(gitDir, 'MERGE_HEAD'));
@@ -614,8 +630,6 @@ function main() {
   if (baseMoved) {
     diagnostics.push(`Base moved: expected ${expectedBase}, actual ${baseSha ?? 'none'}.`);
   }
-
-  let inspectionFailed = false;
 
   let unmergedFiles = [];
   try {
@@ -664,11 +678,6 @@ function main() {
   const conflictScan = scanFilesForConflictMarkers(workspaceCanonical, [...candidateSet], diagnostics);
   const conflictMarkers = conflictScan.markers;
   if (conflictScan.failed) {
-    inspectionFailed = true;
-  }
-
-  const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigSha256, diagnostics);
-  if (gitMetaCheck.inspectionFailed) {
     inspectionFailed = true;
   }
 

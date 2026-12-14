@@ -146,8 +146,14 @@ function buildTargetMatcher(targets) {
   return (filePath) => matchers.some((fn) => fn(filePath));
 }
 
+const SAFE_GIT_FLAGS = [
+  '-c', `core.hooksPath=${NULL_HOOKS_PATH}`,
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.quotepath=false',
+];
+
 function runGit(cwd, args) {
-  return execFileSync('git', ['-c', `core.hooksPath=${NULL_HOOKS_PATH}`, '-c', 'core.quotepath=false', ...args], {
+  return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -237,11 +243,11 @@ function isSafeNullHooksPath(value) {
   return trimmed === '/dev/null';
 }
 
-function inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigSha256, diagnostics) {
+function inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics) {
   const forbidden = new Set();
   let inspectionFailed = false;
 
-  const configPath = join(gitDir, 'config');
+  const configPath = join(gitCommonDir, 'config');
   let configBytes = null;
   try {
     configBytes = readFileSync(configPath);
@@ -261,7 +267,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigS
     } else {
       let configList;
       try {
-        configList = execFileSync('git', ['config', '--local', '--list', '-z'], {
+        configList = execFileSync('git', ['config', '--file', configPath, '--list', '-z'], {
           cwd: workspaceCanonical,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -302,7 +308,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigS
     }
   }
 
-  const hooksDir = join(gitDir, 'hooks');
+  const hooksDir = join(gitCommonDir, 'hooks');
   let hooksStat = null;
   try {
     hooksStat = lstatSync(hooksDir);
@@ -422,12 +428,10 @@ function main() {
     );
   }
 
-  let gitDir;
-  let statusOutput;
+  let gitCommonDir;
   try {
-    const gitDirRaw = runGit(workspaceCanonical, ['rev-parse', '--git-dir']).trim();
-    gitDir = resolve(workspaceCanonical, gitDirRaw);
-    statusOutput = runGit(workspaceCanonical, ['status', '--porcelain', '-z', '-uall']);
+    const gitCommonDirRaw = runGit(workspaceCanonical, ['rev-parse', '--git-common-dir']).trim();
+    gitCommonDir = resolve(workspaceCanonical, gitCommonDirRaw);
   } catch {
     emit(
       {
@@ -439,6 +443,28 @@ function main() {
         escapingSymlinks: [],
         emptyDiff: true,
         diagnostics: ['Workspace is not a readable git repository.'],
+      },
+      1,
+    );
+  }
+
+  // Inspect protected git metadata BEFORE running git status / git diff.
+  const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitCommonDir, expectedConfigSha256, diagnostics);
+
+  let statusOutput;
+  try {
+    statusOutput = runGit(workspaceCanonical, ['status', '--porcelain', '-z', '-uall']);
+  } catch {
+    emit(
+      {
+        ok: false,
+        changedFiles: [],
+        untrackedFiles: [],
+        forbiddenPaths: gitMetaCheck.forbidden,
+        outsideTargetPaths: [],
+        escapingSymlinks: [],
+        emptyDiff: true,
+        diagnostics: [...diagnostics, 'Workspace is not a readable git repository.'],
       },
       1,
     );
@@ -502,7 +528,6 @@ function main() {
   const untrackedFiles = [...untracked].filter((p) => !isVisualEvidenceStagingPath(p)).sort();
   const evaluatedPaths = [...new Set([...changedFiles, ...untrackedFiles])].sort();
 
-  const gitMetaCheck = inspectProtectedGitMetadata(workspaceCanonical, gitDir, expectedConfigSha256, diagnostics);
   const forbiddenPaths = [...new Set([
     ...evaluatedPaths.filter((p) => isForbiddenPath(p)),
     ...gitMetaCheck.forbidden,
