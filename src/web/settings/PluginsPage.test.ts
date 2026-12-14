@@ -569,23 +569,29 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
     versions: [{
       version: 1,
       treeHash: hash2,
+      sourceKind: 'authored',
+      sourceArchiveSha256: null,
       description: p2Row.description,
       author: 'owner',
       note: null,
       createdAt: at,
       hiddenCharacters: 0,
       parts: p2Row.parts,
-      fileCount: 2,
+      files: [
+        { path: 'com.github.copilot/rules/style.md', mode: '100644', encoding: 'text', bytes: 8, partKind: 'doc' },
+        { path: 'hooks/pre.sh', mode: '100755', encoding: 'text', bytes: 10, partKind: 'unsupported' },
+      ],
     }],
     mcpServers: [],
     loadoutPreview: {
-      pluginId: p2Row.id,
-      pluginName: p2Row.name,
+      manifestVersion: 1,
+      plugin: p2Row.name,
       version: 1,
       treeHash: hash2,
+      targets: ['byoc', 'factory-managed'],
       deliveredFiles: [],
       excludedFiles: [{ sourcePath: 'hooks/pre.sh', reason: 'Hooks are excluded from BYOC delivery.' }],
-      mcpServers: [],
+      gatewayTools: [],
     },
     references: { defaultLoadouts: 0 },
   };
@@ -632,9 +638,9 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
       createCalls += 1;
       return createCalls === 1
         ? problem(422, 'INVALID_PLUGIN', { fields: [{ field: 'name', code: 'INVALID' }] })
-        : json({ detail: p2Detail, version: 1, created: true } satisfies PluginSaved, 201);
+        : json({ detail: p2Detail, version: 1, created: true, strippedSecrets: [] } satisfies PluginSaved, 201);
     },
-    'POST /api/settings/plugins/p1/versions': () => json({ detail: p1Detail, version: 2, created: false } satisfies PluginSaved, 200),
+    'POST /api/settings/plugins/p1/versions': () => json({ detail: p1Detail, version: 2, created: false, strippedSecrets: [] } satisfies PluginSaved, 200),
     'POST /api/settings/plugins/import-zip': (body) => {
       const req = body as Record<string, unknown>;
       if (req['dryRun']) {
