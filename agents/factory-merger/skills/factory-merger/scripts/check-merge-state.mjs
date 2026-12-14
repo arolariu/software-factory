@@ -137,6 +137,7 @@ function parseNullPathList(output) {
 
 function parseStatusPorcelainZ(output) {
   const dirty = new Set();
+  const statusByPath = new Map();
   const tokens = output.split('\0');
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
@@ -145,14 +146,41 @@ function parseStatusPorcelainZ(output) {
     const y = token[1];
     if (x === '!' && y === '!') continue;
     const path1 = normalizeRelPath(token.slice(3));
-    if (path1) dirty.add(path1);
+    if (path1) {
+      dirty.add(path1);
+      statusByPath.set(path1, `${x}${y}`);
+    }
     if (x === 'R' || y === 'R' || x === 'C' || y === 'C') {
       i += 1;
       const orig = tokens[i] ? normalizeRelPath(tokens[i]) : '';
       if (orig) dirty.add(orig);
     }
   }
-  return [...dirty].sort();
+  return { dirtyFiles: [...dirty].sort(), statusByPath };
+}
+
+function isBinaryBuffer(buf) {
+  return buf.subarray(0, Math.min(buf.length, BINARY_PROBE_BYTES)).includes(0);
+}
+
+function isMarkerlessUnmergedConflict(workspaceCanonical, relPath, statusCode) {
+  // Only both-modified (UU) regular text files reliably receive textual conflict markers from git merge.
+  if (statusCode !== 'UU') return true;
+  const fullPath = join(workspaceCanonical, relPath);
+  let real;
+  try {
+    const lst = lstatSync(fullPath);
+    if (!lst.isFile()) return true;
+    real = realpathSync(fullPath);
+    if (!isStrictlyInside(workspaceCanonical, real)) return true;
+    if (isBinaryFile(real)) return true;
+  } catch {
+    return true;
+  }
+  const ours = runGitBufferOrNull(workspaceCanonical, ['show', `:2:${relPath}`]);
+  const theirs = runGitBufferOrNull(workspaceCanonical, ['show', `:3:${relPath}`]);
+  if (ours === null || theirs === null) return true;
+  return isBinaryBuffer(ours) || isBinaryBuffer(theirs);
 }
 
 function isBinaryFile(fullPath) {
@@ -667,9 +695,10 @@ function main() {
   const unmergedSet = new Set(unmergedFiles);
 
   let dirtyFiles = [];
+  let statusByPath = new Map();
   try {
     const statusOut = runGit(workspaceCanonical, ['status', '--porcelain=v1', '-z', '-uall']);
-    dirtyFiles = parseStatusPorcelainZ(statusOut);
+    ({ dirtyFiles, statusByPath } = parseStatusPorcelainZ(statusOut));
   } catch {
     inspectionFailed = true;
     diagnostics.push('Could not query git working tree status.');
@@ -772,8 +801,20 @@ function main() {
   }
   const forbiddenPaths = [...forbiddenSet].sort();
 
+  const markerlessUnmerged =
+    mode === 'active-merge'
+      ? unmergedFiles.filter((relPath) =>
+          isMarkerlessUnmergedConflict(workspaceCanonical, relPath, statusByPath.get(relPath)),
+        )
+      : [];
+
   if (mode === 'clean' && unmergedFiles.length > 0) {
     diagnostics.push(`Unmerged files present: ${unmergedFiles.join(', ')}.`);
+  }
+  if (markerlessUnmerged.length > 0) {
+    diagnostics.push(
+      `Markerless conflict(s) require explicit staging (git add / git rm): ${markerlessUnmerged.join(', ')}.`,
+    );
   }
   if (conflictMarkers.length > 0) {
     const markerFiles = [...new Set(conflictMarkers.map((entry) => entry.path))];
@@ -800,7 +841,7 @@ function main() {
 
   const modeStateOk =
     mode === 'active-merge'
-      ? hasMergeHead && !hasRebaseHead
+      ? hasMergeHead && !hasRebaseHead && markerlessUnmerged.length === 0
       : !mergeInProgress && dirtyFiles.length === 0 && unmergedFiles.length === 0;
 
   const ok =

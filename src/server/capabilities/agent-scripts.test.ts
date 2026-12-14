@@ -2277,6 +2277,67 @@ describe('check-merge-state.mjs', () => {
       forbiddenPaths: ['.github/workflows/ci.yml'],
     });
   });
+
+  it('rejects untouched binary and modify/delete conflicts in active-merge mode until explicitly staged', { timeout: 30_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    writeFileSync(join(dir, 'icon.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    writeFileSync(join(dir, 'legacy.txt'), 'original\n', 'utf8');
+    git(dir, ['add', '.']);
+    gitCommit(dir, 'initial');
+
+    // Feature edits icon.bin and deletes legacy.txt
+    git(dir, ['checkout', '-b', 'feature']);
+    writeFileSync(join(dir, 'icon.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x02]));
+    git(dir, ['rm', 'legacy.txt']);
+    git(dir, ['add', 'icon.bin']);
+    const headSha = gitCommit(dir, 'feature binary edit + delete');
+
+    // Base edits both icon.bin and legacy.txt
+    git(dir, ['checkout', 'main']);
+    writeFileSync(join(dir, 'icon.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x03]));
+    writeFileSync(join(dir, 'legacy.txt'), 'modified on main\n', 'utf8');
+    git(dir, ['add', '.']);
+    const baseSha = gitCommit(dir, 'base binary edit + modify');
+
+    git(dir, ['checkout', 'feature']);
+    try {
+      git(dir, ['merge', '--no-commit', '--no-ff', 'main']);
+    } catch {
+      // expected binary + modify/delete conflicts
+    }
+
+    // Untouched binary & modify/delete conflicts have zero conflictMarkers but MUST fail active-merge!
+    const unresolved = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--base-ref', 'main',
+      '--expected-head', headSha,
+      '--expected-base', baseSha,
+    ]);
+    expect(unresolved.exitCode).toBe(1);
+    expect(unresolved.json).toMatchObject({
+      ok: false,
+      conflictMarkers: [],
+      unmergedFiles: ['icon.bin', 'legacy.txt'],
+    });
+    expect(unresolved.json?.['diagnostics']).toEqual(
+      expect.arrayContaining([expect.stringContaining('Markerless conflict(s) require explicit staging')]),
+    );
+
+    // Explicitly stage both resolutions -> active-merge passes!
+    git(dir, ['add', 'icon.bin', 'legacy.txt']);
+    const resolved = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--base-ref', 'main',
+      '--expected-head', headSha,
+      '--expected-base', baseSha,
+    ]);
+    expect(resolved.exitCode).toBe(0);
+    expect(resolved.json).toMatchObject({ ok: true, unmergedFiles: [] });
+  });
 });
 
 describe('factory-merger Open Plugin package', () => {
