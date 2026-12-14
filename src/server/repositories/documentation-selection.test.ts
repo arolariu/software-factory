@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
-import type { RepositoryDocumentationEntry } from './documentation-cache.js';
-import { selectRepositoryDocumentation } from './documentation-selection.js';
+import { selectRepositoryDocumentation, type RepositoryDocumentationEntry } from './documentation-selection.js';
 
 function entry(
   path: string,

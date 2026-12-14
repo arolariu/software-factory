@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { RepositoryDocumentationEntry, RepositoryDocumentationIndex } from './documentation-cache.js';
+import type { RepositoryDocumentationEntry } from './documentation-selection.js';
+
+interface RepositoryDocumentationIndex {
+  entries: readonly RepositoryDocumentationEntry[];
+  cache: 'hit' | 'miss' | 'unavailable';
+  durationMs: number;
+}
 
 export interface GitHubDocumentationSource {
   connectionId: string;
@@ -23,7 +29,7 @@ export interface GitHubDocumentationOptions {
 }
 
 type JsonObject = Record<string, unknown>;
-type Candidate = { path: string; sha: string; size: number; depth: number; kind: 'docs' | 'adr' };
+type Candidate = { path: string; sha: string; size: number; depth: number; kind: RepositoryDocumentationEntry['kind'] };
 
 const shaPattern = /^[a-f0-9]{40}$/;
 const githubHostPattern = /^(?:github\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)$/;

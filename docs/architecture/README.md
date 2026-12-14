@@ -18,7 +18,8 @@ shared schema does not by itself make a capability available.
 - [AppShell](../../src/web/AppShell.svelte) selects a [route](../../src/web/shell/routes.ts)
   from the URL. Overview, Runs, Issues, Pull requests and Insights can narrow to a repository.
   Run detail addresses a specific run. Jobs, the customization stores, Runners and Settings
-  have their own pages.
+  have their own pages. The old `/statistics` URL opens Insights. The separate
+  `/api/statistics` endpoint still serves task and run summaries.
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/build-app.ts)
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;

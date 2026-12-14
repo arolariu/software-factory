@@ -33,6 +33,10 @@ AES-256-GCM binds each encrypted value to its reference and purpose. The marker 
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/identity/module.ts)).
 
+The legacy `task_controls` table remains part of the schema. The portal does not
+queue new answer or stop commands there, but [task outcome recording](../../src/server/persistence/task-outcomes.ts)
+still checks for pending controls on existing tasks.
+
 ## Runs
 
 - `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,

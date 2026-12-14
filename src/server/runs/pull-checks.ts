@@ -1,9 +1,9 @@
 import { ApiFailure } from '../http/problems.js';
 import { classifyFrontendRelated, classifyFrontendWorkItem, validateVisualEvidence } from '../identity/visual-evidence-policy.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from './checks.js';
-import { proceed, refusal } from './effects-runner.js';
+import { proceed } from './effects-runner.js';
 import type { PhaseContext } from './phase.js';
-import type { EffectKind, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
+import type { PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
 
 export type Checks = ReturnType<typeof classifyChecks>;
 export type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
@@ -77,15 +77,6 @@ export async function visualEvidenceProblem(ctx: PhaseContext, pull: PullInfo, i
   });
   if (!related.isFrontendRelated) return null;
   return result.valid ? null : `${result.problems[0]?.message ?? 'Before and after screenshots are required.'} Update the pull request and recheck.`;
-}
-
-// Performs a piece effect and returns its ref, or null while the piece waits. A refused effect goes to `refused`, with a note
-// that names the effect and the provider's code.
-export async function effect(ctx: PhaseContext, piece: PieceRecord, kind: EffectKind, subject: string,
-  act: () => Promise<string>, refused: (note: string) => void): Promise<string | null> {
-  const result = await ctx.effects.perform(ctx, { pieceId: piece.pieceId, kind, subject }, act);
-  if (result.status === 'failed') refused(refusal({ kind, subject, pieceId: piece.pieceId }, result.code));
-  return proceed(ctx, result);
 }
 
 // A file listing that can't be read counts as incomplete, so the workflow guard fails closed.

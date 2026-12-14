@@ -4,7 +4,6 @@ import {
   ARTIFACT_BRANCH_PREFIX,
   ARTIFACT_MANIFEST_PATH,
   ARTIFACT_MANIFEST_SCHEMA_VERSION,
-  ARTIFACT_MANIFEST_SUPPORTED_VERSIONS,
   ArtifactManifest,
   ArtifactManifestV1,
   ArtifactManifestV2,
@@ -31,7 +30,6 @@ describe('shared artifact contracts', () => {
     expect(ARTIFACT_BRANCH_PREFIX).toBe('software-factory-artifacts-');
     expect(ARTIFACT_MANIFEST_PATH).toBe('manifest.json');
     expect(ARTIFACT_MANIFEST_SCHEMA_VERSION).toBe(2);
-    expect(ARTIFACT_MANIFEST_SUPPORTED_VERSIONS).toEqual([1, 2]);
     expect(WORK_ITEM_METADATA_SCHEMA_PATH).toBe('work-items/schema.json');
     expect(RUN_METADATA_SCHEMA_PATH).toBe('runs/schema.json');
     expect(branchMetadataSchemaPaths).toEqual(['work-items/schema.json', 'runs/schema.json']);

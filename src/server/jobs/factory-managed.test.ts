@@ -9,7 +9,7 @@ import {
   type JobRunYamlDocument,
 } from '../../shared/jobs-schema.js';
 import { ApiFailure } from '../http/problems.js';
-import type { RepositoryDocumentationEntry } from '../repositories/documentation-cache.js';
+import type { RepositoryDocumentationEntry } from '../repositories/documentation-selection.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
   createFactoryManagedJobExecutor,

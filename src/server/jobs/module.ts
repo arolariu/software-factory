@@ -6,9 +6,7 @@ import type {
   JobsSyncResponse,
 } from '../../shared/api/job-schemas.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
-import type { RuntimeFactory } from '../identity/copilot-runtime.js';
 import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
-import type { RepositoryDocumentationEntry } from '../repositories/documentation-cache.js';
 import { createJobCrudService, toJobDto } from './crud.js';
 import {
   createJobDraftPublisher,
@@ -18,9 +16,8 @@ import {
 } from './draft-publisher.js';
 import {
   createFactoryManagedJobExecutor,
-  type FactoryManagedJobClient,
   type FactoryManagedJobExecutor,
-  type FactoryManagedRepoAccess,
+  type FactoryManagedJobExecutorDeps,
 } from './factory-managed.js';
 import {
   createGitHubManagedJobExecutor,
@@ -30,7 +27,8 @@ import { createJobScheduler } from './scheduler.js';
 import { createJobStore } from './store.js';
 import { createJobSyncService, type JobConnectionInfo } from './sync.js';
 
-export interface JobsModuleDeps {
+export interface JobsModuleDeps extends Pick<FactoryManagedJobExecutorDeps,
+  'resolveRepository' | 'resolveCopilotToken' | 'readDocumentation' | 'createRuntime' | 'fetcher' | 'now'> {
   db: SQLite.Database;
   artifacts: Pick<
     ArtifactGitHubService,
@@ -41,28 +39,14 @@ export interface JobsModuleDeps {
     requester: Requester,
     connectionId: string,
   ): JobConnectionInfo | undefined | Promise<JobConnectionInfo | undefined>;
-  resolveRepository(
-    requester: Requester,
-    connectionId: string,
-    signal?: AbortSignal,
-  ): Promise<FactoryManagedRepoAccess | null>;
-  resolveCopilotToken(requester: Requester, signal?: AbortSignal): Promise<string | null>;
   createIssue(
     requester: Requester,
     connectionId: string,
     input: CreatePublishedDraftIssueInput,
   ): Promise<PublishedDraftIssueResult>;
   findIssueByMarker?: JobDraftPublisherDeps['findIssueByMarker'];
-  readDocumentation?: (
-    input: { connectionId: string; repositoryId: string; host: string; targetBranch: string },
-    token: string,
-    signal?: AbortSignal,
-  ) => Promise<readonly RepositoryDocumentationEntry[]>;
-  createRuntime?: RuntimeFactory<FactoryManagedJobClient>;
   factoryManaged?: FactoryManagedJobExecutor;
   githubManaged?: GitHubManagedJobExecutor;
-  fetcher?: typeof fetch;
-  now?: () => number;
   randomHex?: (bytes: number) => string;
   maxConcurrentLocalRuns?: number;
   idleSyncIntervalMs?: number;

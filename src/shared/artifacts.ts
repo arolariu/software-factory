@@ -4,7 +4,6 @@ import Value from 'typebox/value';
 export const ARTIFACT_BRANCH_PREFIX = 'software-factory-artifacts-';
 export const ARTIFACT_MANIFEST_PATH = 'manifest.json';
 export const ARTIFACT_MANIFEST_SCHEMA_VERSION = 2;
-export const ARTIFACT_MANIFEST_SUPPORTED_VERSIONS = [1, 2] as const;
 export const ARTIFACT_OWNER_ALIAS_MAX_LENGTH = 39;
 export const ARTIFACT_OWNER_ALIAS_PATTERN = '(?!.*--)[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?';
 export const WORK_ITEM_METADATA_SCHEMA_PATH = 'work-items/schema.json';

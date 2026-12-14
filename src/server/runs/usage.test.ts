@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { countedSessions, durableUsage, pickUsage, totalUsage } from './usage.js';
+import { durableUsage, pickUsage, totalUsage } from './usage.js';
 import type { RunCostCheckpoint, SessionRecord } from './types.js';
 
 it('prefers tasks API usage and never adds the SDK sample', () => {
@@ -35,20 +35,6 @@ it('counts unmeasured sessions instead of zero', () => {
     .toEqual({ aiCredits: 0, premiumRequests: null, unmeasuredSessions: 1 });
 });
 
-it('counts each Copilot task once by the row observed last, and skips rows without a task', () => {
-  const rows = [
-    { id: 'r1', sessionId: 'task-1', observedAt: 1_000, usage: { aiCredits: 1.5, premiumRequests: null } },
-    { id: 'r2', sessionId: 'task-1', observedAt: 2_000, usage: { aiCredits: 2.5, premiumRequests: null } },
-    { id: 'r3', sessionId: 'task-1', observedAt: 1_500, usage: { aiCredits: 1.0, premiumRequests: null } },
-    { id: 'r4', sessionId: null, observedAt: null, usage: null },
-    { id: 'r5', sessionId: 'task-2', observedAt: null, usage: null },
-    { id: 'r6', sessionId: 'task-2', observedAt: 500, usage: { aiCredits: 0.5, premiumRequests: 1 } },
-    { id: 'r7', sessionId: 'task-2', observedAt: null, usage: null },
-  ];
-  expect(countedSessions(rows).map(({ id }) => id)).toEqual(['r2', 'r6']);
-  expect(totalUsage(countedSessions(rows))).toEqual({ aiCredits: 3, premiumRequests: 1, unmeasuredSessions: 0 });
-});
-
 it('projects distinct sources per pass with Tasks API precedence and unknown values', () => {
   const session = { id: 'pass', sessionId: 'task' } as SessionRecord;
   const checkpoint = (patch: Partial<RunCostCheckpoint>): RunCostCheckpoint => ({
@@ -69,12 +55,13 @@ it('projects distinct sources per pass with Tasks API precedence and unknown val
 });
 
 it('preserves unambiguous historical usage but does not attribute reused cumulative samples to a stage', () => {
-  const first = { id: 'first', sessionId: 'task', usageSource: 'tasks_api',
+  const first = { id: 'first', sessionId: 'task', usageSource: 'tasks_api', observedAt: 1_000,
     usage: { aiCredits: 2, premiumRequests: 1 } } as SessionRecord;
-  const second = { ...first, id: 'second', usage: { aiCredits: 4, premiumRequests: 2 } };
+  const second = { ...first, id: 'second', observedAt: 2_000, usage: { aiCredits: 4, premiumRequests: 2 } };
+  const unlinked = { ...first, id: 'unlinked', sessionId: null };
   expect(durableUsage([first], [])[0]).toMatchObject({ usage: first.usage, aggregateUsage: first.usage, source: 'tasks_api' });
   expect(durableUsage([first, second], []).map(({ usage }) => usage)).toEqual([null, null]);
-  expect(totalUsage(durableUsage([first, second], []))).toEqual({ aiCredits: 4, premiumRequests: 2, unmeasuredSessions: 2 });
+  expect(totalUsage(durableUsage([second, first, unlinked], []))).toEqual({ aiCredits: 4, premiumRequests: 2, unmeasuredSessions: 2 });
 });
 
 it('retains cumulative coverage in aggregates without assigning the unknown part to a stage', () => {

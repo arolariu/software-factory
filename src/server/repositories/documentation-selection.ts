@@ -1,4 +1,11 @@
-import type { RepositoryDocumentationEntry } from './documentation-cache.js';
+export interface RepositoryDocumentationEntry {
+  path: string;
+  kind: 'docs' | 'adr';
+  title: string | null;
+  excerpt: string;
+  fingerprint: string;
+  depth: number;
+}
 
 export interface RepositoryDocumentationSelectionOptions {
   maxFiles?: number;

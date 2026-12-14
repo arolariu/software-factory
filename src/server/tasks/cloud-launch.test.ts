@@ -1,11 +1,14 @@
 import { expect, it, vi } from 'vitest';
-import {
-  dispatchCloudTask, probeCloudTask, startCloudSession, type CloudEvent, type CloudLaunchClient,
-} from './cloud-launch.js';
+import { probeCloudTask, type CloudEvent, type CloudLaunchClient } from './cloud-launch.js';
 
 function fixture() {
   const listeners = new Set<(event: CloudEvent) => void>();
   const emit = (event: CloudEvent) => { for (const listener of listeners) listener(event); };
+  const finishTurn = (clientTurnId: string) => {
+    emit({ type: 'user.message', data: { clientTurnId, interactionId: 'interaction' } });
+    emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
+    emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
+  };
   const session = {
     sessionId: 'provided-session',
     on(handler: (event: CloudEvent) => void) {
@@ -23,7 +26,7 @@ function fixture() {
       ({ isAuthenticated: true, authType: 'token', login: 'example' })),
     createSession: vi.fn(async (_config: Parameters<CloudLaunchClient['createSession']>[0]) => session),
   };
-  return { client, emit, session, listeners };
+  return { client, emit, finishTurn, session, listeners };
 }
 
 const request = {
@@ -34,8 +37,8 @@ const request = {
 };
 
 it('waits for the remote worker and a matching consumed-turn event, not the SDK message ID', async () => {
-  const { client, session, emit, listeners } = fixture();
-  const pending = dispatchCloudTask(client, { ...request, expectedLogin: 'Example', model: 'm1', reasoningEffort: 'low' });
+  const { client, session, emit, finishTurn, listeners } = fixture();
+  const pending = probeCloudTask(client, { ...request, expectedLogin: 'Example', model: 'm1', reasoningEffort: 'low' });
   await vi.waitFor(() => expect(listeners.size).toBe(1));
   emit({ type: 'session.start', data: { producer: 'local-cli' } });
   expect(session.send).not.toHaveBeenCalled();
@@ -43,14 +46,11 @@ it('waits for the remote worker and a matching consumed-turn event, not the SDK 
   await vi.waitFor(() => expect(session.send).toHaveBeenCalledExactlyOnceWith({
     prompt: request.prompt, clientTurnId: request.turnId,
   }));
-  let delivered = false;
-  void pending.then(() => { delivered = true; });
-  emit({ type: 'user.message', data: { clientTurnId: 'different-turn' } });
-  await Promise.resolve();
-  expect(delivered).toBe(false);
-  emit({ type: 'user.message', data: { clientTurnId: request.turnId } });
-  expect(await pending).toBe(session.sessionId);
+  finishTurn('different-turn');
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(session.rpc.usage.getMetrics).not.toHaveBeenCalled();
+  finishTurn(request.turnId);
+  expect(await pending).toMatchObject({ sessionId: session.sessionId });
   expect(listeners.size).toBe(0);
   expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({
     sessionId: request.requestedSessionId, cloud: { repository: request.repository }, availableTools: [],
@@ -80,7 +80,7 @@ it('rechecks the prepared credential before sending the turn, not just before cr
   const verifyCredential = vi.fn(() => {
     if (!valid) throw new Error('Credential replaced');
   });
-  const pending = expect(dispatchCloudTask(client, { ...request, verifyCredential })).rejects.toThrow('Credential replaced');
+  const pending = expect(probeCloudTask(client, { ...request, verifyCredential })).rejects.toThrow('Credential replaced');
   await vi.waitFor(() => expect(listeners.size).toBe(1));
   valid = false;
   emit({ type: 'session.start', data: { producer: 'copilot-agent' } });
@@ -89,31 +89,38 @@ it('rechecks the prepared credential before sending the turn, not just before cr
   expect(session.send).not.toHaveBeenCalled();
 });
 
-it('can recover a readiness event emitted before subscription using the session event history', async () => {
-  const { client, session, emit, listeners } = fixture();
-  session.getEvents.mockResolvedValueOnce([{ type: 'session.start', data: { producer: 'copilot-agent' } }]);
+it('uses the selected branch and recovers readiness and a verified link from session history', async () => {
+  const { client, session, finishTurn, listeners } = fixture();
+  session.getEvents.mockResolvedValueOnce([
+    { type: 'session.start', data: { producer: 'copilot-agent' } },
+    { type: 'session.info', data: { infoType: 'remote', url: 'https://github.com/copilot/tasks/provided-session' } },
+  ]);
   session.send.mockImplementationOnce(async ({ clientTurnId }) => {
-    emit({ type: 'user.message', data: { clientTurnId } });
+    finishTurn(clientTurnId);
     return 'message-id';
   });
-  await expect(dispatchCloudTask(client, request)).resolves.toBe('provided-session');
+  const repository = { ...request.repository, branch: 'copilot/fix-readme' };
+  await expect(probeCloudTask(client, { ...request, repository })).resolves.toMatchObject({
+    sessionId: session.sessionId, sessionUrl: 'https://github.com/copilot/tasks/provided-session',
+  });
+  expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({ cloud: { repository } }));
   expect(listeners.size).toBe(0);
 });
 
 it('does not send on authentication failure, session mismatch, or interruption', async () => {
   const { client, session, listeners } = fixture();
   client.getAuthStatus.mockResolvedValueOnce({ isAuthenticated: false, authType: 'none' });
-  await expect(dispatchCloudTask(client, request)).rejects.toThrow('COPILOT_REAUTH_REQUIRED');
+  await expect(probeCloudTask(client, request)).rejects.toThrow('COPILOT_REAUTH_REQUIRED');
   expect(client.createSession).not.toHaveBeenCalled();
   for (const login of ['different', undefined]) {
     client.getAuthStatus.mockResolvedValueOnce({ isAuthenticated: true, authType: 'token', ...(login && { login }) });
-    await expect(dispatchCloudTask(client, { ...request, expectedLogin: 'Example' })).rejects.toThrow('ACCESS_UNVERIFIED');
+    await expect(probeCloudTask(client, { ...request, expectedLogin: 'Example' })).rejects.toThrow('ACCESS_UNVERIFIED');
     expect(client.createSession).not.toHaveBeenCalled();
   }
   client.createSession.mockResolvedValueOnce({ ...session, sessionId: 'unexpected-session' });
-  await expect(dispatchCloudTask(client, request)).rejects.toThrow('ACCESS_UNVERIFIED');
+  await expect(probeCloudTask(client, request)).rejects.toThrow('ACCESS_UNVERIFIED');
   const controller = new AbortController();
-  const result = expect(dispatchCloudTask(client, request, controller.signal)).rejects.toThrow();
+  const result = expect(probeCloudTask(client, request, controller.signal)).rejects.toThrow();
   await vi.waitFor(() => expect(listeners.size).toBe(1));
   controller.abort();
   await result;
@@ -125,14 +132,14 @@ it('cannot treat a fresh SDK message ID or history failure as evidence when the 
   const { client, session, emit, listeners } = fixture();
   session.getEvents.mockRejectedValueOnce(new Error('History temporarily unavailable'));
   const controller = new AbortController();
-  const pending = expect(dispatchCloudTask(client, request, controller.signal)).rejects.toThrow();
+  const pending = expect(probeCloudTask(client, request, controller.signal)).rejects.toThrow();
   await vi.waitFor(() => expect(listeners.size).toBe(1));
   emit({ type: 'session.start', data: { producer: 'copilot-agent' } });
   await vi.waitFor(() => expect(session.send).toHaveBeenCalledTimes(1));
   controller.abort();
   await pending;
   expect(listeners.size).toBe(0);
-  await expect(dispatchCloudTask(client, request, controller.signal)).rejects.toThrow();
+  await expect(probeCloudTask(client, request, controller.signal)).rejects.toThrow();
   expect(client.createSession).toHaveBeenCalledTimes(1);
 });
 
@@ -166,7 +173,7 @@ it('reads exact session usage only after the delivered main-agent turn ends', as
 });
 
 it('does not trust links with a different origin, identifier, or event source', async () => {
-  const { client, emit, session } = fixture();
+  const { client, finishTurn, session } = fixture();
   session.getEvents.mockResolvedValueOnce([
     { type: 'session.start', data: { producer: 'copilot-agent' } },
     { type: 'session.info', data: { infoType: 'remote', url: 'https://github.com.evil.example/copilot/tasks/provided-session' } },
@@ -175,9 +182,7 @@ it('does not trust links with a different origin, identifier, or event source', 
     { type: 'session.info', agentId: 'sub', data: { infoType: 'remote', url: 'https://github.com/copilot/tasks/provided-session' } },
   ]);
   session.send.mockImplementationOnce(async ({ clientTurnId }) => {
-    emit({ type: 'user.message', data: { clientTurnId, interactionId: 'interaction' } });
-    emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
-    emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
+    finishTurn(clientTurnId);
     return 'message-id';
   });
   expect((await probeCloudTask(client, request)).sessionUrl).toBeUndefined();
@@ -186,13 +191,11 @@ it.each([
   [new Error('private usage failure'), null],
   [{ aiCreditsStatus: 'partial', totalNanoAiu: 500, totalPremiumRequestCost: 0 }, { nanoAiu: null, premiumRequests: 0 }],
 ] as const)('reports only verified units without exposing ambiguous usage or RPC failures (%j)', async (result, usage) => {
-  const { client, emit, session } = fixture();
+  const { client, emit, finishTurn, session } = fixture();
   session.getEvents.mockResolvedValueOnce([{ type: 'session.start', data: { producer: 'copilot-agent' } }]);
   session.send.mockImplementationOnce(async ({ clientTurnId }) => {
     emit({ type: 'user.message' });
-    emit({ type: 'user.message', data: { clientTurnId, interactionId: 'interaction' } });
-    emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
-    emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
+    finishTurn(clientTurnId);
     return 'message-id';
   });
   if (result instanceof Error) session.rpc.usage.getMetrics.mockRejectedValueOnce(result);
@@ -216,56 +219,21 @@ it('preserves delivery when the usage wait is cancelled before a matching turn e
 });
 
 it('preserves delivery when usage RPC does not complete', async () => {
-  const { client, emit, session, listeners } = fixture();
+  const { client, finishTurn, session, listeners } = fixture();
   const controller = new AbortController();
   session.rpc.usage.getMetrics.mockImplementationOnce(() => new Promise(() => {}));
   session.getEvents.mockResolvedValueOnce([{ type: 'session.start', data: { producer: 'copilot-agent' } }]);
   const pending = probeCloudTask(client, request, controller.signal);
   await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
-  emit({ type: 'user.message', data: { clientTurnId: request.turnId, interactionId: 'interaction' } });
-  emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
-  emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
+  finishTurn(request.turnId);
   await vi.waitFor(() => expect(session.rpc.usage.getMetrics).toHaveBeenCalledOnce());
   controller.abort();
   expect(await pending).toEqual({ sessionId: session.sessionId, usage: null });
   expect(listeners.size).toBe(0);
 });
 
-it('passes the branch to the cloud repository', async () => {
-  const { client, emit, session } = fixture();
-  session.getEvents.mockResolvedValueOnce([{ type: 'session.start', data: { producer: 'copilot-agent' } }]);
-  session.send.mockImplementationOnce(async ({ clientTurnId }) => {
-    emit({ type: 'user.message', data: { clientTurnId } });
-    return 'message-id';
-  });
-  const repository = { owner: 'example', name: 'disposable', branch: 'copilot/fix-readme' };
-  await expect(startCloudSession(client, { ...request, repository })).resolves.toEqual({ sessionId: 'provided-session' });
-  expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({
-    cloud: { repository: { owner: 'example', name: 'disposable', branch: 'copilot/fix-readme' } },
-  }));
-});
-
-it('startCloudSession returns the verified session URL without sampling usage', async () => {
-  const { client, emit, session, listeners } = fixture();
-  session.getEvents.mockResolvedValueOnce([
-    { type: 'session.start', data: { producer: 'copilot-agent' } },
-    { type: 'session.info', data: { infoType: 'remote', url: 'https://github.com/copilot/tasks/provided-session' } },
-  ]);
-  session.send.mockImplementationOnce(async ({ clientTurnId }) => {
-    emit({ type: 'user.message', data: { clientTurnId, interactionId: 'interaction' } });
-    emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
-    emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
-    return 'message-id';
-  });
-  await expect(startCloudSession(client, request)).resolves.toEqual({
-    sessionId: 'provided-session', sessionUrl: 'https://github.com/copilot/tasks/provided-session',
-  });
-  expect(session.rpc.usage.getMetrics).not.toHaveBeenCalled();
-  expect(listeners.size).toBe(0);
-});
-
 it('ignores unrelated history events, tolerates post-confirmation cancellation, and skips usage metrics if already aborted on turn end', async () => {
-  const { client, emit, session, listeners } = fixture();
+  const { client, finishTurn, session, listeners } = fixture();
   const stop = new AbortController();
   session.getEvents.mockResolvedValueOnce([
     { type: 'assistant.message', data: { content: 'ignored history entry' } },
@@ -275,9 +243,7 @@ it('ignores unrelated history events, tolerates post-confirmation cancellation, 
   await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
   // Trigger cancel rejection and confirm delivery in the same synchronous turn, with turn_end already resolved before sampling.
   stop.abort();
-  emit({ type: 'user.message', data: { clientTurnId: request.turnId, interactionId: 'interaction' } });
-  emit({ type: 'assistant.turn_start', data: { interactionId: 'interaction', turnId: 'main' } });
-  emit({ type: 'assistant.turn_end', data: { turnId: 'main' } });
+  finishTurn(request.turnId);
   await expect(pending).resolves.toEqual({ sessionId: request.requestedSessionId, usage: null });
   expect(session.rpc.usage.getMetrics).not.toHaveBeenCalled();
   expect(listeners.size).toBe(0);

@@ -1,9 +1,5 @@
 import Value from 'typebox/value';
-import {
-  parseRunBranchSnapshot,
-  RUN_SNAPSHOT_MAX_BYTES,
-  RunBranchSnapshot,
-} from '../../shared/branch-metadata.js';
+import { RunBranchSnapshot } from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
 import type {
   HydratedActivity,
@@ -42,10 +38,9 @@ import type {
   WorkMode,
 } from './types.js';
 
-export type HydrateRunBlobResult = HydrateRunResult | 'invalid';
 export type HydratorConnection = RepositoryAccess & { identityId?: string };
 
-export interface HydrateRunSnapshotInput {
+interface HydrateRunSnapshotInput {
   snapshot: RunBranchSnapshot;
   blobSha: string;
   connection: HydratorConnection;
@@ -53,20 +48,6 @@ export interface HydrateRunSnapshotInput {
   localInstanceId: string;
   store: RunStore;
   activityIngest?: ActivityIngestPort;
-  identityId?: string;
-  onSteppedDown?: (runId: string) => void;
-  now?: () => number;
-}
-
-export interface HydrateRunBlobInput {
-  rawText: string;
-  blobSha: string;
-  connection: HydratorConnection;
-  requesterId: string;
-  localInstanceId: string;
-  store: RunStore;
-  activityIngest?: ActivityIngestPort;
-  expectedRunId?: string;
   identityId?: string;
   onSteppedDown?: (runId: string) => void;
   now?: () => number;
@@ -628,7 +609,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
   };
 }
 
-export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBlobResult {
+export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunResult {
   const bundle = buildHydratedBundle(input);
   if (!bundle) return 'invalid';
 
@@ -721,39 +702,4 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
     input.onSteppedDown?.(bundle.run.id);
   }
   return outcome;
-}
-
-export function hydrateRunBlob(input: HydrateRunBlobInput): HydrateRunBlobResult {
-  if (Buffer.byteLength(input.rawText, 'utf8') > RUN_SNAPSHOT_MAX_BYTES) return 'invalid';
-  let candidateRunId = input.expectedRunId;
-  if (candidateRunId === undefined) {
-    try {
-      const parsed = JSON.parse(input.rawText) as { runId?: unknown };
-      if (!parsed || typeof parsed !== 'object' || typeof parsed.runId !== 'string' || parsed.runId.length === 0) {
-        return 'invalid';
-      }
-      candidateRunId = parsed.runId;
-    } catch {
-      return 'invalid';
-    }
-  }
-  const snapshot = parseRunBranchSnapshot(input.rawText, {
-    provider: input.connection.provider,
-    repositoryId: input.connection.repositoryId,
-    runId: candidateRunId,
-  });
-  if (!snapshot) return 'invalid';
-
-  return hydrateRunSnapshot({
-    snapshot,
-    blobSha: input.blobSha,
-    connection: input.connection,
-    requesterId: input.requesterId,
-    localInstanceId: input.localInstanceId,
-    store: input.store,
-    ...(input.activityIngest !== undefined && { activityIngest: input.activityIngest }),
-    ...(input.identityId !== undefined && { identityId: input.identityId }),
-    ...(input.onSteppedDown !== undefined && { onSteppedDown: input.onSteppedDown }),
-    ...(input.now !== undefined && { now: input.now }),
-  });
 }
