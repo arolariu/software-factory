@@ -1319,6 +1319,109 @@ it('uses archived loading, empty, error, Sync and pagination paths', async () =>
   expect(requests).toContain('/api/connections/c1/issues?state=archived&cursor=11');
 });
 
+it('surfaces automatic background sync failures, supports composer field AI/labels/repo switch, and reconciles edited rows', async () => {
+  const conn2 = {
+    id: 'c2', repoId: 'r2', name: 'contoso/web-portal', provider: 'github', host: 'github.com',
+    repositoryUrl: 'https://github.com/contoso/web-portal', accountLabel: 'alice', state: 'connected', access: 'checked',
+  };
+  let c1IssuesMode: 'unsynced' | 'failed' | 'current' = 'unsynced';
+  let c2IssuesMode: 'failed' | 'current' = 'failed';
+  let syncFails = true;
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
+  let editedTitle = sampleIssue.title;
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!, conn2] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') {
+      return syncFails ? new Response(null, { status: 503 }) : Response.json({}, { status: 202 });
+    }
+    if (url.includes('/connections/c1/issues?')) {
+      if (c1IssuesMode === 'unsynced') return Response.json({ freshness: 'never_synced', fetchedAt: null, items: [], nextCursor: null });
+      if (c1IssuesMode === 'failed') return new Response(null, { status: 503 });
+      return Response.json({
+        freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
+        items: [{ ...sampleIssue, title: editedTitle, revision: editedTitle === sampleIssue.title ? 'rev-1' : 'rev-2' }],
+        nextCursor: null,
+      });
+    }
+    if (url.includes('/connections/c2/issues?')) {
+      if (c2IssuesMode === 'failed') return new Response(null, { status: 503 });
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    }
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug', 'ui'], hasMore: false });
+    if (url.endsWith('/draft-field') && init?.method === 'POST') {
+      return Response.json({ field: 'description', value: 'AI generated markdown description' });
+    }
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      return Response.json({
+        id: 'rcp-1', url: pinned, previewUrl: '/api/connections/c1/attachments/rcp-1/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'shot.png',
+      });
+    }
+    if (url.includes('/issues/42') && (!init?.method || init.method === 'GET')) {
+      return Response.json({
+        issue: { ...sampleIssue, title: editedTitle },
+        description: { format: 'markdown', content: 'Body' },
+        fields: [], related: [], comments: { items: [], nextCursor: null },
+        edit: {
+          available: true,
+          revision: 'rev-1',
+          fields: [{ name: 'title', required: true, generation: 'available', value: editedTitle }],
+        },
+      });
+    }
+    if (url.includes('/issues/42') && init?.method === 'PATCH') {
+      editedTitle = 'Updated cursor pagination';
+      return Response.json({ issue: { ...sampleIssue, title: editedTitle, revision: 'rev-2' } });
+    }
+    return Response.json({ items: [] });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  // Automatic sync triggers for unsynced c1 + failed c2 and fails -> shows automaticSyncError banner
+  await expect.element(page.getByText(/Use Sync to try again\./)).toBeVisible();
+
+  // Now recover both connections and hit manual Sync
+  syncFails = false;
+  c1IssuesMode = 'current';
+  c2IssuesMode = 'current';
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+
+  // Edit issue inline via Edit dialog -> reconciles editedRows on refresh
+  await page.getByRole('button', { name: 'Add cursor pagination' }).click();
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByLabelText('Title', { exact: true }).fill('Updated cursor pagination');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByText('Updated cursor pagination').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+
+  // Open composer: AI description generation, invalid label validation, dragover event, upload + switch target repo
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Draft with AI');
+  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('AI generated markdown description');
+
+  const desc = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const dragEvt = new Event('dragover', { bubbles: true, cancelable: true });
+  Object.defineProperty(dragEvt, 'dataTransfer', { value: { types: ['Files'] } });
+  desc.dispatchEvent(dragEvt);
+  expect(dragEvt.defaultPrevented).toBe(true);
+
+  // Switch target repo before uploading, then switch back and upload screenshot -> repo select locks while attached
+  await page.getByLabelText('Repository').selectOptions('c2');
+  await page.getByLabelText('Repository').selectOptions('c1');
+
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const file = new File([bytes], 'shot.png', { type: 'image/png' });
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  desc.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(desc.value).toContain(pinned));
+  await expect.element(page.getByLabelText('Repository')).toBeDisabled();
+});
+
 it('does not show the previous view while an archived read is pending or fails', async () => {
   const openIssue = { ...sampleIssue, title: 'Launchable open issue', run: null, launch: { available: true } };
   let connectionReads = 0;

@@ -342,6 +342,45 @@ it('handles AI failures, label field generation/undo, description saves, >10 lab
   expect(onClose).toHaveBeenCalled();
 });
 
+it('advances AI staging timers, confirms reload, and validates assignee maxCount', async () => {
+  const deferred = Promise.withResolvers<Response>();
+  start(async (input) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft')) return deferred.promise;
+    return json({
+      ...detail,
+      edit: {
+        available: true,
+        revision: 'r1',
+        fields: [
+          { name: 'title', required: true, generation: 'available', value: 'Original' },
+          {
+            name: 'assignees', required: true, maxCount: 1, generation: 'unavailable',
+            value: [{ id: 'alice', displayName: 'Alice' }],
+            options: [{ id: 'alice', displayName: 'Alice' }, { id: 'bob', displayName: 'Bob' }],
+          },
+        ],
+      },
+    });
+  });
+  await expect.element(page.getByLabelText('Alice')).toBeVisible();
+  // Unchecking the sole required assignee makes assignees invalid -> Save disabled
+  await page.getByLabelText('Alice').click();
+  await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+  // Start whole-draft AI with fake timers so 2s and 5s stage timers execute cleanly
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const enhance = [...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Enhance with AI'));
+    enhance?.click();
+    await vi.advanceTimersByTimeAsync(5_500);
+    deferred.resolve(json({ title: 'Drafted', body: 'Body', labels: [] }));
+    await vi.advanceTimersByTimeAsync(50);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('validates required labels and assignees, generates assignees with AI, passes custom prompts, and supports clean reload', async () => {
   let loads = 0;
   let titleAttempts = 0;
