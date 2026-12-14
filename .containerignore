@@ -211,6 +211,8 @@ src/server/capabilities/**
 !src/server/capabilities/plugin-format.test.ts
 !src/server/capabilities/plugin-store.ts
 !src/server/capabilities/plugin-store.test.ts
+!src/server/capabilities/run-loadouts.ts
+!src/server/capabilities/run-loadouts.test.ts
 !src/server/repositories/
 src/server/repositories/**
 !src/server/repositories/access-checks.ts

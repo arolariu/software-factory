@@ -12,6 +12,7 @@ import { listRemoteTools, ListingFailure, type HttpTransport, type ListingReason
 import { createMcpServerStore, type McpServerStore } from './mcp-store.js';
 import { createGuardedTransport } from './network-guard.js';
 import { createPluginStore, type PluginStore } from './plugin-store.js';
+import { createRunLoadoutStore, type RunLoadoutStore } from './run-loadouts.js';
 import { createSkillStore, type SkillStore } from './skill-store.js';
 
 export interface CapabilityStores {
@@ -21,6 +22,7 @@ export interface CapabilityStores {
   servers: McpServerStore;
   plugins: PluginStore;
   loadouts: LoadoutStore;
+  runLoadouts: RunLoadoutStore;
   // Lists a remote server's tools now and records the listing, unless the server moved to another target meanwhile.
   listTools(requester: Requester, serverId: string): Promise<ToolListing>;
 }
@@ -48,7 +50,8 @@ export function createCapabilityStores(options: {
   const agents = createAgentStore(db, { clock, ...(git ? { git } : {}) });
   const servers = createMcpServerStore(db, vault, { clock });
   const plugins = createPluginStore(db, vault, servers, { clock });
-  const loadouts = createLoadoutStore(db, skills, servers, { clock });
+  const loadouts = createLoadoutStore(db, skills, servers, plugins, { clock });
+  const runLoadouts = createRunLoadoutStore(db, { skills, plugins, servers, loadouts, now: clock });
   skills.seedBuiltIns(builtInSkills, release);
   agents.seedBuiltIns(builtInAgents, release);
   servers.seedBuiltIn(release);
@@ -59,6 +62,7 @@ export function createCapabilityStores(options: {
     servers,
     plugins,
     loadouts,
+    runLoadouts,
     async listTools(requester, serverId) {
       const endpoint = servers.listingEndpoint(requester, serverId);
       // Only a listing failure is the server's or the network's doing. Any other error is a fault in the factory: it propagates

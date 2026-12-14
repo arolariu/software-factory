@@ -70,6 +70,10 @@ it('seeds the built-ins on creation and composes the stores on one clock', () =>
   const { roles } = stores.loadouts.preview(owner);
   expect([roles.planner.ready, roles.implementer.ready, roles.reviewer.ready]).toEqual([true, true, true]);
   expect(roles.planner.skills.map((skill) => skill.name)).toEqual(['factory-planner']);
+  expect(typeof stores.runLoadouts.pinForRun).toBe('function');
+  expect(typeof stores.runLoadouts.getManifest).toBe('function');
+  expect(typeof stores.runLoadouts.readBlobChunk).toBe('function');
+  expect(typeof stores.runLoadouts.findPinnedMcpTool).toBe('function');
   stores.loadouts.update(owner, stores.loadouts.read(owner));
   expect(db.prepare("SELECT occurred_at FROM management_audit WHERE object_type = 'default_loadouts'").pluck().all()).toEqual([1_000]);
 });

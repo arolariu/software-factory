@@ -304,10 +304,10 @@ it('rolls a write back when its audit row fails', () => {
 
 it('every built-in skill parses and stays within the description limit', () => {
   const tools: Record<string, string[]> = {
-    'factory-planner': ['ask_requester', 'get_run_context', 'report_finding', 'submit_plan'],
-    'factory-implementer': ['ask_requester', 'get_run_context', 'report_finding', 'report_progress'],
-    'factory-reviewer': ['ask_requester', 'get_run_context', 'report_finding', 'submit_review'],
-    'factory-merger': ['ask_requester', 'get_run_context', 'report_finding', 'report_progress'],
+    'factory-planner': ['ask_owner', 'get_run_context', 'report_finding', 'submit_plan'],
+    'factory-implementer': ['ask_owner', 'get_run_context', 'report_finding', 'report_progress'],
+    'factory-reviewer': ['ask_owner', 'get_run_context', 'report_finding', 'submit_review'],
+    'factory-merger': ['ask_owner', 'get_run_context', 'report_finding', 'report_progress'],
   };
   const formatFields: Record<string, string[]> = {
     'factory-planner': ['summary', 'pieces', 'id', 'title', 'scope', 'acceptanceChecks', 'dependsOn'],
@@ -341,8 +341,13 @@ it('every built-in skill parses and stays within the description limit', () => {
   }
   for (const name of ['factory-planner', 'factory-reviewer']) {
     const parsed = parseSkill(builtInSkills.find((skill) => skill.name === name)!.files);
-    expect(parsed.body).toContain('Never edit files, create branches or open pull requests.');
+    expect(parsed.body).toContain('Never edit files outside `docs/plans/issue-<num>/`, create branches or open pull requests.');
   }
+  const plannerBody = parseSkill(builtInSkills.find((skill) => skill.name === 'factory-planner')!.files).body;
+  expect(plannerBody).toContain('docs/plans/issue-<num>/adr.md');
+  expect(plannerBody).toContain('docs/plans/issue-<num>/plan.md');
+  const reviewerBody = parseSkill(builtInSkills.find((skill) => skill.name === 'factory-reviewer')!.files).body;
+  expect(reviewerBody).toContain('docs/plans/issue-<num>/reviews/piece-<id>-round-<n>.md');
   const mergerBody = parseSkill(builtInSkills.find((skill) => skill.name === 'factory-merger')!.files).body;
   for (const invariant of [
     'repository policy', 'both sides',
@@ -360,8 +365,8 @@ it('every built-in skill parses and stays within the description limit', () => {
   expect(finishSynchronization).toBeGreaterThan(conflictResolution);
   expect(verifyHeads).toBeGreaterThan(finishSynchronization);
   expect(mergerBody).toContain('after publication, check the pull request head against your recorded update.');
-  expect(mergerBody).toContain('Stop and call `ask_requester` if either head moves unexpectedly.');
-  expect(mergerBody).toContain('Stop and call `ask_requester` on any unexpected change.');
+  expect(mergerBody).toContain('Stop and call `ask_owner` if either head moves unexpectedly.');
+  expect(mergerBody).toContain('Stop and call `ask_owner` on any unexpected change.');
   expect(mergerBody).toContain('verify the resulting base and pull request state as a separate follow-up.');
   const completion = mergerBody.match(/^- Complete only when (.+)$/m)![1]!;
   expect(completion).toContain('local validation passes');
