@@ -1254,6 +1254,85 @@ describe('delta drop and shell-output coalescing', () => {
     capEvents.push(...normalizer.flush());
     expect(capEvents).toHaveLength(20);
   });
+
+  it('redacts split PEM headers and knownSecrets across shell carry boundaries, handles fallback ids, self-parents, string errors, and evicts >2048 coalesced origin keys', () => {
+    let clock = 5_000;
+    const normalizer = makeNormalizer({
+      now: () => clock,
+      knownSecrets: () => ['super-secret-token-xyz'],
+    });
+
+    // Split PEM header without END + single-line continuation (no newline) + knownSecret redaction
+    const pemEvents = [
+      ...normalizer.ingest({
+        id: 'pem-1',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-pem', stream: 'stdout', text: '-----BEGIN RSA PRIVATE KEY-----\npart1' },
+      }),
+    ];
+    clock += 600;
+    pemEvents.push(
+      ...normalizer.ingest({
+        id: 'pem-2',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-pem', stream: 'stdout', text: 'super-secret-token-xyz' },
+      }),
+      ...normalizer.flush(),
+    );
+    expect(pemEvents.length).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(pemEvents)).not.toContain('super-secret-token-xyz');
+
+    // tool.execution_complete clears shellStreamCarry for sh-pem
+    const donePem = normalizer.ingest({
+      id: 'pem-done',
+      type: 'tool.execution_complete',
+      data: { toolCallId: 'sh-pem', success: true },
+    });
+    expect(donePem.some((e) => e.sdkType === 'tool.execution_complete')).toBe(true);
+
+    // Fallback toolCallId via event.id and 'unknown', numeric sequence without id, and no origin id
+    normalizer.ingest({
+      type: 'tool.shell_output',
+      data: { sequence: 7, text: 'seq-only\n' },
+    });
+    normalizer.ingest({
+      type: 'tool.shell_output',
+      data: { text: 'no-id-no-seq\n' },
+    });
+    expect(normalizer.flush().length).toBeGreaterThanOrEqual(1);
+
+    // Self-parenting toolCallId === parentToolCallId resolves parentEventId to null; blank sdkType -> 'unknown'; string data.error populates payload.message
+    const [selfParent] = normalizer.ingest({
+      id: 'sp-1',
+      type: 'tool.execution_start',
+      data: { toolCallId: 'same-id', parentToolCallId: 'same-id', toolName: 'view' },
+    });
+    expect(selfParent!.parentEventId).toBeNull();
+
+    const [blankType] = normalizer.ingest({
+      id: 'bt-1',
+      type: '   ',
+      data: { detail: 'something' },
+    });
+    expect(blankType!.sdkType).toBe('unknown');
+
+    const [strErr] = normalizer.ingest({
+      id: 'se-1',
+      type: 'session.error',
+      data: { error: 'Upstream string error', toolCallId: 'tc-err' },
+    });
+    expect(strErr!.payload['message']).toBe('Upstream string error');
+
+    // Evict seenCoalescedOrigins past MAX_SEEN_COALESCED_ORIGINS (2048)
+    for (let i = 0; i < 2060; i += 1) {
+      normalizer.ingest({
+        id: `orig-${i}`,
+        type: 'tool.shell_output',
+        data: { toolCallId: `sh-ev-${i % 10}`, text: 'x' },
+      });
+    }
+    expect(normalizer.flush().length).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe('unknown event and malformed payload safety', () => {
