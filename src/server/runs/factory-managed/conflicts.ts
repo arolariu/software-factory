@@ -1,10 +1,10 @@
-import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor } from '../checks.js';
 import { proceed, refusal } from '../effects-runner.js';
 import { classifyMergeability } from '../github/mergeability.js';
 import { documentPaths } from '../github-managed/documents.js';
 import { conflictFailureGuidance } from '../github-managed/instructions.js';
 import {
-  approveHeldRuns,
+  checkEvidenceCurrent,
+  checksReady,
   holdVisualEvidence,
   visualEvidenceAttention,
   visualEvidenceProblem,
@@ -232,120 +232,6 @@ async function visualReady(ctx: LocalPhaseContext, pull: PullInfo): Promise<bool
   return false;
 }
 
-type CheckValidation = {
-  state: 'passed' | 'pending' | 'failed' | 'blocked' | 'base_missing';
-  testMerge: { sha: string; headSha: string; baseSha: string } | null;
-};
-
-function checkEvidenceCurrent(pull: PullInfo, checks: CheckValidation): boolean {
-  return checks.testMerge === null
-    || (pull.headSha === checks.testMerge.headSha
-      && pull.baseSha === checks.testMerge.baseSha
-      && pull.mergeCommitSha === checks.testMerge.sha);
-}
-
-function requiredChecksPassed(
-  required: readonly { context: string; appId: number | null }[],
-  checkRuns: readonly { name: string; status: string; conclusion: string | null; appId?: number | null }[],
-  statuses: readonly { context: string; state: string }[],
-): boolean {
-  const passedChecks = checkRuns.filter(({ status, conclusion }) =>
-    status === 'completed' && ['success', 'neutral', 'skipped'].includes(conclusion ?? ''));
-  const passedStatuses = new Set(statuses.filter(({ state }) => state === 'success').map(({ context }) => context));
-  return required.every(({ context, appId }) => appId === null
-    ? passedChecks.some(({ name }) => name === context) || passedStatuses.has(context)
-    : passedChecks.some((check) => check.name === context && check.appId === appId));
-}
-
-function hasUncoveredPending(
-  required: readonly { context: string; appId: number | null }[],
-  checkRuns: readonly { name: string; status: string; appId?: number | null }[],
-  statuses: readonly { context: string; state: string }[],
-  allCheckRuns: readonly { name: string; status: string; conclusion: string | null; appId?: number | null }[],
-  allStatuses: readonly { context: string; state: string }[],
-): boolean {
-  const covered = (context: string, appId: number | null | undefined, isStatus: boolean) =>
-    required.some((check) => check.context === context
-      && (isStatus ? check.appId === null : check.appId === null || check.appId === appId)
-      && requiredChecksPassed([check], allCheckRuns, allStatuses));
-  return checkRuns.some((check) => check.status !== 'completed' && !covered(check.name, check.appId, false))
-    || statuses.some((status) => status.state === 'pending' && !covered(status.context, undefined, true));
-}
-
-async function checksReady(ctx: LocalPhaseContext, pull: PullInfo): Promise<CheckValidation> {
-  const stage = stageOf(ctx);
-  const runs = await ctx.host.workflowRuns(pull.headSha);
-  const held = heldRunsFor(runs, pull.headSha);
-  const gated = gatedRunsFor(runs, pull.headSha);
-  const approval = await approveHeldRuns(
-    effectivePhaseCtx(ctx),
-    null,
-    pull,
-    held,
-    gated,
-    () => ctx.now() < stage.deadlineAt,
-  );
-  if (approval.gate !== null) return { state: 'blocked', testMerge: null };
-  if (approval.pending) return { state: 'pending', testMerge: null };
-
-  const checkRuns = await ctx.host.checkRuns(pull.headSha);
-  const statuses = await ctx.host.statuses(pull.headSha);
-  const runningRuns = runningRunsFor(runs, pull.headSha).length;
-  const checks = classifyChecks({
-    checkRuns,
-    statuses,
-    heldRuns: 0,
-    gatedRuns: 0,
-    runningRuns,
-  });
-  if (checks.state === 'failed') return { state: 'failed', testMerge: null };
-
-  const branch = await ctx.host.branch(pull.baseRef);
-  if (branch === null) return { state: 'base_missing', testMerge: null };
-
-  const required = branch.requiredChecks ?? [];
-  if (!requiredChecksPassed(required, checkRuns, statuses)
-    && pull.mergeCommitSha !== undefined
-    && pull.mergeCommitSha !== null
-    && pull.baseSha !== undefined) {
-    const mergeHead = pull.mergeCommitSha;
-    const headAncestry = await ctx.host.compareAncestry(pull.headSha, mergeHead);
-    const baseAncestry = await ctx.host.compareAncestry(pull.baseSha, mergeHead);
-    if ((headAncestry === 'ahead' || headAncestry === 'identical')
-      && (baseAncestry === 'ahead' || baseAncestry === 'identical')) {
-      const mergeCheckRuns = await ctx.host.checkRuns(mergeHead);
-      const mergeStatuses = await ctx.host.statuses(mergeHead);
-      const mergeRuns = await ctx.host.workflowRuns(mergeHead);
-      const mergeChecks = classifyChecks({
-        checkRuns: mergeCheckRuns,
-        statuses: mergeStatuses,
-        heldRuns: heldRunsFor(mergeRuns, mergeHead).length,
-        gatedRuns: gatedRunsFor(mergeRuns, mergeHead).length,
-        runningRuns: runningRunsFor(mergeRuns, mergeHead).length,
-      });
-      if (mergeChecks.state === 'failed') return { state: 'failed', testMerge: null };
-      if (mergeChecks.state === 'awaiting_approval') return { state: 'blocked', testMerge: null };
-      const allCheckRuns = [...checkRuns, ...mergeCheckRuns];
-      const allStatuses = [...statuses, ...mergeStatuses];
-      if (mergeChecks.state !== 'pending'
-        && requiredChecksPassed(required, allCheckRuns, allStatuses)
-        && runningRuns === 0
-        && !hasUncoveredPending(required, checkRuns, statuses, allCheckRuns, allStatuses)
-        && !hasUncoveredPending(required, mergeCheckRuns, mergeStatuses, allCheckRuns, allStatuses)) {
-        return {
-          state: 'passed',
-          testMerge: { sha: mergeHead, headSha: pull.headSha, baseSha: pull.baseSha },
-        };
-      }
-    }
-  }
-
-  if (checks.state === 'pending' || !requiredChecksPassed(required, checkRuns, statuses)) {
-    return { state: 'pending', testMerge: null };
-  }
-  return { state: 'passed', testMerge: null };
-}
-
 async function validateCleanPull(
   ctx: LocalPhaseContext,
   pull: PullInfo,
@@ -377,7 +263,7 @@ async function validateCleanPull(
     return;
   }
 
-  const checks = await checksReady(ctx, pull);
+  const checks = await checksReady(effectivePhaseCtx(ctx), pull, stage.deadlineAt, ctx.host);
   if (ctx.now() >= stage.deadlineAt) {
     await failConflict(ctx, pull, codes.timeout, validationTimeoutNote);
     return;

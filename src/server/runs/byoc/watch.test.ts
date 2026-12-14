@@ -216,4 +216,50 @@ describe('byocWatch', () => {
     expect(s3.conflictStage(r3.id)!.manualRecheck).toBe(true);
     expect(headSha).not.toBe('b'.repeat(40));
   });
+
+  it('retires active sessions on merge and close, skips re-revoking on repeated close, and enters resolving_conflicts on conflicted no-stage PR', async () => {
+    // 1. Active session retired on PR merge
+    const f1 = await makeFixture();
+    f1.store.transition(f1.run.id, ['planning'], 'ready_for_review');
+    const s1 = f1.store.addSession({
+      runId: f1.run.id, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, headSha: f1.headSha, pendingTurnId: 'planner_initial',
+    });
+    f1.ports.state.pulls[0]!.merged = true;
+    f1.ports.state.pulls[0]!.state = 'closed';
+    await byocWatch(f1.makeCtx());
+    expect(f1.store.sessions(f1.run.id).find((s) => s.id === s1.id)!.active).toBe(false);
+    expect(f1.byoc.revokeRunLeases).toHaveBeenCalledWith(f1.run.id, 'RUN_COMPLETED');
+
+    // 2. Active session retired on PR close, and repeated watch on PULL_CLOSED does not re-revoke
+    const f2 = await makeFixture();
+    f2.store.transition(f2.run.id, ['planning'], 'working');
+    const s2 = f2.store.addSession({
+      runId: f2.run.id, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, headSha: f2.headSha, pendingTurnId: 'planner_initial',
+    });
+    f2.ports.state.pulls[0]!.merged = false;
+    f2.ports.state.pulls[0]!.state = 'closed';
+    await watchByocPull(f2.makeCtx());
+    expect(f2.store.sessions(f2.run.id).find((s) => s.id === s2.id)!.active).toBe(false);
+    expect(f2.byoc.revokeRunLeases).toHaveBeenCalledTimes(1);
+    // Repeated watch when already PULL_CLOSED does not revoke again
+    await watchByocPull(f2.makeCtx());
+    expect(f2.byoc.revokeRunLeases).toHaveBeenCalledTimes(1);
+
+    // 3. byocWatch returns early when run is not in ready_for_review
+    const f3 = await makeFixture();
+    f3.store.transition(f3.run.id, ['planning'], 'working');
+    await byocWatch(f3.makeCtx());
+    expect(f3.store.conflictStage(f3.run.id)).toBeUndefined();
+
+    // 4. First-time byocWatch on conflicted PR with matching headSha enters resolving_conflicts without manualRecheck
+    const f4 = await makeFixture();
+    f4.store.transition(f4.run.id, ['planning'], 'ready_for_review');
+    f4.ports.state.pulls[0]!.mergeable = false;
+    f4.ports.state.pulls[0]!.mergeableState = 'dirty';
+    await byocWatch(f4.makeCtx());
+    expect(f4.store.run(f4.run.id)!.state).toBe('resolving_conflicts');
+    expect(f4.store.conflictStage(f4.run.id)!.manualRecheck).toBe(false);
+  });
 });

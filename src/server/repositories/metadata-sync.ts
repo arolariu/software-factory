@@ -485,6 +485,10 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         });
         return;
       }
+      if (outcome === 'skipped') {
+        syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
+        return;
+      }
       syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
       runsHydrated += 1;
     }

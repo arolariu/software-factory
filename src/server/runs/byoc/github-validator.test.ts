@@ -263,6 +263,22 @@ describe('BYOC GitHub pushed-path validator (Review Focus #1)', () => {
     ).toBe('incomplete');
   });
 
+  it('covers formatForbiddenPathsNote extreme truncation and clipNote edge limits', () => {
+    expect(clipNote('abcdef', 1)).toBe('a');
+    expect(clipNote('abcdef', 4)).toBe('abc…');
+    const manyLongPaths = Array.from({ length: 12 }, (_, i) => `dir-${i}/${'x'.repeat(180)}.ts`);
+    const note = formatForbiddenPathsNote('FORBIDDEN_PATH_MODIFIED', manyLongPaths);
+    expect(note.length).toBeLessThanOrEqual(1_500);
+    expect(note).toContain('(+2 more)');
+    const hugeCode = formatForbiddenPathsNote('X'.repeat(1_500), ['a.ts']);
+    expect(hugeCode.length).toBeLessThanOrEqual(1_500);
+    expect(validatePushedPaths([{ path: '', previousPath: null }])).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: [''],
+    });
+  });
+
   it('rejects empty/dot segments and formats bounded forbidden path notes cleanly', () => {
     expect(
       validatePushedPaths([

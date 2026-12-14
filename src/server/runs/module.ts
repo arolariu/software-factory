@@ -237,9 +237,19 @@ export function createRuns(deps: {
       const subject = `push:${input.branch}:${input.headSha}`;
       const existing = effects.find(run.id, 'push_branch', subject);
       if (existing?.state === 'confirmed') return;
+      if (existing?.state === 'uncertain' || existing?.state === 'failed') {
+        throw new TokenBrokerError(
+          'PROVIDER_ERROR',
+          'Push branch effect is unsettled and cannot be retried blindly.',
+        );
+      }
+      const lease = byocDeps?.byoc()?.getLease?.(input.leaseId);
+      const session = lease
+        ? store.sessions(run.id).find((item) => item.id === lease.sessionRowId)
+        : undefined;
       const reserved = effects.reserve({
         runId: run.id,
-        pieceId: null,
+        pieceId: session?.pieceId ?? null,
         kind: 'push_branch',
         subject,
         generation: run.connectionGeneration,
@@ -475,7 +485,7 @@ export function createRuns(deps: {
       consoleBus.notifyDone(runId, run.state);
       byocDeps?.mcpGateway?.()?.closeForRun(runId);
     }
-    if (!run || run.syncMode !== 'owned') return;
+    if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return;
     const needsBump = !change.initial
       && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
     const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
@@ -495,7 +505,7 @@ export function createRuns(deps: {
     snapshotVersion: number;
   } | null {
     const run = store.run(runId);
-    if (!run || run.syncMode !== 'owned') return null;
+    if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
     const pieces = store.pieces(runId);
     const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
     const { snapshot, bytes } = serializeRunSnapshot({

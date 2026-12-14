@@ -17,7 +17,7 @@ import {
   deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, runActions, visualEvidencePrefix, visualEvidenceSubjectPrefix,
   type Availability,
 } from './states.js';
-import { runStates, type PieceRecord, type RunRecord, type RunState } from './types.js';
+import { runLimits, runStates, type PieceRecord, type RunRecord, type RunState } from './types.js';
 
 export interface RemoteRunSnapshot {
   snapshot: RunBranchSnapshot;
@@ -178,6 +178,58 @@ export function createRunCommands(deps: {
       }
       for (const session of store.sessions(run.id).filter(({ active }) => active)) {
         store.updateSession(session.id, { active: false, pendingTurnId: null });
+      }
+      if (run.resumeState === 'working') {
+        for (const piece of pieces) {
+          if (piece.state === 'implementing') {
+            store.updatePiece(run.id, piece.pieceId, {
+              state: 'pending',
+              blocker: null,
+              attempts: Math.max(0, piece.attempts - 1),
+            });
+          } else if (piece.state === 'revising') {
+            const latestRound = store.rounds(run.id, piece.pieceId).at(-1);
+            const resetFollowedUp = latestRound?.state === 'followed_up';
+            if (resetFollowedUp) {
+              store.updateRound(run.id, piece.pieceId, latestRound.attempt, {
+                state: 'posted',
+                counted: false,
+              });
+            }
+            store.updatePiece(run.id, piece.pieceId, {
+              state: 'in_review',
+              blocker: null,
+              ...(resetFollowedUp && { roundsUsed: Math.max(0, piece.roundsUsed - 1) }),
+            });
+          } else if (piece.state === 'in_review') {
+            for (const round of store.rounds(run.id, piece.pieceId)) {
+              if (round.state === 'reviewing') {
+                store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded' });
+              }
+            }
+            if (piece.blocker !== null) {
+              store.updatePiece(run.id, piece.pieceId, { blocker: null });
+            }
+          }
+        }
+      } else if (run.resumeState === 'resolving_conflicts') {
+        for (const attempt of store.conflictAttempts(run.id)) {
+          if (attempt.state === 'running') {
+            store.updateConflictAttempt(run.id, attempt.attempt, {
+              state: 'completed',
+              outcome: 'failed',
+              problemCode: 'RUNNER_LOST',
+              problemNote: 'Paired runner lost while conflict resolution was active.',
+            });
+          }
+        }
+        const stage = store.conflictStage(run.id);
+        const at = now();
+        if (stage && stage.deadlineAt <= at) {
+          store.updateConflictStage(run.id, {
+            deadlineAt: Math.max(stage.startedAt, at + runLimits.conflictStageMs),
+          });
+        }
       }
       store.resume(run.id);
       return;

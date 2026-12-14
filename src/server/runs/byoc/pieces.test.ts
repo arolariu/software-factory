@@ -726,4 +726,214 @@ describe('byocPieces', () => {
     expect(f15.store.run(f15.run.id)!.attentionCode).toBe('PLAN_INCOMPATIBLE');
     expect(f15.store.sessions(f15.run.id).every((s) => !s.active)).toBe(true);
   });
+
+  it('covers missing localTurn on implementer, requestFix incompatible plan, head drift retiring active fix, ready_with_findings, closed PR early return, and missing piece in approved plan', async () => {
+    // 1. Implementer active session with missing localTurn -> blocks implementer_failed
+    const f1 = await makeFixture();
+    f1.store.updatePiece(f1.run.id, 'p1', { state: 'implementing' });
+    f1.store.addSession({
+      runId: f1.run.id, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, headSha: f1.planSha, pendingTurnId: 'implement_piece',
+    });
+    await byocPieces(f1.makeCtx(), vi.fn(async () => {}));
+    expect(f1.store.pieces(f1.run.id)[0]!.blocker).toBe('implementer_failed');
+
+    // 2. requestFix on incompatible plan holds PLAN_INCOMPATIBLE
+    const f2 = await makeFixture();
+    f2.store.updatePiece(f2.run.id, 'p1', { state: 'in_review' });
+    const rev2 = f2.store.addSession({
+      runId: f2.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
+      reasoningEffort: null, sessionId: null, headSha: f2.planSha, pendingTurnId: 'review_piece',
+    });
+    f2.store.addRound({ runId: f2.run.id, pieceId: 'p1', headSha: f2.planSha, reviewerSession: rev2.id });
+    f2.store.updateRound(f2.run.id, 'p1', 1, {
+      state: 'posted',
+      verdict: { verdict: 'changes_requested', findings: [{ severity: 'high', path: 'src/a.ts', summary: 'x', suggestion: 'y' }] },
+    });
+    f2.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?').run(JSON.stringify({ summary: 'bad', pieces: [] }), f2.run.id);
+    await byocPieces(f2.makeCtx(), vi.fn(async () => {}));
+    expect(f2.store.run(f2.run.id)!.attentionCode).toBe('PLAN_INCOMPATIBLE');
+
+    // 3. Head drift in actOnVerdict retires an active implementer fix session
+    const f3 = await makeFixture();
+    f3.store.updatePiece(f3.run.id, 'p1', { state: 'in_review' });
+    const rev3 = f3.store.addSession({
+      runId: f3.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
+      reasoningEffort: null, sessionId: null, headSha: f3.planSha, pendingTurnId: 'review_piece',
+    });
+    const activeFix = f3.store.addSession({
+      runId: f3.run.id, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, headSha: f3.planSha, pendingTurnId: 'fix_piece',
+    });
+    f3.store.addRound({ runId: f3.run.id, pieceId: 'p1', headSha: f3.planSha, reviewerSession: rev3.id });
+    f3.store.updateRound(f3.run.id, 'p1', 1, {
+      state: 'posted',
+      verdict: { verdict: 'approve', findings: [] },
+    });
+    f3.setPullHead('a'.repeat(39) + '1', { 'README.md': '# moved' });
+    await byocPieces(f3.makeCtx(), vi.fn(async () => {}));
+    expect(f3.store.sessions(f3.run.id).find((s) => s.id === activeFix.id)!.active).toBe(false);
+
+    // 4. Exhausted fix rounds with changes_requested -> piece marked ready with openFindings > 0
+    const f4 = await makeFixture();
+    f4.store.updatePiece(f4.run.id, 'p1', { state: 'in_review', roundsUsed: 2 });
+    const rev4 = f4.store.addSession({
+      runId: f4.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
+      reasoningEffort: null, sessionId: null, headSha: f4.planSha, pendingTurnId: 'review_piece',
+    });
+    f4.store.addRound({ runId: f4.run.id, pieceId: 'p1', headSha: f4.planSha, reviewerSession: rev4.id });
+    f4.store.updateRound(f4.run.id, 'p1', 1, {
+      state: 'posted',
+      verdict: { verdict: 'changes_requested', findings: [{ severity: 'medium', path: 'src/a.ts', summary: 'x', suggestion: 'y' }] },
+    });
+    await byocPieces(f4.makeCtx(), vi.fn(async () => {}));
+    expect(f4.store.pieces(f4.run.id)[0]).toMatchObject({ state: 'ready', openFindings: 1 });
+
+    // 5. Closed PR exits byocPieces immediately without advancing
+    const f5 = await makeFixture();
+    f5.ports.state.pulls[0]!.state = 'closed';
+    await byocPieces(f5.makeCtx(), vi.fn(async () => {}));
+    expect(f5.byoc.enqueueLease).not.toHaveBeenCalled();
+
+    // 6. V2/V1 approved plan missing current piece ID -> PLAN_INCOMPATIBLE
+    const f6 = await makeFixture();
+    f6.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?').run(
+      JSON.stringify({ ...approvedPlan, pieces: [{ ...approvedPlan.pieces[0]!, id: 'other' }] }),
+      f6.run.id,
+    );
+    await byocPieces(f6.makeCtx(), vi.fn(async () => {}));
+    expect(f6.store.run(f6.run.id)!.attentionCode).toBe('PLAN_INCOMPATIBLE');
+
+    const f7 = await makeFixture();
+    f7.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?').run(
+      JSON.stringify({
+        summary: 'Legacy v1',
+        pieces: [{ id: 'other', title: 'Other', scope: 's', acceptanceChecks: ['a'], dependsOn: [] }],
+      }),
+      f7.run.id,
+    );
+    await byocPieces(f7.makeCtx(), vi.fn(async () => {}));
+    expect(f7.store.run(f7.run.id)!.attentionCode).toBe('PLAN_INCOMPATIBLE');
+
+    // 7. Revising piece with failed turn marks revising round failed
+    const f8 = await makeFixture();
+    const rev8 = f8.store.addSession({
+      runId: f8.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
+      reasoningEffort: null, sessionId: null, headSha: f8.planSha, pendingTurnId: null,
+    });
+    f8.store.updateSession(rev8.id, { active: false });
+    f8.store.addRound({ runId: f8.run.id, pieceId: 'p1', headSha: f8.planSha, reviewerSession: rev8.id });
+    f8.store.updateRound(f8.run.id, 'p1', 1, {
+      state: 'followed_up',
+      counted: true,
+      verdict: { verdict: 'changes_requested', findings: [] },
+    });
+    f8.store.updatePiece(f8.run.id, 'p1', { state: 'revising', roundsUsed: 1 });
+    const fix8 = f8.store.addSession({
+      runId: f8.run.id, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, headSha: f8.planSha, pendingTurnId: 'fix_piece',
+    });
+    f8.store.addLocalTurn({ sessionRowId: fix8.id, runId: f8.run.id, passKind: 'fix_piece', baseSha: f8.planSha });
+    f8.store.updateLocalTurn(fix8.id, { status: 'failed', errorNote: null });
+    await byocPieces(f8.makeCtx(), vi.fn(async () => {}));
+    expect(f8.store.rounds(f8.run.id, 'p1')[0]!.state).toBe('failed');
+
+    // 8. Empty headRef falls back to byocBranchName and null reasoningEffort falls back to ''
+    const f9 = await makeFixture();
+    f9.ports.state.pulls[0]!.headRef = '';
+    f9.db.prepare('UPDATE runs SET implementer_effort = NULL WHERE id = ?').run(f9.run.id);
+    await byocPieces(f9.makeCtx(), vi.fn(async () => {}));
+    expect(vi.mocked(f9.byoc.enqueueLease).mock.calls[0]![0].offer.branchName).toBe(byocBranchName(42, f9.run.id));
+    expect(vi.mocked(f9.byoc.enqueueLease).mock.calls[0]![0].offer.reasoningEffort).toBe('');
+
+    // 9. actOnVerdict: second pending-check tick keeps existing checksWaitStartedAt; awaiting_approval clears it; stopping during readChecks exits cleanly
+    const f10 = await makeFixture();
+    f10.store.updatePiece(f10.run.id, 'p1', { state: 'in_review' });
+    const rev10 = f10.store.addSession({
+      runId: f10.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
+      reasoningEffort: 'high', sessionId: null, headSha: f10.planSha, pendingTurnId: 'review_piece',
+    });
+    f10.store.addRound({ runId: f10.run.id, pieceId: 'p1', headSha: f10.planSha, reviewerSession: rev10.id });
+    f10.store.updateRound(f10.run.id, 'p1', 1, {
+      state: 'posted',
+      verdict: { verdict: 'approve', findings: [] },
+    });
+    f10.ports.state.checkRuns.set(f10.planSha, [{ name: 'ci', status: 'in_progress', conclusion: null, url: null }]);
+    await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
+    const firstWait = f10.store.pieces(f10.run.id)[0]!.checksWaitStartedAt;
+    expect(firstWait).not.toBeNull();
+    // Second pending tick leaves checksWaitStartedAt unchanged
+    await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
+    expect(f10.store.pieces(f10.run.id)[0]!.checksWaitStartedAt).toBe(firstWait);
+    // Switching to awaiting_approval clears checksWaitStartedAt to null
+    f10.ports.state.checkRuns.delete(f10.planSha);
+    f10.ports.state.workflowRuns.push({
+      id: 'wf-gate', status: 'waiting', conclusion: null, event: 'pull_request',
+      headSha: f10.planSha, pullNumbers: [f10.ports.state.pulls[0]!.number], url: null,
+    });
+    await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
+    expect(f10.store.pieces(f10.run.id)[0]!.checksWaitStartedAt).toBeNull();
+    // Transitioning to stopping during readChecks aborts actOnVerdict cleanly
+    const origWf = f10.ports.github.workflowRuns.bind(f10.ports.github);
+    vi.spyOn(f10.ports.github, 'workflowRuns').mockImplementationOnce(async (sha) => {
+      f10.store.transition(f10.run.id, ['working', 'needs_attention'], 'stopping');
+      return origWf(sha);
+    });
+    await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
+    expect(f10.store.run(f10.run.id)!.state).toBe('stopping');
+
+    // 10. Parked run with moving blocker (agent_waiting) unparks in settle() once implementer finishes
+    const f11 = await makeFixture();
+    await byocPieces(f11.makeCtx(), vi.fn(async () => {}));
+    const impl11 = f11.store.activeSession(f11.run.id, 'implementer', 'p1')!;
+    const sha11 = 'a'.repeat(39) + '9';
+    f11.setPullHead(sha11, {
+      'README.md': '# repo',
+      'docs/plans/issue-42/plan.md': '# plan',
+      'src/ok.ts': 'export const x = 1;',
+    });
+    f11.leases.get(impl11.id)!.state = 'completed';
+    f11.store.updateLocalTurn(impl11.id, { status: 'completed', resultSha: sha11 });
+    f11.store.updatePiece(f11.run.id, 'p1', { blocker: 'agent_waiting' });
+    f11.store.transition(f11.run.id, ['working'], 'needs_attention', { attentionCode: 'PIECES_BLOCKED', attentionNote: null });
+    await byocPieces(f11.makeCtx(), vi.fn(async () => {}));
+    expect(f11.store.run(f11.run.id)!.state).toBe('working');
+
+    // 11. Reviewer failed with null errorNote, empty headRef on requestReview & requestFix, and custom timeoutSecs
+    const f12 = await makeFixture();
+    f12.ports.state.pulls[0]!.headRef = '';
+    f12.db.prepare("UPDATE runs SET reviewer_effort = 'medium' WHERE id = ?").run(f12.run.id);
+    f12.store.updatePiece(f12.run.id, 'p1', { state: 'in_review' });
+    await byocPieces({ ...f12.makeCtx(), timeoutSecs: 900 }, vi.fn(async () => {}));
+    expect(vi.mocked(f12.byoc.enqueueLease).mock.calls[0]![0].offer).toMatchObject({
+      branchName: byocBranchName(42, f12.run.id),
+      reasoningEffort: 'medium',
+      timeoutSecs: 900,
+    });
+    const rev12 = f12.store.activeSession(f12.run.id, 'reviewer', 'p1')!;
+    f12.leases.get(rev12.id)!.state = 'failed';
+    f12.store.updateLocalTurn(rev12.id, { status: 'failed', errorNote: null });
+    await byocPieces(f12.makeCtx(), vi.fn(async () => {}));
+    expect(f12.store.pieces(f12.run.id)[0]!.blocker).toBe('reviewer_failed');
+
+    // requestFix with empty headRef
+    f12.store.updatePiece(f12.run.id, 'p1', { blocker: null });
+    f12.store.updateRound(f12.run.id, 'p1', 1, {
+      state: 'posted',
+      verdict: { verdict: 'changes_requested', findings: [{ severity: 'high', path: 'src/a.ts', summary: 'fix', suggestion: 'do it' }] },
+    });
+    await byocPieces(f12.makeCtx(), vi.fn(async () => {}));
+    expect(vi.mocked(f12.byoc.enqueueLease).mock.calls[1]![0].offer.branchName).toBe(byocBranchName(42, f12.run.id));
+
+    // launchPieceLease no-op when run transitions to stopping during resolveBaseSha
+    const f13 = await makeFixture();
+    delete f13.ports.state.pulls[0]!.baseSha;
+    const origBranch13 = f13.ports.github.branch.bind(f13.ports.github);
+    vi.spyOn(f13.ports.github, 'branch').mockImplementationOnce(async (ref) => {
+      f13.store.transition(f13.run.id, ['working'], 'stopping');
+      return origBranch13(ref);
+    });
+    await byocPieces(f13.makeCtx(), vi.fn(async () => {}));
+    expect(f13.byoc.enqueueLease).not.toHaveBeenCalled();
+  });
 });

@@ -1483,3 +1483,39 @@ it('rejects invalid timestamps, malformed snapshots passed directly to hydrateRu
   expect(store.conflictStage('run-optional-fields')?.manualRecheck).toBe(false);
 });
 
+it('skips hydrating remote BYOC run snapshots without violating runner_id CHECK or FK constraints', () => {
+  const { store } = fixture();
+  const base = makeSnapshot();
+  const byocSnap: RunBranchSnapshot = {
+    ...base,
+    runId: 'run-remote-byoc-1',
+    config: {
+      ...base.config,
+      workMode: 'byoc',
+    },
+    sessions: base.sessions.map((s) => ({ ...s, workMode: 'byoc' })),
+  };
+  const rawText = JSON.stringify(byocSnap);
+  const blobSha = shaOf(rawText);
+
+  expect(hydrateRunSnapshot({
+    snapshot: byocSnap,
+    blobSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('skipped');
+
+  expect(hydrateRunBlob({
+    rawText,
+    blobSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('skipped');
+
+  expect(store.run('run-remote-byoc-1')).toBeUndefined();
+});
+

@@ -426,7 +426,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   );
   const runsPendingBackfillStmt = db.prepare<[], {
     id: string; requester_id: string; connection_id: string; snapshot_version: number;
-  }>("SELECT id,requester_id,connection_id,snapshot_version FROM runs WHERE sync_mode='owned' AND (remote_blob_sha IS NULL OR snapshot_version>synced_snapshot_version) ORDER BY created_at ASC,id ASC");
+  }>("SELECT id,requester_id,connection_id,snapshot_version FROM runs WHERE sync_mode='owned' AND work_mode<>'byoc' AND (remote_blob_sha IS NULL OR snapshot_version>synced_snapshot_version) ORDER BY created_at ASC,id ASC");
 
   const insertHydratedRun = db.prepare(`INSERT INTO runs (
       id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,

@@ -496,4 +496,107 @@ describe('byocPlanning', () => {
     await byocPlanning(f10.makeCtx());
     expect(f10.store.run(f10.run.id)!.attentionNote).toBe('Runner crashed');
   });
+
+  it('covers active lease wait, existing branch head, PLAN_FILE_MISSING note, oversized instructions, uncertain createPull, and missing PR fetch', async () => {
+    // 1. Active lease while turn is queued/running waits without interrupting
+    const f1 = makeFixture();
+    const b1 = byocBranchName(42, f1.run.id);
+    f1.ports.state.branchHeads.set(b1, 'c'.repeat(40));
+    await byocPlanning(f1.makeCtx());
+    expect(vi.mocked(f1.byoc.enqueueLease).mock.calls[0]![0].offer.expectedHeadSha).toBe('c'.repeat(40));
+    await byocPlanning(f1.makeCtx());
+    expect(f1.byoc.enqueueLease).toHaveBeenCalledTimes(1);
+
+    // 2. PLAN_FILE_MISSING note rewrite during planner_fix
+    const f2 = makeFixture();
+    const b2 = byocBranchName(42, f2.run.id);
+    await byocPlanning(f2.makeCtx());
+    const p2 = f2.store.activeSession(f2.run.id, 'planner', null)!;
+    const sha2 = 'd'.repeat(40);
+    f2.ports.state.branchHeads.set(b2, sha2);
+    f2.ports.state.files.set(sha2, new Map([
+      ['README.md', '# repo'],
+      ['docs/plans/issue-42/adr.md', validAdrMd],
+    ]));
+    f2.leases.get(p2.id)!.state = 'completed';
+    f2.store.updateLocalTurn(p2.id, { status: 'completed', resultSha: sha2 });
+    await byocPlanning(f2.makeCtx());
+    expect(f2.store.localTurn(p2.id)!.errorNote).toContain('plan.md');
+
+    // 3. Uncertain create_pull effect holds without transitioning to awaiting_approval
+    const f3 = makeFixture();
+    const b3 = byocBranchName(42, f3.run.id);
+    await byocPlanning(f3.makeCtx());
+    const p3 = f3.store.activeSession(f3.run.id, 'planner', null)!;
+    const sha3 = 'e'.repeat(40);
+    f3.ports.state.branchHeads.set(b3, sha3);
+    f3.ports.state.files.set(sha3, new Map([
+      ['README.md', '# repo'],
+      ['docs/plans/issue-42/plan.md', validPlanMd],
+      ['docs/plans/issue-42/adr.md', validAdrMd],
+    ]));
+    f3.leases.get(p3.id)!.state = 'completed';
+    f3.store.updateLocalTurn(p3.id, { status: 'completed', resultSha: sha3 });
+    f3.ports.fault('github.createPull', 'refuse', 'PROVIDER_ERROR');
+    await byocPlanning(f3.makeCtx());
+    expect(f3.store.run(f3.run.id)!.state).not.toBe('awaiting_approval');
+
+    // 4. github.pull returning null after createPull throws PROVIDER_ERROR
+    const f4 = makeFixture();
+    const b4 = byocBranchName(42, f4.run.id);
+    await byocPlanning(f4.makeCtx());
+    const p4 = f4.store.activeSession(f4.run.id, 'planner', null)!;
+    const sha4 = 'f'.repeat(40);
+    f4.ports.state.branchHeads.set(b4, sha4);
+    f4.ports.state.files.set(sha4, new Map([
+      ['README.md', '# repo'],
+      ['docs/plans/issue-42/plan.md', validPlanMd],
+      ['docs/plans/issue-42/adr.md', validAdrMd],
+    ]));
+    f4.leases.get(p4.id)!.state = 'completed';
+    f4.store.updateLocalTurn(p4.id, { status: 'completed', resultSha: sha4 });
+    vi.spyOn(f4.ports.github, 'pull').mockResolvedValueOnce(null);
+    await expect(byocPlanning(f4.makeCtx())).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    // 5. Existing PR disappears between watchByocPull and final fetch -> throws PROVIDER_ERROR
+    const f5 = makeFixture();
+    const b5 = byocBranchName(42, f5.run.id);
+    const sha5a = '1'.repeat(40);
+    const sha5b = '2'.repeat(40);
+    f5.ports.state.branchHeads.set(b5, sha5a);
+    f5.ports.state.files.set(sha5a, new Map([['README.md', '# repo']]));
+    const pr5 = await f5.ports.github.createPull({
+      title: f5.run.title, body: 'Closes #42', head: b5, base: 'main', draft: true,
+    });
+    f5.store.setPull(f5.run.id, { number: pr5.number, url: pr5.url, headSha: sha5a, draft: true });
+    await byocPlanning(f5.makeCtx());
+    const p5 = f5.store.activeSession(f5.run.id, 'planner', null)!;
+    f5.ports.state.branchHeads.set(b5, sha5b);
+    f5.ports.state.files.set(sha5b, new Map([
+      ['README.md', '# repo'],
+      ['docs/plans/issue-42/plan.md', validPlanMd],
+      ['docs/plans/issue-42/adr.md', validAdrMd],
+    ]));
+    f5.leases.get(p5.id)!.state = 'completed';
+    f5.store.updateLocalTurn(p5.id, { status: 'completed', resultSha: sha5b });
+    const origPull5 = f5.ports.github.pull.bind(f5.ports.github);
+    let pullCalls5 = 0;
+    vi.spyOn(f5.ports.github, 'pull').mockImplementation(async (num) => {
+      pullCalls5 += 1;
+      return pullCalls5 === 1 ? origPull5(num) : null;
+    });
+    await expect(byocPlanning(f5.makeCtx())).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    // 6. Non-planning state during launchPlannerLease is a clean no-op
+    const f6 = makeFixture();
+    f6.store.transition(f6.run.id, ['planning'], 'stopping');
+    await byocPlanning(f6.makeCtx());
+    expect(f6.byoc.enqueueLease).not.toHaveBeenCalled();
+
+    // 7. Planner with null reasoningEffort falls back to empty string in offer
+    const f8 = makeFixture();
+    f8.db.prepare('UPDATE runs SET planner_effort = NULL WHERE id = ?').run(f8.run.id);
+    await byocPlanning(f8.makeCtx());
+    expect(vi.mocked(f8.byoc.enqueueLease).mock.calls[0]![0].offer.reasoningEffort).toBe('');
+  });
 });

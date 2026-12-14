@@ -41,7 +41,7 @@ import type {
   WorkMode,
 } from './types.js';
 
-export type HydrateRunBlobResult = HydrateRunResult | 'invalid';
+export type HydrateRunBlobResult = HydrateRunResult | 'invalid' | 'skipped';
 export type HydratorConnection = RepositoryAccess & { identityId?: string };
 
 export interface HydrateRunSnapshotInput {
@@ -628,6 +628,12 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
 export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBlobResult {
   const bundle = buildHydratedBundle(input);
   if (!bundle) return 'invalid';
+  // BYOC runs are bound to a paired local runner (`runs.runner_id REFERENCES runners(id)` and
+  // `CHECK (work_mode <> 'byoc' OR runner_id IS NOT NULL)`), so cross-device snapshots cannot be
+  // mirrored onto another Factory instance.
+  if (bundle.run.workMode === 'byoc') {
+    return 'skipped';
+  }
 
   const local = input.store.run(bundle.run.id);
   if (

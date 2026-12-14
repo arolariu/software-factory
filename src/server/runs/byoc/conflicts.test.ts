@@ -145,6 +145,7 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
   };
 
   return {
+    db,
     store,
     ports,
     byoc,
@@ -578,5 +579,151 @@ describe('byocConflicts', () => {
     });
     await byocConflicts(f26.makeCtx());
     expect(f26.store.run(f26.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT' });
+  });
+
+  it('covers auto merger fallback, active resolver timeout revocation, missing expectedBaseSha, indeterminate/drifted fresh PR, stopping guards, and deadline after branch fetch', async () => {
+    // 1. merger.model === 'auto' falls back to implementer model/effort and empty headRef uses byocBranchName
+    const f1 = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    f1.db.prepare("UPDATE runs SET merger_model = 'auto', implementer_effort = NULL WHERE id = ?").run(f1.run.id);
+    f1.ports.state.pulls[0]!.headRef = '';
+    await enterByocConflictStage(f1.makeCtx(), (await f1.ports.github.pull(f1.run.pull!.number))!);
+    await byocConflicts(f1.makeCtx());
+    const offer1 = vi.mocked(f1.byoc.enqueueLease).mock.calls[0]![0].offer;
+    expect(offer1.model).toBe('gpt-5');
+    expect(offer1.reasoningEffort).toBe('');
+    expect(offer1.branchName).toBe(byocBranchName(42, f1.run.id));
+
+    // 2. Timeout while resolver session is active revokes BYOC leases
+    const f2 = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    await enterByocConflictStage(f2.makeCtx(), (await f2.ports.github.pull(f2.run.pull!.number))!);
+    await byocConflicts(f2.makeCtx());
+    f2.advanceClock(2_000_000);
+    await byocConflicts(f2.makeCtx());
+    expect(f2.byoc.revokeRunLeases).toHaveBeenCalledWith(f2.run.id, 'CONFLICT_RESOLUTION_TIMEOUT');
+    expect(f2.store.run(f2.run.id)!.attentionCode).toBe('CONFLICT_RESOLUTION_TIMEOUT');
+
+    // 3. handleActiveResolver with null expectedBaseSha -> CONFLICT_BASE_NOT_CONTAINED
+    const f3 = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    await enterByocConflictStage(f3.makeCtx(), (await f3.ports.github.pull(f3.run.pull!.number))!);
+    await byocConflicts(f3.makeCtx());
+    const r3 = f3.store.activeSession(f3.run.id, 'resolver', null)!;
+    const sha3 = '7'.repeat(40);
+    f3.ports.state.files.set(sha3, new Map([['README.md', '# edited']]));
+    f3.store.updateConflictStage(f3.run.id, { expectedBaseSha: null });
+    f3.leases.get(r3.id)!.state = 'completed';
+    f3.store.updateLocalTurn(r3.id, { status: 'completed', resultSha: sha3 });
+    await byocConflicts(f3.makeCtx());
+    expect(f3.store.conflictAttempts(f3.run.id)[0]!.problemCode).toBe('CONFLICT_BASE_NOT_CONTAINED');
+
+    // 4. validateCleanByocPull: fresh PR indeterminate -> waits; fresh PR null -> waits; manualRecheck clean stage activity label
+    const f4 = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    f4.store.transition(f4.run.id, ['working'], 'resolving_conflicts');
+    f4.store.startConflictStage(f4.run.id, f4.headSha);
+    let calls4 = 0;
+    const origPull4 = f4.ports.github.pull.bind(f4.ports.github);
+    vi.spyOn(f4.ports.github, 'pull').mockImplementation(async (num) => {
+      calls4 += 1;
+      const p = await origPull4(num);
+      return calls4 === 2 && p ? { ...p, mergeable: null, mergeableState: 'unknown' } : p;
+    });
+    await byocConflicts(f4.makeCtx());
+    expect(f4.store.run(f4.run.id)!.state).toBe('resolving_conflicts');
+
+    // Fresh PR head moved -> returns early
+    calls4 = 0;
+    vi.spyOn(f4.ports.github, 'pull').mockImplementation(async (num) => {
+      calls4 += 1;
+      const p = await origPull4(num);
+      return calls4 === 2 && p ? { ...p, headSha: '9'.repeat(40) } : p;
+    });
+    await byocConflicts(f4.makeCtx());
+    expect(f4.store.run(f4.run.id)!.state).toBe('resolving_conflicts');
+
+    // Clean PR with attempts===0 and manualRecheck===true logs 'Conflict validation refreshed'
+    vi.spyOn(f4.ports.github, 'pull').mockImplementation(origPull4);
+    f4.store.updateConflictStage(f4.run.id, { manualRecheck: true });
+    await byocConflicts(f4.makeCtx());
+    expect(f4.store.run(f4.run.id)!.state).toBe('ready_for_review');
+    expect(f4.store.activity(f4.run.id, 10).some((a) => a.label === 'Conflict validation refreshed')).toBe(true);
+
+    // 5. enterByocConflictStage & byocConflicts return early when stopping/terminal, or pull===null
+    const f5 = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    f5.store.transition(f5.run.id, ['working'], 'stopping');
+    await enterByocConflictStage(f5.makeCtx(), (await f5.ports.github.pull(f5.run.pull!.number))!);
+    await byocConflicts(f5.makeCtx());
+    expect(f5.store.conflictStage(f5.run.id)).toBeUndefined();
+
+    const f6 = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    f6.store.transition(f6.run.id, ['working'], 'resolving_conflicts');
+    f6.store.startConflictStage(f6.run.id, f6.headSha);
+    // Advance clock during github.branch fetch -> hits post-branch deadline timeout
+    const origBranch6 = f6.ports.github.branch.bind(f6.ports.github);
+    vi.spyOn(f6.ports.github, 'branch').mockImplementationOnce(async (ref) => {
+      f6.advanceClock(2_000_000);
+      return origBranch6(ref);
+    });
+    await byocConflicts(f6.makeCtx());
+    expect(f6.store.run(f6.run.id)!.attentionCode).toBe('CONFLICT_RESOLUTION_TIMEOUT');
+
+    // 6. Clean PR with attempts>0 failing checks uses post-resolution message
+    const f7 = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    f7.ports.state.ancestry.set(f7.headSha, new Set([fakeBaseMainSha]));
+    f7.ports.state.checkRuns.set(f7.headSha, [{ name: 'ci', status: 'completed', conclusion: 'failure', url: null }]);
+    f7.store.transition(f7.run.id, ['working'], 'resolving_conflicts');
+    f7.store.startConflictStage(f7.run.id, f7.headSha);
+    f7.store.updateConflictStage(f7.run.id, { attempts: 1, manualRecheck: true, expectedBaseSha: fakeBaseMainSha });
+    await byocConflicts(f7.makeCtx());
+    expect(f7.store.conflictStage(f7.run.id)!.manualRecheck).toBe(false);
+
+    // 7. handleActiveResolver: conflict markers present in pushed diff & custom failed errorNote & custom timeoutSecs
+    const f8 = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    await enterByocConflictStage(f8.makeCtx(), (await f8.ports.github.pull(f8.run.pull!.number))!);
+    await byocConflicts({ ...f8.makeCtx(), timeoutSecs: 600 });
+    expect(vi.mocked(f8.byoc.enqueueLease).mock.calls[0]![0].offer.timeoutSecs).toBe(600);
+    const r8a = f8.store.activeSession(f8.run.id, 'resolver', null)!;
+    const shaMarkers = '8'.repeat(40);
+    f8.ports.state.files.set(shaMarkers, new Map([['src/conflict.ts', '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n']]));
+    f8.ports.state.ancestry.set(shaMarkers, new Set([fakeBaseMainSha, f8.headSha]));
+    f8.leases.get(r8a.id)!.state = 'completed';
+    f8.store.updateLocalTurn(r8a.id, { status: 'completed', resultSha: shaMarkers });
+    await byocConflicts(f8.makeCtx());
+    expect(f8.store.conflictAttempts(f8.run.id)[0]!.problemCode).toBe('CONFLICT_MARKERS_PRESENT');
+
+    await byocConflicts(f8.makeCtx());
+    const r8b = f8.store.activeSession(f8.run.id, 'resolver', null)!;
+    f8.leases.get(r8b.id)!.state = 'failed';
+    f8.store.updateLocalTurn(r8b.id, { status: 'aborted', errorNote: 'Custom resolver abort' });
+    await byocConflicts(f8.makeCtx());
+    expect(f8.store.conflictAttempts(f8.run.id)[1]!.problemNote).toBe('Custom resolver abort');
+
+    // 8. Settled PR with no conflict attempt, null pull, and stopping during branch fetch in enterByocConflictStage & byocConflicts
+    const f9 = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    f9.store.transition(f9.run.id, ['working'], 'resolving_conflicts');
+    f9.ports.state.pulls[0]!.state = 'closed';
+    await byocConflicts(f9.makeCtx());
+    expect(f9.store.conflictAttempts(f9.run.id)).toHaveLength(0);
+
+    const f10 = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    const origBranch10 = f10.ports.github.branch.bind(f10.ports.github);
+    vi.spyOn(f10.ports.github, 'branch').mockImplementationOnce(async (ref) => {
+      f10.store.transition(f10.run.id, ['working'], 'stopping');
+      return origBranch10(ref);
+    });
+    await enterByocConflictStage(f10.makeCtx(), (await f10.ports.github.pull(f10.run.pull!.number))!);
+    expect(f10.store.conflictStage(f10.run.id)).toBeUndefined();
+
+    const f11 = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    f11.store.transition(f11.run.id, ['working'], 'resolving_conflicts');
+    const origBranch11 = f11.ports.github.branch.bind(f11.ports.github);
+    vi.spyOn(f11.ports.github, 'branch').mockImplementationOnce(async (ref) => {
+      f11.store.transition(f11.run.id, ['resolving_conflicts'], 'stopping');
+      return origBranch11(ref);
+    });
+    await byocConflicts(f11.makeCtx());
+    expect(f11.byoc.enqueueLease).not.toHaveBeenCalled();
+
+    // byocConflicts with pull === null returns cleanly
+    const ctxNoPull = f11.makeCtx();
+    await byocConflicts({ ...ctxNoPull, run: { ...ctxNoPull.run, pull: null } });
   });
 });

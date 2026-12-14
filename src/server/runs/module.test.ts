@@ -5,6 +5,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import { TokenBrokerError } from '../byoc/token-broker.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
@@ -2305,6 +2306,7 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
     choices: ['Yes', 'No'], state: 'answered' as const, answer: 'Yes', delivered: true,
     createdAt: 500_000, answeredAt: 500_100,
   };
+  const leasesById = new Map<string, { sessionRowId: string }>();
   const fakeByoc = {
     availableRunnersForRun: vi.fn(() => [{
       id: runnerId, name: 'dev-box', online: true, linkPath: 'direct' as const,
@@ -2312,6 +2314,7 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
       state: 'paired' as const, copilotGrantState: 'active' as const,
     }]),
     enqueueLease: vi.fn(),
+    getLease: vi.fn((leaseId: string) => leasesById.get(leaseId) ?? null),
     getActiveLeaseForSession: vi.fn(() => null),
     revokeRunLeases: vi.fn(async () => {}),
     listOpenQuestions: vi.fn(() => []),
@@ -2373,14 +2376,57 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
   expect(tok).toEqual({ accessToken: 'repo-access-token-test', expiresAt: null });
 
   const headSha = 'a'.repeat(40);
+  leasesById.set('lease-1', { sessionRowId: sess.id });
   bridge.reservePushBranch({ runId, leaseId: 'lease-1', branch: 'factory/issue-42-abcd1234', headSha });
-  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${headSha}`)?.state).toBe('in_flight');
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${headSha}`)).toMatchObject({
+    state: 'in_flight',
+    pieceId: null,
+  });
+
+  // Piece-scoped push resolves pieceId from the lease's sessionRowId consistently with confirmPush
+  store.createPieces(runId, plan);
+  const implSess = store.addSession({
+    runId, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: fakeBaseMainSha, pendingTurnId: 'implement_piece',
+  });
+  leasesById.set('lease-piece-1', { sessionRowId: implSess.id });
+  const pieceSha = 'b'.repeat(40);
+  bridge.reservePushBranch({ runId, leaseId: 'lease-piece-1', branch: 'factory/issue-42-abcd1234', headSha: pieceSha });
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${pieceSha}`)).toMatchObject({
+    state: 'in_flight',
+    pieceId: 'p1',
+  });
+
+  // Unsettled ('uncertain' or 'failed') push_branch effects must throw TokenBrokerError instead of permitting blind retry
+  const pieceEffect = effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${pieceSha}`)!;
+  effects.uncertain(pieceEffect.id, 'PROVIDER_ERROR');
+  expect(() => bridge.reservePushBranch({
+    runId, leaseId: 'lease-piece-1', branch: 'factory/issue-42-abcd1234', headSha: pieceSha,
+  })).toThrow(new TokenBrokerError('PROVIDER_ERROR', 'Push branch effect is unsettled and cannot be retried blindly.'));
+
+  const failedSha = 'c'.repeat(40);
+  const failedEff = effects.reserve({
+    runId, pieceId: 'p1', kind: 'push_branch', subject: `push:factory/issue-42-abcd1234:${failedSha}`, generation: 1,
+  });
+  effects.begin(failedEff.id);
+  effects.fail(failedEff.id, 'PROVIDER_ERROR');
+  expect(() => bridge.reservePushBranch({
+    runId, leaseId: 'lease-piece-1', branch: 'factory/issue-42-abcd1234', headSha: failedSha,
+  })).toThrow(new TokenBrokerError('PROVIDER_ERROR', 'Push branch effect is unsettled and cannot be retried blindly.'));
+
+  // BYOC runs are excluded from cross-device branch snapshot serialization and backfill
+  expect(runs.serializeRunForBranch(runId)).toBeNull();
+  expect(store.listRunsPendingBackfill()).toEqual([]);
 
   bridge.runPorts.confirmPush!({
     runId, leaseId: 'lease-1', sessionRowId: sess.id,
     branch: 'factory/issue-42-abcd1234', baseSha: fakeBaseMainSha, headSha, changedFiles: [],
   });
   expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${headSha}`)?.state).toBe('confirmed');
+  // Confirmed push effect returns idempotently on subsequent reservePushBranch calls
+  expect(() => bridge.reservePushBranch({
+    runId, leaseId: 'lease-1', branch: 'factory/issue-42-abcd1234', headSha,
+  })).not.toThrow();
   expect(store.localTurn(sess.id)!.resultSha).toBe(headSha);
 
   const ctx = bridge.runPorts.getRunContext!(runId, sess.id, 'planner');
