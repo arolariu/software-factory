@@ -39,7 +39,6 @@ import { formatLineDiff } from '../../shared/line-diff.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { isGitHubName } from '../identity/github-hosts.js';
-import { recordProviderRateLimit } from '../provider-http.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { domainScope } from '../telemetry/domain.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
@@ -963,10 +962,6 @@ export function createArtifactGitHubService({
           .map((entry) => typeof entry['message'] === 'string' ? entry['message'] : '')
           .filter(Boolean)
           .join('; ');
-        if (entries.some((entry) => entry['type'] === 'RATE_LIMITED' || /secondary rate limit/i.test(String(entry['message'] ?? '')))) {
-          recordProviderRateLimit('github', 'graphql', response.retryAfter);
-          throw new ApiFailure('RATE_LIMITED', response.retryAfter);
-        }
         if (entries.some((entry) => entry['type'] === 'FORBIDDEN' || /resource not accessible|permission|forbidden/i.test(String(entry['message'] ?? '')))) {
           throw new ProviderFailure(403, { message: messages });
         }
