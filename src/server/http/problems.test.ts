@@ -118,6 +118,7 @@ it('emits correlated warn logs without erroring spans for 4xx problems while mar
     });
     expect(crash.statusCode).toBe(500);
 
+    await telemetry.forceFlush();
     const logRecords = telemetry.sink.query({ signal: 'log' });
     const traceRecords = telemetry.sink.query({ signal: 'trace' });
 

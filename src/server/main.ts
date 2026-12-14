@@ -275,7 +275,11 @@ export async function startServer(options: StartupOptions) {
         ...(management && { management: desktop ? { ...management, nativeSetup: true } : management }),
         ...(allowRequest && { allowRequest }),
       });
-      const address = await app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port });
+      // Bind the TCP listener and recurring background workers under ROOT_CONTEXT so incoming HTTP
+      // requests and timers never inherit the transient server.startup AsyncLocalStorage span.
+      const address = await context.with(ROOT_CONTEXT, () =>
+        app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port }),
+      );
       context.with(ROOT_CONTEXT, () => {
         auth?.start();
         management?.start();

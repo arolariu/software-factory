@@ -1,4 +1,5 @@
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Value } from 'typebox/value';
@@ -13,8 +14,57 @@ import {
 import {
   createTelemetrySink,
   type TelemetryRecordInput,
+  type TelemetrySinkFileHandle,
   type TelemetrySinkFs,
+  type TelemetrySinkStats,
 } from './sink.js';
+
+function dirStats(): TelemetrySinkStats {
+  return {
+    size: 0,
+    isSymbolicLink: () => false,
+    isDirectory: () => true,
+    isFile: () => false,
+  };
+}
+
+function fileStats(size = 0): TelemetrySinkStats {
+  return {
+    size,
+    isSymbolicLink: () => false,
+    isDirectory: () => false,
+    isFile: () => true,
+  };
+}
+
+function symlinkStats(): TelemetrySinkStats {
+  return {
+    size: 0,
+    isSymbolicLink: () => true,
+    isDirectory: () => false,
+    isFile: () => false,
+  };
+}
+
+function enoentError(): Error & { code: string } {
+  return Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+}
+
+function createMockHandle(
+  onWrite: (data: string) => Promise<void> | void = () => undefined,
+  opts: { stats?: TelemetrySinkStats; onClose?: () => void; chmod?: (mode: number) => Promise<void> } = {},
+): TelemetrySinkFileHandle {
+  return {
+    stat: vi.fn(async () => opts.stats ?? fileStats(0)),
+    writeFile: vi.fn(async (data: string) => {
+      await onWrite(data);
+    }),
+    ...(opts.chmod ? { chmod: opts.chmod } : {}),
+    close: vi.fn(async () => {
+      opts.onClose?.();
+    }),
+  };
+}
 
 const tempDirs: string[] = [];
 
@@ -139,20 +189,34 @@ describe('TelemetrySink', () => {
     expect(fileParsed.every((r) => Value.Check(TelemetryRecordSchema, r))).toBe(true);
   });
 
-  it('creates telemetry directory with 0o700 mode and file with 0o600 mode', async () => {
+  it('creates telemetry directory with 0o700 mode and file with 0o600 mode using safe open flags', async () => {
+    const expectedDir = path.join('/fake/data', 'telemetry');
+    const expectedFile = path.join(expectedDir, 'otel.ndjson');
     const mkdirCalls: Array<{ path: string; mode: number }> = [];
-    const appendCalls: Array<{ path: string; mode: number }> = [];
+    const chmodCalls: Array<{ path: string; mode: number }> = [];
+    const openCalls: Array<{ path: string; flags: number; mode: number }> = [];
+    let dirExists = false;
+    let fileExists = false;
+    const handleClosed = vi.fn();
+
     const mockFs: TelemetrySinkFs = {
       mkdir: vi.fn(async (dirPath, opts) => {
         mkdirCalls.push({ path: dirPath, mode: opts.mode });
+        dirExists = true;
         return undefined;
       }),
-      stat: vi.fn(async () => {
-        const err = Object.assign(new Error('not found'), { code: 'ENOENT' });
-        throw err;
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath === expectedDir && dirExists) return dirStats();
+        if (targetPath === expectedFile && fileExists) return fileStats(0);
+        throw enoentError();
       }),
-      appendFile: vi.fn(async (filePath, _data, opts) => {
-        appendCalls.push({ path: filePath, mode: opts.mode });
+      chmod: vi.fn(async (targetPath, mode) => {
+        chmodCalls.push({ path: targetPath, mode });
+      }),
+      open: vi.fn(async (filePath, flags, mode) => {
+        openCalls.push({ path: filePath, flags, mode });
+        fileExists = true;
+        return createMockHandle(() => undefined, { onClose: handleClosed });
       }),
       rename: vi.fn(async () => undefined),
       rm: vi.fn(async () => undefined),
@@ -163,8 +227,16 @@ describe('TelemetrySink', () => {
     sink.write(logInput());
     await sink.flushAndClose();
 
-    expect(mkdirCalls).toEqual([{ path: path.join('/fake/data', 'telemetry'), mode: 0o700 }]);
-    expect(appendCalls).toEqual([{ path: path.join('/fake/data', 'telemetry', 'otel.ndjson'), mode: 0o600 }]);
+    const expectedFlags =
+      fsConstants.O_WRONLY
+      | fsConstants.O_APPEND
+      | fsConstants.O_CREAT
+      | (fsConstants.O_NOFOLLOW ?? 0);
+    expect(mkdirCalls).toEqual([{ path: expectedDir, mode: 0o700 }]);
+    expect(openCalls).toEqual([{ path: expectedFile, flags: expectedFlags, mode: 0o600 }]);
+    expect(chmodCalls).toContainEqual({ path: expectedDir, mode: 0o700 });
+    expect(chmodCalls).toContainEqual({ path: expectedFile, mode: 0o600 });
+    expect(handleClosed).toHaveBeenCalledTimes(1);
 
     if (process.platform !== 'win32') {
       const realDir = await makeTempDir();
@@ -172,8 +244,276 @@ describe('TelemetrySink', () => {
       realSink.attachFileSink(realDir);
       realSink.write(logInput());
       await realSink.flushAndClose();
-      const dirStat = await stat(path.join(realDir, 'telemetry'));
-      expect(dirStat.mode & 0o777).toBe(0o700);
+      const realDirStat = await stat(path.join(realDir, 'telemetry'));
+      const realFileStat = await stat(path.join(realDir, 'telemetry', 'otel.ndjson'));
+      expect(realDirStat.mode & 0o777).toBe(0o700);
+      expect(realFileStat.mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('rejects symlink telemetry directory and symlink otel.ndjson / otel.1.ndjson without writing or rotating', async () => {
+    const dir = path.join('/fake/symdir', 'telemetry');
+    const openSpy1 = vi.fn();
+    const symlinkDirFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath === dir) return symlinkStats();
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: openSpy1,
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink1 = createTelemetrySink({ fs: symlinkDirFs });
+    sink1.attachFileSink('/fake/symdir');
+    sink1.write(logInput({ event: 'BLOCKED_DIR_SYMLINK' }));
+    await sink1.flushAndClose();
+    expect(openSpy1).not.toHaveBeenCalled();
+    expect(sink1.droppedCount()).toBe(1);
+
+    // Symlink active file otel.ndjson rejected before open
+    const activeDir = path.join('/fake/symfile', 'telemetry');
+    const activePath = path.join(activeDir, 'otel.ndjson');
+    const openSpy2 = vi.fn();
+    const symlinkFileFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath === activeDir) return dirStats();
+        if (targetPath === activePath) return symlinkStats();
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: openSpy2,
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink2 = createTelemetrySink({ fs: symlinkFileFs });
+    sink2.attachFileSink('/fake/symfile');
+    sink2.write(logInput({ event: 'BLOCKED_ACTIVE_SYMLINK' }));
+    await sink2.flushAndClose();
+    expect(openSpy2).not.toHaveBeenCalled();
+    expect(sink2.droppedCount()).toBe(1);
+
+    // Non-file handle stat rejected and handle closed without writing
+    const writeSpy3 = vi.fn();
+    const closeSpy3 = vi.fn();
+    const badFstatFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle(writeSpy3, { stats: symlinkStats(), onClose: closeSpy3 })),
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink3 = createTelemetrySink({ fs: badFstatFs });
+    sink3.attachFileSink('/fake/badfstat');
+    sink3.write(logInput({ event: 'BLOCKED_FSTAT' }));
+    await sink3.flushAndClose();
+    expect(writeSpy3).not.toHaveBeenCalled();
+    expect(closeSpy3).toHaveBeenCalledTimes(1);
+    expect(sink3.droppedCount()).toBe(1);
+
+    // Symlink backup file otel.1.ndjson rejected before rm/rename
+    const rotDir = path.join('/fake/symbackup', 'telemetry');
+    const rotActive = path.join(rotDir, 'otel.ndjson');
+    const rotBackup = path.join(rotDir, 'otel.1.ndjson');
+    const rmSpy = vi.fn(async () => undefined);
+    const renameSpy = vi.fn(async () => undefined);
+    const symlinkBackupFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath === rotDir) return dirStats();
+        if (targetPath === rotActive) return fileStats(500);
+        if (targetPath === rotBackup) return symlinkStats();
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle()),
+      rename: renameSpy,
+      rm: rmSpy,
+    };
+    const sink4 = createTelemetrySink({ maxFileBytes: 100, fs: symlinkBackupFs });
+    sink4.attachFileSink('/fake/symbackup');
+    sink4.write(logInput({ event: 'BLOCKED_BACKUP_SYMLINK' }));
+    await sink4.flushAndClose();
+    expect(rmSpy).not.toHaveBeenCalled();
+    expect(renameSpy).not.toHaveBeenCalled();
+    expect(sink4.droppedCount()).toBe(1);
+
+    // Non-directory at telemetry dir path, non-ENOENT lstat errors, non-file at activePath,
+    // missing active file during rotation, non-ignorable chmod EPERM, and throwing handle.close()
+    const fileAtDirFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async () => fileStats(10)),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle()),
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink5 = createTelemetrySink({ fs: fileAtDirFs });
+    sink5.attachFileSink('/fake/file-at-dir');
+    sink5.write(logInput());
+    await sink5.flushAndClose();
+    expect(sink5.droppedCount()).toBe(1);
+
+    const lstatAccessErrFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle()),
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink6 = createTelemetrySink({ fs: lstatAccessErrFs });
+    sink6.attachFileSink('/fake/eacces-file');
+    sink6.write(logInput());
+    await sink6.flushAndClose();
+    expect(sink6.droppedCount()).toBe(1);
+
+    const dirAtFileFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async () => dirStats()),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle()),
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink7 = createTelemetrySink({ fs: dirAtFileFs });
+    sink7.attachFileSink('/fake/dir-at-file');
+    sink7.write(logInput());
+    await sink7.flushAndClose();
+    expect(sink7.droppedCount()).toBe(1);
+
+    // Active file vanished between init and rotation -> resets bytes and appends cleanly even if handle.close throws
+    let activeLstatCount = 0;
+    const writtenAfterVanish: string[] = [];
+    const vanishedActiveFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        if (targetPath.endsWith('otel.ndjson')) {
+          activeLstatCount += 1;
+          if (activeLstatCount === 1) return fileStats(500);
+          throw enoentError();
+        }
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => ({
+        stat: vi.fn(async () => fileStats(0)),
+        writeFile: vi.fn(async (data: string) => { writtenAfterVanish.push(data); }),
+        close: vi.fn(async () => { throw new Error('close failed'); }),
+      })),
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink8 = createTelemetrySink({ maxFileBytes: 100, fs: vanishedActiveFs });
+    sink8.attachFileSink('/fake/vanished');
+    sink8.write(logInput({ event: 'AFTER_VANISH' }));
+    await sink8.flushAndClose();
+    expect(writtenAfterVanish).toHaveLength(1);
+    expect(sink8.droppedCount()).toBe(0);
+
+    // Non-ignorable chmod EPERM fails safely and drops
+    const chmodEpermFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }),
+      open: vi.fn(async () => createMockHandle()),
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const sink9 = createTelemetrySink({ fs: chmodEpermFs });
+    sink9.attachFileSink('/fake/chmod-eperm');
+    sink9.write(logInput());
+    await sink9.flushAndClose();
+    expect(sink9.droppedCount()).toBe(1);
+  });
+
+  it('enforces 0o700 on pre-existing permissive dir and 0o600 on pre-existing active and rotated files', async () => {
+    const preDir = path.join('/fake/permissive', 'telemetry');
+    const preActive = path.join(preDir, 'otel.ndjson');
+    const preBackup = path.join(preDir, 'otel.1.ndjson');
+    const chmodCalls: Array<{ path: string; mode: number }> = [];
+    let backupCreated = false;
+
+    const permissiveFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath === preDir) return dirStats();
+        if (targetPath === preActive) return fileStats(500);
+        if (targetPath === preBackup && backupCreated) return fileStats(500);
+        throw enoentError();
+      }),
+      chmod: vi.fn(async (targetPath, mode) => {
+        chmodCalls.push({ path: targetPath, mode });
+      }),
+      open: vi.fn(async () => createMockHandle()),
+      rename: vi.fn(async () => {
+        backupCreated = true;
+      }),
+      rm: vi.fn(async () => undefined),
+    };
+
+    const sink = createTelemetrySink({ maxFileBytes: 100, fs: permissiveFs });
+    sink.attachFileSink('/fake/permissive');
+    sink.write(logInput({ event: 'ENFORCE_PERMS' }));
+    await sink.flushAndClose();
+
+    expect(sink.droppedCount()).toBe(0);
+    expect(chmodCalls).toContainEqual({ path: preDir, mode: 0o700 });
+    expect(chmodCalls).toContainEqual({ path: preActive, mode: 0o600 });
+    expect(chmodCalls).toContainEqual({ path: preBackup, mode: 0o600 });
+
+    // Non-POSIX chmod errors (ENOSYS) are safely ignored without dropping lines
+    const enosysFs: TelemetrySinkFs = {
+      mkdir: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => {
+        throw Object.assign(new Error('ENOSYS'), { code: 'ENOSYS' });
+      }),
+      open: vi.fn(async () => createMockHandle()),
+      rename: vi.fn(async () => undefined),
+      rm: vi.fn(async () => undefined),
+    };
+    const enosysSink = createTelemetrySink({ fs: enosysFs });
+    enosysSink.attachFileSink('/fake/enosys');
+    enosysSink.write(logInput({ event: 'ENOSYS_OK' }));
+    await enosysSink.flushAndClose();
+    expect(enosysSink.droppedCount()).toBe(0);
+
+    if (process.platform !== 'win32') {
+      const realDataDir = await makeTempDir();
+      const realTelDir = path.join(realDataDir, 'telemetry');
+      const realActivePath = path.join(realTelDir, 'otel.ndjson');
+      await (await import('node:fs/promises')).mkdir(realTelDir, { recursive: true, mode: 0o755 });
+      await chmod(realTelDir, 0o755);
+      await writeFile(realActivePath, `${JSON.stringify({ ...logInput(), seq: 0 })}\n`, { mode: 0o644 });
+      await chmod(realActivePath, 0o644);
+
+      const realSink = createTelemetrySink({ maxFileBytes: 120 });
+      realSink.attachFileSink(realDataDir);
+      realSink.write(logInput({ event: 'REAL_PERMS' }));
+      await realSink.flushAndClose();
+
+      expect((await stat(realTelDir)).mode & 0o777).toBe(0o700);
+      expect((await stat(realActivePath)).mode & 0o777).toBe(0o600);
+      expect((await stat(path.join(realTelDir, 'otel.1.ndjson'))).mode & 0o777).toBe(0o600);
     }
   });
 
@@ -237,10 +577,12 @@ describe('TelemetrySink', () => {
 
     const mockFs: TelemetrySinkFs = {
       mkdir: vi.fn(async () => undefined),
-      stat: vi.fn(async () => {
-        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        throw enoentError();
       }),
-      appendFile: vi.fn(async (_path, data) => {
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle(async (data) => {
         appendCount += 1;
         if (appendCount === 1) {
           await new Promise<void>((resolve) => {
@@ -250,7 +592,7 @@ describe('TelemetrySink', () => {
         for (const line of data.trim().split('\n')) {
           writtenSeqs.push((JSON.parse(line) as TelemetryRecord).seq);
         }
-      }),
+      })),
       rename: vi.fn(async () => undefined),
       rm: vi.fn(async () => undefined),
     };
@@ -258,7 +600,7 @@ describe('TelemetrySink', () => {
     const sink = createTelemetrySink({ maxPendingFileLines: 5, fs: mockFs });
     sink.attachFileSink('/tmp-virtual');
 
-    // First write starts the pump and blocks inside appendFile.
+    // First write starts the pump and blocks inside writeFile.
     sink.write(logInput({ event: 'FIRST' }));
     await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -276,14 +618,19 @@ describe('TelemetrySink', () => {
 
   it('handles EPERM and ENOSPC file write errors by dropping lines and incrementing droppedCount without throwing', async () => {
     let call = 0;
+    const closeSpy = vi.fn();
     const mockFs: TelemetrySinkFs = {
       mkdir: vi.fn(async () => undefined),
-      stat: vi.fn(async () => ({ size: 0 })),
-      appendFile: vi.fn(async () => {
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        return fileStats(0);
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle(async () => {
         call += 1;
         const code = call === 1 ? 'ENOSPC' : 'EPERM';
         throw Object.assign(new Error(code), { code });
-      }),
+      }, { onClose: closeSpy })),
       rename: vi.fn(async () => undefined),
       rm: vi.fn(async () => undefined),
     };
@@ -297,6 +644,7 @@ describe('TelemetrySink', () => {
     await sink.flushAndClose();
 
     expect(sink.droppedCount()).toBe(2);
+    expect(closeSpy).toHaveBeenCalledTimes(2);
   });
 
   it('handles mkdir failure and rename EPERM without throwing', async () => {
@@ -304,8 +652,11 @@ describe('TelemetrySink', () => {
       mkdir: vi.fn(async () => {
         throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
       }),
-      stat: vi.fn(async () => ({ size: 0 })),
-      appendFile: vi.fn(async () => undefined),
+      lstat: vi.fn(async () => {
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle()),
       rename: vi.fn(async () => undefined),
       rm: vi.fn(async () => undefined),
     };
@@ -319,8 +670,13 @@ describe('TelemetrySink', () => {
 
     const renameFailFs: TelemetrySinkFs = {
       mkdir: vi.fn(async () => undefined),
-      stat: vi.fn(async () => ({ size: 900 })),
-      appendFile: vi.fn(async () => undefined),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        if (targetPath.endsWith('otel.ndjson')) return fileStats(900);
+        throw enoentError();
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle()),
       rename: vi.fn(async () => {
         throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
       }),
@@ -337,13 +693,18 @@ describe('TelemetrySink', () => {
     const appended: string[] = [];
     const renameEnoentFs: TelemetrySinkFs = {
       mkdir: vi.fn(async () => undefined),
-      stat: vi.fn(async () => ({ size: 900 })),
-      appendFile: vi.fn(async (_p, data) => {
-        appended.push(data);
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        if (targetPath.endsWith('otel.ndjson')) return fileStats(900);
+        throw enoentError();
       }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle((data) => {
+        appended.push(data);
+      })),
       rename: vi.fn(async () => {
         renameAttempts += 1;
-        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+        throw enoentError();
       }),
       rm: vi.fn(async () => undefined),
     };
@@ -436,8 +797,12 @@ describe('TelemetrySink', () => {
   it('bounds flushAndClose to timeoutMs when disk hangs and ignores post-close file writes', async () => {
     const neverFs: TelemetrySinkFs = {
       mkdir: vi.fn(async () => undefined),
-      stat: vi.fn(async () => ({ size: 0 })),
-      appendFile: vi.fn(() => new Promise<void>(() => undefined)),
+      lstat: vi.fn(async (targetPath) => {
+        if (targetPath.endsWith('telemetry')) return dirStats();
+        return fileStats(0);
+      }),
+      chmod: vi.fn(async () => undefined),
+      open: vi.fn(async () => createMockHandle(() => new Promise<void>(() => undefined))),
       rename: vi.fn(async () => undefined),
       rm: vi.fn(async () => undefined),
     };

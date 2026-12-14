@@ -1,6 +1,5 @@
 import { ApiFailure } from '../http/problems.js';
-import { domainOperation } from '../telemetry/domain.js';
-import { classifyProviderOperation, rateLimitFailure, record, recordProviderResponse } from '../provider-http.js';
+import { record } from '../provider-http.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
   account, createProviderClient, disabled, encoded, id, invalid, list, numeric, optionalText, person, pullOrigin, text,
@@ -24,14 +23,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
   const origin = target.host === 'github.com' ? 'https://api.github.com' : `https://api.${target.host}`;
   const site = `https://${target.host}/${[target.scope, target.name].map(encoded).join('/')}`;
   const git = `/repositories/${encoded(connection.repositoryId)}`;
-  const client = createProviderClient(origin, token, (input, init) =>
-    domainOperation('provider.github.request', {}, async () => {
-      const operation = classifyProviderOperation(init?.method ?? 'GET', String(input));
-      const response = await fetcher(input, init);
-      const limited = rateLimitFailure(response);
-      recordProviderResponse('github', operation, response.status, limited !== undefined, limited?.retryAfter);
-      return response;
-    }, (response) => !response.ok));
+  const client = createProviderClient(origin, token, fetcher, 'github');
 
   const paged = (path: string) => client.pages(
     (page) => `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, list, (_length, next) => next,

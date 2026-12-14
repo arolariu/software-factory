@@ -1,4 +1,4 @@
-import { metrics, SpanKind, trace } from '@opentelemetry/api';
+import { metrics, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { execFile, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
 import { recordSafeFailure } from '../../telemetry/errors.js';
 
@@ -170,9 +170,16 @@ export async function probeGit(options?: {
 
       try {
         if (useDefaultCache && options?.force !== true && cachedProbe !== null && now() < cachedProbe.expiresAt) {
+          const cached = cachedProbe.result;
           span.setAttribute('cache', 'hit');
-          span.setAttribute('operation.outcome', cachedProbe.result.available ? 'success' : 'failure');
-          return cachedProbe.result;
+          span.setAttribute('operation.outcome', cached.available ? 'success' : 'failure');
+          if (cached.reasonCode) span.setAttribute('reason.code', cached.reasonCode);
+          span.setStatus(
+            cached.available
+              ? { code: SpanStatusCode.OK }
+              : { code: SpanStatusCode.ERROR, message: cached.reasonCode ?? 'GIT_UNAVAILABLE' },
+          );
+          return cached;
         }
 
         span.setAttribute('cache', 'miss');
@@ -206,6 +213,11 @@ export async function probeGit(options?: {
         const outcome = result.available ? 'success' : 'failure';
         span.setAttribute('operation.outcome', outcome);
         if (result.reasonCode) span.setAttribute('reason.code', result.reasonCode);
+        span.setStatus(
+          result.available
+            ? { code: SpanStatusCode.OK }
+            : { code: SpanStatusCode.ERROR, message: result.reasonCode ?? 'GIT_UNAVAILABLE' },
+        );
         const meter = metrics.getMeter(GIT_SCOPE);
         const labels = { 'git.subcommand': 'probe', 'operation.outcome': outcome };
         meter.createCounter('factory.git.exec.count').add(1, labels);
@@ -232,6 +244,7 @@ export async function runGit(
     timeoutMs?: number;
     signal?: AbortSignal;
     exec?: GitRunner;
+    expectedExitCodes?: readonly number[];
   },
 ): Promise<{ stdout: string; stderr: string }> {
   const subcommand = extractGitSubcommand(args);
@@ -242,6 +255,7 @@ export async function runGit(
       const start = performance.now();
       let outcome: 'success' | 'failure' = 'success';
       let timedOut = false;
+      let errorCode: string | undefined;
 
       const runner = options.exec ?? defaultGitRunner;
       const hooksPath = options.hooksPath ?? nullHooksPath;
@@ -266,9 +280,9 @@ export async function runGit(
         const output = await runner(fullArgs, runnerOptions);
         span.setAttribute('git.exit_code', 0);
         span.setAttribute('operation.outcome', 'success');
+        span.setStatus({ code: SpanStatusCode.OK });
         return output;
       } catch (error) {
-        outcome = 'failure';
         const details = extractErrorDetails(error);
         const killed = error instanceof Error && (error as Error & { killed?: unknown }).killed === true;
         timedOut = killed || details.code === 'ETIMEDOUT' || options.signal?.aborted === true;
@@ -279,9 +293,27 @@ export async function runGit(
           stderr: redactText(details.stderr, options.auth),
         });
 
+        const isNumericExitCode = typeof details.code === 'number' && Number.isInteger(details.code);
+        if (isNumericExitCode) {
+          span.setAttribute('git.exit_code', details.code as number);
+        }
+
+        const isExpectedExit =
+          !timedOut &&
+          isNumericExitCode &&
+          options.expectedExitCodes !== undefined &&
+          options.expectedExitCodes.includes(details.code as number);
+
+        if (isExpectedExit) {
+          outcome = 'success';
+          span.setAttribute('operation.outcome', 'success');
+          span.setStatus({ code: SpanStatusCode.OK });
+          throw gitError;
+        }
+
+        outcome = 'failure';
         const failAttrs: Record<string, unknown> = { 'git.subcommand': subcommand };
-        if (typeof details.code === 'number' && Number.isInteger(details.code)) {
-          span.setAttribute('git.exit_code', details.code);
+        if (isNumericExitCode) {
           failAttrs['git.exit_code'] = details.code;
         }
         if (timedOut) {
@@ -289,7 +321,8 @@ export async function runGit(
           failAttrs['git.timed_out'] = true;
         }
         span.setAttribute('operation.outcome', 'failure');
-        recordSafeFailure(gitError, 'error', failAttrs);
+        const recorded = recordSafeFailure(gitError, 'error', failAttrs);
+        errorCode = recorded.code;
         throw gitError;
       } finally {
         const meter = metrics.getMeter(GIT_SCOPE);
@@ -297,6 +330,7 @@ export async function runGit(
           'git.subcommand': subcommand,
           'operation.outcome': outcome,
           ...(timedOut ? { 'git.timed_out': true } : {}),
+          ...(errorCode !== undefined ? { 'error.code': errorCode } : {}),
         };
         meter.createCounter('factory.git.exec.count').add(1, labels);
         meter.createHistogram('factory.git.exec.duration', { unit: 's' }).record((performance.now() - start) / 1_000, labels);

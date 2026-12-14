@@ -39,6 +39,7 @@ const DEFAULT_MAX_BATCH = 20;
 const DEFAULT_MAX_QUEUE = 200;
 const DEFAULT_BACKOFF_BASE_MS = 5_000;
 const DEFAULT_CSRF_TIMEOUT_MS = 5_000;
+const DEFAULT_INGEST_TIMEOUT_MS = 10_000;
 const MAX_BACKOFF_MS = 60_000;
 const MAX_BODY_BYTES = 60_000;
 const MAX_ATTR_STRING_LENGTH = 512;
@@ -109,6 +110,7 @@ export interface BrowserTelemetryOptions {
   configUrl?: string | undefined;
   csrfUrl?: string | undefined;
   csrfTimeoutMs?: number | undefined;
+  ingestTimeoutMs?: number | undefined;
   flushIntervalMs?: number | undefined;
   maxBatch?: number | undefined;
   maxQueue?: number | undefined;
@@ -147,6 +149,7 @@ export interface BrowserTelemetryHandle {
   recordLog(input: BrowserLogInput): void;
   notifyAuthReady(): void;
   runSerializedCsrfFetch(doFetch: () => Promise<Response>, signal?: AbortSignal | null): Promise<Response>;
+  runSerializedSessionFetch(doFetch: () => Promise<Response>, signal?: AbortSignal | null): Promise<Response>;
   shutdown(): Promise<void>;
 }
 
@@ -363,6 +366,7 @@ class BrowserIngestBatcher {
   readonly #maxQueue: number;
   readonly #backoffBaseMs: number;
   readonly #csrfTimeoutMs: number;
+  readonly #ingestTimeoutMs: number;
   readonly #fetchFn: () => typeof fetch;
   readonly #flushIntervalOverride: number | undefined;
   readonly #sampler: DynamicRatioSampler;
@@ -393,6 +397,7 @@ class BrowserIngestBatcher {
     this.#maxQueue = Math.max(this.#maxBatch, options.maxQueue ?? DEFAULT_MAX_QUEUE);
     this.#backoffBaseMs = Math.max(100, options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS);
     this.#csrfTimeoutMs = Math.max(1, options.csrfTimeoutMs ?? DEFAULT_CSRF_TIMEOUT_MS);
+    this.#ingestTimeoutMs = Math.max(1, options.ingestTimeoutMs ?? DEFAULT_INGEST_TIMEOUT_MS);
     this.#flushIntervalOverride = options.flushIntervalMs;
     this.#fetchFn = () => options.fetchFn ?? globalThis.fetch;
     this.#sampler = sampler;
@@ -450,12 +455,23 @@ class BrowserIngestBatcher {
     this.#pauseReason = 'none';
   }
 
-  async runSerializedCsrfFetch(
+  async runSerializedSessionFetch(
     doFetch: () => Promise<Response>,
     signal?: AbortSignal | null,
   ): Promise<Response> {
     const release = await this.#waitForCsrfTurn(signal);
     try {
+      return await doFetch();
+    } finally {
+      release();
+    }
+  }
+
+  async runSerializedCsrfFetch(
+    doFetch: () => Promise<Response>,
+    signal?: AbortSignal | null,
+  ): Promise<Response> {
+    return this.runSerializedSessionFetch(async () => {
       const response = await doFetch();
       if (response.ok && this.enabled) {
         const data = (await response.clone().json().catch(() => undefined)) as { csrfToken?: unknown } | undefined;
@@ -464,9 +480,7 @@ class BrowserIngestBatcher {
         }
       }
       return response;
-    } finally {
-      release();
-    }
+    }, signal);
   }
 
   async flush(options?: { keepalive?: boolean }): Promise<void> {
@@ -656,7 +670,7 @@ class BrowserIngestBatcher {
     })).catch(() => {});
   }
 
-  async #postBatch(body: string, csrfToken: string): Promise<Response> {
+  async #postBatch(body: string, csrfToken: string, signal?: AbortSignal): Promise<Response> {
     return this.#fetchFn()(this.#ingestPath, {
       method: 'POST',
       headers: {
@@ -664,7 +678,20 @@ class BrowserIngestBatcher {
         'X-CSRF-Token': csrfToken,
       },
       body,
+      ...(signal ? { signal } : {}),
     });
+  }
+
+  async #withIngestTimeout<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(new DOMException('Telemetry ingest timed out', 'AbortError'));
+    }, this.#ingestTimeoutMs);
+    try {
+      return await this.#raceWithSignal(fn(controller.signal), controller.signal);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async #flushOneBatch(): Promise<void> {
@@ -677,20 +704,36 @@ class BrowserIngestBatcher {
     if (!taken) return;
 
     try {
-      let response = await this.#postBatch(taken.body, token);
-
-      if (response.status === 403) {
-        const problem = (await response.json().catch(() => undefined)) as { code?: unknown } | undefined;
-        if (problem?.code === 'CSRF_INVALID') {
-          this.#cachedCsrfToken = null;
-          const freshToken = await this.#refreshCsrfToken();
-          if (freshToken) {
-            response = await this.#postBatch(taken.body, freshToken);
-          } else {
-            this.#requeueFront(taken.batch);
-            this.#applyBackoff('auth');
-            return;
+      const initial = await this.#withIngestTimeout(async (signal) => {
+        const res = await this.#raceWithSignal(
+          this.#postBatch(taken.body, token, signal),
+          signal,
+        );
+        if (res.status === 403) {
+          let problem: { code?: unknown } | undefined;
+          try {
+            problem = (await this.#raceWithSignal(res.json(), signal)) as { code?: unknown } | undefined;
+          } catch (err) {
+            if (signal.aborted) throw err;
+            problem = undefined;
           }
+          return { response: res, csrfInvalid: problem?.code === 'CSRF_INVALID' };
+        }
+        return { response: res, csrfInvalid: false };
+      });
+
+      let response = initial.response;
+      if (initial.csrfInvalid) {
+        this.#cachedCsrfToken = null;
+        const freshToken = await this.#refreshCsrfToken();
+        if (freshToken) {
+          response = await this.#withIngestTimeout((signal) =>
+            this.#postBatch(taken.body, freshToken, signal),
+          );
+        } else {
+          this.#requeueFront(taken.batch);
+          this.#applyBackoff('auth');
+          return;
         }
       }
 
@@ -975,6 +1018,7 @@ export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): Bro
     recordLog,
     notifyAuthReady: () => batcher.notifyAuthReady(),
     runSerializedCsrfFetch: (doFetch, signal) => batcher.runSerializedCsrfFetch(doFetch, signal),
+    runSerializedSessionFetch: (doFetch, signal) => batcher.runSerializedSessionFetch(doFetch, signal),
     shutdown: async () => {
       window.removeEventListener('load', captureDocumentLoad);
       window.removeEventListener('error', onWindowError);

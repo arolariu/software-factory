@@ -14,11 +14,13 @@ import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
   AggregationType,
+  InstrumentType,
   PeriodicExportingMetricReader,
   type IMetricReader,
   type MetricData,
   type PushMetricExporter,
   type ResourceMetrics,
+  type ViewOptions,
 } from '@opentelemetry/sdk-metrics';
 import {
   BatchLogRecordProcessor,
@@ -33,7 +35,6 @@ import {
   AlwaysOnSampler,
   BatchSpanProcessor,
   ParentBasedSampler,
-  SimpleSpanProcessor,
   TraceIdRatioBasedSampler,
   type ReadableSpan,
   type Sampler,
@@ -50,6 +51,7 @@ import {
 import { getRecordedErrorInfo, recordSafeFailure } from './errors.js';
 import {
   createBrowserMetricAggregator,
+  DEFAULT_HISTOGRAM_S_BOUNDARIES,
   forwardBrowserRecordsToOtlp,
   mapSeverityToLevel,
   NdjsonLogRecordExporter,
@@ -77,9 +79,30 @@ export { isTelemetryExcludedPath, isTelemetryExcludedPath as isIgnoredTelemetryP
 
 const defaultSamplingRatio = 0.1;
 const MAX_SANITIZED_EVENTS = 64;
+const MAX_SERVICE_NAME_LENGTH = 120;
+const MAX_DEPLOYMENT_ENVIRONMENT_LENGTH = 64;
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 1_000;
+const NDJSON_BATCH_DELAY_MS = 50;
+const NDJSON_BATCH_MAX_EXPORT_SIZE = 512;
+const NDJSON_BATCH_MAX_QUEUE_SIZE = 2_048;
+const SERVER_HISTOGRAM_METERS = [
+  'software-factory',
+  'software-factory.sqlite',
+  'software-factory.domain',
+  'software-factory.git',
+] as const;
 const sensitiveUrlAttributes = ['http.target', 'http.url', 'url.full', 'url.path', 'url.query'] as const;
 const SAFE_STRUCTURED_SPAN_EVENT = /^(?:[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+|[a-z][a-z0-9]*_[a-z0-9_]+|[A-Z][A-Z0-9_]{1,79})$/;
+
+function sanitizeServiceName(raw: string): string {
+  const redacted = redactString(raw).slice(0, MAX_SERVICE_NAME_LENGTH);
+  return redacted.length > 0 && redacted !== '[REDACTED]' ? redacted : 'software-factory';
+}
+
+function sanitizeDeploymentEnvironment(raw: string): string {
+  const redacted = redactString(raw).slice(0, MAX_DEPLOYMENT_ENVIRONMENT_LENGTH);
+  return redacted.length > 0 && redacted !== '[REDACTED]' ? redacted : 'development';
+}
 
 export interface BackendTelemetryOverrides {
   sink?: TelemetrySink;
@@ -98,6 +121,7 @@ export interface BackendTelemetry {
   attachStdout(stream?: TelemetryStdoutStream): void;
   attachFileSink(dataDir: string): void;
   forwardBrowserRecords(records: readonly BrowserIngestRecord[]): void;
+  forceFlush(): Promise<void>;
   shutdown(): Promise<void>;
 }
 
@@ -339,7 +363,12 @@ export function startBackendTelemetry(
   env: NodeJS.ProcessEnv = process.env,
   overrides: BackendTelemetryOverrides = {},
 ): BackendTelemetry {
-  const config = parseBackendTelemetryConfig(env);
+  const rawConfig = parseBackendTelemetryConfig(env);
+  const config: BackendTelemetryConfig = {
+    ...rawConfig,
+    serviceName: sanitizeServiceName(rawConfig.serviceName),
+    deploymentEnvironment: sanitizeDeploymentEnvironment(rawConfig.deploymentEnvironment),
+  };
   if (config.disabled) {
     const noopSink = createNoopTelemetrySink();
     return {
@@ -348,6 +377,7 @@ export function startBackendTelemetry(
       attachStdout: () => undefined,
       attachFileSink: () => undefined,
       forwardBrowserRecords: () => undefined,
+      forceFlush: async () => undefined,
       shutdown: async () => undefined,
     };
   }
@@ -365,7 +395,14 @@ export function startBackendTelemetry(
   } else if (config.tracesExporter === 'none') {
     spanProcessors = [];
   } else {
-    spanProcessors = [new SimpleSpanProcessor({ exporter: new NdjsonSpanExporter(sink, config.serviceName) })];
+    spanProcessors = [
+      new BatchSpanProcessor({
+        exporter: new NdjsonSpanExporter(sink, config.serviceName),
+        scheduledDelayMillis: NDJSON_BATCH_DELAY_MS,
+        maxExportBatchSize: NDJSON_BATCH_MAX_EXPORT_SIZE,
+        maxQueueSize: NDJSON_BATCH_MAX_QUEUE_SIZE,
+      }),
+    ];
     if (config.tracesExporter === 'otlp') {
       if (overrides.otlpTraceExporter) {
         otlpTraceExporter = overrides.otlpTraceExporter;
@@ -453,7 +490,7 @@ export function startBackendTelemetry(
 
   const instrumentations = overrides.instrumentations ?? [
     new HttpInstrumentation({
-      ignoreIncomingRequestHook: (request) => isTelemetryExcludedPath(request.url),
+      disableIncomingRequestInstrumentation: true,
       ignoreOutgoingRequestHook: (request) => isTelemetryExcludedPath(request.path),
       requestHook: removeUrlQuery,
       headersToSpanAttributes: {
@@ -479,6 +516,23 @@ export function startBackendTelemetry(
     }),
   ];
 
+  const views: ViewOptions[] = [
+    ...['@opentelemetry/instrumentation-http', '@opentelemetry/instrumentation-undici'].map((meterName): ViewOptions => ({
+      meterName,
+      instrumentName: '*',
+      aggregation: { type: AggregationType.DROP },
+    })),
+    ...SERVER_HISTOGRAM_METERS.map((meterName): ViewOptions => ({
+      meterName,
+      instrumentType: InstrumentType.HISTOGRAM,
+      aggregation: {
+        type: AggregationType.EXPLICIT_BUCKET_HISTOGRAM,
+        options: { boundaries: [...DEFAULT_HISTOGRAM_S_BOUNDARIES] },
+      },
+    })),
+  ];
+
+  const wrappedSpanProcessors = spanProcessors.map(privacyProcessor);
   const sdk = new NodeSDK({
     resource: resourceFromAttributes({
       'service.name': config.serviceName,
@@ -488,13 +542,9 @@ export function startBackendTelemetry(
     resourceDetectors: [],
     autoDetectResources: false,
     sampler: backendSampler(config),
-    spanProcessors: spanProcessors.map(privacyProcessor),
+    spanProcessors: wrappedSpanProcessors,
     metricReaders,
-    views: ['@opentelemetry/instrumentation-http', '@opentelemetry/instrumentation-undici'].map((meterName) => ({
-      meterName,
-      instrumentName: '*',
-      aggregation: { type: AggregationType.DROP },
-    })),
+    views,
     logRecordProcessors,
     instrumentations,
   });
@@ -536,6 +586,13 @@ export function startBackendTelemetry(
         },
         browserMetricAggregator,
       );
+    },
+    forceFlush: async () => {
+      await Promise.allSettled([
+        ...wrappedSpanProcessors.map((processor) => processor.forceFlush()),
+        ...metricReaders.map((reader) => reader.forceFlush()),
+        ...logRecordProcessors.map((processor) => processor.forceFlush()),
+      ]);
     },
     shutdown: () => shutdownPromise ??= (async () => {
       try {

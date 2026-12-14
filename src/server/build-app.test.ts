@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { buildApp } from './build-app.js';
 import { migrate } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
@@ -74,12 +75,15 @@ describe('Fastify foundation', () => {
       // Excluded paths (/healthz, /api/telemetry/*) return 500 without emitting telemetry
       expect((await app.inject('/healthz')).statusCode).toBe(500);
       expect((await app.inject('/api/telemetry/config')).statusCode).toBe(500);
-      expect(telemetry.sink.query()).toHaveLength(0);
+      await telemetry.forceFlush();
+      expect(telemetry.sink.query({ signal: 'trace' })).toHaveLength(0);
+      expect(telemetry.sink.query({ signal: 'log' })).toHaveLength(0);
 
       const response = await app.inject('/api/build');
       expect(response.statusCode).toBe(500);
       expect(response.json()).toEqual({ statusCode: 500, error: 'Internal Server Error', message: 'Internal Server Error' });
       expect(output).not.toHaveBeenCalled();
+      await telemetry.forceFlush();
       const recordedLogs = telemetry.sink.query({ signal: 'log' });
       const recordedTraces = telemetry.sink.query({ signal: 'trace' });
       const errLog = recordedLogs.find((r) => r.signal === 'log' && r.error?.code === 'UNHANDLED_HTTP_ERROR');
@@ -97,6 +101,90 @@ describe('Fastify foundation', () => {
       expect(serialized).not.toContain('prompt-canary');
     } finally {
       output.mockRestore();
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('emits correlated HTTP_CLIENT_PROBLEM warn logs without marking spans ERROR for 4xx errors in root error handler, while 500 still records UNHANDLED_HTTP_ERROR and SpanStatusCode.ERROR', async () => {
+    const spanExporter = new InMemorySpanExporter();
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test', OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+      instrumentations: [],
+    });
+    let thrown: unknown;
+    try {
+      app = await buildApp({
+        db,
+        staticRoot: directory,
+        build,
+        telemetry,
+        allowRequest: (request) => {
+          if (request.url === '/api/build') throw thrown;
+          return true;
+        },
+      });
+      const tracer = trace.getTracer('build-app-test');
+
+      for (const statusCode of [400, 404] as const) {
+        thrown = Object.assign(new Error(`client-${statusCode}`), { statusCode });
+        let spanId = '';
+        let traceId = '';
+        const res = await tracer.startActiveSpan(`client-${statusCode}`, async (span) => {
+          spanId = span.spanContext().spanId;
+          traceId = span.spanContext().traceId;
+          try {
+            return await app!.inject('/api/build');
+          } finally {
+            span.end();
+          }
+        });
+        expect(res.statusCode).toBe(statusCode);
+
+        const clientLog = telemetry.sink.query({ signal: 'log' }).find(
+          (r) => r.signal === 'log' && r.event === 'HTTP_CLIENT_PROBLEM' && r.spanId === spanId,
+        );
+        expect(clientLog).toBeDefined();
+        if (clientLog?.signal !== 'log') throw new Error('expected log');
+        expect(clientLog.level).toBe('warn');
+        expect(clientLog.traceId).toBe(traceId);
+        expect(clientLog.attrs).toMatchObject({
+          'http.response.status_code': statusCode,
+          'error.code': 'INVALID_REQUEST',
+          'reason.code': 'INVALID_REQUEST',
+        });
+
+        const exportedSpan = spanExporter.getFinishedSpans().find((s) => s.spanContext().spanId === spanId);
+        expect(exportedSpan).toBeDefined();
+        expect(exportedSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+        expect(telemetry.sink.query({ signal: 'log' }).some(
+          (r) => r.signal === 'log' && r.spanId === spanId && r.error?.code === 'UNHANDLED_HTTP_ERROR',
+        )).toBe(false);
+      }
+
+      thrown = new TypeError('server-boom');
+      let errSpanId = '';
+      const res500 = await tracer.startActiveSpan('server-500', async (span) => {
+        errSpanId = span.spanContext().spanId;
+        try {
+          return await app!.inject('/api/build');
+        } finally {
+          span.end();
+        }
+      });
+      expect(res500.statusCode).toBe(500);
+
+      const errLog = telemetry.sink.query({ signal: 'log' }).find(
+        (r) => r.signal === 'log' && r.spanId === errSpanId && r.error?.code === 'UNHANDLED_HTTP_ERROR',
+      );
+      expect(errLog).toBeDefined();
+      const errSpan = spanExporter.getFinishedSpans().find((s) => s.spanContext().spanId === errSpanId);
+      expect(errSpan?.status.code).toBe(SpanStatusCode.ERROR);
+    } finally {
       await telemetry.shutdown();
       trace.disable();
       logs.disable();

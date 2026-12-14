@@ -2,12 +2,14 @@ import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import {
   BrowserIngestRecordSchema,
+  MetricBucketsSchema,
   SafeErrorInfoSchema,
   TelemetryConfigResponseSchema,
   TelemetryIngestRequestSchema,
   TelemetryQuerySchema,
   TelemetryRecentResponseSchema,
   TelemetryRecordSchema,
+  TraceLinkSchema,
 } from './schemas.js';
 
 describe('telemetry shared wire schemas', () => {
@@ -143,5 +145,105 @@ describe('telemetry shared wire schemas', () => {
     expect(Value.Check(TelemetryQuerySchema, { limit: '501' })).toBe(false);
     expect(Value.Check(TelemetryQuerySchema, { afterSeq: '-1' })).toBe(false);
     expect(Value.Check(TelemetryQuerySchema, { namePrefix: 'a'.repeat(81) })).toBe(false);
+  });
+
+  it('validates span links on TraceTelemetryRecordSchema and BrowserIngestTraceRecordSchema', () => {
+    const validLink = { traceId: validTraceId, spanId: validSpanId };
+    expect(Value.Check(TraceLinkSchema, validLink)).toBe(true);
+    expect(Value.Check(TraceLinkSchema, { traceId: 'short', spanId: validSpanId })).toBe(false);
+    expect(Value.Check(TraceLinkSchema, { traceId: validTraceId, spanId: 'short' })).toBe(false);
+    expect(Value.Check(TraceLinkSchema, { ...validLink, extra: true })).toBe(false);
+
+    const traceWithLinks = {
+      seq: 1,
+      ts: validTs,
+      signal: 'trace',
+      source: 'server',
+      service: 'software-factory',
+      traceId: validTraceId,
+      spanId: validSpanId,
+      name: 'job.execute',
+      kind: 'internal',
+      status: 'ok',
+      durationMs: 10,
+      attrs: {},
+      links: [validLink],
+    };
+    expect(Value.Check(TelemetryRecordSchema, traceWithLinks)).toBe(true);
+    expect(Value.Check(TelemetryRecordSchema, {
+      ...traceWithLinks,
+      links: Array.from({ length: 33 }, () => validLink),
+    })).toBe(false);
+
+    const browserTraceWithLinks = {
+      signal: 'trace',
+      ts: validTs,
+      startTimeUnixNano: '1797195600000000000',
+      endTimeUnixNano: '1797195600010000000',
+      traceId: validTraceId,
+      spanId: validSpanId,
+      name: 'ui.action.launch',
+      kind: 'internal',
+      status: 'ok',
+      durationMs: 10,
+      attrs: {},
+      links: [validLink],
+    };
+    expect(Value.Check(BrowserIngestRecordSchema, browserTraceWithLinks)).toBe(true);
+  });
+
+  it('validates temporality, startTs, and histogram buckets on MetricTelemetryRecordSchema', () => {
+    const validBuckets = {
+      boundaries: [0.005, 0.01, 0.025, 0.05],
+      counts: [0, 1, 2, 0, 1],
+    };
+    expect(Value.Check(MetricBucketsSchema, validBuckets)).toBe(true);
+    expect(Value.Check(MetricBucketsSchema, {
+      boundaries: Array.from({ length: 65 }, (_, i) => i),
+      counts: Array.from({ length: 65 }, () => 0),
+    })).toBe(false);
+    expect(Value.Check(MetricBucketsSchema, {
+      boundaries: [1],
+      counts: Array.from({ length: 66 }, () => 0),
+    })).toBe(false);
+    expect(Value.Check(MetricBucketsSchema, {
+      boundaries: [1],
+      counts: [-1, 0],
+    })).toBe(false);
+
+    const metricRecord = {
+      seq: 2,
+      ts: validTs,
+      startTs: '2026-12-13T20:59:50.000Z',
+      temporality: 'delta',
+      signal: 'metric',
+      source: 'server',
+      service: 'software-factory',
+      name: 'http.server.request.duration',
+      kind: 'histogram',
+      unit: 's',
+      attrs: { 'http.route': '/api/runs' },
+      count: 4,
+      sum: 0.25,
+      min: 0.01,
+      max: 0.1,
+      buckets: validBuckets,
+    };
+    expect(Value.Check(TelemetryRecordSchema, metricRecord)).toBe(true);
+    expect(Value.Check(TelemetryRecordSchema, { ...metricRecord, temporality: 'cumulative' })).toBe(true);
+    expect(Value.Check(TelemetryRecordSchema, { ...metricRecord, temporality: 'invalid' })).toBe(false);
+    expect(Value.Check(TelemetryRecordSchema, { ...metricRecord, startTs: 'not-a-date' })).toBe(false);
+
+    expect(Value.Check(BrowserIngestRecordSchema, {
+      signal: 'metric',
+      ts: validTs,
+      name: 'ui.http.request.duration',
+      kind: 'histogram',
+      unit: 'ms',
+      attrs: {},
+      count: 1,
+      sum: 12,
+      buckets: { boundaries: [5, 10, 25], counts: [0, 0, 1, 0] },
+    })).toBe(true);
   });
 });

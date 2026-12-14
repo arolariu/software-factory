@@ -391,6 +391,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     const currentLastSeq = telemetry.sink.lastSeq();
     const effectiveAfterSeq = afterSeq !== undefined && afterSeq > currentLastSeq ? 0 : afterSeq;
     const hasExplicitLimit = baseFilter.limit !== undefined;
+    const shouldReplay = hasExplicitLimit || effectiveAfterSeq !== undefined;
     const replayRecords = hasExplicitLimit
       ? telemetry.sink.query({
           ...liveFilter,
@@ -400,22 +401,38 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
       : null;
 
     let lastSentSeq = effectiveAfterSeq ?? (hasExplicitLimit ? 0 : currentLastSeq);
-    let liveStarted = !hasExplicitLimit && effectiveAfterSeq === undefined;
+    let scannedThroughSeq = effectiveAfterSeq ?? (shouldReplay ? 0 : currentLastSeq);
+    let liveStarted = !shouldReplay;
     let draining = false;
     let drainScheduled = false;
     let replayPending = replayRecords !== null;
     let needsDrain = !hasExplicitLimit && effectiveAfterSeq !== undefined;
     let keepalivePending = false;
 
-    const isLagging = (): boolean => {
-      if (!liveStarted || lastSentSeq <= 0) return false;
-      const oldest = telemetry.sink.oldestSeq();
-      return oldest !== undefined && lastSentSeq < oldest - 1;
+    const matchesLiveFilter = (record: TelemetryRecord): boolean => {
+      if (liveFilter.signal !== undefined && record.signal !== liveFilter.signal) return false;
+      if (liveFilter.source !== undefined && record.source !== liveFilter.source) return false;
+      if (liveFilter.traceId !== undefined && record.traceId !== liveFilter.traceId) return false;
+      if (liveFilter.level !== undefined) {
+        if (record.signal !== 'log' || record.level !== liveFilter.level) return false;
+      }
+      if (liveFilter.namePrefix !== undefined) {
+        const label = record.signal === 'log' ? record.event : record.name;
+        if (!label.startsWith(liveFilter.namePrefix)) return false;
+      }
+      return true;
     };
 
-    const writeRecord = async (record: TelemetryRecord): Promise<boolean> => {
+    const fellBehind = (): boolean => {
+      if (!liveStarted) return false;
+      const oldest = telemetry.sink.oldestSeq();
+      return oldest !== undefined && scannedThroughSeq < oldest - 1;
+    };
+
+    const writeRecord = async (record: TelemetryRecord, nextScannedSeq = record.seq): Promise<boolean> => {
       if (closed || record.seq <= lastSentSeq) return false;
       lastSentSeq = record.seq;
+      scannedThroughSeq = Math.max(scannedThroughSeq, nextScannedSeq);
       return await writeChunk(`id: ${record.seq}\nevent: telemetry\ndata: ${JSON.stringify(record)}\n\n`);
     };
 
@@ -426,6 +443,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
         await runWithTelemetrySuppressed(async () => {
           if (replayPending && replayRecords !== null) {
             replayPending = false;
+            let lastReplayedSeq = 0;
             for (const record of replayRecords) {
               if (closed) return;
               if (!(await stillAuthorized())) {
@@ -436,10 +454,15 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
                 if (closed) return;
                 break;
               }
+              lastReplayedSeq = record.seq;
             }
             if (closed) return;
             if (lastSentSeq < currentLastSeq) {
               lastSentSeq = currentLastSeq;
+            }
+            scannedThroughSeq = Math.max(scannedThroughSeq, lastReplayedSeq, currentLastSeq);
+            if (!needsDrain) {
+              scannedThroughSeq = Math.max(scannedThroughSeq, telemetry.sink.lastSeq());
             }
             liveStarted = true;
           }
@@ -447,31 +470,39 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
           while (!closed && (needsDrain || keepalivePending)) {
             if (needsDrain) {
               needsDrain = false;
-              if (isLagging()) {
+              if (fellBehind()) {
                 closeStream();
                 return;
               }
+              const latestSeq = telemetry.sink.lastSeq();
               const records = telemetry.sink.query({
                 ...liveFilter,
-                afterSeq: lastSentSeq,
+                afterSeq: scannedThroughSeq,
               });
-              for (const record of records) {
+              for (let i = 0; i < records.length; i += 1) {
+                const record = records[i]!;
                 if (closed) return;
                 if (!(await stillAuthorized())) {
                   closeStream();
                   return;
                 }
-                const wrote = await writeRecord(record);
+                const nextScannedSeq = i === records.length - 1 ? Math.max(record.seq, latestSeq) : record.seq;
+                const wrote = await writeRecord(record, nextScannedSeq);
                 if (closed) return;
-                if (isLagging()) {
+                if (fellBehind()) {
                   closeStream();
                   return;
                 }
                 if (!wrote) break;
               }
+              scannedThroughSeq = Math.max(scannedThroughSeq, latestSeq);
               if (!liveStarted) {
                 if (lastSentSeq < currentLastSeq) {
                   lastSentSeq = currentLastSeq;
+                }
+                scannedThroughSeq = Math.max(scannedThroughSeq, currentLastSeq);
+                if (!needsDrain) {
+                  scannedThroughSeq = Math.max(scannedThroughSeq, telemetry.sink.lastSeq());
                 }
                 liveStarted = true;
               }
@@ -479,7 +510,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
 
             if (keepalivePending && !closed) {
               keepalivePending = false;
-              if (isLagging()) {
+              if (fellBehind()) {
                 closeStream();
                 return;
               }
@@ -503,7 +534,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
 
     const scheduleDrain = (): void => {
       if (closed) return;
-      if (isLagging()) {
+      if (fellBehind()) {
         closeStream();
         return;
       }
@@ -518,9 +549,20 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     };
 
     // Subscribe synchronously immediately after snapshotting replay state so no record can slip between replay and live tail.
-    unsubscribe = telemetry.sink.subscribe(liveFilter, () => {
-      needsDrain = true;
-      scheduleDrain();
+    unsubscribe = telemetry.sink.subscribe({}, (record) => {
+      if (closed) return;
+      if (matchesLiveFilter(record)) {
+        needsDrain = true;
+        scheduleDrain();
+        return;
+      }
+      if (liveStarted && !replayPending && !needsDrain && scannedThroughSeq === record.seq - 1) {
+        scannedThroughSeq = record.seq;
+        return;
+      }
+      if (fellBehind()) {
+        closeStream();
+      }
     });
 
     if (replayPending || needsDrain) {

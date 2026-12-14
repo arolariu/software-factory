@@ -41,9 +41,22 @@ export type SafeErrorInfo = Static<typeof SafeErrorInfoSchema>;
 const SpanKindSchema = Type.Enum(['server', 'client', 'internal', 'producer', 'consumer']);
 const SpanStatusSchema = Type.Enum(['ok', 'error', 'unset']);
 const MetricKindSchema = Type.Enum(['counter', 'up_down_counter', 'gauge', 'histogram']);
+const MetricTemporalitySchema = Type.Enum(['delta', 'cumulative']);
 const LogLevelSchema = Type.Enum(['debug', 'info', 'warn', 'error']);
 const TelemetrySourceSchema = Type.Enum(['server', 'browser']);
 const TelemetrySignalSchema = Type.Enum(['trace', 'metric', 'log']);
+
+export const TraceLinkSchema = strictObject({
+  traceId: traceIdSchema,
+  spanId: spanIdSchema,
+});
+export type TraceLink = Static<typeof TraceLinkSchema>;
+
+export const MetricBucketsSchema = strictObject({
+  boundaries: Type.Array(Type.Number(), { maxItems: 64 }),
+  counts: Type.Array(Type.Integer({ minimum: 0 }), { maxItems: 65 }),
+});
+export type MetricBuckets = Static<typeof MetricBucketsSchema>;
 
 const TraceEventSchema = strictObject({
   ts: isoTimestamp,
@@ -76,6 +89,7 @@ export const TraceTelemetryRecordSchema = strictObject({
   durationMs: Type.Number({ minimum: 0 }),
   attrs: TelemetryAttrsSchema,
   events: Type.Optional(Type.Array(TraceEventSchema, { maxItems: 64 })),
+  links: Type.Optional(Type.Array(TraceLinkSchema, { maxItems: 32 })),
   error: Type.Optional(SafeErrorInfoSchema),
 });
 export type TraceTelemetryRecord = Static<typeof TraceTelemetryRecordSchema>;
@@ -86,12 +100,15 @@ export const MetricTelemetryRecordSchema = strictObject({
   name: Type.String({ minLength: 1, maxLength: 160 }),
   kind: MetricKindSchema,
   unit: Type.Optional(Type.String({ minLength: 1, maxLength: 32 })),
+  temporality: Type.Optional(MetricTemporalitySchema),
+  startTs: Type.Optional(isoTimestamp),
   attrs: TelemetryAttrsSchema,
   value: Type.Optional(Type.Number()),
   count: Type.Optional(Type.Integer({ minimum: 0 })),
   sum: Type.Optional(Type.Number()),
   min: Type.Optional(Type.Number()),
   max: Type.Optional(Type.Number()),
+  buckets: Type.Optional(MetricBucketsSchema),
 });
 export type MetricTelemetryRecord = Static<typeof MetricTelemetryRecordSchema>;
 
@@ -126,6 +143,7 @@ export const BrowserIngestTraceRecordSchema = strictObject({
   durationMs: Type.Number({ minimum: 0 }),
   attrs: BrowserAttrsSchema,
   events: Type.Optional(Type.Array(BrowserTraceEventSchema, { maxItems: 64 })),
+  links: Type.Optional(Type.Array(TraceLinkSchema, { maxItems: 32 })),
   error: Type.Optional(SafeErrorInfoSchema),
 });
 
@@ -144,6 +162,7 @@ export const BrowserIngestMetricRecordSchema = strictObject({
   sum: Type.Optional(Type.Number()),
   min: Type.Optional(Type.Number()),
   max: Type.Optional(Type.Number()),
+  buckets: Type.Optional(MetricBucketsSchema),
 });
 
 export const BrowserIngestLogRecordSchema = strictObject({

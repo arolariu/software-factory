@@ -91,6 +91,7 @@ function createFakeTelemetry(
     attachStdout: (stream) => sink.attachStdout(stream),
     attachFileSink: (dataDir) => sink.attachFileSink(dataDir),
     forwardBrowserRecords: forwardSpy,
+    forceFlush: async () => undefined,
     shutdown: async () => {
       sink.closeAllStreams();
       await sink.flushAndClose();
@@ -1062,6 +1063,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
 
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     // Discard SQLite/setup spans and slow-query logs recorded while initializing the fixture before HTTP requests begin.
+    await telemetry.forceFlush();
     spanExporter.reset();
     await metricReader.forceFlush();
     metricExporter.reset();
@@ -1096,6 +1098,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
 
     await new Promise((r) => setTimeout(r, 30));
+    await telemetry.forceFlush();
     await metricReader.forceFlush();
 
     // ZERO server spans, ZERO server logs, ZERO HTTP metrics for excluded paths
@@ -1109,6 +1112,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     // Sanity check: calling a normal route DOES generate a span and HTTP metrics
     expect((await fetch(`${address}/api/build`)).status).toBe(200);
     await new Promise((r) => setTimeout(r, 30));
+    await telemetry.forceFlush();
     await metricReader.forceFlush();
     expect(spanExporter.getFinishedSpans().length).toBeGreaterThan(0);
     const afterNormal = metricExporter.getMetrics().flatMap((rm) =>
@@ -1158,6 +1162,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
 
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    await telemetry.forceFlush();
     const beforeSeq = telemetry.sink.lastSeq();
 
     let markHeaders!: () => void;
@@ -1189,6 +1194,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
 
     await streamReady;
     expect((await fetch(`${address}/api/build`)).status).toBe(200);
+    await telemetry.forceFlush();
     const body = await streamDone;
 
     expect(body).toContain('GET /api/build');
@@ -1803,5 +1809,195 @@ describe('PR #147 review thread regressions', () => {
     expect(body).toContain('"event":"BULK_502"');
     expect(body).toContain('"event":"BULK_600"');
     expect(body).toContain('"event":"BULK_601"');
+  });
+
+  it('detects lag and closes cleanly when a live stream on an empty ring receives an initial synchronous burst exceeding ring capacity', { timeout: 5_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-empty-ring-lag-'));
+    const db = openDatabase(join(root, 'factory.sqlite'));
+    migrate(db);
+    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+      .registration('github.com', 'portal').binding;
+    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+    db.exec(`INSERT INTO users VALUES ('owner');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
+      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
+    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 5);
+
+    const Fastify = (await import('fastify')).default;
+    const cookiePlugin = (await import('@fastify/cookie')).default;
+    const app = Fastify();
+    app.register(cookiePlugin);
+    registerTelemetryRoutes(app, {
+      telemetry,
+      db,
+      portal: management.portal,
+      management,
+      keepaliveMs: 60_000,
+    });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    cleanups.push(async () => {
+      await app.close();
+      await management.close();
+      await telemetry.shutdown();
+      if (db.open) db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    expect(telemetry.sink.lastSeq()).toBe(0);
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => { markReady = resolve; });
+    const chunks: string[] = [];
+    const bodyPromise = new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        markReady();
+        res.on('data', (chunk: string) => chunks.push(chunk));
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await ready;
+    for (let i = 1; i <= 10; i += 1) {
+      telemetry.sink.write({
+        signal: 'log',
+        ts: '2026-12-13T12:00:00.000Z',
+        source: 'server',
+        service: 'software-factory',
+        level: 'info',
+        event: `EMPTY_BURST_${i}`,
+        attrs: {},
+      });
+    }
+
+    const body = await bodyPromise;
+    expect(body).not.toContain('EMPTY_BURST_10');
+  });
+
+  it('keeps a filtered live stream (?signal=log) open and delivers new matching logs after more than ringCapacity unrelated trace records', { timeout: 5_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-filtered-ring-'));
+    const db = openDatabase(join(root, 'factory.sqlite'));
+    migrate(db);
+    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+      .registration('github.com', 'portal').binding;
+    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+    db.exec(`INSERT INTO users VALUES ('owner');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
+      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
+    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 10);
+
+    const Fastify = (await import('fastify')).default;
+    const cookiePlugin = (await import('@fastify/cookie')).default;
+    const app = Fastify();
+    app.register(cookiePlugin);
+    registerTelemetryRoutes(app, {
+      telemetry,
+      db,
+      portal: management.portal,
+      management,
+      keepaliveMs: 60_000,
+    });
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    cleanups.push(async () => {
+      await app.close();
+      await management.close();
+      await telemetry.shutdown();
+      if (db.open) db.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => { markReady = resolve; });
+    const chunks: string[] = [];
+    let sentSecondLog = false;
+    const bodyPromise = new Promise<string>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream?signal=log`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        markReady();
+        res.on('data', (chunk: string) => {
+          chunks.push(chunk);
+          const combined = chunks.join('');
+          if (!sentSecondLog && combined.includes('"event":"FILTERED_LOG_1"')) {
+            sentSecondLog = true;
+            for (let i = 1; i <= 25; i += 1) {
+              telemetry.sink.write({
+                signal: 'trace',
+                ts: '2026-12-13T12:00:01.000Z',
+                source: 'server',
+                service: 'software-factory',
+                traceId: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+                spanId: String(i).padStart(16, '0'),
+                name: `unrelated.span.${i}`,
+                kind: 'internal',
+                status: 'ok',
+                durationMs: 1,
+                attrs: {},
+              });
+            }
+            telemetry.sink.write({
+              signal: 'log',
+              ts: '2026-12-13T12:00:02.000Z',
+              source: 'server',
+              service: 'software-factory',
+              level: 'warn',
+              event: 'FILTERED_LOG_2',
+              attrs: {},
+            });
+          } else if (combined.includes('"event":"FILTERED_LOG_2"')) {
+            telemetry.sink.closeAllStreams();
+          }
+        });
+        res.on('end', () => resolve(chunks.join('')));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await ready;
+    for (let i = 1; i <= 25; i += 1) {
+      telemetry.sink.write({
+        signal: 'trace',
+        ts: '2026-12-13T12:00:00.000Z',
+        source: 'server',
+        service: 'software-factory',
+        traceId: 'ffffffffffffffffffffffffffffffff',
+        spanId: String(i).padStart(16, '0'),
+        name: `initial.unrelated.${i}`,
+        kind: 'internal',
+        status: 'ok',
+        durationMs: 1,
+        attrs: {},
+      });
+    }
+    telemetry.sink.write({
+      signal: 'log',
+      ts: '2026-12-13T12:00:00.500Z',
+      source: 'server',
+      service: 'software-factory',
+      level: 'info',
+      event: 'FILTERED_LOG_1',
+      attrs: {},
+    });
+
+    const body = await bodyPromise;
+    expect(body).toContain('"event":"FILTERED_LOG_1"');
+    expect(body).toContain('"event":"FILTERED_LOG_2"');
+    expect(body).not.toContain('unrelated.span');
+    expect(body).not.toContain('initial.unrelated');
   });
 });

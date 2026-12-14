@@ -1,4 +1,5 @@
-import { appendFile, mkdir, rename, rm, stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { chmod, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   LogTelemetryRecord,
@@ -14,6 +15,11 @@ const DEFAULT_MAX_PENDING_STDOUT_LINES = 1_000;
 const DEFAULT_FLUSH_TIMEOUT_MS = 1_000;
 const TELEMETRY_DIR_MODE = 0o700;
 const TELEMETRY_FILE_MODE = 0o600;
+const OPEN_APPEND_FLAGS =
+  fsConstants.O_WRONLY
+  | fsConstants.O_APPEND
+  | fsConstants.O_CREAT
+  | (fsConstants.O_NOFOLLOW ?? 0);
 
 export type TelemetryStdoutStream = Pick<NodeJS.WriteStream, 'write'> & {
   once?(event: 'drain', listener: () => void): unknown;
@@ -36,10 +42,25 @@ export interface TelemetrySinkFilter {
   limit?: number | undefined;
 }
 
+export interface TelemetrySinkStats {
+  size: number;
+  isSymbolicLink(): boolean;
+  isDirectory(): boolean;
+  isFile(): boolean;
+}
+
+export interface TelemetrySinkFileHandle {
+  stat(): Promise<TelemetrySinkStats>;
+  writeFile(data: string, options: { encoding: 'utf8' }): Promise<void>;
+  chmod?(mode: number): Promise<void>;
+  close(): Promise<void>;
+}
+
 export interface TelemetrySinkFs {
   mkdir(dirPath: string, options: { recursive: true; mode: number }): Promise<string | undefined>;
-  stat(filePath: string): Promise<{ size: number }>;
-  appendFile(filePath: string, data: string, options: { encoding: 'utf8'; mode: number }): Promise<void>;
+  lstat(filePath: string): Promise<TelemetrySinkStats>;
+  chmod(filePath: string, mode: number): Promise<void>;
+  open(filePath: string, flags: number, mode: number): Promise<TelemetrySinkFileHandle>;
   rename(oldPath: string, newPath: string): Promise<void>;
   rm(filePath: string, options: { force: true }): Promise<void>;
 }
@@ -81,8 +102,9 @@ interface FileSinkState {
 
 const defaultFs: TelemetrySinkFs = {
   mkdir,
-  stat,
-  appendFile,
+  lstat,
+  chmod,
+  open,
   rename,
   rm,
 };
@@ -104,6 +126,12 @@ function matchesFilter(record: TelemetryRecord, filter: TelemetrySinkFilter): bo
 
 function isEnoent(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT';
+}
+
+function isIgnorableChmodError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP';
 }
 
 export function createTelemetrySink(options: TelemetrySinkOptions = {}): TelemetrySink {
@@ -284,30 +312,80 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
     return { chunk: batch.join(''), count: batch.length, bytes, needsRotate: false };
   }
 
+  async function safeChmodOp(op: () => Promise<void>): Promise<void> {
+    try {
+      await op();
+    } catch (error) {
+      if (!isIgnorableChmodError(error)) throw error;
+    }
+  }
+
+  async function safeChmod(targetPath: string, mode: number): Promise<void> {
+    await safeChmodOp(() => fsApi.chmod(targetPath, mode));
+  }
+
+  async function ensureTelemetryDir(state: FileSinkState): Promise<void> {
+    let dirStats: TelemetrySinkStats;
+    try {
+      dirStats = await fsApi.lstat(state.dir);
+    } catch (error) {
+      if (!isEnoent(error)) throw error;
+      await fsApi.mkdir(state.dir, { recursive: true, mode: TELEMETRY_DIR_MODE });
+      dirStats = await fsApi.lstat(state.dir);
+    }
+    if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
+      throw new Error('Telemetry directory must be a real directory');
+    }
+    await safeChmod(state.dir, TELEMETRY_DIR_MODE);
+  }
+
+  async function validateExistingFile(filePath: string): Promise<TelemetrySinkStats | null> {
+    let fileStats: TelemetrySinkStats;
+    try {
+      fileStats = await fsApi.lstat(filePath);
+    } catch (error) {
+      if (isEnoent(error)) return null;
+      throw error;
+    }
+    if (fileStats.isSymbolicLink() || !fileStats.isFile()) {
+      throw new Error('Telemetry file must be a regular file');
+    }
+    return fileStats;
+  }
+
   async function runPump(state: FileSinkState): Promise<void> {
     if (!state.initialized) {
       try {
-        await fsApi.mkdir(state.dir, { recursive: true, mode: TELEMETRY_DIR_MODE });
+        await ensureTelemetryDir(state);
+        const existing = await validateExistingFile(state.activePath);
+        if (existing !== null) {
+          state.bytes = existing.size;
+          await safeChmod(state.activePath, TELEMETRY_FILE_MODE);
+        } else {
+          state.bytes = 0;
+        }
+        state.initialized = true;
       } catch {
         dropped += pendingLines.length;
         pendingLines.length = 0;
         return;
       }
-      try {
-        const info = await fsApi.stat(state.activePath);
-        state.bytes = info.size;
-      } catch {
-        state.bytes = 0;
-      }
-      state.initialized = true;
     }
 
     while (pendingLines.length > 0) {
       const step = takeFittingBatch(state);
       if (step.needsRotate) {
         try {
+          await ensureTelemetryDir(state);
+          const activeStats = await validateExistingFile(state.activePath);
+          if (activeStats === null) {
+            state.bytes = 0;
+            continue;
+          }
+          await validateExistingFile(state.backupPath);
           await fsApi.rm(state.backupPath, { force: true });
           await fsApi.rename(state.activePath, state.backupPath);
+          await safeChmod(state.backupPath, TELEMETRY_FILE_MODE);
           state.bytes = 0;
         } catch (error) {
           if (isEnoent(error)) {
@@ -321,12 +399,33 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
         continue;
       }
 
+      let handle: TelemetrySinkFileHandle | undefined;
       try {
-        await fsApi.appendFile(state.activePath, step.chunk, { encoding: 'utf8', mode: TELEMETRY_FILE_MODE });
+        await ensureTelemetryDir(state);
+        await validateExistingFile(state.activePath);
+        handle = await fsApi.open(state.activePath, OPEN_APPEND_FLAGS, TELEMETRY_FILE_MODE);
+        const handleStats = await handle.stat();
+        if (handleStats.isSymbolicLink() || !handleStats.isFile()) {
+          throw new Error('Telemetry file must be a regular file');
+        }
+        if (handle.chmod) {
+          await safeChmodOp(() => handle!.chmod!(TELEMETRY_FILE_MODE));
+        } else {
+          await safeChmod(state.activePath, TELEMETRY_FILE_MODE);
+        }
+        await handle.writeFile(step.chunk, { encoding: 'utf8' });
         state.bytes += step.bytes;
       } catch {
         dropped += step.count;
         return;
+      } finally {
+        if (handle) {
+          try {
+            await handle.close();
+          } catch {
+            // Best-effort handle cleanup.
+          }
+        }
       }
     }
   }

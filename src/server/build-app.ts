@@ -13,6 +13,7 @@ import { registerTelemetryRoutes } from './http/telemetry-routes.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
 import { isTelemetryExcludedPath, registerFastifyTelemetry } from './telemetry/fastify.js';
 import { recordSafeFailure } from './telemetry/errors.js';
+import { logEvent } from './telemetry/logger.js';
 import { startBackendTelemetry, type BackendTelemetry } from './telemetry/sdk.js';
 
 export interface BuildMetadata {
@@ -48,12 +49,21 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     frameworkErrors: sendProblem,
   });
   app.setErrorHandler((error, request, reply) => {
+    const status = typeof error === 'object' && error !== null && 'statusCode' in error
+      ? error.statusCode : undefined;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      if (!isTelemetryExcludedPath(request.url)) {
+        logEvent('warn', 'HTTP_CLIENT_PROBLEM', {
+          'http.response.status_code': status,
+          'error.code': 'INVALID_REQUEST',
+          'reason.code': 'INVALID_REQUEST',
+        });
+      }
+      return reply.send(error);
+    }
     if (!isTelemetryExcludedPath(request.url)) {
       recordSafeFailure(error, 'error', { 'error.code': 'UNHANDLED_HTTP_ERROR' });
     }
-    const status = typeof error === 'object' && error !== null && 'statusCode' in error
-      ? error.statusCode : undefined;
-    if (typeof status === 'number' && status >= 400 && status < 500) return reply.send(error);
     return reply.send(Object.assign(new Error('Internal Server Error'), {
       statusCode: typeof status === 'number' && status >= 500 && status <= 599 ? status : 500,
     }));

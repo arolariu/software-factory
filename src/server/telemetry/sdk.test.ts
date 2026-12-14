@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import { InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan, type Span
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { recordSafeFailure } from './errors.js';
+import { DEFAULT_HISTOGRAM_S_BOUNDARIES } from './exporters.js';
 import { logEvent } from './logger.js';
 import { isIgnoredTelemetryPath, startBackendTelemetry } from './sdk.js';
 
@@ -42,6 +44,10 @@ it('starts with always-on local NDJSON exporters without an OTLP endpoint', asyn
       'operation.outcome': 'success',
       'run.id': 'run-42',
     });
+
+    // NDJSON trace export is batched asynchronously (never synchronous inside span.end()).
+    expect(telemetry.sink.query({ signal: 'trace' })).toHaveLength(0);
+    await telemetry.forceFlush();
 
     const traces = telemetry.sink.query({ signal: 'trace' });
     expect(traces).toHaveLength(1);
@@ -452,7 +458,7 @@ it('fans out sanitized records to both local NDJSON sink and OTLP exporters and 
   }
 });
 
-it('ignores /healthz and /api/telemetry/* across HTTP, Undici, and Fastify instrumentations', async () => {
+it('ignores /healthz and /api/telemetry/*, emits exactly one SERVER span per Fastify request, and preserves outgoing http.get CLIENT spans', async () => {
   expect(isIgnoredTelemetryPath('/healthz')).toBe(true);
   expect(isIgnoredTelemetryPath('/healthz?probe=1')).toBe(true);
   expect(isIgnoredTelemetryPath('/api/telemetry/config')).toBe(true);
@@ -467,7 +473,13 @@ it('ignores /healthz and /api/telemetry/* across HTTP, Undici, and Fastify instr
 
   const telemetry = startBackendTelemetry({ NODE_ENV: 'test' });
   const { default: Fastify } = await import('fastify');
-  const { get } = await import('node:http');
+  const http = createRequire(import.meta.url)('http') as typeof import('node:http');
+  const { connect } = await import('node:net');
+
+  const upstream = createServer((_req, res) => res.end('ok'));
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = (upstream.address() as { port: number }).port;
+
   const app = Fastify();
   app.get('/healthz', async () => ({ status: 'ok' }));
   app.get('/api/telemetry/config', async () => ({ enabled: true }));
@@ -475,27 +487,66 @@ it('ignores /healthz and /api/telemetry/* across HTTP, Undici, and Fastify instr
   app.get('/api/telemetry/recent', async () => ({ items: [] }));
   app.get('/api/telemetry/stream', async () => 'ok');
   app.get('/api/runs', async () => ({ items: [] }));
-
-  const upstream = createServer((_req, res) => res.end('ok'));
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  app.get('/api/runs/:id', async () => {
+    await new Promise<void>((resolve, reject) => {
+      const req = http.get(`http://127.0.0.1:${upstreamPort}/upstream-ping`, (res) => {
+        res.resume();
+        res.on('end', () => undefined);
+      });
+      req.on('close', resolve);
+      req.on('error', reject);
+    });
+    return { ok: true };
+  });
 
   try {
     await app.listen({ port: 0, host: '127.0.0.1' });
     await new Promise<void>((resolve, reject) => {
-      get(`${app.listeningOrigin}/healthz`, (res) => { res.resume(); res.on('end', resolve); }).on('error', reject);
+      const req = http.get(`${app.listeningOrigin}/healthz`, (res) => {
+        res.resume();
+        res.on('end', () => undefined);
+      });
+      req.on('close', resolve);
+      req.on('error', reject);
     });
     await fetch(`${app.listeningOrigin}/healthz?check=1`);
     await fetch(`${app.listeningOrigin}/api/telemetry/config`);
     await fetch(`${app.listeningOrigin}/api/telemetry/ingest`, { method: 'POST', body: '{}' });
     await fetch(`${app.listeningOrigin}/api/telemetry/recent?limit=5`);
     await fetch(`${app.listeningOrigin}/api/telemetry/stream?signal=trace`);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await telemetry.forceFlush();
 
     expect(telemetry.sink.query({ signal: 'trace' })).toHaveLength(0);
 
+    // Send one raw TCP HTTP request (so the test client itself creates no client span)
+    // and assert Fastify produces exactly ONE SERVER span while outgoing http.get produces a CLIENT span.
+    const addr = app.server.address() as { port: number };
+    const beforeSingleReqSeq = telemetry.sink.lastSeq();
+    await new Promise<void>((resolve, reject) => {
+      const socket = connect({ host: '127.0.0.1', port: addr.port }, () => {
+        socket.write('GET /api/runs/run-456 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
+      });
+      socket.resume();
+      socket.on('end', resolve);
+      socket.on('error', reject);
+    });
+    await telemetry.forceFlush();
+
+    const singleReqSpans = telemetry.sink
+      .query({ signal: 'trace', afterSeq: beforeSingleReqSeq })
+      .filter((r) => r.signal === 'trace');
+    const serverSpans = singleReqSpans.filter((s) => s.kind === 'server');
+    expect(serverSpans).toHaveLength(1);
+    expect(serverSpans[0]!.name).toBe('GET /api/runs/:id');
+    expect(serverSpans[0]!.attrs['http.route']).toBe('/api/runs/:id');
+
+    const clientSpans = singleReqSpans.filter((s) => s.kind === 'client');
+    expect(clientSpans).toHaveLength(1);
+    expect(clientSpans[0]!.traceId).toBe(serverSpans[0]!.traceId);
+
     await fetch(`${app.listeningOrigin}/api/runs`);
     await fetch(`${app.listeningOrigin}/api/does-not-exist`);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await telemetry.forceFlush();
 
     const spans = telemetry.sink.query({ signal: 'trace' });
     expect(spans.length).toBeGreaterThan(0);
@@ -746,4 +797,184 @@ it('preserves trailing exception events past the 64-event cap into NdjsonSpanExp
   } finally {
     await telemetry.shutdown();
   }
+});
+
+it('batches NDJSON trace export asynchronously and flushes deterministically via forceFlush() and shutdown()', async () => {
+  const telemetry = startBackendTelemetry({
+    NODE_ENV: 'test',
+    OTEL_METRICS_EXPORTER: 'none',
+    OTEL_LOGS_EXPORTER: 'none',
+  }, { instrumentations: [] });
+  try {
+    const writeSpy = vi.spyOn(telemetry.sink, 'write');
+    trace.getTracer('software-factory.sqlite').startSpan('sqlite.select.runs').end();
+    // Ending a span must NOT synchronously invoke sink.write() inside the caller's critical section
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(telemetry.sink.query({ signal: 'trace' })).toHaveLength(0);
+
+    await telemetry.forceFlush();
+    expect(
+      telemetry.sink.query({ signal: 'trace' }).some(
+        (r) => r.signal === 'trace' && r.name === 'sqlite.select.runs',
+      ),
+    ).toBe(true);
+
+    trace.getTracer('software-factory.sqlite').startSpan('sqlite.insert.runs').end();
+    expect(
+      telemetry.sink.query({ signal: 'trace' }).some(
+        (r) => r.signal === 'trace' && r.name === 'sqlite.insert.runs',
+      ),
+    ).toBe(false);
+
+    await telemetry.shutdown();
+    expect(
+      telemetry.sink.query({ signal: 'trace' }).some(
+        (r) => r.signal === 'trace' && r.name === 'sqlite.insert.runs',
+      ),
+    ).toBe(true);
+  } finally {
+    await telemetry.shutdown();
+  }
+
+  // Disabled telemetry forceFlush() is a safe no-op
+  const disabled = startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' }, { instrumentations: [] });
+  await expect(disabled.forceFlush()).resolves.toBeUndefined();
+});
+
+it('installs explicit second-scale histogram boundaries across all server meters', async () => {
+  const otlpMetric = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const telemetry = startBackendTelemetry({
+    OTEL_TRACES_EXPORTER: 'none',
+    OTEL_LOGS_EXPORTER: 'none',
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+    OTEL_METRIC_EXPORT_INTERVAL: '60000',
+  }, {
+    instrumentations: [],
+    otlpMetricExporter: otlpMetric,
+  });
+
+  try {
+    const serverMeters = [
+      { meter: metrics.getMeter('software-factory', '1'), name: 'http.server.request.duration' },
+      { meter: metrics.getMeter('software-factory.sqlite'), name: 'factory.db.query.duration' },
+      { meter: metrics.getMeter('software-factory.domain'), name: 'factory.domain.duration' },
+      { meter: metrics.getMeter('software-factory.git'), name: 'factory.git.exec.duration' },
+    ];
+
+    for (const { meter, name } of serverMeters) {
+      const hist = meter.createHistogram(name, { unit: 's' });
+      hist.record(0.02, { 'operation.outcome': 'success' }); // 20 ms -> <= 0.025 bucket (index 2)
+      hist.record(4, { 'operation.outcome': 'success' }); // 4 s -> <= 5 bucket (index 11)
+    }
+
+    await telemetry.forceFlush();
+
+    const expectedCounts = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+    const sinkMetrics = telemetry.sink.query({ signal: 'metric' });
+    const otlpMetrics = otlpMetric.getMetrics().flatMap((rm) => rm.scopeMetrics.flatMap((sm) => sm.metrics));
+
+    for (const { name } of serverMeters) {
+      const sinkRec = sinkMetrics.find((r) => r.signal === 'metric' && r.name === name);
+      expect(sinkRec).toBeDefined();
+      if (sinkRec?.signal !== 'metric') throw new Error(`expected metric ${name}`);
+      expect(sinkRec.temporality).toBe('delta');
+      expect(sinkRec.buckets).toEqual({
+        boundaries: [...DEFAULT_HISTOGRAM_S_BOUNDARIES],
+        counts: expectedCounts,
+      });
+
+      const otlpRec = otlpMetrics.find((m) => m.descriptor.name === name);
+      expect(otlpRec).toBeDefined();
+      const dp = otlpRec?.dataPoints[0];
+      expect((dp?.value as { buckets?: { boundaries: number[]; counts: number[] } })?.buckets).toEqual({
+        boundaries: [...DEFAULT_HISTOGRAM_S_BOUNDARIES],
+        counts: expectedCounts,
+      });
+    }
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('sanitizes token-shaped OTEL_SERVICE_NAME and deployment.environment before resource creation so neither leaks to OTLP or NDJSON', async () => {
+  const otlpSpans: ReadableSpan[] = [];
+  const otlpMetric = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const otlpLogs: ReadableLogRecord[] = [];
+  const tokenService = 'ghp_1234567890abcdef';
+  const tokenEnv = 'github_pat_1234567890abcdef';
+
+  const telemetry = startBackendTelemetry({
+    OTEL_SERVICE_NAME: tokenService,
+    OTEL_RESOURCE_ATTRIBUTES: `deployment.environment=${tokenEnv}`,
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+    OTEL_METRIC_EXPORT_INTERVAL: '60000',
+  }, {
+    instrumentations: [],
+    otlpTraceExporter: {
+      export: (spans, cb) => { otlpSpans.push(...spans); cb({ code: 0 }); },
+      forceFlush: async () => undefined,
+      shutdown: async () => undefined,
+    },
+    otlpMetricExporter: otlpMetric,
+    otlpLogExporter: {
+      export: (records, cb) => { otlpLogs.push(...records); cb({ code: 0 }); },
+      forceFlush: async () => undefined,
+      shutdown: async () => undefined,
+    },
+  });
+
+  try {
+    expect(telemetry.config.serviceName).toBe('software-factory');
+    expect(telemetry.config.deploymentEnvironment).toBe('development');
+
+    trace.getTracer('software-factory').startSpan('server.startup').end();
+    metrics.getMeter('software-factory').createCounter('factory.resource.test').add(1);
+    logEvent('info', 'RESOURCE_SANITIZED_EVENT');
+    telemetry.forwardBrowserRecords([{
+      signal: 'log',
+      ts: '2026-12-13T12:00:00.000Z',
+      level: 'info',
+      event: 'UI_RESOURCE_TEST',
+      attrs: {},
+    }]);
+
+    await telemetry.shutdown();
+
+    expect(otlpSpans.length).toBeGreaterThan(0);
+    expect(otlpMetric.getMetrics().length).toBeGreaterThan(0);
+    expect(otlpLogs.length).toBeGreaterThan(0);
+    expect(telemetry.sink.query().length).toBeGreaterThan(0);
+
+    expect(otlpSpans[0]!.resource.attributes['service.name']).toBe('software-factory');
+    expect(otlpSpans[0]!.resource.attributes['deployment.environment']).toBe('development');
+    expect(otlpMetric.getMetrics()[0]!.resource.attributes['service.name']).toBe('software-factory');
+    expect(otlpMetric.getMetrics()[0]!.resource.attributes['deployment.environment']).toBe('development');
+    const serverLog = otlpLogs.find((l) => l.body === 'RESOURCE_SANITIZED_EVENT');
+    const browserLog = otlpLogs.find((l) => l.body === 'UI_RESOURCE_TEST');
+    expect(serverLog?.resource.attributes['service.name']).toBe('software-factory');
+    expect(serverLog?.resource.attributes['deployment.environment']).toBe('development');
+    expect(browserLog?.resource.attributes['service.name']).toBe('software-factory-web');
+    expect(browserLog?.resource.attributes['deployment.environment']).toBe('development');
+
+    const serialized = JSON.stringify({
+      config: telemetry.config,
+      sink: telemetry.sink.query(),
+      otlpSpans,
+      otlpMetrics: otlpMetric.getMetrics(),
+      otlpLogs,
+    });
+    expect(serialized).not.toContain(tokenService);
+    expect(serialized).not.toContain(tokenEnv);
+  } finally {
+    await telemetry.shutdown();
+  }
+
+  // Also verify token-shaped NODE_ENV fallback is sanitized
+  const nodeEnvToken = 'Bearer secret-node-env-token';
+  const envTelemetry = startBackendTelemetry({
+    OTEL_SDK_DISABLED: 'true',
+    NODE_ENV: nodeEnvToken,
+  }, { instrumentations: [] });
+  expect(envTelemetry.config.deploymentEnvironment).toBe('development');
+  expect(JSON.stringify(envTelemetry.config)).not.toContain('secret-node-env-token');
 });

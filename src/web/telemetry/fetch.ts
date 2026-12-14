@@ -75,6 +75,10 @@ function isAbortError(error: unknown, signal?: AbortSignal | null): boolean {
   );
 }
 
+function elapsedSeconds(startedAt: number): number {
+  return Math.max(0, Math.round(((performance.now() - startedAt) / 1_000) * 1_000_000) / 1_000_000);
+}
+
 export async function tracedFetch(
   input: string,
   init?: RequestInit,
@@ -98,6 +102,8 @@ export async function tracedFetch(
   const method = (init?.method ?? 'GET').toUpperCase();
   const isSameOriginCsrfGet =
     isSameOrigin && method === 'GET' && parsed.pathname === telemetry.csrfPath;
+  const isSameOriginSetupStatusGet =
+    isSameOrigin && method === 'GET' && parsed.pathname === '/api/setup/status';
   const route = normalizeApiRoute(input);
   const parentCtx = traceContext ?? context.active();
   const span = trace.getTracer(BROWSER_TRACER_NAME).startSpan(
@@ -127,8 +133,10 @@ export async function tracedFetch(
   try {
     const response = isSameOriginCsrfGet
       ? await telemetry.runSerializedCsrfFetch(() => fetch(input, nextInit), init?.signal)
-      : await fetch(input, nextInit);
-    const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 1_000) / 1_000);
+      : isSameOriginSetupStatusGet
+        ? await telemetry.runSerializedSessionFetch(() => fetch(input, nextInit), init?.signal)
+        : await fetch(input, nextInit);
+    const durationSeconds = elapsedSeconds(startedAt);
     const status = response.status;
     const statusClass = `${Math.floor(status / 100)}xx`;
     span.setAttribute('http.response.status_code', status);
@@ -160,40 +168,40 @@ export async function tracedFetch(
       telemetry.recordMetric({
         name: 'ui.http.request.duration',
         kind: 'histogram',
-        unit: 'ms',
+        unit: 's',
         attrs: {
           'http.request.method': method,
           'http.route': route,
           'http.response.status_class': statusClass,
         },
-        value: durationMs,
+        value: durationSeconds,
         count: 1,
-        sum: durationMs,
-        min: durationMs,
-        max: durationMs,
+        sum: durationSeconds,
+        min: durationSeconds,
+        max: durationSeconds,
       });
     });
     span.end();
     return response;
   } catch (error) {
-    const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 1_000) / 1_000);
+    const durationSeconds = elapsedSeconds(startedAt);
     if (isAbortError(error, init?.signal)) {
       span.setAttribute('http.aborted', true);
       context.with(parentCtx, () => {
         telemetry.recordMetric({
           name: 'ui.http.request.duration',
           kind: 'histogram',
-          unit: 'ms',
+          unit: 's',
           attrs: {
             'http.request.method': method,
             'http.route': route,
             'http.aborted': true,
           },
-          value: durationMs,
+          value: durationSeconds,
           count: 1,
-          sum: durationMs,
-          min: durationMs,
-          max: durationMs,
+          sum: durationSeconds,
+          min: durationSeconds,
+          max: durationSeconds,
         });
       });
     } else {
@@ -215,17 +223,17 @@ export async function tracedFetch(
         telemetry.recordMetric({
           name: 'ui.http.request.duration',
           kind: 'histogram',
-          unit: 'ms',
+          unit: 's',
           attrs: {
             'http.request.method': method,
             'http.route': route,
             'error.code': safeError.code,
           },
-          value: durationMs,
+          value: durationSeconds,
           count: 1,
-          sum: durationMs,
-          min: durationMs,
-          max: durationMs,
+          sum: durationSeconds,
+          min: durationSeconds,
+          max: durationSeconds,
         });
       });
     }

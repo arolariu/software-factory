@@ -410,26 +410,46 @@ describe('tracedFetch and normalizeApiRoute', () => {
       records.some((r) => r.signal === 'trace' && r.attrs['http.route'] === '/api/telemetry/recent'),
     ).toBe(false);
 
-    // Must emit ui.http.request.duration metric
+    // Must emit ui.http.request.duration metric in seconds
     const durationMetric = records.find(
       (r) => r.signal === 'metric' && r.name === 'ui.http.request.duration' && r.attrs['http.route'] === '/api/runs/:id',
     );
     expect(durationMetric).toBeDefined();
     if (durationMetric?.signal === 'metric') {
       expect(durationMetric.kind).toBe('histogram');
-      expect(durationMetric.unit).toBe('ms');
+      expect(durationMetric.unit).toBe('s');
+      expect(typeof durationMetric.value).toBe('number');
+      expect(durationMetric.value).toBeGreaterThanOrEqual(0);
+      expect(durationMetric.value).toBeLessThan(10);
+      expect(durationMetric.count).toBe(1);
+      expect(durationMetric.sum).toBe(durationMetric.value);
+      expect(durationMetric.min).toBe(durationMetric.value);
+      expect(durationMetric.max).toBe(durationMetric.value);
     }
   });
 
-  it('handles AbortError cleanly without error status and records errors for 500/network failures', async () => {
+  it('handles AbortError cleanly without error status and records errors and second-unit durations for normal, aborted, and network-error fetches', async () => {
+    const baseNow = performance.now();
+    let offsetMs = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => baseNow + offsetMs);
+
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
       if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-err' });
       if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      if (url === '/api/runs/abort-me') throw new DOMException('Aborted', 'AbortError');
-      if (url === '/api/runs/fail-500') return new Response(null, { status: 500 });
-      if (url === '/api/runs/net-fail') throw new TypeError('Failed to fetch secret=ghp_1234567890abcdef');
+      if (url === '/api/runs/abort-me') {
+        offsetMs += 125;
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (url === '/api/runs/fail-500') {
+        offsetMs += 250;
+        return new Response(null, { status: 500 });
+      }
+      if (url === '/api/runs/net-fail') {
+        offsetMs += 375;
+        throw new TypeError('Failed to fetch secret=ghp_1234567890abcdef');
+      }
       return Response.json({});
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -449,6 +469,44 @@ describe('tracedFetch and normalizeApiRoute', () => {
     expect(abortedSpan).toBeDefined();
     if (abortedSpan?.signal === 'trace') {
       expect(abortedSpan.status).not.toBe('error');
+    }
+
+    const durationMetrics = records.filter(
+      (r) => r.signal === 'metric' && r.name === 'ui.http.request.duration',
+    );
+    expect(durationMetrics).toHaveLength(3);
+
+    const abortedDuration = durationMetrics.find((r) => r.attrs['http.aborted'] === true);
+    expect(abortedDuration).toBeDefined();
+    if (abortedDuration?.signal === 'metric') {
+      expect(abortedDuration.kind).toBe('histogram');
+      expect(abortedDuration.unit).toBe('s');
+      expect(abortedDuration.value).toBe(0.125);
+      expect(abortedDuration.sum).toBe(0.125);
+      expect(abortedDuration.min).toBe(0.125);
+      expect(abortedDuration.max).toBe(0.125);
+    }
+
+    const normalDuration = durationMetrics.find((r) => r.attrs['http.response.status_class'] === '5xx');
+    expect(normalDuration).toBeDefined();
+    if (normalDuration?.signal === 'metric') {
+      expect(normalDuration.kind).toBe('histogram');
+      expect(normalDuration.unit).toBe('s');
+      expect(normalDuration.value).toBe(0.25);
+      expect(normalDuration.sum).toBe(0.25);
+      expect(normalDuration.min).toBe(0.25);
+      expect(normalDuration.max).toBe(0.25);
+    }
+
+    const netErrorDuration = durationMetrics.find((r) => r.attrs['error.code'] === 'FETCH_FAILED');
+    expect(netErrorDuration).toBeDefined();
+    if (netErrorDuration?.signal === 'metric') {
+      expect(netErrorDuration.kind).toBe('histogram');
+      expect(netErrorDuration.unit).toBe('s');
+      expect(netErrorDuration.value).toBe(0.375);
+      expect(netErrorDuration.sum).toBe(0.375);
+      expect(netErrorDuration.min).toBe(0.375);
+      expect(netErrorDuration.max).toBe(0.375);
     }
 
     const errorMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.http.request.errors');
@@ -1193,6 +1251,286 @@ describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and 
     const [uiResp2] = await Promise.all([uiCsrf2, flush2]);
     expect(bodyCsrfCall).toBe(2);
     expect(await uiResp2.json()).toEqual({ csrfToken: 'csrf-ui-unblocked-2' });
+  });
+
+  it('serializes concurrent GET /api/setup/status and telemetry /api/auth/csrf fetches with zero overlap', async () => {
+    // Also verify passthrough when telemetry is uninitialized
+    const plainFetch = vi.fn(async () => Response.json({ state: 'needs_setup' }));
+    vi.stubGlobal('fetch', plainFetch);
+    const plainResp = await tracedFetch('/api/setup/status');
+    expect(await plainResp.json()).toEqual({ state: 'needs_setup' });
+    expect(plainFetch).toHaveBeenCalledWith('/api/setup/status', undefined);
+
+    let inFlightSessionAcquire = 0;
+    let maxConcurrentSessionAcquire = 0;
+    let csrfCalls = 0;
+    let setupCalls = 0;
+    const order: string[] = [];
+    let csrfGate: PromiseWithResolvers<Response> | null = null;
+    let setupGate: PromiseWithResolvers<Response> | null = null;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        csrfCalls += 1;
+        order.push(`csrf:start:${csrfCalls}`);
+        inFlightSessionAcquire += 1;
+        maxConcurrentSessionAcquire = Math.max(maxConcurrentSessionAcquire, inFlightSessionAcquire);
+        try {
+          if (csrfGate) {
+            const pending = csrfGate;
+            csrfGate = null;
+            return await pending.promise;
+          }
+          return Response.json({ csrfToken: `csrf-setup-${csrfCalls}` });
+        } finally {
+          inFlightSessionAcquire -= 1;
+          order.push(`csrf:end:${csrfCalls}`);
+        }
+      }
+      if (url === '/api/setup/status') {
+        setupCalls += 1;
+        order.push(`setup:start:${setupCalls}`);
+        inFlightSessionAcquire += 1;
+        maxConcurrentSessionAcquire = Math.max(maxConcurrentSessionAcquire, inFlightSessionAcquire);
+        try {
+          if (setupGate) {
+            const pending = setupGate;
+            setupGate = null;
+            return await pending.promise;
+          }
+          return Response.json({ state: 'ready', csrfToken: 'must-not-be-cached' });
+        } finally {
+          inFlightSessionAcquire -= 1;
+          order.push(`setup:end:${setupCalls}`);
+        }
+      }
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // (a) Telemetry /api/auth/csrf starts first; concurrent GET /api/setup/status must wait
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const gateCsrfFirst = Promise.withResolvers<Response>();
+    csrfGate = gateCsrfFirst;
+    logUiEvent('info', 'SETUP_SERIALIZE_CSRF_FIRST');
+    const flushFirst = activeHandle.flush();
+    await vi.waitFor(() => expect(csrfCalls).toBe(1));
+
+    const setupWhileCsrf = tracedFetch('/api/setup/status');
+    await Promise.resolve();
+    expect(setupCalls).toBe(0); // Must wait behind telemetry /api/auth/csrf!
+
+    gateCsrfFirst.resolve(Response.json({ csrfToken: 'csrf-setup-1' }));
+    const [setupResp1] = await Promise.all([setupWhileCsrf, flushFirst]);
+    expect(setupResp1.ok).toBe(true);
+    expect(setupCalls).toBe(1);
+    expect(maxConcurrentSessionAcquire).toBe(1);
+    expect(order).toEqual(['csrf:start:1', 'csrf:end:1', 'setup:start:1', 'setup:end:1']);
+
+    // (b) GET /api/setup/status starts first; concurrent telemetry flush waits and does NOT cache csrfToken from /api/setup/status
+    await activeHandle.shutdown();
+    order.length = 0;
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const gateSetupFirst = Promise.withResolvers<Response>();
+    setupGate = gateSetupFirst;
+    const setupFirst = tracedFetch('/api/setup/status');
+    await vi.waitFor(() => expect(setupCalls).toBe(2));
+
+    logUiEvent('info', 'SETUP_SERIALIZE_SETUP_FIRST');
+    const flushWhileSetup = activeHandle.flush();
+    await Promise.resolve();
+    expect(csrfCalls).toBe(1); // Telemetry /api/auth/csrf must wait behind GET /api/setup/status!
+
+    gateSetupFirst.resolve(Response.json({ state: 'needs_owner', csrfToken: 'must-not-be-cached' }));
+    const [setupResp2] = await Promise.all([setupFirst, flushWhileSetup]);
+    expect(await setupResp2.json()).toEqual({ state: 'needs_owner', csrfToken: 'must-not-be-cached' });
+    expect(csrfCalls).toBe(2); // Telemetry still fetched real /api/auth/csrf after /api/setup/status finished!
+    expect(maxConcurrentSessionAcquire).toBe(1);
+    expect(order).toEqual(['setup:start:2', 'setup:end:2', 'csrf:start:2', 'csrf:end:2']);
+
+    const ingestBatches = parseIngestedBatches(fetchMock.mock.calls);
+    expect(ingestBatches.at(-1)?.headers.get('X-CSRF-Token')).toBe('csrf-setup-2');
+  });
+
+  it('times out a stalled ingest POST, a stalled 403 response.json() body, and a stalled 403 retry POST after ingestTimeoutMs and recovers cleanly', async () => {
+    vi.useFakeTimers();
+
+    // (a) Stalled POST /api/telemetry/ingest
+    let postCall = 0;
+    let firstPostAborted = false;
+    const postA1Started = Promise.withResolvers<void>();
+    const deliveredA: string[] = [];
+    const fetchMockA = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-ingest-a' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        postCall += 1;
+        if (postCall === 1) {
+          postA1Started.resolve();
+          return await new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => {
+              firstPostAborted = true;
+              reject(init.signal?.reason);
+            }, { once: true });
+          });
+        }
+        const body = JSON.parse(String(init.body)) as { records: BrowserIngestRecord[] };
+        for (const rec of body.records) {
+          if (rec.signal === 'log') deliveredA.push(rec.event);
+        }
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMockA);
+
+    activeHandle = initBrowserTelemetry({
+      flushIntervalMs: 60_000,
+      ingestTimeoutMs: 50,
+      backoffBaseMs: 200,
+    });
+    await activeHandle.ready;
+
+    logUiEvent('info', 'STALLED_INGEST_POST');
+    const flushA1 = activeHandle.flush();
+    await postA1Started.promise;
+    expect(postCall).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(50);
+    await flushA1;
+    expect(firstPostAborted).toBe(true);
+
+    // Backoff (server_error) is active and not cleared by notifyAuthReady()
+    activeHandle.notifyAuthReady();
+    await activeHandle.flush();
+    expect(postCall).toBe(1);
+
+    // After backoff expires, #inFlight was cleared and requeued batch delivers cleanly
+    await vi.advanceTimersByTimeAsync(200);
+    await activeHandle.flush();
+    expect(postCall).toBe(2);
+    expect(deliveredA).toContain('STALLED_INGEST_POST');
+
+    // (b) 403 response whose .json() body stalls
+    await activeHandle.shutdown();
+    let postCallB = 0;
+    const bodyB1Started = Promise.withResolvers<void>();
+    const deliveredB: string[] = [];
+    const fetchMockB = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-ingest-b' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        postCallB += 1;
+        if (postCallB === 1) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers(),
+            json: () => {
+              bodyB1Started.resolve();
+              return new Promise<never>(() => {});
+            },
+          } as unknown as Response;
+        }
+        const body = JSON.parse(String(init.body)) as { records: BrowserIngestRecord[] };
+        for (const rec of body.records) {
+          if (rec.signal === 'log') deliveredB.push(rec.event);
+        }
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMockB);
+
+    activeHandle = initBrowserTelemetry({
+      flushIntervalMs: 60_000,
+      ingestTimeoutMs: 50,
+      backoffBaseMs: 200,
+    });
+    await activeHandle.ready;
+
+    logUiEvent('info', 'STALLED_403_BODY');
+    const flushB1 = activeHandle.flush();
+    await bodyB1Started.promise;
+    expect(postCallB).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(50);
+    await flushB1;
+
+    await vi.advanceTimersByTimeAsync(200);
+    await activeHandle.flush();
+    expect(postCallB).toBe(2);
+    expect(deliveredB).toContain('STALLED_403_BODY');
+
+    // (c) Stalled retry POST after 403 CSRF_INVALID token refresh
+    await activeHandle.shutdown();
+    let postCallC = 0;
+    let csrfCallC = 0;
+    let retryPostAborted = false;
+    const retryPostCStarted = Promise.withResolvers<void>();
+    const deliveredC: string[] = [];
+    const fetchMockC = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        csrfCallC += 1;
+        return Response.json({ csrfToken: `csrf-ingest-c-${csrfCallC}` });
+      }
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        postCallC += 1;
+        if (postCallC === 1) {
+          return Response.json({ code: 'CSRF_INVALID' }, { status: 403 });
+        }
+        if (postCallC === 2) {
+          retryPostCStarted.resolve();
+          return await new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => {
+              retryPostAborted = true;
+              reject(init.signal?.reason);
+            }, { once: true });
+          });
+        }
+        const body = JSON.parse(String(init.body)) as { records: BrowserIngestRecord[] };
+        for (const rec of body.records) {
+          if (rec.signal === 'log') deliveredC.push(rec.event);
+        }
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMockC);
+
+    activeHandle = initBrowserTelemetry({
+      flushIntervalMs: 60_000,
+      ingestTimeoutMs: 50,
+      backoffBaseMs: 200,
+    });
+    await activeHandle.ready;
+
+    logUiEvent('info', 'STALLED_RETRY_POST');
+    const flushC1 = activeHandle.flush();
+    await retryPostCStarted.promise;
+    expect(postCallC).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(50);
+    await flushC1;
+    expect(retryPostAborted).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(200);
+    await activeHandle.flush();
+    expect(postCallC).toBe(3);
+    expect(deliveredC).toContain('STALLED_RETRY_POST');
   });
 
   it('notifyAuthReady clears 401 auth backoff, but preserves 429 Retry-After and 500 server-error backoff', async () => {

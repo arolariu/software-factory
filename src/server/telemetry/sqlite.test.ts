@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiFailure } from '../http/problems.js';
 import { openDatabase } from '../persistence/open.js';
 import { startBackendTelemetry } from './sdk.js';
 import { instrumentDatabase, parseSqlSummary } from './sqlite.js';
@@ -336,6 +337,84 @@ describe('instrumentDatabase', () => {
       expect(failedBackup?.status.code).toBe(SpanStatusCode.ERROR);
     } finally {
       vaultDb.close();
+      await telemetry.shutdown();
+    }
+  });
+
+  it('does not count application exceptions thrown inside db.transaction as DB errors, while still recording real SqliteError failures', async () => {
+    const spans = new InMemorySpanExporter();
+    const logExporter = new InMemoryLogRecordExporter();
+    const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+    const reader = new PeriodicExportingMetricReader({ exporter: metricExporter, exportIntervalMillis: 60_000 });
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+      logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+      metricReaders: [reader],
+      instrumentations: [],
+    });
+
+    const db = instrumentDatabase(new SQLite(':memory:'), 'factory');
+    try {
+      const appError = new ApiFailure('ACCESS_DENIED');
+      const appFailTx = db.transaction(() => {
+        throw appError;
+      });
+      expect(() => appFailTx()).toThrow(appError);
+
+      const stringFailTx = db.transaction(() => {
+        throw 'AGENT_CHANGED';
+      });
+      expect(() => stringFailTx()).toThrow('AGENT_CHANGED');
+
+      const txSpansAfterApp = spans.getFinishedSpans().filter((s) => s.name === 'sqlite.transaction');
+      expect(txSpansAfterApp).toHaveLength(2);
+      for (const txSpan of txSpansAfterApp) {
+        expect(txSpan.status.code).not.toBe(SpanStatusCode.ERROR);
+      }
+      expect(logExporter.getFinishedLogRecords()).toHaveLength(0);
+
+      const metricsAfterApp = await reader.collect();
+      const appMetricList = metricsAfterApp.resourceMetrics.scopeMetrics.flatMap((sm) => sm.metrics);
+      const dbErrorsAfterApp = appMetricList.find((m) => m.descriptor.name === 'factory.db.errors');
+      expect(dbErrorsAfterApp).toBeUndefined();
+      const dbDurationAfterApp = appMetricList.find((m) => m.descriptor.name === 'factory.db.query.duration');
+      expect(dbDurationAfterApp).toBeDefined();
+      const txDurationDp = dbDurationAfterApp?.dataPoints.find((dp) => dp.attributes['db.operation'] === 'tx');
+      expect(txDurationDp).toBeDefined();
+      expect((txDurationDp?.value as { count?: number })?.count).toBe(2);
+
+      // Now throw a real SqliteError inside db.transaction
+      const sqliteError = new SQLite.SqliteError('database is locked', 'SQLITE_BUSY');
+      const sqliteFailTx = db.transaction(() => {
+        throw sqliteError;
+      });
+      expect(() => sqliteFailTx()).toThrow(sqliteError);
+
+      const failedTxSpan = spans.getFinishedSpans().filter((s) => s.name === 'sqlite.transaction').at(-1);
+      expect(failedTxSpan?.status.code).toBe(SpanStatusCode.ERROR);
+      expect(failedTxSpan?.status.message).toBe('SQLITE_BUSY');
+
+      const failureLogs = logExporter.getFinishedLogRecords().filter((r) => r.body === 'OPERATION_FAILED');
+      expect(failureLogs).toHaveLength(1);
+      expect(failureLogs[0]?.attributes).toMatchObject({
+        'db.system': 'sqlite',
+        'db.instance': 'factory',
+        'db.operation': 'tx',
+        'error.code': 'SQLITE_BUSY',
+      });
+
+      const metricsAfterSqlite = await reader.collect();
+      const sqliteMetricList = metricsAfterSqlite.resourceMetrics.scopeMetrics.flatMap((sm) => sm.metrics);
+      const dbErrorsAfterSqlite = sqliteMetricList.find((m) => m.descriptor.name === 'factory.db.errors');
+      expect(dbErrorsAfterSqlite).toBeDefined();
+      expect(dbErrorsAfterSqlite?.dataPoints).toHaveLength(1);
+      expect(dbErrorsAfterSqlite?.dataPoints[0]?.value).toBe(1);
+
+      // Error subclass with name === 'SqliteError' is also classified as a SQLite error
+      const namedSqliteErr = Object.assign(new Error('corrupt'), { name: 'SqliteError', code: 'SQLITE_CORRUPT' });
+      expect(() => db.transaction(() => { throw namedSqliteErr; })()).toThrow(namedSqliteErr);
+    } finally {
+      db.close();
       await telemetry.shutdown();
     }
   });

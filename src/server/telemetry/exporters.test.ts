@@ -20,6 +20,8 @@ import {
 import {
   AggregationTemporality,
   DataPointType,
+  MeterProvider,
+  PeriodicExportingMetricReader,
   type PushMetricExporter,
   type ResourceMetrics,
 } from '@opentelemetry/sdk-metrics';
@@ -287,10 +289,10 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
     expect(consumer.error).toEqual({ type: 'Error', code: 'JOB_TIMEOUT' });
   });
 
-  it('NdjsonMetricExporter emits counter, up_down_counter, gauge, and histogram while stripping correlation IDs', async () => {
+  it('NdjsonMetricExporter emits delta temporality, startTs, and histogram buckets while stripping correlation IDs', async () => {
     const sink = createTelemetrySink();
     const metricExporter = new NdjsonMetricExporter(sink);
-    expect(metricExporter.selectAggregationTemporality()).toBe(AggregationTemporality.CUMULATIVE);
+    expect(metricExporter.selectAggregationTemporality()).toBe(AggregationTemporality.DELTA);
 
     const resourceMetrics: ResourceMetrics = {
       resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
@@ -300,7 +302,7 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
           metrics: [
             {
               descriptor: { name: 'factory.run.started', description: '', unit: '1', valueType: ValueType.INT },
-              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              aggregationTemporality: AggregationTemporality.DELTA,
               dataPointType: DataPointType.SUM,
               isMonotonic: true,
               dataPoints: [
@@ -314,7 +316,7 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
             },
             {
               descriptor: { name: 'http.server.request.active', description: '', unit: '', valueType: ValueType.INT },
-              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              aggregationTemporality: AggregationTemporality.DELTA,
               dataPointType: DataPointType.SUM,
               isMonotonic: false,
               dataPoints: [
@@ -341,7 +343,7 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
             },
             {
               descriptor: { name: 'http.server.request.duration', description: '', unit: 'ms', valueType: ValueType.DOUBLE },
-              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              aggregationTemporality: AggregationTemporality.DELTA,
               dataPointType: DataPointType.HISTOGRAM,
               dataPoints: [
                 {
@@ -412,29 +414,187 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
       throw new Error('expected metrics');
     }
 
+    const expectedStartTs = new Date(1_700_000_000 * 1_000).toISOString();
     expect(counter.kind).toBe('counter');
+    expect(counter.temporality).toBe('delta');
+    expect(counter.startTs).toBe(expectedStartTs);
     expect(counter.value).toBe(3);
     expect(counter.attrs).toEqual({ 'run.mode': 'factory_managed' });
 
     expect(upDown.kind).toBe('up_down_counter');
+    expect(upDown.temporality).toBe('delta');
+    expect(upDown.startTs).toBe(expectedStartTs);
     expect(upDown.value).toBe(2);
     expect(upDown.attrs).toEqual({ 'http.route': '/api/runs' });
 
     expect(gauge.kind).toBe('gauge');
+    expect(gauge.temporality).toBe('cumulative');
+    expect(gauge.startTs).toBe(expectedStartTs);
     expect(gauge.value).toBe(1);
     expect(gauge.attrs).toEqual({ 'byoc.state': 'connected' });
 
     expect(hist.kind).toBe('histogram');
+    expect(hist.temporality).toBe('delta');
+    expect(hist.startTs).toBe(expectedStartTs);
     expect(hist.unit).toBe('ms');
     expect(hist.count).toBe(3);
     expect(hist.sum).toBe(75);
     expect(hist.min).toBe(5);
     expect(hist.max).toBe(45);
+    expect(hist.buckets).toEqual({ boundaries: [10, 50], counts: [1, 2, 0] });
     expect(hist.attrs).toEqual({ 'http.route': '/api/runs' });
 
     expect(expHist.kind).toBe('histogram');
+    expect(expHist.temporality).toBe('cumulative');
+    expect(expHist.buckets).toBeUndefined();
     expect(expHist.count).toBe(2);
     expect(expHist.attrs).toEqual({ 'db.operation': 'select' });
+  });
+
+  it('NdjsonMetricExporter emits non-cumulative delta increments and histogram buckets across two real MeterProvider exports', async () => {
+    const sink = createTelemetrySink();
+    const metricExporter = new NdjsonMetricExporter(sink);
+    const reader = new PeriodicExportingMetricReader({
+      exporter: metricExporter,
+      exportIntervalMillis: 60_000,
+    });
+    const meterProvider = new MeterProvider({
+      resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+      readers: [reader],
+    });
+    try {
+      const meter = meterProvider.getMeter('software-factory');
+      const counter = meter.createCounter('factory.delta.count', { unit: '1' });
+      const hist = meter.createHistogram('factory.delta.duration', { unit: 's' });
+
+      counter.add(2, { 'operation.outcome': 'success' });
+      hist.record(0.02, { 'operation.outcome': 'success' });
+      await reader.forceFlush();
+
+      counter.add(3, { 'operation.outcome': 'success' });
+      hist.record(4, { 'operation.outcome': 'success' });
+      await reader.forceFlush();
+
+      const counterRecords = sink.query({ signal: 'metric' }).filter(
+        (r) => r.signal === 'metric' && r.name === 'factory.delta.count',
+      );
+      expect(counterRecords).toHaveLength(2);
+      expect(counterRecords.every((r) => Value.Check(TelemetryRecordSchema, r))).toBe(true);
+      if (counterRecords[0]?.signal !== 'metric' || counterRecords[1]?.signal !== 'metric') {
+        throw new Error('expected metrics');
+      }
+      expect(counterRecords[0].temporality).toBe('delta');
+      expect(counterRecords[1].temporality).toBe('delta');
+      expect(counterRecords[0].startTs).toBeDefined();
+      expect(counterRecords[1].startTs).toBeDefined();
+      // Delta values are interval increments (2 then 3), NOT cumulative (2 then 5)
+      expect([counterRecords[0].value, counterRecords[1].value]).toEqual([2, 3]);
+
+      const histRecords = sink.query({ signal: 'metric' }).filter(
+        (r) => r.signal === 'metric' && r.name === 'factory.delta.duration',
+      );
+      expect(histRecords).toHaveLength(2);
+      expect(histRecords.every((r) => Value.Check(TelemetryRecordSchema, r))).toBe(true);
+      if (histRecords[0]?.signal !== 'metric' || histRecords[1]?.signal !== 'metric') {
+        throw new Error('expected metrics');
+      }
+      expect(histRecords[0].temporality).toBe('delta');
+      expect(histRecords[0].count).toBe(1);
+      expect(histRecords[0].buckets?.boundaries.length).toBeGreaterThan(0);
+      expect(histRecords[0].buckets?.counts.reduce((a, b) => a + b, 0)).toBe(1);
+      expect(histRecords[1].temporality).toBe('delta');
+      expect(histRecords[1].count).toBe(1);
+      expect(histRecords[1].buckets?.counts.reduce((a, b) => a + b, 0)).toBe(1);
+    } finally {
+      await meterProvider.shutdown();
+    }
+  });
+
+  it('preserves sanitized span links across NdjsonSpanExporter, sanitizeBrowserIngestRecord, and forwardBrowserRecordsToOtlp', () => {
+    const sink = createTelemetrySink();
+    const spanExporter = new NdjsonSpanExporter(sink);
+    const validLinkA = { traceId: 'a'.repeat(32), spanId: '1'.repeat(16) };
+    const validLinkB = { traceId: 'b'.repeat(32), spanId: '2'.repeat(16) };
+    const rawLinks = [
+      { context: { ...validLinkA, traceFlags: 1 } },
+      { context: { traceId: 'invalid', spanId: '3'.repeat(16), traceFlags: 1 } },
+      ...Array.from({ length: 40 }, () => ({ context: { ...validLinkB, traceFlags: 1 } })),
+    ];
+
+    spanExporter.export([
+      {
+        name: 'job.execute',
+        kind: SpanKind.INTERNAL,
+        spanContext: () => ({ traceId: 'c'.repeat(32), spanId: '4'.repeat(16), traceFlags: 1 }),
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 5_000_000],
+        duration: [0, 5_000_000],
+        status: { code: SpanStatusCode.OK },
+        attributes: {},
+        links: rawLinks,
+        events: [],
+        ended: true,
+        resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+        instrumentationScope: { name: 'software-factory.domain' },
+        droppedAttributesCount: 0,
+        droppedEventsCount: 0,
+        droppedLinksCount: 0,
+      },
+    ], () => undefined);
+
+    const serverTrace = sink.query({ signal: 'trace' })[0]!;
+    expect(Value.Check(TelemetryRecordSchema, serverTrace)).toBe(true);
+    if (serverTrace.signal !== 'trace') throw new Error('expected trace');
+    expect(serverTrace.links).toHaveLength(32);
+    expect(serverTrace.links![0]).toEqual(validLinkA);
+    expect(serverTrace.links![1]).toEqual(validLinkB);
+
+    const browserTrace: BrowserIngestRecord = {
+      signal: 'trace',
+      ts: '2026-12-13T12:00:00.000Z',
+      startTimeUnixNano: '1700000000000000000',
+      endTimeUnixNano: '1700000000010000000',
+      traceId: 'd'.repeat(32),
+      spanId: '5'.repeat(16),
+      name: 'ui.action.launch',
+      kind: 'internal',
+      status: 'ok',
+      durationMs: 10,
+      attrs: {},
+      links: [validLinkA],
+    };
+    const sanitizedBrowserTrace = sink.write(sanitizeBrowserIngestRecord(browserTrace));
+    expect(Value.Check(TelemetryRecordSchema, sanitizedBrowserTrace)).toBe(true);
+    if (sanitizedBrowserTrace.signal !== 'trace') throw new Error('expected trace');
+    expect(sanitizedBrowserTrace.links).toEqual([validLinkA]);
+
+    const browserMetric: BrowserIngestRecord = {
+      signal: 'metric',
+      ts: '2026-12-13T12:00:00.000Z',
+      name: 'ui.http.request.duration',
+      kind: 'histogram',
+      unit: 'ms',
+      attrs: {},
+      count: 1,
+      sum: 15,
+      buckets: { boundaries: [5, 10, 25], counts: [0, 0, 1, 0] },
+    };
+    const sanitizedBrowserMetric = sink.write(sanitizeBrowserIngestRecord(browserMetric));
+    expect(Value.Check(TelemetryRecordSchema, sanitizedBrowserMetric)).toBe(true);
+    if (sanitizedBrowserMetric.signal !== 'metric') throw new Error('expected metric');
+    expect(sanitizedBrowserMetric.temporality).toBe('delta');
+    expect(sanitizedBrowserMetric.buckets).toEqual({ boundaries: [5, 10, 25], counts: [0, 0, 1, 0] });
+
+    const otlpSpans: ReadableSpan[] = [];
+    forwardBrowserRecordsToOtlp(
+      [browserTrace],
+      { serviceName: 'software-factory', serviceVersion: '0.1.0', deploymentEnvironment: 'test' },
+      { trace: { export: (s, cb) => { otlpSpans.push(...s); cb({ code: 0 }); }, shutdown: async () => undefined } },
+    );
+    expect(otlpSpans).toHaveLength(1);
+    expect(otlpSpans[0]!.links).toEqual([
+      { context: { traceId: validLinkA.traceId, spanId: validLinkA.spanId, traceFlags: 1 } },
+    ]);
   });
 
   it('NdjsonLogRecordExporter writes sanitized LogTelemetryRecord with trace correlation and SafeErrorInfo', async () => {

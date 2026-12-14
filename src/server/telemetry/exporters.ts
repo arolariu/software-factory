@@ -12,6 +12,7 @@ import type { LogRecordExporter, ReadableLogRecord } from '@opentelemetry/sdk-lo
 import {
   AggregationTemporality,
   DataPointType,
+  type InstrumentType,
   type MetricData,
   type PushMetricExporter,
   type ResourceMetrics,
@@ -20,6 +21,7 @@ import type { ReadableSpan, SpanExporter, TimedEvent } from '@opentelemetry/sdk-
 import type {
   BrowserIngestRecord,
   LogTelemetryRecord,
+  MetricTelemetryRecord,
   SafeErrorInfo,
   TraceTelemetryRecord,
 } from '../../shared/api/telemetry-schemas.js';
@@ -39,7 +41,10 @@ type LogExportCallback = Parameters<LogRecordExporter['export']>[1];
 
 const EXPORT_SUCCESS = { code: 0 } as const;
 const MAX_EVENTS = 64;
+const MAX_LINKS = 32;
 const MAX_ERROR_FRAMES = 6;
+const MAX_HISTOGRAM_BOUNDARIES = 64;
+const MAX_HISTOGRAM_COUNTS = 65;
 const MAX_SERVICE_NAME_LENGTH = 120;
 const MAX_BROWSER_BASE_SERVICE_NAME_LENGTH = 116;
 const SAFE_EVENT_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/;
@@ -286,6 +291,32 @@ function sanitizeSpanEvents(events: readonly TimedEvent[]): NonNullable<TraceTel
   return out;
 }
 
+function sanitizeSpanLinks(
+  links: readonly { context?: { traceId?: unknown; spanId?: unknown }; traceId?: unknown; spanId?: unknown }[],
+): NonNullable<TraceTelemetryRecord['links']> {
+  const out: NonNullable<TraceTelemetryRecord['links']> = [];
+  for (const link of links) {
+    if (out.length >= MAX_LINKS) break;
+    const traceId = sanitizeTraceId(link.context ? link.context.traceId : link.traceId);
+    const spanId = sanitizeSpanId(link.context ? link.context.spanId : link.spanId);
+    if (traceId && spanId) {
+      out.push({ traceId, spanId });
+    }
+  }
+  return out;
+}
+
+function sanitizeMetricBuckets(
+  raw: { boundaries: readonly number[]; counts: readonly number[] } | undefined,
+): MetricTelemetryRecord['buckets'] | undefined {
+  if (!raw) return undefined;
+  const boundaries = raw.boundaries.filter((b) => Number.isFinite(b)).slice(0, MAX_HISTOGRAM_BOUNDARIES);
+  const counts = raw.counts
+    .slice(0, MAX_HISTOGRAM_COUNTS)
+    .map((c) => (Number.isFinite(c) && c >= 0 ? Math.floor(c) : 0));
+  return { boundaries, counts };
+}
+
 export class NdjsonSpanExporter implements SpanExporter {
   readonly #sink: TelemetrySink;
   readonly #defaultService: string;
@@ -301,6 +332,7 @@ export class NdjsonSpanExporter implements SpanExporter {
       const parentSpanId = span.parentSpanContext?.spanId;
       const attrs = sanitizeAttributes(span.attributes as Record<string, unknown>);
       const events = sanitizeSpanEvents(span.events);
+      const links = sanitizeSpanLinks(span.links);
       const error = extractSpanError(span, attrs);
 
       this.#sink.write({
@@ -317,6 +349,7 @@ export class NdjsonSpanExporter implements SpanExporter {
         durationMs: hrTimeToMs(span.duration),
         attrs,
         ...(events.length > 0 ? { events } : {}),
+        ...(links.length > 0 ? { links } : {}),
         ...(error ? { error } : {}),
       });
     }
@@ -341,8 +374,8 @@ export class NdjsonMetricExporter implements PushMetricExporter {
     this.#defaultService = defaultService;
   }
 
-  selectAggregationTemporality(): AggregationTemporality {
-    return AggregationTemporality.CUMULATIVE;
+  selectAggregationTemporality(_instrumentType?: InstrumentType): AggregationTemporality {
+    return AggregationTemporality.DELTA;
   }
 
   export(metrics: ResourceMetrics, resultCallback: MetricExportCallback): void {
@@ -352,6 +385,9 @@ export class NdjsonMetricExporter implements PushMetricExporter {
       for (const metricData of scopeMetrics.metrics) {
         const name = sanitizeMetricName(metricData.descriptor.name);
         const unit = sanitizeUnit(metricData.descriptor.unit);
+        const temporality = metricData.aggregationTemporality === AggregationTemporality.DELTA
+          ? 'delta'
+          : 'cumulative';
 
         if (metricData.dataPointType === DataPointType.SUM || metricData.dataPointType === DataPointType.GAUGE) {
           const kind = metricData.dataPointType === DataPointType.GAUGE
@@ -363,6 +399,8 @@ export class NdjsonMetricExporter implements PushMetricExporter {
             this.#sink.write({
               signal: 'metric',
               ts: hrTimeToIso(dp.endTime),
+              startTs: hrTimeToIso(dp.startTime),
+              temporality,
               source: 'server',
               service,
               name,
@@ -372,11 +410,34 @@ export class NdjsonMetricExporter implements PushMetricExporter {
               value: dp.value,
             });
           }
+        } else if (metricData.dataPointType === DataPointType.HISTOGRAM) {
+          for (const dp of metricData.dataPoints) {
+            const buckets = sanitizeMetricBuckets(dp.value.buckets);
+            this.#sink.write({
+              signal: 'metric',
+              ts: hrTimeToIso(dp.endTime),
+              startTs: hrTimeToIso(dp.startTime),
+              temporality,
+              source: 'server',
+              service,
+              name,
+              kind: 'histogram',
+              ...(unit ? { unit } : {}),
+              attrs: sanitizeAttributes(dp.attributes as Record<string, unknown>, { forMetric: true }),
+              count: dp.value.count,
+              ...(dp.value.sum !== undefined ? { sum: dp.value.sum } : {}),
+              ...(dp.value.min !== undefined ? { min: dp.value.min } : {}),
+              ...(dp.value.max !== undefined ? { max: dp.value.max } : {}),
+              ...(buckets ? { buckets } : {}),
+            });
+          }
         } else {
           for (const dp of metricData.dataPoints) {
             this.#sink.write({
               signal: 'metric',
               ts: hrTimeToIso(dp.endTime),
+              startTs: hrTimeToIso(dp.startTime),
+              temporality,
               source: 'server',
               service,
               name,
@@ -480,6 +541,7 @@ export function sanitizeBrowserIngestRecord(
     const spanKind = WIRE_KIND_TO_SPAN_KIND[record.kind];
     const startTime = unixNanoToHrTime(record.startTimeUnixNano);
     const error = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
+    const links = record.links ? sanitizeSpanLinks(record.links) : [];
     const events = (record.events ?? []).slice(0, MAX_EVENTS).map((event) => {
       const name = sanitizeSpanEventName(event.name);
       const attrs = event.attrs ? sanitizeAttributes(event.attrs) : {};
@@ -503,6 +565,7 @@ export function sanitizeBrowserIngestRecord(
       durationMs: Number.isFinite(record.durationMs) ? Math.max(0, record.durationMs) : 0,
       attrs: sanitizeAttributes(record.attrs),
       ...(events.length > 0 ? { events } : {}),
+      ...(links.length > 0 ? { links } : {}),
       ...(error ? { error } : {}),
     };
   }
@@ -511,9 +574,11 @@ export function sanitizeBrowserIngestRecord(
 
   if (record.signal === 'metric') {
     const unit = sanitizeUnit(record.unit);
+    const buckets = sanitizeMetricBuckets(record.buckets);
     return {
       signal: 'metric',
       ts,
+      temporality: 'delta',
       source: 'browser',
       service,
       ...(record.traceId ? { traceId: record.traceId } : {}),
@@ -527,6 +592,7 @@ export function sanitizeBrowserIngestRecord(
       ...(record.sum !== undefined ? { sum: record.sum } : {}),
       ...(record.min !== undefined ? { min: record.min } : {}),
       ...(record.max !== undefined ? { max: record.max } : {}),
+      ...(buckets ? { buckets } : {}),
     };
   }
 
@@ -598,7 +664,7 @@ const DEFAULT_MAX_BROWSER_METRIC_SERIES = 2_000;
 const DEFAULT_HISTOGRAM_MS_BOUNDARIES: readonly number[] = [
   5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000,
 ];
-const DEFAULT_HISTOGRAM_S_BOUNDARIES: readonly number[] = [
+export const DEFAULT_HISTOGRAM_S_BOUNDARIES: readonly number[] = [
   0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
 ];
 
@@ -837,6 +903,11 @@ export function forwardBrowserRecordsToOtlp(
         };
         events.push({ name: 'exception', time: endTime, attributes: exceptionAttrs });
       }
+      const links = record.links
+        ? sanitizeSpanLinks(record.links).map((link) => ({
+            context: { traceId: link.traceId, spanId: link.spanId, traceFlags: TraceFlags.SAMPLED },
+          }))
+        : [];
       const spanContext = { traceId: record.traceId, spanId: record.spanId, traceFlags: TraceFlags.SAMPLED };
       const parentSpanContext = record.parentSpanId
         ? { traceId: record.traceId, spanId: record.parentSpanId, traceFlags: TraceFlags.SAMPLED }
@@ -855,7 +926,7 @@ export function forwardBrowserRecordsToOtlp(
           ...(safeError ? { message: safeError.code } : {}),
         },
         attributes: sanitizeAttributes(record.attrs),
-        links: [],
+        links,
         events,
         ended: true,
         resource,

@@ -1,9 +1,13 @@
 import { context, metrics, SpanKind, trace, type Attributes, type Span } from '@opentelemetry/api';
-import type SQLite from 'better-sqlite3';
+import SQLite from 'better-sqlite3';
 import { recordSafeFailure } from './errors.js';
 import { isTelemetrySuppressed } from './fastify.js';
 import { logEvent } from './logger.js';
 import { matchesSecretPattern } from './sanitize.js';
+
+function isSqliteError(error: unknown): boolean {
+  return error instanceof SQLite.SqliteError || (error instanceof Error && error.name === 'SqliteError');
+}
 
 export type DbInstance = 'factory' | 'vault';
 export type DbOperation = 'select' | 'insert' | 'update' | 'delete' | 'pragma' | 'other';
@@ -358,8 +362,12 @@ export function instrumentDatabase(
         return result;
       } catch (error) {
         const durationMs = performance.now() - start;
-        const info = recordSafeFailure(error, 'error', attrs);
-        recordMetrics(operation, table, durationMs, info.code);
+        if (operation === 'tx' && !isSqliteError(error)) {
+          recordMetrics(operation, table, durationMs);
+        } else {
+          const info = recordSafeFailure(error, 'error', attrs);
+          recordMetrics(operation, table, durationMs, info.code);
+        }
         throw error;
       } finally {
         span.end();
