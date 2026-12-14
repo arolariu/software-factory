@@ -70,6 +70,24 @@ interface VersionContent {
 interface Provenance { author: Author; sourceRelease: string | null; note: string | null; at: number }
 type Secret = { state: 'unset' } | { state: 'unconfirmed'; row: SecretRecord } | { state: 'set'; row: SecretRecord; value: string };
 
+export interface GatewayServerVersion {
+  serverId: string;
+  serverName: string;
+  version: number;
+  transport: Transport;
+  target: string;
+  timeoutMs: number;
+  url?: string;
+  headers?: Record<string, string>;
+  secretValues: string[];
+  secretProblem: null | { code: 'SECRET_UNSET' | 'SECRET_UNCONFIRMED'; secretName: string };
+}
+
+export interface GatewayListingResult {
+  listing: ToolListing;
+  diff: { added: string[]; removed: string[]; changed: string[] };
+}
+
 export interface ServerSnapshot {
   id: string;
   name: string;
@@ -199,6 +217,10 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
     `${latest} WHERE (s.archived_at IS NOT NULL) = ? AND s.name > ? ORDER BY s.name LIMIT ?`);
   const versionsOf = db.prepare<[string], VersionRecord>(`SELECT version, transport, settings_json, timeout_ms, target,
     declared_tools_json, author, note, created_at, source_release FROM mcp_server_versions WHERE server_id = ? ORDER BY version DESC`);
+  const versionOf = db.prepare<[string, number], {
+    id: string; name: string; origin: Origin; version: number; transport: Transport; settings_json: string; timeout_ms: number; target: string;
+  }>(`SELECT s.id, s.name, s.origin, v.version, v.transport, v.settings_json, v.timeout_ms, v.target
+    FROM mcp_servers s JOIN mcp_server_versions v ON v.server_id = s.id WHERE s.id = ? AND v.version = ?`);
   const byOwnerPlugin = db.prepare<[string], ServerRecord>(`${latest} WHERE s.owner_plugin_id = ? ORDER BY s.name`);
   const insertServer = db.prepare<[string, string, Origin, number]>(
     'INSERT INTO mcp_servers (id, name, origin, created_at) VALUES (?, ?, ?, ?)');
@@ -278,7 +300,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
   // A secret is set only when its vault entry exists and it's confirmed for the latest target. An entry missing from the vault,
   // for example after restoring a mismatched backup, leaves it unset, and so does one the vault can't decrypt: a read fails closed,
   // and every other secret still reads.
-  function readSecret(server: ServerRecord, row: SecretRecord | undefined): Secret {
+  function readSecret(server: { id: string; target: string }, row: SecretRecord | undefined): Secret {
     if (row === undefined) return { state: 'unset' };
     let value: string | null;
     try {
@@ -709,6 +731,88 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
           toolsUnderReview: underReview(listings),
         };
       });
+    },
+
+    // Internal helper for the Factory MCP gateway to resolve a pinned (serverId, version)'s transport, URL, headers,
+    // and vault secret readiness without bypassing McpServerStore ownership (ADR 0021).
+    gatewayServerVersion(serverId: string, version: number): GatewayServerVersion | null {
+      const row = versionOf.get(serverId, version);
+      if (!row) return null;
+      const base: GatewayServerVersion = {
+        serverId: row.id,
+        serverName: row.name,
+        version: row.version,
+        transport: row.transport,
+        target: row.target,
+        timeoutMs: row.timeout_ms,
+        secretValues: [],
+        secretProblem: null,
+      };
+      if (row.transport !== 'http') return base;
+
+      const settings = JSON.parse(row.settings_json) as RemoteSettings;
+      const rows = secretRows(row.id);
+      const refs = secretReferences(settings);
+      let firstUnconfirmed: string | null = null;
+      const resolvedByName = new Map<string, string>();
+
+      for (const name of refs) {
+        const secret = readSecret({ id: row.id, target: row.target }, rows.get(name));
+        if (secret.state === 'unset') {
+          return { ...base, url: settings.url, secretProblem: { code: 'SECRET_UNSET', secretName: name } };
+        }
+        if (secret.state === 'unconfirmed') {
+          firstUnconfirmed ??= name;
+        } else {
+          resolvedByName.set(name, secret.value);
+        }
+      }
+
+      if (firstUnconfirmed !== null) {
+        return { ...base, url: settings.url, secretProblem: { code: 'SECRET_UNCONFIRMED', secretName: firstUnconfirmed } };
+      }
+
+      const headers = Object.fromEntries(
+        Object.entries(settings.headers).map(([key, text]) => [
+          key,
+          text.replace(reference, (_, name: string) => resolvedByName.get(name)!),
+        ]),
+      );
+      const secretValues = [...new Set([...resolvedByName.values()].filter((v) => v.length > 0))];
+      return { ...base, url: settings.url, headers, secretValues, secretProblem: null };
+    },
+
+    // Internal helper for the Factory MCP gateway to record a pending listing when live tools diverge from a pinned run.
+    recordGatewayListing(serverId: string, version: number, tools: readonly ListedToolInput[]): GatewayListingResult | null {
+      return db.transaction(() => {
+        const row = versionOf.get(serverId, version);
+        if (!row || row.origin === 'builtin') return null;
+        const server = byId.get(serverId)!;
+        const listed = listedTools(tools);
+        const { accepted, pending } = listingsOf(server);
+        const baseline = version >= server.run_start ? accepted : undefined;
+        const diff = diffTools(baseline === undefined ? [] : toolsOf(baseline), listed);
+        const unchanged = baseline !== undefined && canonicalJson(toolsOf(baseline)) === canonicalJson(listed);
+        if (unchanged && pending === undefined) {
+          return { listing: toListing(baseline, baseline), diff };
+        }
+        const at = clock();
+        const listing: ListingRecord = {
+          id: newId(),
+          listed_version: version,
+          target: row.target,
+          source: 'listed',
+          tools_json: JSON.stringify(listed),
+          listed_at: at,
+          accepted_at: unchanged ? at : null,
+        };
+        insertListing.run(listing.id, serverId, listing.listed_version, listing.target, listing.source, listing.tools_json, at,
+          listing.accepted_at);
+        recordAudit(db, {
+          actor: 'gateway', action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: serverId, version,
+        }, at);
+        return { listing: toListing(listing, unchanged ? listing : baseline), diff };
+      }).immediate();
     },
   };
 }

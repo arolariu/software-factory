@@ -740,6 +740,87 @@ it('archives, restores and deletes servers with their versions, listings, secret
   ]);
 });
 
+it('exposes pinned server versions and pending listing recording for the MCP gateway', () => {
+  let now = 10;
+  const store = createMcpServerStore(db, vault, { clock: () => now, newId: ids() });
+  const id = store.create(owner, {
+    name: 'sentry',
+    ...remote('https://mcp.sentry.dev/mcp', { Authorization: 'Bearer ${API_KEY}', 'X-Org': '${ORG}' }),
+    timeoutMs: 25_000,
+  }).detail.server.id;
+
+  expect(store.gatewayServerVersion('missing', 1)).toBeNull();
+  expect(store.gatewayServerVersion(id, 99)).toBeNull();
+  expect(store.gatewayServerVersion(id, 1)).toMatchObject({
+    serverId: id,
+    serverName: 'sentry',
+    version: 1,
+    transport: 'http',
+    target: 'https://mcp.sentry.dev',
+    timeoutMs: 25_000,
+    url: 'https://mcp.sentry.dev/mcp',
+    secretValues: [],
+    secretProblem: { code: 'SECRET_UNSET', secretName: 'API_KEY' },
+  });
+
+  store.setSecret(owner, id, 'API_KEY', 'sk-1');
+  store.setSecret(owner, id, 'ORG', 'acme');
+  expect(store.gatewayServerVersion(id, 1)).toEqual({
+    serverId: id,
+    serverName: 'sentry',
+    version: 1,
+    transport: 'http',
+    target: 'https://mcp.sentry.dev',
+    timeoutMs: 25_000,
+    url: 'https://mcp.sentry.dev/mcp',
+    headers: { Authorization: 'Bearer sk-1', 'X-Org': 'acme' },
+    secretValues: ['sk-1', 'acme'],
+    secretProblem: null,
+  });
+
+  // Moving to v2 with a different target leaves secrets unconfirmed for v2, while v1 remains confirmed for v1's target.
+  store.addVersion(owner, id, {
+    baseVersion: 1,
+    ...remote('https://mcp.sentry.io/mcp', { Authorization: 'Bearer ${API_KEY}', 'X-Org': '${ORG}' }),
+  });
+  expect(store.gatewayServerVersion(id, 2)?.secretProblem).toEqual({ code: 'SECRET_UNCONFIRMED', secretName: 'API_KEY' });
+  expect(store.gatewayServerVersion(id, 1)?.secretProblem).toBeNull();
+
+  // Local servers do not resolve headers or secrets.
+  const localId = store.create(owner, docs).detail.server.id;
+  expect(store.gatewayServerVersion(localId, 1)).toEqual({
+    serverId: localId,
+    serverName: 'docs',
+    version: 1,
+    transport: 'local',
+    target: docsTarget,
+    timeoutMs: 60_000,
+    secretValues: [],
+    secretProblem: null,
+  });
+
+  // recordGatewayListing records a pending listing with source='listed' and returns diff against accepted listing.
+  now = 20;
+  const accepted = store.recordListing(owner, id, [{ name: 'get_issue', description: 'v1' }], 'listed', 2);
+  store.acceptListing(owner, id, accepted.id);
+  const unchanged = store.recordGatewayListing(id, 2, [{ name: 'get_issue', description: 'v1' }]);
+  expect(unchanged?.listing.id).toBe(accepted.id);
+  expect(unchanged?.diff).toEqual({ added: [], removed: [], changed: [] });
+  now = 30;
+  const recorded = store.recordGatewayListing(id, 2, [{ name: 'get_issue', description: 'v2' }, { name: 'new_tool' }]);
+  expect(recorded).not.toBeNull();
+  expect(recorded!.listing).toMatchObject({ source: 'listed', acceptedAt: null, target: 'https://mcp.sentry.io' });
+  expect(recorded!.diff).toEqual({ added: ['new_tool'], removed: [], changed: ['get_issue'] });
+  expect(store.detail(owner, id).pendingListing?.id).toBe(recorded!.listing.id);
+  // Reverting back to accepted while a pending listing exists supersedes it immediately; older-run versions also record.
+  expect(store.recordGatewayListing(id, 2, [{ name: 'get_issue', description: 'v1' }])?.listing.acceptedAt).not.toBeNull();
+  expect(store.recordGatewayListing(id, 1, [{ name: 'old_tool' }])?.listing.target).toBe('https://mcp.sentry.dev');
+  store.seedBuiltIn('rev-1');
+  const builtInId = store.list(owner, {}).items.find((s) => s.origin === 'builtin')!.id;
+  expect(store.recordGatewayListing(builtInId, 1, [])).toBeNull();
+  expect(store.recordGatewayListing('missing', 1, [])).toBeNull();
+});
+
 it('pages servers by name, 50 at a time by default and never more than 100', () => {
   const store = createMcpServerStore(db, vault, { clock: () => 1, newId: ids() });
   for (const name of ['xls', 'pdf', 'csv']) store.create(owner, { ...docs, name });
