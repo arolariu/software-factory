@@ -1,6 +1,8 @@
 import * as dns from 'node:dns';
 import * as https from 'node:https';
 import { BlockList, isIP, type IPVersion, type LookupFunction } from 'node:net';
+import { recordNetworkGuardBlock } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 import { ListingFailure, type HttpReply, type HttpTransport } from './mcp-listing.js';
 
 // Unspecified, private, shared, loopback, link-local, site-local, documentation, benchmarking, NAT64, discard, Teredo, 6to4,
@@ -37,12 +39,20 @@ export function createGuardedTransport(deps: {
 } = {}): HttpTransport {
   const { request = https.request, lookup = dns.lookup, isAllowed = isPublicAddress } = deps;
 
+  const recordBlocked = (reason: 'PRIVATE_ADDRESS' | 'UNSUPPORTED_PROTOCOL') => {
+    recordNetworkGuardBlock(reason);
+    logEvent('warn', 'MCP_NETWORK_GUARD_BLOCKED', { 'reason.code': reason });
+  };
+
   // Node calls this to resolve a host name. The name is refused if any of its addresses isn't allowed, and Node only gets
   // addresses that were checked, so the address it connects to is one of them.
   const guardedLookup: LookupFunction = (hostname, options, callback) => {
     lookup(hostname, { ...options, all: true }, (error, addresses) => {
       if (error) callback(error, '');
-      else if (!addresses.every(({ address }) => isAllowed(address))) callback(new ListingFailure('PRIVATE_ADDRESS'), '');
+      else if (!addresses.every(({ address }) => isAllowed(address))) {
+        recordBlocked('PRIVATE_ADDRESS');
+        callback(new ListingFailure('PRIVATE_ADDRESS'), '');
+      }
       else if (options.all) callback(null, addresses);
       else if (addresses[0]) callback(null, addresses[0].address, addresses[0].family);
       else callback(new ListingFailure('NETWORK_ERROR'), '');
@@ -51,10 +61,16 @@ export function createGuardedTransport(deps: {
 
   return async ({ url, headers, body, signal, maxBytes }) => {
     const target = URL.parse(url);
-    if (target?.protocol !== 'https:') throw new ListingFailure('UNSUPPORTED_PROTOCOL');
+    if (target?.protocol !== 'https:') {
+      recordBlocked('UNSUPPORTED_PROTOCOL');
+      throw new ListingFailure('UNSUPPORTED_PROTOCOL');
+    }
     // Node connects to an IP-literal host without a lookup, so it's checked here.
     const host = target.hostname.replace(/^\[(.*)\]$/, '$1');
-    if (isIP(host) !== 0 && !isAllowed(host)) throw new ListingFailure('PRIVATE_ADDRESS');
+    if (isIP(host) !== 0 && !isAllowed(host)) {
+      recordBlocked('PRIVATE_ADDRESS');
+      throw new ListingFailure('PRIVATE_ADDRESS');
+    }
     return new Promise<HttpReply>((resolve, reject) => {
       const fail = (error: unknown) =>
         reject(error instanceof ListingFailure ? error : new ListingFailure(signal.aborted ? 'TIMEOUT' : 'NETWORK_ERROR'));

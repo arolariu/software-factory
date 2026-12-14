@@ -6,6 +6,7 @@ import {
 } from '../identity/copilot-runtime.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { domainOperation, recordCapabilityOperation } from '../telemetry/domain.js';
 import { parseSkill, SkillInvalid } from './skill-format.js';
 
 type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
@@ -104,40 +105,49 @@ export function createSkillGenerator(options: {
   timeoutMs?: number;
 }): SkillGenerator {
   const { token, create = createGenerationSdk, timeoutMs = 65_000 } = options;
-  return async (requester, description, parent) => {
-    const deadline = AbortSignal.timeout(timeoutMs);
-    const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
-    try {
-      const credential = await waitFor(token(requester), signal);
-      const proposal = await withCopilotRuntime(credential, create, async (client) => {
-        const status = await client.getAuthStatus();
-        if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
-        const turnId = randomUUID();
-        const session = await client.createSession({
-          availableTools: [],
-          onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
-        });
-        const output = await finalReply(session, buildSkillGenerationPrompt(description), turnId, signal);
-        const skillMd = stripSkillMarkdownFence(output);
+  return async (requester, description, parent) =>
+    domainOperation(
+      'capability.ai_generate',
+      { 'capability.kind': 'skill', 'capability.action': 'ai_generate' },
+      async () => {
+        const deadline = AbortSignal.timeout(timeoutMs);
+        const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
         try {
-          parseSkill([{ path: 'SKILL.md', text: skillMd }]);
+          const credential = await waitFor(token(requester), signal);
+          const proposal = await withCopilotRuntime(credential, create, async (client) => {
+            const status = await client.getAuthStatus();
+            if (!status.isAuthenticated || status.authType !== 'token') throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+            const turnId = randomUUID();
+            const session = await client.createSession({
+              availableTools: [],
+              onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
+            });
+            const output = await finalReply(session, buildSkillGenerationPrompt(description), turnId, signal);
+            const skillMd = stripSkillMarkdownFence(output);
+            try {
+              parseSkill([{ path: 'SKILL.md', text: skillMd }]);
+            } catch (error) {
+              if (error instanceof SkillInvalid) throw new ApiFailure('INVALID_SKILL', undefined, error.fields);
+              throw error;
+            }
+            return skillMd;
+          }, timeoutMs, Math.min(20_000, timeoutMs), signal);
+          recordCapabilityOperation('skill', 'ai_generate', 'success');
+          return proposal;
         } catch (error) {
-          if (error instanceof SkillInvalid) throw new ApiFailure('INVALID_SKILL', undefined, error.fields);
-          throw error;
+          recordCapabilityOperation('skill', 'ai_generate', 'failure');
+          if (error instanceof CopilotGenerationError) throw new ApiFailure(error.code);
+          if (error instanceof ApiFailure) throw error;
+          if (parent?.aborted) throw parent.reason;
+          if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+            throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+          }
+          throw new ApiFailure('PROVIDER_ERROR');
         }
-        return skillMd;
-      }, timeoutMs, Math.min(20_000, timeoutMs), signal);
-      return proposal;
-    } catch (error) {
-      if (error instanceof CopilotGenerationError) throw new ApiFailure(error.code);
-      if (error instanceof ApiFailure) throw error;
-      if (parent?.aborted) throw parent.reason;
-      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-        throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
-      }
-      throw new ApiFailure('PROVIDER_ERROR');
-    }
-  };
+      },
+      () => false,
+      false,
+    );
 }
 
 function waitFor<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {

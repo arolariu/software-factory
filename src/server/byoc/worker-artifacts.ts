@@ -2,6 +2,8 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { ArtifactBranchRecord, ArtifactBranchStore } from '../repositories/artifact-branch-store.js';
 import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
+import { domainOperation, recordByocArtifactPublished } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { ByocStore, RunnerRecord } from './store.js';
 
 export type WorkerArtifactPublicationStore = Pick<
@@ -86,19 +88,33 @@ export function createWorkerArtifactPublisher(options: WorkerArtifactPublisherOp
     for (const branch of pendingBranches) {
       if (store.getPublishedRevision(runner.id, branch.connectionId) >= runner.metadataRevision) continue;
       try {
-        await artifacts.putArtifact(requester, branch.connectionId, {
-          scopeId,
-          namespace: 'workers',
-          requestId,
-          repositoryPath,
-          displayName,
-          mimeType: 'application/json',
-          bytes,
-          commitMessage,
-        });
-        store.recordPublishedRevision(runner.id, branch.connectionId, runner.metadataRevision);
+        await domainOperation('byoc.artifact.publish', {
+          'connection.id': branch.connectionId,
+          'runner.id': runner.id,
+          'byoc.event': 'artifact_publish',
+        }, async () => {
+          await artifacts.putArtifact(requester, branch.connectionId, {
+            scopeId,
+            namespace: 'workers',
+            requestId,
+            repositoryPath,
+            displayName,
+            mimeType: 'application/json',
+            bytes,
+            commitMessage,
+          });
+          store.recordPublishedRevision(runner.id, branch.connectionId, runner.metadataRevision);
+        }, () => false, false);
+        recordByocArtifactPublished('success');
       } catch (error) {
+        recordByocArtifactPublished('failure');
         const code = error instanceof ApiFailure ? error.code : 'UNEXPECTED';
+        logEvent('warn', 'BYOC_ARTIFACT_PUBLISH_FAILED', {
+          'connection.id': branch.connectionId,
+          'runner.id': runner.id,
+          'byoc.event': 'artifact_publish',
+          'error.code': code,
+        });
         const prefix =
           code === 'ATTACHMENT_CONFLICT'
             ? 'Immutable runner metadata conflict'

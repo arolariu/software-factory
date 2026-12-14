@@ -1,3 +1,4 @@
+import { context, type Context } from '@opentelemetry/api';
 import type { McpServerDetail, ToolListing } from '../../shared/api/capability-schemas.js';
 import type {
   AddPluginVersion, CreatePlugin, ImportPluginZip, PluginDetail, PluginFile, PluginPage, PluginSaved,
@@ -130,65 +131,162 @@ export function starterFileStub(path: string): string {
   return `# ${stem}\n\nReference guidance for Copilot SDK sessions.\n`;
 }
 
-export function listPlugins(options: { archived?: boolean; cursor?: string }, signal: AbortSignal): Promise<PluginPage> {
+export function listPlugins(
+  options: { archived?: boolean; cursor?: string },
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<PluginPage> {
+  const parentCtx = traceContext ?? context.active();
   const query = new URLSearchParams({ archived: String(Boolean(options.archived)) });
   if (options.cursor) query.set('cursor', options.cursor);
-  return readStore<PluginPage>(`/api/settings/plugins?${query}`, signal);
+  return readStore<PluginPage>(`/api/settings/plugins?${query}`, signal, parentCtx);
 }
 
-export function getPluginDetail(id: string, signal: AbortSignal): Promise<PluginDetail> {
-  return readStore<PluginDetail>(`/api/settings/plugins/${encodeURIComponent(id)}`, signal);
+export function getPluginDetail(id: string, signal: AbortSignal, traceContext?: Context): Promise<PluginDetail> {
+  return readStore<PluginDetail>(`/api/settings/plugins/${encodeURIComponent(id)}`, signal, traceContext ?? context.active());
 }
 
-export function getPluginVersion(id: string, version: number, signal: AbortSignal): Promise<PluginVersionFiles> {
-  return readStore<PluginVersionFiles>(`/api/settings/plugins/${encodeURIComponent(id)}/versions/${version}`, signal);
+export function getPluginVersion(
+  id: string,
+  version: number,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<PluginVersionFiles> {
+  return readStore<PluginVersionFiles>(
+    `/api/settings/plugins/${encodeURIComponent(id)}/versions/${version}`,
+    signal,
+    traceContext ?? context.active(),
+  );
 }
 
-export async function createPlugin(input: CreatePlugin, signal: AbortSignal): Promise<PluginSaved> {
-  return (await sendStore<PluginSaved>('/api/settings/plugins', 'POST', input, signal))!;
+export async function createPlugin(input: CreatePlugin, signal: AbortSignal, traceContext?: Context): Promise<PluginSaved> {
+  return (await sendStore<PluginSaved>('/api/settings/plugins', 'POST', input, signal, traceContext ?? context.active()))!;
 }
 
-export async function addPluginVersion(id: string, input: AddPluginVersion, signal: AbortSignal): Promise<PluginSaved> {
-  return (await sendStore<PluginSaved>(`/api/settings/plugins/${encodeURIComponent(id)}/versions`, 'POST', input, signal))!;
+export async function addPluginVersion(
+  id: string,
+  input: AddPluginVersion,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<PluginSaved> {
+  return (await sendStore<PluginSaved>(
+    `/api/settings/plugins/${encodeURIComponent(id)}/versions`,
+    'POST',
+    input,
+    signal,
+    traceContext ?? context.active(),
+  ))!;
 }
 
-export async function importPluginZip(input: ImportPluginZip, signal: AbortSignal): Promise<PluginZipPreview | PluginSaved> {
-  return (await sendStore<PluginZipPreview | PluginSaved>('/api/settings/plugins/import-zip', 'POST', input, signal))!;
+export async function importPluginZip(
+  input: ImportPluginZip,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<PluginZipPreview | PluginSaved> {
+  return (await sendStore<PluginZipPreview | PluginSaved>(
+    '/api/settings/plugins/import-zip',
+    'POST',
+    input,
+    signal,
+    traceContext ?? context.active(),
+  ))!;
 }
 
-export async function archivePlugin(id: string, signal: AbortSignal): Promise<PluginDetail> {
-  return (await sendStore<PluginDetail>(`/api/settings/plugins/${encodeURIComponent(id)}/archive`, 'POST', {}, signal))!;
+export async function archivePlugin(id: string, signal: AbortSignal, traceContext?: Context): Promise<PluginDetail> {
+  return (await sendStore<PluginDetail>(
+    `/api/settings/plugins/${encodeURIComponent(id)}/archive`,
+    'POST',
+    {},
+    signal,
+    traceContext ?? context.active(),
+  ))!;
 }
 
-export async function restorePlugin(id: string, signal: AbortSignal): Promise<PluginDetail> {
-  return (await sendStore<PluginDetail>(`/api/settings/plugins/${encodeURIComponent(id)}/restore`, 'POST', {}, signal))!;
+export async function restorePlugin(id: string, signal: AbortSignal, traceContext?: Context): Promise<PluginDetail> {
+  return (await sendStore<PluginDetail>(
+    `/api/settings/plugins/${encodeURIComponent(id)}/restore`,
+    'POST',
+    {},
+    signal,
+    traceContext ?? context.active(),
+  ))!;
 }
 
-export async function deletePlugin(id: string, signal: AbortSignal): Promise<void> {
-  await sendStore(`/api/settings/plugins/${encodeURIComponent(id)}`, 'DELETE', undefined, signal);
+export async function deletePlugin(id: string, signal: AbortSignal, traceContext?: Context): Promise<void> {
+  await sendStore(`/api/settings/plugins/${encodeURIComponent(id)}`, 'DELETE', undefined, signal, traceContext ?? context.active());
 }
 
-export async function setPluginServerSecret(serverId: string, name: string, value: string, signal: AbortSignal): Promise<void> {
-  await sendStore(`/api/settings/mcp-servers/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}`, 'PUT', { value }, signal);
+export async function setPluginServerSecret(
+  serverId: string,
+  name: string,
+  value: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<void> {
+  await sendStore(
+    `/api/settings/mcp-servers/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}`,
+    'PUT',
+    { value },
+    signal,
+    traceContext ?? context.active(),
+  );
 }
 
-export async function deletePluginServerSecret(serverId: string, name: string, signal: AbortSignal): Promise<void> {
-  await sendStore(`/api/settings/mcp-servers/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}`, 'DELETE', undefined, signal);
+export async function deletePluginServerSecret(
+  serverId: string,
+  name: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<void> {
+  await sendStore(
+    `/api/settings/mcp-servers/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}`,
+    'DELETE',
+    undefined,
+    signal,
+    traceContext ?? context.active(),
+  );
 }
 
-export async function confirmPluginServerSecret(serverId: string, name: string, signal: AbortSignal): Promise<void> {
-  await sendStore(`/api/settings/mcp-servers/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}/confirm`, 'POST', {}, signal);
+export async function confirmPluginServerSecret(
+  serverId: string,
+  name: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<void> {
+  await sendStore(
+    `/api/settings/mcp-servers/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}/confirm`,
+    'POST',
+    {},
+    signal,
+    traceContext ?? context.active(),
+  );
 }
 
-export async function listPluginServerTools(serverId: string, signal: AbortSignal): Promise<ToolListing> {
-  return (await sendStore<ToolListing>(`/api/settings/mcp-servers/${encodeURIComponent(serverId)}/tool-listing`, 'POST', {}, signal))!;
+export async function listPluginServerTools(
+  serverId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<ToolListing> {
+  return (await sendStore<ToolListing>(
+    `/api/settings/mcp-servers/${encodeURIComponent(serverId)}/tool-listing`,
+    'POST',
+    {},
+    signal,
+    traceContext ?? context.active(),
+  ))!;
 }
 
-export async function acceptPluginServerListing(serverId: string, listingId: string, signal: AbortSignal): Promise<McpServerDetail> {
+export async function acceptPluginServerListing(
+  serverId: string,
+  listingId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<McpServerDetail> {
   return (await sendStore<McpServerDetail>(
     `/api/settings/mcp-servers/${encodeURIComponent(serverId)}/tool-listings/${encodeURIComponent(listingId)}/accept`,
     'POST',
     {},
     signal,
+    traceContext ?? context.active(),
   ))!;
 }

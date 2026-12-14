@@ -7,6 +7,7 @@ import {
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';
+import { domainOperation, recordDraftOutcome } from '../telemetry/domain.js';
 import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime, type RuntimeFactory } from './copilot-runtime.js';
 import { classifyFrontendWorkItem } from './visual-evidence-policy.js';
 
@@ -590,35 +591,52 @@ export function createWorkItemDrafter(deps: {
   const runDraft = deps.draft ?? draftWorkItemWithSdk;
   let active = 0;
 
-  return async (requester: Requester, context: DraftContext, signal?: AbortSignal): Promise<ApiDto<'draftedIssue'>> => {
-    signal?.throwIfAborted();
-    const { prompt, title, body } = context.input;
-    if (!prompt?.trim() && !title?.trim() && !body?.trim()) throw new ApiFailure('INVALID_REQUEST');
-    const accounts = deps.copilotAccounts(requester);
-    const accountId = accounts.defaultAccountId
-      ?? accounts.items.find((item) => item.state === 'connected' && item.host === 'github.com')?.id
-      ?? null;
-    if (!accountId) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
-    if (active >= maxConcurrentDrafts) throw new ApiFailure('RATE_LIMITED', 5);
-    active += 1;
-    let pending: Promise<ApiDto<'draftedIssue'>> | undefined;
-    try {
-      const token = await raceWithAbort(deps.readCopilotToken(accountId, requester), signal);
-      signal?.throwIfAborted();
-      pending = Promise.resolve().then(() => {
+  return async (requester: Requester, context: DraftContext, signal?: AbortSignal): Promise<ApiDto<'draftedIssue'>> =>
+    domainOperation(
+      'work_item.draft',
+      {},
+      async () => {
         signal?.throwIfAborted();
-        return runDraft(token, context, signal);
-      });
-      // Keep the slot occupied until an injected drafter actually settles.
-      void pending.then(() => { active -= 1; }, () => { active -= 1; });
-      return await raceWithAbort(pending, signal);
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw draftExecutionError(error);
-    } finally {
-      if (!pending) active -= 1;
-    }
-  };
+        const { prompt, title, body } = context.input;
+        if (!prompt?.trim() && !title?.trim() && !body?.trim()) throw new ApiFailure('INVALID_REQUEST');
+        const accounts = deps.copilotAccounts(requester);
+        const accountId = accounts.defaultAccountId
+          ?? accounts.items.find((item) => item.state === 'connected' && item.host === 'github.com')?.id
+          ?? null;
+        if (!accountId) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+        if (active >= maxConcurrentDrafts) throw new ApiFailure('RATE_LIMITED', 5);
+        active += 1;
+        let pending: Promise<ApiDto<'draftedIssue'>> | undefined;
+        try {
+          const token = await raceWithAbort(deps.readCopilotToken(accountId, requester), signal);
+          signal?.throwIfAborted();
+          pending = Promise.resolve().then(() => {
+            signal?.throwIfAborted();
+            return runDraft(token, context, signal);
+          });
+          // Keep the slot occupied until an injected drafter actually settles.
+          void pending.then(() => { active -= 1; }, () => { active -= 1; });
+          const drafted = await raceWithAbort(pending, signal);
+          recordDraftOutcome('work_item', 'success');
+          return drafted;
+        } catch (error) {
+          if (signal?.aborted) {
+            recordDraftOutcome('work_item', 'aborted');
+            signal.throwIfAborted();
+          }
+          const mapped = draftExecutionError(error);
+          const category = mapped instanceof DraftExecutionError || mapped instanceof DraftResponseError
+            ? mapped.category
+            : undefined;
+          recordDraftOutcome('work_item', 'failure', category);
+          throw mapped;
+        } finally {
+          if (!pending) active -= 1;
+        }
+      },
+      () => false,
+      false,
+    );
 }
 
 export function createWorkItemFieldDrafter(deps: {
@@ -629,34 +647,51 @@ export function createWorkItemFieldDrafter(deps: {
   const runDraft = deps.draft ?? draftWorkItemFieldWithSdk;
   let active = 0;
   return async (requester: Requester, context: FieldDraftContext, signal?: AbortSignal):
-  Promise<ApiDto<'draftedIssueField'>> => {
-    signal?.throwIfAborted();
-    if (!context.prompt?.trim() && !context.title.trim() && !context.body.trim()
-      && context.labels.length === 0 && context.assignees.length === 0) {
-      throw new ApiFailure('INVALID_REQUEST');
-    }
-    const accounts = deps.copilotAccounts(requester);
-    const accountId = accounts.defaultAccountId
-      ?? accounts.items.find((item) => item.state === 'connected' && item.host === 'github.com')?.id
-      ?? null;
-    if (!accountId) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
-    if (active >= maxConcurrentDrafts) throw new ApiFailure('RATE_LIMITED', 5);
-    active += 1;
-    let pending: Promise<ApiDto<'draftedIssueField'>> | undefined;
-    try {
-      const token = await raceWithAbort(deps.readCopilotToken(accountId, requester), signal);
-      signal?.throwIfAborted();
-      pending = Promise.resolve().then(() => {
+  Promise<ApiDto<'draftedIssueField'>> =>
+    domainOperation(
+      'work_item.draft_field',
+      {},
+      async () => {
         signal?.throwIfAborted();
-        return runDraft(token, context, signal);
-      });
-      void pending.then(() => { active -= 1; }, () => { active -= 1; });
-      return await raceWithAbort(pending, signal);
-    } catch (error) {
-      signal?.throwIfAborted();
-      throw draftExecutionError(error);
-    } finally {
-      if (!pending) active -= 1;
-    }
-  };
+        if (!context.prompt?.trim() && !context.title.trim() && !context.body.trim()
+          && context.labels.length === 0 && context.assignees.length === 0) {
+          throw new ApiFailure('INVALID_REQUEST');
+        }
+        const accounts = deps.copilotAccounts(requester);
+        const accountId = accounts.defaultAccountId
+          ?? accounts.items.find((item) => item.state === 'connected' && item.host === 'github.com')?.id
+          ?? null;
+        if (!accountId) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+        if (active >= maxConcurrentDrafts) throw new ApiFailure('RATE_LIMITED', 5);
+        active += 1;
+        let pending: Promise<ApiDto<'draftedIssueField'>> | undefined;
+        try {
+          const token = await raceWithAbort(deps.readCopilotToken(accountId, requester), signal);
+          signal?.throwIfAborted();
+          pending = Promise.resolve().then(() => {
+            signal?.throwIfAborted();
+            return runDraft(token, context, signal);
+          });
+          void pending.then(() => { active -= 1; }, () => { active -= 1; });
+          const drafted = await raceWithAbort(pending, signal);
+          recordDraftOutcome('field', 'success');
+          return drafted;
+        } catch (error) {
+          if (signal?.aborted) {
+            recordDraftOutcome('field', 'aborted');
+            signal.throwIfAborted();
+          }
+          const mapped = draftExecutionError(error);
+          const category = mapped instanceof DraftExecutionError || mapped instanceof DraftResponseError
+            ? mapped.category
+            : undefined;
+          recordDraftOutcome('field', 'failure', category);
+          throw mapped;
+        } finally {
+          if (!pending) active -= 1;
+        }
+      },
+      () => false,
+      false,
+    );
 }

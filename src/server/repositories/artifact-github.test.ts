@@ -1,7 +1,12 @@
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { createHash } from 'node:crypto';
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import {
   ARTIFACT_MANIFEST_PATH,
   branchMetadataSchemaPaths,
@@ -8489,5 +8494,212 @@ describe('artifact-github', () => {
         commitMessage: 'Coverage response variants',
       })).rejects.toThrow();
     }
+  });
+
+  describe('artifact_branch.cas telemetry', () => {
+    async function withOtelCapture(
+      fn: (capture: {
+        spans: InMemorySpanExporter;
+        logExporter: InMemoryLogRecordExporter;
+        metricReader: PeriodicExportingMetricReader;
+      }) => Promise<void>,
+    ) {
+      const spans = new InMemorySpanExporter();
+      const logExporter = new InMemoryLogRecordExporter();
+      const metricReader = new PeriodicExportingMetricReader({
+        exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+        exportIntervalMillis: 60_000,
+      });
+      const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        metricReaders: [metricReader],
+        instrumentations: [],
+      });
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        await fn({ spans, logExporter, metricReader });
+      } finally {
+        errorSpy.mockRestore();
+        warnSpy.mockRestore();
+        await telemetry.shutdown();
+        trace.disable();
+        logs.disable();
+        metrics.disable();
+        propagation.disable();
+        context.disable();
+      }
+    }
+
+    it('records artifact_branch.cas span attributes and attempts across a CAS retry', async () => {
+      await withOtelCapture(async ({ spans }) => {
+        const f = createFixture();
+        const baseSha = (await f.service.ensureBranch(alice, 'conn-1')).lastFactoryCommitSha!;
+        let firstAttempt = true;
+        f.hooks.onCreateCommitOnBranch = () => {
+          if (!firstAttempt) return undefined;
+          firstAttempt = false;
+          f.pushCommit(branchName, {
+            'work-items/99.json': JSON.stringify(sampleWorkItemMetadata('99')),
+          }, { verified: true });
+          return Response.json({
+            errors: [{ type: 'UNPROCESSABLE', message: 'Expected head OID mismatch' }],
+          });
+        };
+
+        spans.reset();
+        const result = await f.service.putMetadataBatch(alice, 'conn-1', {
+          files: [{
+            repositoryPath: 'work-items/42.json',
+            bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('42')), 'utf8'),
+          }],
+          commitMessage: 'Sync work item 42',
+        });
+        expect(result.commitSha).not.toBe(baseSha);
+
+        const casSpans = spans.getFinishedSpans().filter((span) => span.name === 'artifact_branch.cas');
+        expect(casSpans).toHaveLength(1);
+        expect(casSpans[0]?.status.code).toBe(SpanStatusCode.UNSET);
+        expect(casSpans[0]?.attributes).toMatchObject({
+          'provider.name': 'github',
+          'provider.operation': 'put_metadata_batch',
+          'connection.id': 'conn-1',
+          attempts: 2,
+          'operation.outcome': 'success',
+        });
+      });
+    });
+
+    it('marks artifact_branch.cas ERROR on failure and attributes HTTP-200 GraphQL rate limits to provider.github.request', async () => {
+      await withOtelCapture(async ({ spans, logExporter, metricReader }) => {
+        const f = createFixture();
+        await f.service.ensureBranch(alice, 'conn-1');
+        f.hooks.onCreateCommitOnBranch = () => Response.json(
+          { errors: [{ type: 'RATE_LIMITED', message: 'You have exceeded a secondary rate limit' }] },
+          { headers: { 'retry-after': '19' } },
+        );
+
+        spans.reset();
+        logExporter.reset();
+        await expect(f.service.putMetadataBatch(alice, 'conn-1', {
+          files: [{
+            repositoryPath: 'work-items/42.json',
+            bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('42')), 'utf8'),
+          }],
+          commitMessage: 'Rate-limited metadata batch',
+        })).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 19 });
+
+        const exported = spans.getFinishedSpans();
+        const casSpan = exported.find((span) => span.name === 'artifact_branch.cas');
+        const graphqlSpan = exported.find((span) =>
+          span.name === 'provider.github.request' && span.attributes['provider.operation'] === 'graphql');
+
+        expect(casSpan).toBeDefined();
+        expect(graphqlSpan).toBeDefined();
+        expect(casSpan?.status.code).toBe(SpanStatusCode.ERROR);
+        expect(casSpan?.attributes).toMatchObject({
+          'provider.name': 'github',
+          'provider.operation': 'put_metadata_batch',
+          'connection.id': 'conn-1',
+          attempts: 1,
+          'operation.outcome': 'failure',
+        });
+        expect(casSpan?.attributes['provider.rate_limited']).toBeUndefined();
+
+        expect(graphqlSpan?.parentSpanContext?.spanId).toBe(casSpan?.spanContext().spanId);
+        expect(graphqlSpan?.status.code).toBe(SpanStatusCode.ERROR);
+        expect(graphqlSpan?.attributes).toMatchObject({
+          'provider.name': 'github',
+          'provider.operation': 'graphql',
+          'http.response.status_code': 200,
+          'provider.rate_limited': true,
+          'provider.retry_after_s': 19,
+          'operation.outcome': 'failure',
+        });
+
+        const rateLimitLog = logExporter.getFinishedLogRecords().find((entry) => entry.body === 'PROVIDER_RATE_LIMITED');
+        expect(rateLimitLog?.attributes).toMatchObject({
+          'provider.name': 'github',
+          'provider.operation': 'graphql',
+          'provider.rate_limited': true,
+          'provider.retry_after_s': 19,
+          span_id: graphqlSpan?.spanContext().spanId,
+        });
+
+        const collected = JSON.stringify(await metricReader.collect());
+        expect(collected).toContain('factory.provider.request.rate_limited');
+        expect(JSON.stringify([exported, logExporter.getFinishedLogRecords()])).not.toContain('ghu_secret_token_never_log');
+      });
+    });
+
+    it('emits artifact_branch.cas for commit_artifacts with provider.operation and attempts', async () => {
+      await withOtelCapture(async ({ spans }) => {
+        const f = createFixture();
+        await f.service.ensureBranch(alice, 'conn-1');
+        spans.reset();
+
+        await f.service.putArtifact(alice, 'conn-1', {
+          scopeId: 'batch-otel',
+          namespace: 'attachments',
+          requestId: 'req-otel-commit',
+          repositoryPath: 'attachments/11111111-1111-4111-8111-111111111111.png',
+          displayName: 'pixel.png',
+          mimeType: 'image/png',
+          bytes: samplePng,
+          commitMessage: 'Add telemetry attachment',
+        });
+
+        const casSpan = spans.getFinishedSpans().find((span) => span.name === 'artifact_branch.cas');
+        expect(casSpan).toBeDefined();
+        expect(casSpan?.status.code).toBe(SpanStatusCode.UNSET);
+        expect(casSpan?.attributes).toMatchObject({
+          'provider.name': 'github',
+          'provider.operation': 'commit_artifacts',
+          'connection.id': 'conn-1',
+          attempts: 1,
+          'operation.outcome': 'success',
+        });
+      });
+    });
+
+    it('emits correlated warn log without ERROR span status on retryable ArtifactStaleHeadError', async () => {
+      await withOtelCapture(async ({ spans, logExporter }) => {
+        const f = createFixture();
+        await f.service.ensureBranch(alice, 'conn-1');
+        spans.reset();
+        logExporter.reset();
+
+        await expect(f.service.commitArtifacts(alice, 'conn-1', {
+          scopeId: 'job-stale',
+          namespace: 'jobs',
+          requestId: 'req-stale-cas',
+          primaryPath: 'jobs/job-stale/runs/run-1.yaml',
+          files: [{
+            repositoryPath: 'jobs/job-stale/runs/run-1.yaml',
+            displayName: 'run-1.yaml',
+            mimeType: 'application/x-yaml',
+            bytes: Buffer.from('schemaVersion: 1\n', 'utf8'),
+          }],
+          commitMessage: 'Stale head test',
+          expectedBaseSha: '0'.repeat(40),
+        })).rejects.toThrow();
+
+        const casSpan = spans.getFinishedSpans().find((span) => span.name === 'artifact_branch.cas');
+        expect(casSpan).toBeDefined();
+        expect(casSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+        expect(casSpan?.attributes['operation.outcome']).toBe('retry');
+        expect(logExporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+          severityText: 'WARN',
+          body: 'ARTIFACT_BRANCH_CAS_STALE_HEAD',
+          attributes: expect.objectContaining({
+            'connection.id': 'conn-1',
+            'reason.code': 'ARTIFACT_BRANCH_CAS_STALE_HEAD',
+            trace_id: casSpan?.spanContext().traceId,
+            span_id: casSpan?.spanContext().spanId,
+          }),
+        }));
+      });
+    });
   });
 });

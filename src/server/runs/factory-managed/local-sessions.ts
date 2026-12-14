@@ -2,7 +2,20 @@ import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { context, trace, type Context } from '@opentelemetry/api';
 import { ApiFailure } from '../../http/problems.js';
+import {
+  domainOperation,
+  observeLocalSessions,
+  recordCircuitBreak,
+  recordLocalRetry,
+  recordLocalToolCall,
+  recordPermissionDecision,
+  recordSessionFinished,
+  recordSessionStarted,
+} from '../../telemetry/domain.js';
+import { logEvent, type LogLevel } from '../../telemetry/logger.js';
+import { sanitizeAttributes } from '../../telemetry/sanitize.js';
 import type { RunStore } from '../../persistence/run-store.js';
 import { readCopilotUsage } from '../../persistence/task-usage.js';
 import { captureCost, costObservationMarker } from '../costs.js';
@@ -326,6 +339,13 @@ function isTransientTransportError(error: unknown): boolean {
   }
   const text = stringifyCompact(error);
   return TRANSIENT_TRANSPORT_ERROR.test(text);
+}
+
+function roleForPass(passKind: LocalPassKind): 'planner' | 'implementer' | 'reviewer' | 'resolver' {
+  if (passKind.startsWith('planner_')) return 'planner';
+  if (passKind === 'review_piece') return 'reviewer';
+  if (passKind === 'resolve_conflicts' || passKind === 'fix_visual_evidence') return 'resolver';
+  return 'implementer';
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -662,10 +682,43 @@ export function createLocalSessionSupervisor(deps: {
 
   const running = new Map<string, RunningTurn>();
   const runningByRun = new Map<string, string>();
-  const queue: LocalTurnLaunch[] = [];
+  const queue: Array<{ input: LocalTurnLaunch; parentContext: Context }> = [];
   const queuedIds = new Set<string>();
+  let stopObservingSessions: (() => void) | null = null;
+
+  function syncSessionObserver(): void {
+    const active = queue.length > 0 || running.size > 0;
+    if (active && !stopObservingSessions) {
+      stopObservingSessions = observeLocalSessions(() => ({
+        queued: queue.length,
+        active: running.size,
+      }));
+    } else if (!active && stopObservingSessions) {
+      stopObservingSessions();
+      stopObservingSessions = null;
+    }
+  }
 
   function emitLog(entry: Record<string, unknown>): void {
+    const rawEvent = typeof entry['event'] === 'string' ? entry['event'] : 'local_session.event';
+    const eventCode = rawEvent.replaceAll('.', '_').toUpperCase();
+    const level: LogLevel =
+      rawEvent === 'local_session.failed'
+        ? 'error'
+        : rawEvent === 'local_session.retrying'
+          ? 'warn'
+          : 'info';
+    logEvent(level, eventCode, {
+      ...(typeof entry['runId'] === 'string' ? { 'run.id': entry['runId'] } : {}),
+      ...(typeof entry['sessionRowId'] === 'string' ? { 'session.row_id': entry['sessionRowId'] } : {}),
+      ...(typeof entry['passKind'] === 'string' ? { 'run.pass_kind': entry['passKind'] } : {}),
+      ...(typeof entry['model'] === 'string' ? { 'session.model': entry['model'] } : {}),
+      ...(typeof entry['attempt'] === 'number' ? { 'session.attempt': entry['attempt'] } : {}),
+      ...(typeof entry['retryCount'] === 'number' ? { 'session.retry_count': entry['retryCount'] } : {}),
+      ...(typeof entry['failureCategory'] === 'string' ? { 'session.failure_category': entry['failureCategory'] } : {}),
+      ...(typeof entry['errorCode'] === 'string' ? { 'error.code': entry['errorCode'] } : {}),
+      ...(typeof entry['durationMs'] === 'number' ? { duration_ms: entry['durationMs'] } : {}),
+    });
     if (!log) return;
     try {
       log(entry);
@@ -736,7 +789,7 @@ export function createLocalSessionSupervisor(deps: {
     );
   }
 
-  function startTurn(input: LocalTurnLaunch): void {
+  function startTurn(input: LocalTurnLaunch, parentContext: Context): void {
     const outerController = new AbortController();
     const entry: RunningTurn = {
       runId: input.runId,
@@ -751,8 +804,24 @@ export function createLocalSessionSupervisor(deps: {
 
     running.set(input.sessionRowId, entry);
     runningByRun.set(input.runId, input.sessionRowId);
+    syncSessionObserver();
 
-    entry.done = (async () => {
+    const role = roleForPass(input.passKind);
+    entry.done = context.with(parentContext, () => {
+      recordSessionStarted(role, 'factory_managed');
+      return domainOperation('run.session', {
+        'run.id': input.runId,
+        'session.row_id': input.sessionRowId,
+        'session.role': role,
+        'run.mode': 'factory_managed',
+        'run.pass_kind': input.passKind,
+        'session.model': input.model,
+      }, async () => {
+      const sessionSpan = trace.getActiveSpan();
+      const addSessionEvent = (name: string, attrs: Record<string, unknown> = {}): void => {
+        sessionSpan?.addEvent(name, sanitizeAttributes(attrs));
+      };
+      let failed = false;
       const turnStartedAt = now();
       let retryCount = 0;
       let totalToolCalls = 0;
@@ -901,6 +970,7 @@ export function createLocalSessionSupervisor(deps: {
             recordSdkUsage(input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
           }
         });
+        failed = true;
         recordConsoleEvent('error', classified.note, {
           detail: classified.detail,
           at: endedAt,
@@ -1043,10 +1113,16 @@ export function createLocalSessionSupervisor(deps: {
             if (!turnStarted || attemptController.signal.aborted) return;
             stallTimer = setTimeout(() => {
               stalled = true;
+              addSessionEvent('stall.detected', { 'session.attempt': attemptNumber });
               attemptController.abort(new DOMException('Local Copilot session stalled.', 'StallError'));
             }, stallLimitMs);
           };
 
+          addSessionEvent('attempt.start', {
+            'session.attempt': attemptNumber,
+            'session.model': input.model,
+            'run.pass_kind': input.passKind,
+          });
           recordConsoleEvent(
             'status',
             attemptNumber === 1
@@ -1091,6 +1167,11 @@ export function createLocalSessionSupervisor(deps: {
 
             const onPermissionDecision = (decisionEvent: PermissionDecisionEvent): void => {
               resetStallTimer();
+              addSessionEvent('permission.decision', {
+                'session.permission_kind': decisionEvent.kind,
+                'session.permission_decision': decisionEvent.decision,
+              });
+              recordPermissionDecision(decisionEvent.kind, decisionEvent.decision);
               const redactedTarget = decisionEvent.target
                 ? redactAndTruncate(decisionEvent.target, { maxChars: 200, knownSecrets }).text
                 : decisionEvent.kind;
@@ -1129,6 +1210,11 @@ export function createLocalSessionSupervisor(deps: {
                     note: 'Local Copilot session exceeded consecutive permission denials.',
                     detail: safeRedact(reason, MAX_DETAIL_CHARS),
                   };
+                  addSessionEvent('circuit_break', {
+                    'session.failure_category': circuitBreak.category,
+                    'error.code': circuitBreak.code,
+                  });
+                  recordCircuitBreak(circuitBreak.category, circuitBreak.code);
                   attemptController.abort(new Error(circuitBreak.note));
                 }
               } else {
@@ -1169,6 +1255,12 @@ export function createLocalSessionSupervisor(deps: {
 
             const session = await raceWithSignal(client.createSession(sessionConfig), attemptController.signal);
             entry.session = session;
+            if (session.sessionId) {
+              const safeSessionAttrs = sanitizeAttributes({ 'session.id': session.sessionId });
+              if (typeof safeSessionAttrs['session.id'] === 'string') {
+                sessionSpan?.setAttribute('session.id', safeSessionAttrs['session.id']);
+              }
+            }
 
             store.updateSession(input.sessionRowId, {
               sessionId: session.sessionId,
@@ -1191,6 +1283,7 @@ export function createLocalSessionSupervisor(deps: {
                 let nextActivity: { kind: ActivityKind; label: string } | null = null;
                 if (event.type === 'tool.execution_start' && toolName !== null) {
                   totalToolCalls += 1;
+                  addSessionEvent('tool.start', { 'session.tool_name': toolName });
                   nextActivity = { kind: 'tool', label: mapToolLabel(toolName) };
                   recordConsoleEvent('tool_start', `Tool ${toolName} started`, {
                     toolName,
@@ -1201,6 +1294,11 @@ export function createLocalSessionSupervisor(deps: {
                   const succeeded = data.success === true;
                   const errInfo = extractToolErrorInfo(data.error);
                   const label = toolName ?? 'tool';
+                  addSessionEvent('tool.complete', {
+                    'session.tool_name': label,
+                    'session.tool_success': succeeded,
+                  });
+                  recordLocalToolCall(label, succeeded);
                   const guardRejected =
                     (toolCallId !== null && guardRejectedToolCallIds.has(toolCallId)) ||
                     errInfo.code === 'denied';
@@ -1246,6 +1344,11 @@ export function createLocalSessionSupervisor(deps: {
                             ? safeRedact(errInfo.message, MAX_DETAIL_CHARS)
                             : null,
                         };
+                        addSessionEvent('circuit_break', {
+                          'session.failure_category': circuitBreak.category,
+                          'error.code': circuitBreak.code,
+                        });
+                        recordCircuitBreak(circuitBreak.category, circuitBreak.code);
                         attemptController.abort(new Error(circuitBreak.note));
                       }
                     }
@@ -1371,6 +1474,7 @@ export function createLocalSessionSupervisor(deps: {
               });
             });
             if (capturedUsage !== null) {
+              addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
               recordConsoleEvent('usage', 'Recorded SDK usage metrics.', {
                 extra: {
                   aiCredits: capturedUsage.aiCredits,
@@ -1391,7 +1495,7 @@ export function createLocalSessionSupervisor(deps: {
               failedToolCount: totalFailedTools,
               durationMs: Math.max(0, completedAt - turnStartedAt),
             });
-            return;
+            break;
           } catch (error) {
             clearStallTimer();
             const isTransportFailure = isTransientTransportError(error);
@@ -1412,7 +1516,7 @@ export function createLocalSessionSupervisor(deps: {
 
             if (entry.aborted) {
               recordAborted(now(), usage, 'Session aborted.', attemptNumber);
-              return;
+              break;
             }
 
             const classified = classifyAttemptFailure(error, {
@@ -1443,6 +1547,7 @@ export function createLocalSessionSupervisor(deps: {
                   });
                   recordSdkUsage(input.sessionRowId, input.runId, failedSessionId, usage, usageAt);
                 });
+                addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
                 recordConsoleEvent('usage', 'Recorded SDK usage metrics from failed attempt.', {
                   extra: {
                     aiCredits: usage.aiCredits,
@@ -1468,7 +1573,7 @@ export function createLocalSessionSupervisor(deps: {
                   null,
                   attemptNumber,
                 );
-                return;
+                break;
               }
 
               const backoffIndex = Math.min(retryCount, Math.max(0, retryBackoffMs.length - 1));
@@ -1492,6 +1597,13 @@ export function createLocalSessionSupervisor(deps: {
                   statusHistory: history,
                 });
               });
+              addSessionEvent('retry.scheduled', {
+                'session.retry_count': retryCount,
+                'session.failure_category': classified.category,
+                'error.code': classified.code,
+                duration_ms: delayMs,
+              });
+              recordLocalRetry(classified.category);
               recordConsoleEvent(
                 'retry',
                 `Retrying after ${classified.category} (retry ${retryCount} of ${maxRetries}).`,
@@ -1524,7 +1636,7 @@ export function createLocalSessionSupervisor(deps: {
                 const endedAt = now();
                 if (entry.aborted) {
                   recordAborted(endedAt, null, 'Session aborted during retry backoff.', attemptNumber);
-                  return;
+                  break;
                 }
                 const prepFailure = classifyAttemptFailure(retryError, {
                   timedOut: entry.timedOut,
@@ -1534,13 +1646,13 @@ export function createLocalSessionSupervisor(deps: {
                   knownSecrets,
                 });
                 recordTerminalFailure(prepFailure, endedAt, null, attemptNumber);
-                return;
+                break;
               }
               continue;
             }
 
             recordTerminalFailure(classified, now(), usage, attemptNumber);
-            return;
+            break;
           } finally {
             clearStallTimer();
             outerAbortLink[Symbol.dispose]();
@@ -1552,39 +1664,47 @@ export function createLocalSessionSupervisor(deps: {
         running.delete(input.sessionRowId);
         runningByRun.delete(input.runId);
         pump();
+        syncSessionObserver();
         store.schedule(input.runId, now());
+        recordSessionFinished(role, entry.aborted ? 'cancelled' : failed ? 'failure' : 'success', 'factory_managed');
       }
-    })();
+      return failed;
+    }, (failed) => failed).then(() => undefined);
+    });
   }
 
   function pump(): void {
     while (running.size < currentConcurrencyLimit()) {
-      const nextIndex = queue.findIndex((item) => !runningByRun.has(item.runId));
+      const nextIndex = queue.findIndex((item) => !runningByRun.has(item.input.runId));
       if (nextIndex < 0) break;
       const [next] = queue.splice(nextIndex, 1);
-      queuedIds.delete(next!.sessionRowId);
-      startTurn(next!);
+      queuedIds.delete(next!.input.sessionRowId);
+      startTurn(next!.input, next!.parentContext);
     }
+    syncSessionObserver();
   }
 
   function enqueue(input: LocalTurnLaunch): void {
     if (isLive(input.sessionRowId)) return;
+    const parentContext = context.active();
     store.updateSession(input.sessionRowId, {
       providerState: 'queued',
       observedAt: now(),
     });
-    queue.push(input);
+    queue.push({ input, parentContext });
     queuedIds.add(input.sessionRowId);
+    syncSessionObserver();
     pump();
   }
 
   async function abortForRun(runId: string): Promise<void> {
     for (let i = queue.length - 1; i >= 0; i -= 1) {
-      if (queue[i]!.runId !== runId) continue;
+      if (queue[i]!.input.runId !== runId) continue;
       const [removed] = queue.splice(i, 1);
-      queuedIds.delete(removed!.sessionRowId);
-      markQueuedAborted(removed!);
+      queuedIds.delete(removed!.input.sessionRowId);
+      markQueuedAborted(removed!.input);
     }
+    syncSessionObserver();
 
     const activeId = runningByRun.get(runId);
     const entry = activeId ? running.get(activeId) : undefined;
@@ -1592,13 +1712,14 @@ export function createLocalSessionSupervisor(deps: {
     entry.aborted = true;
     entry.controller.abort(new DOMException('Local Copilot session aborted.', 'AbortError'));
     await entry.done;
+    syncSessionObserver();
   }
 
   async function abortAll(): Promise<void> {
     const removed = queue.splice(0, queue.length);
     queuedIds.clear();
     for (const item of removed) {
-      markQueuedAborted(item);
+      markQueuedAborted(item.input);
     }
 
     const entries = [...running.values()];
@@ -1607,6 +1728,7 @@ export function createLocalSessionSupervisor(deps: {
       entry.controller.abort(new DOMException('Local Copilot session aborted.', 'AbortError'));
     }
     await Promise.allSettled(entries.map((entry) => entry.done));
+    syncSessionObserver();
   }
 
   function recoverInterrupted(): number {

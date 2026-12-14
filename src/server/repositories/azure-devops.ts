@@ -36,7 +36,7 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
     .filter((part): part is string => part !== null).map(encoded).join('/')}`;
   const projectPath = `/${encoded(target.scope)}/${encoded(connection.scope)}/_apis`;
   const git = `${projectPath}/git/repositories/${encoded(connection.repositoryId)}`;
-  const client = createProviderClient('https://dev.azure.com', token, fetcher);
+  const client = createProviderClient('https://dev.azure.com', token, fetcher, 'azure_devops');
 
   const states = new Map<string, Promise<Map<string, string>>>();
   function stateCategory(type: string, state: string) {

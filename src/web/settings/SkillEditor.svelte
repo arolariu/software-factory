@@ -3,6 +3,7 @@
   import type { SkillFile } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { safeMarkdown } from '../markdown.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
   const { files, note: openedNote = '', saving, onsave, oncancel, allowGeneration = false }: {
@@ -77,7 +78,9 @@
     generationError = '';
     generationFields = [];
     try {
-      const proposal = await generateSkill(description, controller.signal);
+      const proposal = await trackAction('ui.action.capability.skill_ai_generate', {
+        'ui.component': 'SkillEditor', 'capability.kind': 'skill', 'capability.action': 'ai_generate',
+      }, () => generateSkill(description, controller.signal));
       if (controller.signal.aborted || destroyed) return;
       previousDraft = { skillMd: skillMdText(), others: [...others], note };
       skillMd = proposal;

@@ -1,4 +1,7 @@
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { expect, it, vi } from 'vitest';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { createRepositoryProvider } from './adapters.js';
 import { classifyIssueView, type RepositoryAccess } from './provider.js';
 
@@ -456,4 +459,93 @@ it('updates and verifies Azure Boards work items across revision drift, unsuppor
     .client.updateWorkItem!('221', '9', { labels: ['x'] })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
   await expect(adapter([Response.json(openItem), Response.json({ value: states }), Response.json(openItem)], ado)
     .client.updateWorkItem!('221', '9', { title: 'Renamed' })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it('spans cover body download and JSON decoding for GitHub and Azure DevOps and mark malformed HTTP-200 JSON as ERROR', async () => {
+  const spanExporter = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'test', OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+    instrumentations: [],
+  });
+
+  function delayedResponse(body: string, delayMs: number): Response {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => {
+          controller.enqueue(encoder.encode(body));
+          controller.close();
+        }, delayMs);
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+
+  try {
+    const ghBadClient = createRepositoryProvider(
+      github,
+      'local-fixture',
+      vi.fn<typeof fetch>(async () => delayedResponse('{"truncated":', 30)),
+    );
+    await expect(ghBadClient.issues()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    const adoBadClient = createRepositoryProvider(
+      ado,
+      'local-fixture',
+      vi.fn<typeof fetch>(async () => delayedResponse('{"workItems":[', 30)),
+    );
+    await expect(adoBadClient.issues()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    const ghOkClient = createRepositoryProvider(
+      github,
+      'local-fixture',
+      vi.fn<typeof fetch>(async () => delayedResponse(JSON.stringify([ghIssue]), 30)),
+    );
+    expect(await ghOkClient.issues()).toHaveLength(1);
+
+    const exported = spanExporter.getFinishedSpans();
+    const ghFailedSpan = exported.find(
+      (s) => s.name === 'provider.github.request' && s.status.code === SpanStatusCode.ERROR,
+    );
+    expect(ghFailedSpan).toBeDefined();
+    expect(ghFailedSpan?.attributes).toMatchObject({
+      'provider.name': 'github',
+      'provider.operation': 'issues.get',
+      'http.response.status_code': 200,
+      'operation.outcome': 'failure',
+    });
+    const ghFailedMs = ghFailedSpan!.duration[0] * 1_000 + ghFailedSpan!.duration[1] / 1_000_000;
+    expect(ghFailedMs).toBeGreaterThanOrEqual(20);
+
+    const adoFailedSpan = exported.find(
+      (s) => s.name === 'provider.azure.request' && s.status.code === SpanStatusCode.ERROR,
+    );
+    expect(adoFailedSpan).toBeDefined();
+    expect(adoFailedSpan?.attributes).toMatchObject({
+      'provider.name': 'azure_devops',
+      'provider.operation': 'wit.wiql',
+      'http.response.status_code': 200,
+      'operation.outcome': 'failure',
+    });
+    const adoFailedMs = adoFailedSpan!.duration[0] * 1_000 + adoFailedSpan!.duration[1] / 1_000_000;
+    expect(adoFailedMs).toBeGreaterThanOrEqual(20);
+
+    const ghOkSpan = exported.find(
+      (s) => s.name === 'provider.github.request' && s.attributes['operation.outcome'] === 'success',
+    );
+    expect(ghOkSpan).toBeDefined();
+    expect(ghOkSpan?.status.code).not.toBe(SpanStatusCode.ERROR);
+    const ghOkMs = ghOkSpan!.duration[0] * 1_000 + ghOkSpan!.duration[1] / 1_000_000;
+    expect(ghOkMs).toBeGreaterThanOrEqual(20);
+  } finally {
+    await telemetry.shutdown();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
 });

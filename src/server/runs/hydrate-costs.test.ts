@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { migrate } from '../persistence/migrations.js';
@@ -273,34 +275,50 @@ it('skips factory_managed rows completely without opening access or querying tas
 });
 
 it('rejects mismatched task identities and continues hydrating other sources', async () => {
-  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
-  const { store, runId, add } = fixture();
-  add('wrong-id');
-  add('wrong-owner');
-  add('valid');
-  const provider = access(async (id) => {
-    if (id === 'wrong-id') return task('different');
-    if (id === 'wrong-owner') return { ...task(id), creatorId: 'other' };
-    return { ...task(id), creatorId: null };
-  });
-  await hydrateCosts({ store, access: provider, signal: signal(), random: () => 0, now: () => 250 });
-  expect(store.costCheckpoints(runId)).toMatchObject([{ sourceId: 'valid', usage: { aiCredits: 2 } }]);
-  expect(log).toHaveBeenCalledWith('Cost hydration completed.',
-    { selected: 3, captured: 1, unavailable: 2, failed: 0, timedOut: false });
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    const { store, runId, add } = fixture();
+    add('wrong-id');
+    add('wrong-owner');
+    add('valid');
+    const provider = access(async (id) => {
+      if (id === 'wrong-id') return task('different');
+      if (id === 'wrong-owner') return { ...task(id), creatorId: 'other' };
+      return { ...task(id), creatorId: null };
+    });
+    await hydrateCosts({ store, access: provider, signal: signal(), random: () => 0, now: () => 250 });
+    expect(store.costCheckpoints(runId)).toMatchObject([{ sourceId: 'valid', usage: { aiCredits: 2 } }]);
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'INFO',
+      body: 'COST_HYDRATION_COMPLETED',
+      attributes: expect.objectContaining({ selected: 3, captured: 1, unavailable: 2, failed: 0, timedOut: false }),
+    }));
+  } finally {
+    logs.disable();
+  }
 });
 
 it('leaves prior factory_managed SDK checkpoints intact without calling provider access', async () => {
-  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
-  const { store, runId, add } = fixture();
-  const row = add('sdk', 'factory_managed');
-  captureCost(store, row, 'sdk', 'sdk', { aiCredits: 2, premiumRequests: 1 }, 100);
-  const before = store.costCheckpoints(runId);
-  const open = vi.fn(async () => { throw new Error('should not open access for factory_managed'); });
-  await hydrateCosts({ store, access: { open }, signal: signal(), random: () => 0, now: () => 250 });
-  expect(open).not.toHaveBeenCalled();
-  expect(store.costCheckpoints(runId)).toEqual(before);
-  expect(log).toHaveBeenCalledWith('Cost hydration completed.',
-    { selected: 1, captured: 0, unavailable: 0, failed: 0, timedOut: false });
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    const { store, runId, add } = fixture();
+    const row = add('sdk', 'factory_managed');
+    captureCost(store, row, 'sdk', 'sdk', { aiCredits: 2, premiumRequests: 1 }, 100);
+    const before = store.costCheckpoints(runId);
+    const open = vi.fn(async () => { throw new Error('should not open access for factory_managed'); });
+    await hydrateCosts({ store, access: { open }, signal: signal(), random: () => 0, now: () => 250 });
+    expect(open).not.toHaveBeenCalled();
+    expect(store.costCheckpoints(runId)).toEqual(before);
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'INFO',
+      body: 'COST_HYDRATION_COMPLETED',
+      attributes: expect.objectContaining({ selected: 1, captured: 0, unavailable: 0, failed: 0, timedOut: false }),
+    }));
+  } finally {
+    logs.disable();
+  }
 });
 
 it('bounds selection, rotates its starting point, and cancels an outstanding provider call', async () => {

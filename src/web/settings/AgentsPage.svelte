@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import {
     AGENT_GIT_BRANCH,
@@ -15,6 +16,7 @@
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     downloadTextFile,
     fieldMessage,
@@ -128,11 +130,11 @@
     }
   }
 
-  async function load(cursor?: string) {
+  async function load(cursor?: string, traceContext?: Context) {
     const query = new URLSearchParams();
     if (cursor) query.set('cursor', cursor);
     const suffix = query.toString() ? `?${query}` : '';
-    const result = await readStore<AgentPage>(`/api/settings/agents${suffix}`, lifetime.signal);
+    const result = await readStore<AgentPage>(`/api/settings/agents${suffix}`, lifetime.signal, traceContext);
     agents = cursor ? [...agents, ...result.items] : result.items;
     nextCursor = result.nextCursor;
     loaded = true;
@@ -155,14 +157,14 @@
     void loadBrief(agent);
   }
 
-  async function finishSave({ detail, version, created }: AgentSaved) {
+  async function finishSave({ detail, version, created }: AgentSaved, traceContext?: Context) {
     creating = undefined;
     conflict = undefined;
     selectedId = detail.agent.id;
     status = created
       ? `Committed ${detail.agent.name} v${version} to ${detail.agent.gitBranch}.`
       : `Nothing changed: ${detail.agent.name} v${version} already matches this definition.`;
-    await load();
+    await load(undefined, traceContext);
   }
 
   async function offerUploadVersion(existingId: string | undefined, uploadedMd: string, note: string) {
@@ -184,10 +186,12 @@
     conflict = undefined;
     let saved: AgentSaved;
     try {
-      saved = (await sendStore<AgentSaved>('/api/settings/agents', 'POST', {
+      saved = (await trackAction('ui.action.capability.agent_create', {
+        'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'create',
+      }, () => sendStore<AgentSaved>('/api/settings/agents', 'POST', {
         agentMd,
         ...(note ? { note } : {}),
-      }, lifetime.signal))!;
+      }, lifetime.signal)))!;
     } catch (error) {
       if (problemCode(error) !== 'AGENT_NAME_TAKEN') throw error;
       await offerUploadVersion((error as PortalReadError).existingId, agentMd, note);
@@ -198,7 +202,9 @@
 
   function commitUploadVersion(current: UploadConflict) {
     conflict = undefined;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_edit', {
+      'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'edit', 'agent.id': current.existing.id,
+    }, async (ctx) => {
       const saved = (await sendStore<AgentSaved>(
         `/api/settings/agents/${encodeURIComponent(current.existing.id)}/versions`,
         'POST',
@@ -208,9 +214,10 @@
           ...(current.note ? { note: current.note } : {}),
         },
         lifetime.signal,
+        ctx,
       ))!;
-      await finishSave(saved);
-    });
+      await finishSave(saved, ctx);
+    }));
   }
 
   function uploadAgentMd(input: HTMLInputElement) {
@@ -226,7 +233,9 @@
   function quickDuplicate(event: SubmitEvent, source: AgentRow) {
     event.preventDefault();
     const targetName = quickDupName.trim();
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_duplicate', {
+      'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'duplicate', 'agent.id': source.id,
+    }, async (ctx) => {
       if (!targetName || targetName.length > 64 || !agentNameRegex.test(targetName)) {
         alert = fieldMessage({ field: 'name', code: 'NAME_INVALID' });
         return;
@@ -236,20 +245,23 @@
         'POST',
         { name: targetName },
         lifetime.signal,
+        ctx,
       ))!;
       quickDupName = '';
-      await finishSave(saved);
-    });
+      await finishSave(saved, ctx);
+    }));
   }
 
   function deleteSelected(agent: AgentRow) {
     confirmingDelete = false;
-    void perform(async () => {
-      await sendStore(`/api/settings/agents/${encodeURIComponent(agent.id)}`, 'DELETE', undefined, lifetime.signal);
+    void perform(() => trackAction('ui.action.capability.agent_delete', {
+      'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'delete', 'agent.id': agent.id,
+    }, async (ctx) => {
+      await sendStore(`/api/settings/agents/${encodeURIComponent(agent.id)}`, 'DELETE', undefined, lifetime.signal, ctx);
       status = `Deleted ${agent.name} from ${agent.gitBranch}.`;
       selectedId = undefined;
-      await load();
-    });
+      await load(undefined, ctx);
+    }));
   }
 
   function backFromDetail() {

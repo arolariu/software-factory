@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
 import { bearerHeaders, publicHttpsUrl, rateLimitFailure, record } from '../provider-http.js';
+import { domainOperation, recordAuthFlow } from '../telemetry/domain.js';
 import type { Tokens } from './credentials.js';
 import { isGitHubName, type Registration, type RepoTarget } from './github-hosts.js';
 
@@ -208,15 +209,49 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
       return repository(registration, target, bearerHeaders(accessToken));
     },
     async redeem({ registration, callback, code, verifier, target }: Redemption): Promise<VerifiedAuthorization> {
-      if (!registration.secret) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const tokens = await exchange(registration, {
-        grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback,
-      });
-      return verifyIdentity(registration, tokens, target);
+      return domainOperation(
+        'auth.oauth',
+        { 'auth.provider': registration.provider, 'auth.flow_state': 'redeem' },
+        async () => {
+          if (!registration.secret) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+          try {
+            const tokens = await exchange(registration, {
+              grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback,
+            });
+            const verified = await verifyIdentity(registration, tokens, target);
+            recordAuthFlow(registration.provider, 'redeemed');
+            return verified;
+          } catch (error) {
+            recordAuthFlow(registration.provider, 'failed');
+            throw error;
+          }
+        },
+        () => false,
+        false,
+      );
     },
     refresh(registration: Registration, previous: Tokens): Promise<Tokens> {
-      if (!previous.refreshToken) throw new ApiFailure('ACCESS_DENIED');
-      return exchange(registration, { grant_type: 'refresh_token', refresh_token: previous.refreshToken }, previous);
+      if (!previous.refreshToken) {
+        recordAuthFlow(registration.provider, 'refresh_failed');
+        throw new ApiFailure('ACCESS_DENIED');
+      }
+      const refreshToken = previous.refreshToken;
+      return domainOperation(
+        'auth.oauth',
+        { 'auth.provider': registration.provider, 'auth.flow_state': 'refresh' },
+        async () => {
+          try {
+            const refreshed = await exchange(registration, { grant_type: 'refresh_token', refresh_token: refreshToken }, previous);
+            recordAuthFlow(registration.provider, 'refreshed');
+            return refreshed;
+          } catch (error) {
+            recordAuthFlow(registration.provider, 'refresh_failed');
+            throw error;
+          }
+        },
+        () => false,
+        false,
+      );
     },
   };
 }

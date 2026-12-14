@@ -1,3 +1,4 @@
+import { context, type Context } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
 import { PortalReadError, readPortal } from '../portal-read.js';
@@ -7,20 +8,31 @@ const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
 export type RunLaunch = Omit<ApiDto<'startRun'>, 'startRequestId' | 'workItemKey'>;
 const cleanRunId = new RegExp(`^${opaqueIdSegment}$`);
 
-async function post<T>(url: string, body: unknown, signal: AbortSignal): Promise<T> {
-  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
+async function post<T>(url: string, body: unknown, signal: AbortSignal, traceContext?: Context): Promise<T> {
+  const parentCtx = traceContext ?? context.active();
+  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, parentCtx);
   return readPortal<T>(url, signal, {
     method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
+  }, parentCtx);
 }
 
-export function readRunOptions(connectionId: string, copilotAccountId: string | null, signal: AbortSignal): Promise<ApiDto<'runOptions'>> {
+export function readRunOptions(
+  connectionId: string,
+  copilotAccountId: string | null,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<ApiDto<'runOptions'>> {
   const query = copilotAccountId ? `?${new URLSearchParams({ copilotAccountId })}` : '';
-  return readPortal(`${connectionPath(connectionId)}/run-options${query}`, signal);
+  return readPortal(`${connectionPath(connectionId)}/run-options${query}`, signal, undefined, traceContext);
 }
 
-export function startRun(connectionId: string, input: ApiDto<'startRun'>, signal: AbortSignal): Promise<ApiDto<'runAccepted'>> {
-  return post(`${connectionPath(connectionId)}/runs`, input, signal);
+export function startRun(
+  connectionId: string,
+  input: ApiDto<'startRun'>,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<ApiDto<'runAccepted'>> {
+  return post(`${connectionPath(connectionId)}/runs`, input, signal, traceContext);
 }
 
 export function safeRunId(runId: unknown): string | null {
@@ -121,22 +133,36 @@ export function stopRun(runId: string, signal: AbortSignal): Promise<ApiDto<'ope
   return post(`${runPath(runId)}/stop`, { confirmed: true }, signal);
 }
 
-export function readCopilotAccounts(signal: AbortSignal): Promise<ApiDto<'copilotAccounts'>> {
-  return readPortal('/api/copilot/accounts', signal);
+export function readCopilotAccounts(signal: AbortSignal, traceContext?: Context): Promise<ApiDto<'copilotAccounts'>> {
+  return readPortal('/api/copilot/accounts', signal, undefined, traceContext);
 }
 
-export function readTakeoverPreview(runId: string, signal: AbortSignal): Promise<ApiDto<'takeoverPreview'>> {
-  return readPortal(`${runPath(runId)}/takeover-preview`, signal);
+export function readTakeoverPreview(
+  runId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<ApiDto<'takeoverPreview'>> {
+  return readPortal(`${runPath(runId)}/takeover-preview`, signal, undefined, traceContext);
 }
 
-export function takeoverRun(runId: string, input: ApiDto<'takeoverRun'>, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
-  return post(`${runPath(runId)}/takeover`, input, signal);
+export function takeoverRun(
+  runId: string,
+  input: ApiDto<'takeoverRun'>,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<ApiDto<'runDetail'>> {
+  return post(`${runPath(runId)}/takeover`, input, signal, traceContext);
 }
 
-export async function stopRemoteRun(remoteRunId: string, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+export async function stopRemoteRun(
+  remoteRunId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<ApiDto<'runDetail'>> {
+  const parentCtx = traceContext ?? context.active();
   const [preview, accounts] = await Promise.all([
-    readTakeoverPreview(remoteRunId, signal),
-    readCopilotAccounts(signal),
+    readTakeoverPreview(remoteRunId, signal, parentCtx),
+    readCopilotAccounts(signal, parentCtx),
   ]);
   const connected = accounts.items.filter((item) => item.state === 'connected');
   const copilotAccountId = connected.find((item) => item.id === accounts.defaultAccountId)?.id ?? connected[0]?.id;
@@ -146,5 +172,5 @@ export async function stopRemoteRun(remoteRunId: string, signal: AbortSignal): P
     expectedEpoch: preview.epoch,
     copilotAccountId,
     intent: 'stop',
-  }, signal);
+  }, signal, parentCtx);
 }

@@ -3,6 +3,7 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { problemCode, requestVersion } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { reasonText, workModeLabel } from './labels.js';
   import { defaultRunLaunch, readRunOptions, safeRunId, startRun } from './run-api.js';
 
@@ -119,7 +120,11 @@
     attempt = { input, state: 'starting' };
     problem = '';
     try {
-      const receipt = await startRun(connectionId, input, lifetime);
+      const receipt = await trackAction('ui.action.run.launch', {
+        'ui.component': 'RunLaunch',
+        'connection.id': connectionId,
+        'run.mode': input.workMode,
+      }, () => startRun(connectionId, input, lifetime));
       if (receipt.state !== 'planning') throw new Error('Unconfirmed receipt');
       if (!starts.current(ticket)) return;
       const runId = safeRunId(receipt.runId);

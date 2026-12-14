@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logEvent } from '../telemetry/logger.js';
 import type { CatalogReader } from './copilot-catalog.js';
 import type { CloudLaunchClient } from '../tasks/cloud-launch.js';
 
@@ -51,7 +52,11 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
   let abandoned = false;
   const stop = async (runtime: R) => {
     try { await deadline(runtime.forceStop(), 5_000); }
-    catch { console.warn('Copilot runtime cleanup could not be confirmed.'); }
+    catch {
+      logEvent('warn', 'COPILOT_RUNTIME_CLEANUP_UNCONFIRMED', {
+        'reason.code': 'COPILOT_RUNTIME_CLEANUP_UNCONFIRMED',
+      });
+    }
   };
   try {
     const { PATH, SystemRoot, TEMP, TMP } = process.env;
@@ -89,7 +94,11 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
     abandoned = true;
     if (client) await stop(client);
     try { directory.remove(); }
-    catch { console.warn('Copilot runtime temporary directory could not be removed.'); }
+    catch {
+      logEvent('warn', 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED', {
+        'reason.code': 'COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED',
+      });
+    }
     signal?.throwIfAborted();
   }
 }

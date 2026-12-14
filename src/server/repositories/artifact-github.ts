@@ -1,3 +1,4 @@
+import { trace, type Span } from '@opentelemetry/api';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   ARTIFACT_MANIFEST_PATH,
@@ -39,6 +40,9 @@ import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { isGitHubName } from '../identity/github-hosts.js';
 import { createGitHubRest } from '../runs/github/rest.js';
+import { domainScope } from '../telemetry/domain.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { ArtifactBranchRecord, ArtifactBranchStore } from './artifact-branch-store.js';
 import {
   ARTIFACT_CANDIDATE_REF,
@@ -289,6 +293,50 @@ async function locked<T>(key: string, operation: () => Promise<T>): Promise<T> {
     release();
     if (locks.get(key) === next) locks.delete(key);
   }
+}
+
+async function withArtifactCasSpan<T>(
+  operation: string,
+  connectionId: string,
+  work: (span: Span) => Promise<T>,
+): Promise<T> {
+  return trace.getTracer(domainScope).startActiveSpan(
+    'artifact_branch.cas',
+    {
+      attributes: {
+        'provider.name': 'github',
+        'provider.operation': operation,
+        'connection.id': connectionId,
+      },
+    },
+    async (span) => {
+      try {
+        const result = await work(span);
+        span.setAttribute('operation.outcome', 'success');
+        return result;
+      } catch (error) {
+        if (error instanceof ArtifactStaleHeadError) {
+          span.setAttribute('operation.outcome', 'retry');
+          logEvent('warn', 'ARTIFACT_BRANCH_CAS_STALE_HEAD', {
+            'provider.name': 'github',
+            'provider.operation': operation,
+            'connection.id': connectionId,
+            'reason.code': 'ARTIFACT_BRANCH_CAS_STALE_HEAD',
+          });
+        } else {
+          span.setAttribute('operation.outcome', 'failure');
+          recordSafeFailure(error, 'error', {
+            'provider.name': 'github',
+            'provider.operation': operation,
+            'connection.id': connectionId,
+          });
+        }
+        throw error;
+      } finally {
+        span.end();
+      }
+    },
+  );
 }
 
 const sha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -925,9 +973,6 @@ export function createArtifactGitHubService({
           .map((entry) => typeof entry['message'] === 'string' ? entry['message'] : '')
           .filter(Boolean)
           .join('; ');
-        if (entries.some((entry) => entry['type'] === 'RATE_LIMITED' || /secondary rate limit/i.test(String(entry['message'] ?? '')))) {
-          throw new ApiFailure('RATE_LIMITED', response.retryAfter);
-        }
         if (entries.some((entry) => entry['type'] === 'FORBIDDEN' || /resource not accessible|permission|forbidden/i.test(String(entry['message'] ?? '')))) {
           throw new ProviderFailure(403, { message: messages });
         }
@@ -2754,7 +2799,8 @@ export function createArtifactGitHubService({
     let committedHeadSha: string | null = null;
 
     try {
-      return await withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
+      return await withArtifactCasSpan('commit_artifacts', connectionId, (casSpan) =>
+        withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
         const existingSelf = effects.findByKey(
           requester.id,
           connectionId,
@@ -2944,6 +2990,7 @@ export function createArtifactGitHubService({
         let currentBaseSha = baseCommitSha;
         try {
           for (let attempt = 1; ; attempt += 1) {
+            casSpan.setAttribute('attempts', attempt);
             verifying = false;
             writeDispatched = true;
             let commitSha: string;
@@ -3136,7 +3183,7 @@ export function createArtifactGitHubService({
           effects.uncertain(effect.id, evidence(null, branchName, 'provider_unavailable'));
           throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
         }
-      });
+      }));
     } finally {
       if (fastForwardedHeadSha !== null) {
         onFastForwardCommitted?.(requester, connectionId, committedHeadSha ?? fastForwardedHeadSha);
@@ -3544,7 +3591,8 @@ export function createArtifactGitHubService({
       }
       for (const schema of schemas) parseBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes);
 
-      return withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
+      return withArtifactCasSpan('put_metadata_batch', connectionId, (casSpan) =>
+        withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
         await reconcilePriorUnsettled(requester, connection, token);
         let currentBranch: ArtifactBranchRecord = await ensureReadyBranchForWrite(requester, connection, token, subject);
         if (input.expectedHeadSha && currentBranch.lastFactoryCommitSha !== input.expectedHeadSha) {
@@ -3566,6 +3614,7 @@ export function createArtifactGitHubService({
         let activeFiles = [...input.files];
 
         for (let attempt = 1; ; attempt += 1) {
+          casSpan.setAttribute('attempts', attempt);
           const branchName = currentBranch.branchName!;
           const ownerAlias = currentBranch.ownerAlias!;
           const expectedHeadOid = currentBranch.lastFactoryCommitSha!;
@@ -3789,7 +3838,7 @@ export function createArtifactGitHubService({
             throw providerFailure(error);
           }
         }
-      });
+      }));
     },
 
     async listMetadataTree(requester, connectionId, commitSha) {

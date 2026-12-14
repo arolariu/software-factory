@@ -1,3 +1,4 @@
+import { context, type Context } from '@opentelemetry/api';
 import type {
   ArtifactBranchDriftFileDto,
   ArtifactBranchDriftResponse,
@@ -8,6 +9,7 @@ import type {
 } from '../../shared/api/job-schemas.js';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { JobContractDocument, JobRunDraft } from '../../shared/jobs-schema.js';
+import { tracedFetch } from '../telemetry/fetch.js';
 import type { CreateJobInput } from './jobs-client.js';
 
 export {
@@ -422,8 +424,8 @@ export interface FactoryCatalogs {
   mcpServers: string[];
 }
 
-async function readNamedItems(url: string, signal: AbortSignal): Promise<string[] | null> {
-  const res = await fetch(url, { signal });
+async function readNamedItems(url: string, signal: AbortSignal, traceContext?: Context): Promise<string[] | null> {
+  const res = await tracedFetch(url, { signal }, traceContext);
   if (!res.ok) return null;
   const body = await res.json() as { items?: Array<{ name?: string }> };
   const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
@@ -434,21 +436,22 @@ export async function loadFactoryCatalogs(
   readModels: (accountId: string, signal: AbortSignal) => Promise<{ models: Array<{ id: string; policy: string }> | null }>,
   signal: AbortSignal,
 ): Promise<FactoryCatalogs> {
+  const parentCtx = context.active();
   const result: FactoryCatalogs = { models: [], skills: [], mcpServers: [] };
   await Promise.allSettled([
-    readNamedItems('/api/settings/skills', signal).then((names) => {
+    readNamedItems('/api/settings/skills', signal, parentCtx).then((names) => {
       if (names) result.skills = names;
     }),
-    readNamedItems('/api/settings/mcp-servers', signal).then((names) => {
+    readNamedItems('/api/settings/mcp-servers', signal, parentCtx).then((names) => {
       if (names) result.mcpServers = names;
     }),
-    fetch('/api/copilot/accounts', { signal }).then(async (res) => {
+    tracedFetch('/api/copilot/accounts', { signal }, parentCtx).then(async (res) => {
       if (!res.ok) return;
       const accounts = await res.json() as { defaultAccountId?: string | null; items?: Array<{ id: string; state: string }> };
       const items = accounts.items ?? [];
       const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
       if (!account || account.state === 'needs_auth') return;
-      const catalog = await readModels(account.id, signal);
+      const catalog = await context.with(parentCtx, () => readModels(account.id, signal));
       if (catalog.models) {
         result.models = [...new Set(catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id))];
       }

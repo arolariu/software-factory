@@ -1,15 +1,20 @@
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { Value } from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TelemetryRecordSchema } from '../../shared/api/telemetry-schemas.js';
 import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../main.js';
+import * as bootstrap from '../bootstrap.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
 import { openCredentialVault } from '../identity/credentials.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 
 let root: string;
 let dataDir: string;
@@ -26,6 +31,36 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(root, { recursive: true }));
+
+it('shuts down telemetry after desktop startup failure and server cleanup', async () => {
+  const shutdown = vi.spyOn(bootstrap, 'shutdownBackendTelemetry').mockResolvedValue();
+  try {
+    const invalidControl = new PassThrough();
+    const failed = runDesktopSidecar(invalidControl, new PassThrough(), { dataDir, artifactDir });
+    invalidControl.end(Buffer.alloc(1));
+    await expect(failed).rejects.toThrow();
+    expect(shutdown).toHaveBeenCalledTimes(1);
+
+    const close = vi.fn().mockRejectedValue(new Error('close failed'));
+    const start = vi.spyOn(main, 'startServer').mockResolvedValueOnce({ address: 'http://127.0.0.1:1234', close });
+    try {
+      const control = new PassThrough();
+      const readiness = new PassThrough();
+      const ready = once(readiness, 'data');
+      const running = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+      control.write(Buffer.alloc(64));
+      await ready;
+      control.end();
+      await expect(running).rejects.toThrow('close failed');
+      expect(close).toHaveBeenCalledOnce();
+      expect(shutdown).toHaveBeenCalledTimes(2);
+    } finally {
+      start.mockRestore();
+    }
+  } finally {
+    shutdown.mockRestore();
+  }
+});
 
 it('advertises readiness only after private startup and closes when the parent pipe closes', async () => {
   const control = new PassThrough();
@@ -348,4 +383,57 @@ it('shuts down gracefully on abort signal and signals only an owned Unix process
   terminateOwnedProcessGroup(1, 'linux', kill);
   expect(kill).not.toHaveBeenCalled();
   expect(() => terminateOwnedProcessGroup(4242, 'darwin', () => { throw new Error('ESRCH'); })).not.toThrow();
+});
+
+it('keeps readiness and process.stdout strictly free of NDJSON while writing <dataDir>/telemetry/otel.ndjson', async () => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'production' }, { instrumentations: [] });
+  const stdoutChunks: string[] = [];
+  const readinessChunks: string[] = [];
+  const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+    stdoutChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stdout.write);
+
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  readiness.on('data', (chunk: Buffer) => {
+    readinessChunks.push(chunk.toString('utf8'));
+  });
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, {
+    dataDir,
+    artifactDir,
+    telemetry,
+  });
+  control.write(Buffer.alloc(64, 5));
+  try {
+    await pending;
+  } finally {
+    control.end();
+    await child;
+    stdoutSpy.mockRestore();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
+
+  const readinessText = readinessChunks.join('');
+  expect(readinessText).toMatch(/^ready [1-9][0-9]*\n$/);
+  expect(stdoutChunks.join('')).toBe('');
+
+  const telemetryFile = join(dataDir, 'telemetry', 'otel.ndjson');
+  expect(existsSync(telemetryFile)).toBe(true);
+  const lines = readFileSync(telemetryFile, 'utf8').trim().split('\n').filter(Boolean);
+  expect(lines.length).toBeGreaterThan(0);
+  const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(records.every((record) => Value.Check(TelemetryRecordSchema, record))).toBe(true);
+  expect(records.some((record) => record['signal'] === 'trace' && record['name'] === 'server.startup')).toBe(true);
+  expect(records.some((record) => record['signal'] === 'trace' && record['name'] === 'server.shutdown')).toBe(true);
 });

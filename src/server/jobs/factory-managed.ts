@@ -30,6 +30,7 @@ import { selectRepositoryDocumentation } from '../repositories/documentation-sel
 import type { RepositoryAccess } from '../repositories/provider.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { HydratedJobRecord } from './store.js';
 
 export interface FactoryManagedRepoAccess {
@@ -573,6 +574,13 @@ export function createFactoryManagedJobExecutor(
     },
 
     async execute(input, signal) {
+      logEvent('info', 'FACTORY_JOB_EXECUTION_STARTED', {
+        'connection.id': input.connectionId,
+        'job.id': input.job.jobId,
+        'execution.id': input.runKey,
+        'job.runtime': 'factory_managed',
+        'session.model': input.job.contract.model,
+      });
       const { repo, copilotToken } = await resolvePreconditions(
         input.requester,
         input.connectionId,

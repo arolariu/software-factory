@@ -94,8 +94,9 @@
 
   function confirm() {
     if (!launch || loading) return;
+    const confirmed = launch;
     open = false;
-    onConfirm(launch);
+    onConfirm(confirmed);
   }
 </script>
 

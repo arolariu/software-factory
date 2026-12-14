@@ -1,6 +1,9 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
@@ -29,6 +32,8 @@ import {
   type RunRecord, type WorkMode,
 } from './types.js';
 import { totalUsage } from './usage.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
+import * as domainTelemetry from '../telemetry/domain.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -108,6 +113,32 @@ function runningPlanner(store: RunStore, ports: FakePorts, runId: string, sessio
 
 const stateRows = (store: RunStore, runId: string) =>
   store.activity(runId, 20).filter(({ kind }) => kind === 'state').map(({ label }) => label);
+
+it('exports a real planning session as a child of its run and phase', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+  });
+  try {
+    const { engine, clock, ports, run } = fixture({ githubPlanning });
+    await engine.runNext();
+    clock.now += pollMs.active;
+    ports.copilot.openPull({ closes: 42, files: { 'README.md': 'secret-canary' } });
+    await engine.runNext();
+    const exported = spans.getFinishedSpans();
+    const session = exported.find((span) => span.name === 'run.session')!;
+    const phase = exported.find((span) => span.spanContext().spanId === session.parentSpanContext?.spanId)!;
+    const advance = exported.find((span) => span.spanContext().spanId === phase.parentSpanContext?.spanId)!;
+    expect([advance.name, phase.name, session.name]).toEqual(['run.advance', 'run.phase', 'run.session']);
+    expect(session.attributes).toMatchObject({
+      'run.id': run.id, 'run.phase': 'planning', 'session.role': 'planner', 'operation.outcome': 'success',
+    });
+    expect(JSON.stringify(exported)).not.toContain('secret-canary');
+  } finally {
+    await telemetry.shutdown();
+    trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+  }
+});
 
 it('advances one due run per call and never overlaps', async () => {
   const gate = Promise.withResolvers<void>();
@@ -436,17 +467,26 @@ it('leaves a run needing auth when its generation cannot be read', async () => {
 });
 
 it('logs an unexpected phase error without details and retries later', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  const failing = vi.fn<Phase>(async () => { throw new Error('Plan text and ghu_secret'); });
-  const { engine, store, clock, run } = fixture({ githubPlanning: failing });
-  await engine.runNext();
-  expect(log).toHaveBeenCalledExactlyOnceWith('Team run worker failed.');
-  expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    const failing = vi.fn<Phase>(async () => { throw new Error('Plan text and ghu_secret'); });
+    const { engine, store, clock, run } = fixture({ githubPlanning: failing });
+    await engine.runNext();
+    const workerErrors = () => exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'TEAM_RUN_WORKER_FAILED',
+    );
+    expect(workerErrors()).toHaveLength(1);
+    expect(JSON.stringify(exporter.getFinishedLogRecords())).not.toMatch(/Plan text|ghu_secret/);
+    expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
 
-  const { engine: other, open } = fixture();
-  open.mockRejectedValueOnce(new ApiFailure('TEMPORARILY_UNAVAILABLE'));
-  await other.runNext();
-  expect(log).toHaveBeenCalledTimes(2);
+    const { engine: other, open } = fixture();
+    open.mockRejectedValueOnce(new ApiFailure('TEMPORARILY_UNAVAILABLE'));
+    await other.runNext();
+    expect(workerErrors()).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('treats a rejected grant or a rate limit during a phase as the provider asks', async () => {
@@ -1054,24 +1094,32 @@ it('advances the generation past an unknown piece effect, blocking only that pie
 });
 
 it('deduplicates safe worker failure notes and supports immediate refreshRun', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  let failCount = 2;
-  const planningPhase = vi.fn<Phase>(async () => {
-    if (failCount-- > 0) throw new ApiFailure('PROVIDER_ERROR');
-  });
-  const { engine, store, clock, run } = fixture({ githubPlanning: planningPhase });
-  await engine.runNext();
-  clock.now += pollMs.waiting;
-  await engine.runNext();
-  // Two identical failures produce one deduplicated activity note.
-  const notes = store.activity(run.id, 10).filter(({ kind }) => kind === 'note');
-  expect(notes.map(({ label }) => label)).toEqual(['GitHub status check failed (PROVIDER_ERROR); retrying automatically']);
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    let failCount = 2;
+    const planningPhase = vi.fn<Phase>(async () => {
+      if (failCount-- > 0) throw new ApiFailure('PROVIDER_ERROR');
+    });
+    const { engine, store, clock, run } = fixture({ githubPlanning: planningPhase });
+    await engine.runNext();
+    clock.now += pollMs.waiting;
+    await engine.runNext();
+    // Two identical failures produce one deduplicated activity note.
+    const notes = store.activity(run.id, 10).filter(({ kind }) => kind === 'note');
+    expect(notes.map(({ label }) => label)).toEqual(['GitHub status check failed (PROVIDER_ERROR); retrying automatically']);
 
-  // refreshRun advances immediately even before nextPollAt arrives.
-  store.schedule(run.id, clock.now + 60_000);
-  await engine.refreshRun(run.id);
-  expect(planningPhase).toHaveBeenCalledTimes(3);
-  expect(log).toHaveBeenCalledTimes(2);
+    // refreshRun advances immediately even before nextPollAt arrives.
+    store.schedule(run.id, clock.now + 60_000);
+    await engine.refreshRun(run.id);
+    expect(planningPhase).toHaveBeenCalledTimes(3);
+    const workerErrors = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'TEAM_RUN_WORKER_FAILED',
+    );
+    expect(workerErrors).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('ends an evidence-held run if the parent issue is deleted', async () => {
@@ -1438,6 +1486,7 @@ it('expires conflict resolution locally before opening provider access', async (
 });
 
 it('retires the resolver row when conflict resolution expires', async () => {
+  const recordAttempt = vi.spyOn(domainTelemetry, 'recordConflictAttempt');
   const { clock, store, engine, run } = fixture();
   store.transition(run.id, ['planning'], 'resolving_conflicts');
   store.startConflictStage(run.id, 'head-1');
@@ -1459,6 +1508,9 @@ it('retires the resolver row when conflict resolution expires', async () => {
 
   expect(store.activeSession(run.id, 'resolver', null)).toBeUndefined();
   expect(store.sessions(run.id).find(({ id }) => id === resolver.id)?.active).toBe(false);
+  expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('failed', 'owner', 1);
+  await engine.runNext();
+  expect(recordAttempt).toHaveBeenCalledTimes(1);
 });
 
 it('wakes a resolving run no later than its copied conflict deadline after rate limiting', async () => {

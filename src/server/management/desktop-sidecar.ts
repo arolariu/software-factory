@@ -1,9 +1,12 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { shutdownBackendTelemetry } from '../bootstrap.js';
 import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
+import { domainOperation } from '../telemetry/domain.js';
+import type { BackendTelemetry } from '../telemetry/sdk.js';
 import { ManagementVaultError, OwnerAppError } from './runtime.js';
 
 type SidecarOptions = {
@@ -12,6 +15,8 @@ type SidecarOptions = {
   githubClientId?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  telemetry?: BackendTelemetry;
+  attachTelemetryFile?: boolean;
 };
 const invalidFrame = 'Invalid desktop startup frame.';
 const startupCode = (error: unknown) => error instanceof StartupAssetsError ? 'assets'
@@ -39,12 +44,14 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
   let onAbort: (() => void) | undefined;
   try {
-    let offset = 0;
-    while (offset < frame.length) {
-      const { value, done } = await reader.next();
-      if (done || !Buffer.isBuffer(value) || offset + value.length > frame.length) throw new Error(invalidFrame);
-      offset += value.copy(frame, offset);
-    }
+    await domainOperation('desktop.sidecar.ipc', {}, async () => {
+      let offset = 0;
+      while (offset < frame.length) {
+        const { value, done } = await reader.next();
+        if (done || !Buffer.isBuffer(value) || offset + value.length > frame.length) throw new Error(invalidFrame);
+        offset += value.copy(frame, offset);
+      }
+    }, () => false, false);
     clearTimeout(timeout);
     let parentClosed = false;
     const shutdown = Promise.withResolvers<boolean>();
@@ -67,6 +74,10 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
         artifactDir: options.artifactDir,
         dataDir: options.dataDir,
         port: 0,
+        ...(options.telemetry ? { telemetry: options.telemetry } : {}),
+        ...(options.attachTelemetryFile !== undefined
+          ? { attachTelemetryFile: options.attachTelemetryFile }
+          : {}),
         desktop: {
           channelToken: frame.toString('hex', 0, 32),
         },
@@ -96,13 +107,20 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
     clearTimeout(timeout);
     frame.fill(0);
     control.destroy();
-    await server?.close();
+    try {
+      await server?.close();
+    } finally {
+      await (options.telemetry ? options.telemetry.shutdown() : shutdownBackendTelemetry());
+    }
   }
 }
 
 if (import.meta.main) {
   const [, , dataDir, githubClientId] = process.argv;
-  if (!dataDir) process.exitCode = 1;
+  if (!dataDir) {
+    process.exitCode = 1;
+    await shutdownBackendTelemetry();
+  }
   else {
     const controller = new AbortController();
     // Handle SIGTERM (including Linux PR_SET_PDEATHSIG) via the same graceful shutdown path as stdin EOF.

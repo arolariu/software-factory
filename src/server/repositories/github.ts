@@ -23,7 +23,7 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
   const origin = target.host === 'github.com' ? 'https://api.github.com' : `https://api.${target.host}`;
   const site = `https://${target.host}/${[target.scope, target.name].map(encoded).join('/')}`;
   const git = `/repositories/${encoded(connection.repositoryId)}`;
-  const client = createProviderClient(origin, token, fetcher);
+  const client = createProviderClient(origin, token, fetcher, 'github');
 
   const paged = (path: string) => client.pages(
     (page) => `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, list, (_length, next) => next,

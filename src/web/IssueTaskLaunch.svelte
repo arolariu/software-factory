@@ -15,6 +15,7 @@
   import type { SvelteMap } from 'svelte/reactivity';
   import { opaqueIdSegment } from '../shared/api/opaque-id.js';
   import { problemCode, readPortal } from './portal-read.js';
+  import { trackAction } from './telemetry/actions.js';
 
   let { issue, connectionId, attempts, lifetime, onAccessLost }: {
     issue: ApiDto<'issue'>['issue'];
@@ -145,17 +146,22 @@
     const pending = { input, state: 'starting' } as const;
     attempts.set(key, pending);
     try {
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', panel.signal);
-      if (panel.signal.aborted) {
-        if (attempts.get(key) === pending) attempts.set(key, { input, state: 'retry' });
-        return;
-      }
-      const receipt = await readPortal<ApiDto<'taskAccepted'>>(url, lifetime, {
-        method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
+      await trackAction('ui.action.run.launch_task', {
+        'ui.component': 'IssueTaskLaunch',
+        'connection.id': connectionId,
+      }, async (ctx) => {
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', panel.signal, undefined, ctx);
+        if (panel.signal.aborted) {
+          if (attempts.get(key) === pending) attempts.set(key, { input, state: 'retry' });
+          return;
+        }
+        const receipt = await readPortal<ApiDto<'taskAccepted'>>(url, lifetime, {
+          method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        }, ctx);
+        if (receipt.state !== 'queued' || typeof receipt.taskId !== 'string' || !cleanId.test(receipt.taskId)) throw new Error('Unconfirmed receipt');
+        if (attempts.get(key) === pending) attempts.set(key, { input, state: 'queued', taskId: receipt.taskId });
       });
-      if (receipt.state !== 'queued' || typeof receipt.taskId !== 'string' || !cleanId.test(receipt.taskId)) throw new Error('Unconfirmed receipt');
-      if (attempts.get(key) === pending) attempts.set(key, { input, state: 'queued', taskId: receipt.taskId });
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || attempts.get(key) !== pending) return;
       const code = problemCode(error);

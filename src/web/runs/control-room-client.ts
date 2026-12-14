@@ -1,3 +1,4 @@
+import { context, type Context } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import {
   analyticsTimeWindowLabel, analyticsTimeWindows, type AnalyticsTimeRange,
@@ -32,10 +33,16 @@ export function timeRangeLabel(range: TimeRange): string {
     ?? analyticsTimeWindowLabel('7d');
 }
 
-export function readRunsOverview(range: TimeRange, signal: AbortSignal, repoId: string | null = null): Promise<RunsOverview> {
+export function readRunsOverview(
+  range: TimeRange,
+  signal: AbortSignal,
+  repoId: string | null = null,
+  traceContext?: Context,
+): Promise<RunsOverview> {
+  const parentCtx = traceContext ?? context.active();
   const params = new URLSearchParams({ range });
   if (repoId) params.set('repoId', repoId);
-  return readPortal<RunsOverview>(`/api/runs?${params}`, signal);
+  return readPortal<RunsOverview>(`/api/runs?${params}`, signal, undefined, parentCtx);
 }
 
 function normalizedPullUrl(value: string): string {

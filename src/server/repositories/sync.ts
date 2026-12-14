@@ -9,6 +9,9 @@ import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
 import type { MetadataStore } from './metadata-store.js';
 import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
+import { domainOperation, markActiveDomainFailure } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 
 interface Access {
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
@@ -214,13 +217,16 @@ export function createRepositoryService({
         if (!queued.created) return;
         automaticTriggers.set(id, now());
         automaticJobs.add(queued.operationId);
-        console.info('Automatic repository Sync queued.', {
-          connectionId: id, operationId: queued.operationId, reason: automaticReason,
+        logEvent('info', 'AUTOMATIC_REPOSITORY_SYNC_QUEUED', {
+          'connection.id': id,
+          'operation.id': queued.operationId,
+          'reason.code': automaticReason,
+          reasonCode: automaticReason,
         });
       } catch {
         automaticTriggers.set(id, now());
-        console.error('Automatic repository Sync could not be queued.', {
-          connectionId: id, reason: automaticReason,
+        recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED', 'error', {
+          'connection.id': id,
         });
       }
     });
@@ -357,7 +363,7 @@ export function createRepositoryService({
       if (completed > 0) access.recordVerification(active.id, requester, active.generation);
       const state = completed === catalog.length ? 'completed' : completed > 0 ? 'partial' : 'failed';
       const problem = state === 'completed' ? null : 'PROVIDER_ERROR';
-      return { state, terminal: finish(job, state, problem, outcomes) };
+      return { state, problem, terminal: finish(job, state, problem, outcomes) };
     }).immediate();
   }
 
@@ -372,11 +378,12 @@ export function createRepositoryService({
     }).immediate();
   }
 
-  function reportAutomaticOutcome(job: Job, state: Job['state'], problemCode: string | null, terminal: boolean) {
+  function reportAutomaticOutcome(job: Job, state: Job['state'], terminal: boolean, code?: string) {
     if (!terminal || !automaticJobs.delete(job.id) || state === 'completed') return;
-    console.error('Automatic repository Sync failed.', {
-      connectionId: job.connection_id, operationId: job.id, reason: automaticReason,
-      reasonCode: problemCode ?? 'PROVIDER_ERROR',
+    recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_FAILED', 'error', {
+      'connection.id': job.connection_id,
+      'operation.id': job.id,
+      ...(code ? { 'reason.code': code } : {}),
     });
   }
 
@@ -493,37 +500,47 @@ export function createRepositoryService({
       const job = claimJob();
       if (!job) return false;
       const requester = { id: job.user_id };
-      let original: RepositoryAccess | undefined;
-      try {
-        original = access.resolve(job.connection_id, requester);
-        assertRunnable(original, job, requester);
-        const results = await fetchSources(original, requester);
-        if (signal?.aborted) return true;
-        if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
-          throw new ApiFailure('ACCESS_DENIED');
-        }
-        if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
-        const outcome = storeResults(job, original, requester, results);
-        if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
-          const hasRow = hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
+      return domainOperation(
+        'repo.sync',
+        { 'connection.id': job.connection_id, 'operation.id': job.id },
+        async () => {
+          let original: RepositoryAccess | undefined;
           try {
-            if (hasRow) {
-              await artifactBranchHooks.inspect(requester, job.connection_id);
-            } else if (job.provision_artifact_branch === 1) {
-              await artifactBranchHooks.ensure(requester, job.connection_id);
+            original = access.resolve(job.connection_id, requester);
+            assertRunnable(original, job, requester);
+            const results = await fetchSources(original, requester);
+            if (signal?.aborted) return true;
+            if (results.some((item) => item.status === 'rejected' && errorCode(item.reason) === 'ACCESS_DENIED')) {
+              throw new ApiFailure('ACCESS_DENIED');
             }
-          } catch {
-            // Artifact branch checks are non-fatal to issue/PR sync snapshots.
+            if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+            const outcome = storeResults(job, original, requester, results);
+            if (outcome.state === 'failed') {
+              markActiveDomainFailure();
+            }
+            if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
+              const hasRow = hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
+              try {
+                if (hasRow) {
+                  await artifactBranchHooks.inspect(requester, job.connection_id);
+                } else if (job.provision_artifact_branch === 1) {
+                  await artifactBranchHooks.ensure(requester, job.connection_id);
+                }
+              } catch {
+                // Artifact branch checks are non-fatal to issue/PR sync snapshots.
+              }
+            }
+            reportAutomaticOutcome(job, outcome.state, outcome.terminal, outcome.problem ?? undefined);
+          } catch (error) {
+            if (signal?.aborted) return true;
+            const code = errorCode(error);
+            const outcome = failJob(job, requester, original, code);
+            markActiveDomainFailure();
+            reportAutomaticOutcome(job, outcome.state, outcome.terminal, code);
           }
-        }
-        reportAutomaticOutcome(job, outcome.state, outcome.state === 'completed' ? null : 'PROVIDER_ERROR', outcome.terminal);
-      } catch (error) {
-        if (signal?.aborted) return true;
-        const code = errorCode(error);
-        const outcome = failJob(job, requester, original, code);
-        reportAutomaticOutcome(job, outcome.state, code, outcome.terminal);
-      }
-      return true;
+          return true;
+        },
+      );
     },
   };
 }

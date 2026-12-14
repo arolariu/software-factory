@@ -3,7 +3,13 @@ import type { Static, TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { sha256Hex } from '../../digest.js';
 import { ApiFailure } from '../../http/problems.js';
-import { bearerHeaders, record } from '../../provider-http.js';
+import { domainOperation } from '../../telemetry/domain.js';
+import {
+  bearerHeaders,
+  classifyProviderOperation,
+  record,
+  recordProviderResponse,
+} from '../../provider-http.js';
 
 export type ApiVersion = '2022-11-28' | '2026-03-10';
 export type ContentMediaType = 'application/vnd.github.object+json';
@@ -82,12 +88,22 @@ async function failure(response: Response, now: number): Promise<ApiFailure> {
 }
 
 // GraphQL reports rate limits with HTTP 200, as RATE_LIMITED errors or errors sent with an exhausted quota.
-function graphqlFailure(errors: readonly unknown[], headers: Headers, now: number): ApiFailure {
-  const entries = errors.map(record);
+function graphqlRateLimit(data: unknown, headers: Headers, now: number): ApiFailure | null {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
+  const errors = (data as Record<string, unknown>)['errors'];
+  if (!Array.isArray(errors) || errors.length === 0) return null;
+  const entries = errors.filter((entry): entry is Record<string, unknown> =>
+    typeof entry === 'object' && entry !== null && !Array.isArray(entry));
+  if (entries.length !== errors.length) return null;
   if (headers.get('x-ratelimit-remaining') === '0' ||
     entries.some(({ type, message }) => type === 'RATE_LIMITED' || secondaryLimit(message))) {
     return new ApiFailure('RATE_LIMITED', retryAfter(headers, now));
   }
+  return null;
+}
+
+function graphqlFailure(errors: readonly unknown[]): ApiFailure {
+  const entries = errors.map(record);
   return new ApiFailure(entries.every(({ type }) => type === 'NOT_FOUND') ? 'NOT_FOUND' : 'PROVIDER_ERROR');
 }
 
@@ -122,41 +138,81 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
     if (slot > current) await sleep(slot - current);
   }
 
-  async function send(method: Method, url: URL, body: unknown, apiVersion: ApiVersion = '2022-11-28',
-    acceptedStatuses: readonly number[] = [], accept = 'application/vnd.github+json', ifNoneMatch?: string) {
-    let response: Response;
-    try {
-      response = await fetcher(url.href, {
-        method, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          ...bearerHeaders(token), Accept: accept, 'X-GitHub-Api-Version': apiVersion,
-          ...(ifNoneMatch !== undefined && { 'If-None-Match': ifNoneMatch }),
-          ...(body !== undefined && { 'Content-Type': 'application/json' }),
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-      });
-    } catch {
-      throw invalid();
-    }
-    if (!response.ok) {
-      if (!acceptedStatuses.includes(response.status)) throw await failure(response, now());
-      if (response.status === 304) {
-        return { status: 304, headers: response.headers, data: undefined as unknown };
+  async function send(
+    method: Method,
+    url: URL,
+    body: unknown,
+    {
+      apiVersion = '2022-11-28',
+      acceptedStatuses = [],
+      accept = 'application/vnd.github+json',
+      ifNoneMatch,
+      inspect,
+    }: {
+      apiVersion?: ApiVersion | undefined;
+      acceptedStatuses?: readonly number[] | undefined;
+      accept?: string | undefined;
+      ifNoneMatch?: string | undefined;
+      inspect?: ((data: unknown) => void) | undefined;
+    } = {},
+  ) {
+    const operation = classifyProviderOperation(method, url.pathname);
+    return domainOperation('provider.github.request', {}, async () => {
+      let response: Response;
+      try {
+        response = await fetcher(url.href, {
+          method, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+          headers: {
+            ...bearerHeaders(token), Accept: accept, 'X-GitHub-Api-Version': apiVersion,
+            ...(ifNoneMatch !== undefined && { 'If-None-Match': ifNoneMatch }),
+            ...(body !== undefined && { 'Content-Type': 'application/json' }),
+          },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        });
+      } catch (error) {
+        if (error instanceof ApiFailure) throw error;
+        throw invalid();
       }
-      if (response.status === 403) {
-        const classified = await failure(response.clone(), now());
-        if (classified.code === 'RATE_LIMITED') throw classified;
+      if (!response.ok) {
+        if (!acceptedStatuses.includes(response.status)) {
+          const classified = await failure(response, now());
+          recordProviderResponse('github', operation, response.status, classified.code === 'RATE_LIMITED', classified.retryAfter);
+          throw classified;
+        }
+        if (response.status === 304) {
+          recordProviderResponse('github', operation, 304, false);
+          return { status: 304, headers: response.headers, data: undefined as unknown };
+        }
+        if (response.status === 403) {
+          const classified = await failure(response.clone(), now());
+          if (classified.code === 'RATE_LIMITED') {
+            recordProviderResponse('github', operation, response.status, true, classified.retryAfter);
+            throw classified;
+          }
+        }
       }
-    }
-    try {
-      const text = await response.text();
+      let data: unknown;
+      try {
+        const text = await response.text();
+        data = text === '' ? null : JSON.parse(text) as unknown;
+      } catch {
+        recordProviderResponse('github', operation, response.status, false);
+        throw invalid();
+      }
+      if (response.ok && operation === 'graphql') {
+        const limited = graphqlRateLimit(data, response.headers, now());
+        if (limited) {
+          recordProviderResponse('github', operation, response.status, true, limited.retryAfter);
+          throw limited;
+        }
+      }
+      recordProviderResponse('github', operation, response.status, false);
+      inspect?.(data);
       return {
-        status: response.status, headers: response.headers, data: text === '' ? null : JSON.parse(text) as unknown,
+        status: response.status, headers: response.headers, data,
         ...(response.ok ? {} : { retryAfter: retryAfter(response.headers, now()) }),
       };
-    } catch {
-      throw invalid();
-    }
+    });
   }
 
   return {
@@ -166,7 +222,7 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
     } = {}) {
       if (method !== 'GET') await spaceWrite();
       const { status, headers, data, retryAfter } = await send(
-        method, address(path, query), body, apiVersion, acceptedStatuses, accept, ifNoneMatch,
+        method, address(path, query), body, { apiVersion, acceptedStatuses, accept, ifNoneMatch },
       );
       if (status === 304) {
         return { status: 304, data: undefined as T, link: null, etag: headers.get('etag') };
@@ -182,7 +238,7 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
       const items: T[] = [];
       let url: URL | null = address(path, { ...query, per_page: 100 });
       for (let page = 0; url !== null && page < maxPages; page += 1) {
-        const { data, headers } = await send('GET', url, undefined, apiVersion);
+        const { data, headers } = await send('GET', url, undefined, { apiVersion });
         const batch = key === undefined ? data : record(data)[key];
         if (!Array.isArray(batch)) throw invalid();
         items.push(...batch as T[]);
@@ -191,11 +247,14 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
       return { items, complete: url === null };
     },
     async graphql<T>(query: string, variables: Record<string, unknown>) {
-      const { headers, data } = await send('POST', address('/graphql'), { query, variables });
-      const { data: result, errors } = record(data);
-      if (Array.isArray(errors) && errors.length > 0) throw graphqlFailure(errors, headers, now());
-      record(result);
-      return result as T;
+      const { data } = await send('POST', address('/graphql'), { query, variables }, {
+        inspect: (parsed) => {
+          const { data: result, errors } = record(parsed);
+          if (Array.isArray(errors) && errors.length > 0) throw graphqlFailure(errors);
+          record(result);
+        },
+      });
+      return record(data)['data'] as T;
     },
   };
 }

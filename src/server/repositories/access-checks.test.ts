@@ -1,7 +1,12 @@
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { createAccessChecks } from './access-checks.js';
 import type { RepositoryAccess } from './provider.js';
 
@@ -101,7 +106,8 @@ it('checks connections concurrently', async () => {
 
 it("keeps checking the others when a connection can't be resolved", async () => {
   const { ports, verified, checkAccess } = world([listed('d', 'unchecked')]);
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     const resolve = ports.resolve.getMockImplementation()!;
     ports.resolve.mockImplementation((id) => {
@@ -112,25 +118,32 @@ it("keeps checking the others when a connection can't be resolved", async () => 
     expect(verified()).toEqual(['d']);
     expect(ports.recordVerification).toHaveBeenCalledExactlyOnceWith('d', requester, 1);
     expect(ports.deny).not.toHaveBeenCalled();
-    expect(logged).toHaveBeenCalledExactlyOnceWith('Access check failed for b: Unreadable connection');
+    const errorLogs = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'REPOSITORY_ACCESS_CHECK_FAILED',
+    );
+    expect(errorLogs).toHaveLength(1);
     expect(answer.items.map(({ access }) => access)).toEqual(['checked', 'unchecked', 'unchecked', 'checked']);
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 
 it('logs unexpected verification failures and skips logging ApiFailure errors', async () => {
   const { ports, checkAccess } = world();
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     ports.verify.mockImplementation(async ({ id }) => {
       if (id === 'b') throw 'string failure';
       throw new ApiFailure('PROVIDER_ERROR');
     });
     await checkAccess(requester, null);
-    expect(logged).toHaveBeenCalledExactlyOnceWith('Access check failed for b: unexpected error');
+    const errorLogs = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'REPOSITORY_ACCESS_CHECK_FAILED',
+    );
+    expect(errorLogs).toHaveLength(1);
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 
@@ -155,4 +168,96 @@ it('treats checks at exactly 4 minutes as due and under 4 minutes as recent', as
   ports.checkedAt.mockImplementation((id) => checkedAt[id] ?? null);
   await checkAccess(requester, null);
   expect(verified()).toEqual(['b']);
+});
+
+it('records failure outcome on repo.access_check spans and metrics for unexpected and ApiFailure errors', async () => {
+  const spans = new InMemorySpanExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  try {
+    const { ports, checkAccess } = world();
+    ports.verify.mockImplementation(async ({ id }) => {
+      if (id === 'b') throw new Error('unexpected network failure');
+      throw new ApiFailure('PROVIDER_ERROR');
+    });
+    await checkAccess(requester, null);
+
+    const checkSpans = spans.getFinishedSpans().filter((s) => s.name === 'repo.access_check');
+    expect(checkSpans).toHaveLength(2);
+    const unexpectedSpan = checkSpans.find((s) => s.attributes['connection.id'] === 'b');
+    const apiFailureSpan = checkSpans.find((s) => s.attributes['connection.id'] === 'c');
+    expect(unexpectedSpan?.attributes['operation.outcome']).toBe('failure');
+    expect(unexpectedSpan?.status).toMatchObject({ code: 2, message: 'REPOSITORY_ACCESS_CHECK_FAILED' });
+    expect(apiFailureSpan?.attributes['operation.outcome']).toBe('failure');
+    expect(apiFailureSpan?.status.code).toBe(2);
+
+    const collected = await reader.collect();
+    const domainOps = collected.resourceMetrics.scopeMetrics
+      .flatMap((sm) => sm.metrics)
+      .find((m) => m.descriptor.name === 'factory.domain.operations');
+    const accessCheckPoints = domainOps?.dataPoints.filter((dp) => dp.attributes['operation.name'] === 'repo.access_check') ?? [];
+    expect(accessCheckPoints).toHaveLength(1);
+    expect(accessCheckPoints[0]?.attributes['operation.outcome']).toBe('failure');
+    expect(accessCheckPoints[0]?.value).toBe(2);
+  } finally {
+    await telemetry.shutdown();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
+});
+
+it('preserves safe error type, code/fallback, stack frames, and connection.id for unexpected access-check failures', async () => {
+  const { ports, checkAccess } = world();
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    ports.verify.mockImplementation(async ({ id }) => {
+      if (id === 'b') {
+        throw Object.assign(new TypeError('secret-canary-with-code'), { code: 'ECONNRESET' });
+      }
+      throw new RangeError('secret-canary-without-code');
+    });
+    await checkAccess(requester, null);
+
+    const errorLogs = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED',
+    );
+    expect(errorLogs).toHaveLength(2);
+
+    const coded = errorLogs.find((r) => r.attributes['connection.id'] === 'b');
+    expect(coded?.attributes).toMatchObject({
+      'connection.id': 'b',
+      'error.type': 'TypeError',
+      'error.code': 'ECONNRESET',
+      'reason.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+    });
+    expect(Array.isArray(coded?.attributes['error.frames'])).toBe(true);
+    expect((coded?.attributes['error.frames'] as string[]).length).toBeGreaterThan(0);
+
+    const fallback = errorLogs.find((r) => r.attributes['connection.id'] === 'c');
+    expect(fallback?.attributes).toMatchObject({
+      'connection.id': 'c',
+      'error.type': 'RangeError',
+      'error.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+      'reason.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+    });
+    expect(Array.isArray(fallback?.attributes['error.frames'])).toBe(true);
+    expect((fallback?.attributes['error.frames'] as string[]).length).toBeGreaterThan(0);
+
+    const serialized = JSON.stringify(errorLogs);
+    expect(serialized).not.toContain('secret-canary-with-code');
+    expect(serialized).not.toContain('secret-canary-without-code');
+  } finally {
+    logs.disable();
+  }
 });

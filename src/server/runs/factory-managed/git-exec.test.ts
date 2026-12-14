@@ -1,7 +1,12 @@
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import {
   getNullHooksPath,
   GitExecError,
@@ -305,5 +310,269 @@ describe('runGit', () => {
         signal: controller.signal,
       }),
     ).rejects.toThrow();
+  });
+
+  it('emits git.exec.<subcommand> spans and metrics, skips leading flags, and records safe GitExecError without auth leaks', async () => {
+    const spans = new InMemorySpanExporter();
+    const logExporter = new InMemoryLogRecordExporter();
+    const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+    const reader = new PeriodicExportingMetricReader({ exporter: metricExporter, exportIntervalMillis: 60_000 });
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+      logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+      metricReaders: [reader],
+      instrumentations: [],
+    });
+
+    const cwd = makeTempDir('factory-git-otel-');
+    const token = 'ghp_gitTelemetrySecret12345';
+    const encoded = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+
+    try {
+      await runGit(['rebase', 'origin/main'], {
+        cwd,
+        exec: async () => ({ stdout: 'rebased\n', stderr: '' }),
+      });
+
+      await runGit(['-c', 'user.name=Test', '-C', cwd, 'rev-parse', 'HEAD'], {
+        cwd,
+        exec: async () => ({ stdout: 'deadbeef\n', stderr: '' }),
+      });
+
+      await runGit(['custom-unknown-cmd'], {
+        cwd,
+        exec: async () => ({ stdout: '', stderr: '' }),
+      });
+
+      await probeGit({ exec: async () => ({ stdout: 'git version 2.45.0\n', stderr: '' }) });
+
+      await expect(
+        runGit(['push', 'origin', 'HEAD'], {
+          cwd,
+          auth: { username: 'x-access-token', token },
+          exec: async () => {
+            throw Object.assign(
+              new Error(`fatal: auth failed for ${token} Authorization: Basic ${encoded}`),
+              {
+                code: 128,
+                stdout: `stdout ${token}`,
+                stderr: `stderr Authorization: Basic ${encoded}`,
+              },
+            );
+          },
+        }),
+      ).rejects.toBeInstanceOf(GitExecError);
+
+      const exportedSpans = spans.getFinishedSpans();
+      const rebaseSpan = exportedSpans.find((s) => s.name === 'git.exec.rebase');
+      expect(rebaseSpan?.attributes).toMatchObject({
+        'git.subcommand': 'rebase',
+        'git.exit_code': 0,
+      });
+
+      const revParseSpan = exportedSpans.find((s) => s.name === 'git.exec.rev-parse');
+      expect(revParseSpan?.attributes['git.subcommand']).toBe('rev-parse');
+
+      const otherSpan = exportedSpans.find((s) => s.name === 'git.exec.other');
+      expect(otherSpan?.attributes['git.subcommand']).toBe('other');
+
+      const probeSpan = exportedSpans.find((s) => s.name === 'git.probe');
+      expect(probeSpan).toBeDefined();
+
+      const failedPushSpan = exportedSpans.find((s) => s.name === 'git.exec.push');
+      expect(failedPushSpan?.status.code).toBe(SpanStatusCode.ERROR);
+      expect(failedPushSpan?.status.message).toBe('GIT_EXIT_128');
+      expect(failedPushSpan?.attributes).toMatchObject({
+        'git.subcommand': 'push',
+        'git.exit_code': 128,
+      });
+
+      const collectedMetrics = await reader.collect();
+      const allTelemetry = JSON.stringify({
+        spans: exportedSpans,
+        metrics: collectedMetrics,
+        logs: logExporter.getFinishedLogRecords(),
+      });
+      expect(allTelemetry).toContain('factory.git.exec.count');
+      expect(allTelemetry).toContain('factory.git.exec.duration');
+      expect(allTelemetry).toContain('GitExecError');
+      expect(allTelemetry).toContain('GIT_EXIT_128');
+      expect(allTelemetry).not.toContain(token);
+      expect(allTelemetry).not.toContain(encoded);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('treats expectedExitCodes as SpanStatusCode.OK without error logs or error.code metric while still throwing GitExecError, and still records errors for unexpected codes or timeouts/aborts', async () => {
+    const spans = new InMemorySpanExporter();
+    const logExporter = new InMemoryLogRecordExporter();
+    const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+    const reader = new PeriodicExportingMetricReader({ exporter: metricExporter, exportIntervalMillis: 60_000 });
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+      logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+      metricReaders: [reader],
+      instrumentations: [],
+    });
+
+    const cwd = makeTempDir('factory-git-expected-exit-');
+    try {
+      // Expected exit code 1 still throws GitExecError but records OK span, no error log, and no error.code metric label
+      await expect(
+        runGit(['config', '--local', '--get', 'missing.key'], {
+          cwd,
+          expectedExitCodes: [1],
+          exec: async () => {
+            throw Object.assign(new Error('exit 1'), { code: 1, stdout: '', stderr: '' });
+          },
+        }),
+      ).rejects.toMatchObject({ name: 'GitExecError', code: 1 });
+
+      // Unexpected exit code 128 when expectedExitCodes: [1] still records ERROR + safe failure + error.code metric
+      await expect(
+        runGit(['merge-tree', '--write-tree', 'HEAD', 'origin/main'], {
+          cwd,
+          expectedExitCodes: [1],
+          exec: async () => {
+            throw Object.assign(new Error('fatal 128'), { code: 128, stdout: '', stderr: 'fatal' });
+          },
+        }),
+      ).rejects.toMatchObject({ name: 'GitExecError', code: 128 });
+
+      // Aborted signal with exit code 1 must NOT be treated as expected
+      const controller = new AbortController();
+      controller.abort();
+      await expect(
+        runGit(['rev-parse', '--verify', '--quiet', 'HEAD'], {
+          cwd,
+          signal: controller.signal,
+          expectedExitCodes: [1],
+          exec: async () => {
+            throw Object.assign(new Error('aborted'), { code: 1, stdout: '', stderr: '' });
+          },
+        }),
+      ).rejects.toBeInstanceOf(GitExecError);
+
+      const exportedSpans = spans.getFinishedSpans();
+      const configSpan = exportedSpans.find((s) => s.name === 'git.exec.config');
+      expect(configSpan?.status.code).toBe(SpanStatusCode.OK);
+      expect(configSpan?.attributes).toMatchObject({
+        'git.subcommand': 'config',
+        'git.exit_code': 1,
+        'operation.outcome': 'success',
+      });
+
+      const mergeTreeSpan = exportedSpans.find((s) => s.name === 'git.exec.merge-tree');
+      expect(mergeTreeSpan?.status.code).toBe(SpanStatusCode.ERROR);
+      expect(mergeTreeSpan?.attributes).toMatchObject({
+        'git.subcommand': 'merge-tree',
+        'git.exit_code': 128,
+        'operation.outcome': 'failure',
+      });
+
+      const abortedSpan = exportedSpans.find((s) => s.name === 'git.exec.rev-parse');
+      expect(abortedSpan?.status.code).toBe(SpanStatusCode.ERROR);
+      expect(abortedSpan?.attributes).toMatchObject({
+        'git.subcommand': 'rev-parse',
+        'git.timed_out': true,
+        'operation.outcome': 'failure',
+      });
+
+      const exportedLogs = logExporter.getFinishedLogRecords();
+      expect(exportedLogs.some((l) => l.attributes['git.subcommand'] === 'config')).toBe(false);
+      expect(exportedLogs.some((l) => l.attributes['git.subcommand'] === 'merge-tree')).toBe(true);
+      expect(exportedLogs.some((l) => l.attributes['git.subcommand'] === 'rev-parse')).toBe(true);
+
+      const collected = await reader.collect();
+      const countAttributes = collected.resourceMetrics.scopeMetrics
+        .flatMap((sm) => sm.metrics)
+        .filter((m) => m.descriptor.name === 'factory.git.exec.count')
+        .flatMap((m) => m.dataPoints.map((dp) => dp.attributes));
+      const configAttrs = countAttributes.find((attrs) => attrs['git.subcommand'] === 'config');
+      expect(configAttrs).toEqual({
+        'git.subcommand': 'config',
+        'operation.outcome': 'success',
+      });
+      const mergeTreeAttrs = countAttributes.find((attrs) => attrs['git.subcommand'] === 'merge-tree');
+      expect(mergeTreeAttrs).toMatchObject({
+        'git.subcommand': 'merge-tree',
+        'operation.outcome': 'failure',
+        'error.code': 'GIT_EXIT_128',
+      });
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('sets SpanStatusCode.OK and SpanStatusCode.ERROR on probeGit spans for both cache miss and cache hit', async () => {
+    const spans = new InMemorySpanExporter();
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+      instrumentations: [],
+    });
+    const prevPath = process.env['PATH'];
+    let clock = 10_000;
+    const now = () => clock;
+
+    try {
+      // Available: cache miss -> OK, then cache hit -> OK
+      const okMiss = await probeGit({ force: true, ttlMs: 60_000, now });
+      expect(okMiss.available).toBe(true);
+      clock += 1_000;
+      const okHit = await probeGit({ ttlMs: 60_000, now });
+      expect(okHit).toBe(okMiss);
+
+      // Unavailable: cache miss -> ERROR, then cache hit -> ERROR
+      process.env['PATH'] = '';
+      const errMiss = await probeGit({ force: true, ttlMs: 60_000, now });
+      expect(errMiss.available).toBe(false);
+      clock += 1_000;
+      const errHit = await probeGit({ ttlMs: 60_000, now });
+      expect(errHit).toBe(errMiss);
+
+      const probeSpans = spans.getFinishedSpans().filter((s) => s.name === 'git.probe');
+      expect(probeSpans).toHaveLength(4);
+
+      expect(probeSpans[0]?.attributes).toMatchObject({ cache: 'miss', 'operation.outcome': 'success' });
+      expect(probeSpans[0]?.status.code).toBe(SpanStatusCode.OK);
+
+      expect(probeSpans[1]?.attributes).toMatchObject({ cache: 'hit', 'operation.outcome': 'success' });
+      expect(probeSpans[1]?.status.code).toBe(SpanStatusCode.OK);
+
+      expect(probeSpans[2]?.attributes).toMatchObject({
+        cache: 'miss',
+        'operation.outcome': 'failure',
+        'reason.code': 'GIT_UNAVAILABLE',
+      });
+      expect(probeSpans[2]?.status.code).toBe(SpanStatusCode.ERROR);
+
+      expect(probeSpans[3]?.attributes).toMatchObject({
+        cache: 'hit',
+        'operation.outcome': 'failure',
+        'reason.code': 'GIT_UNAVAILABLE',
+      });
+      expect(probeSpans[3]?.status.code).toBe(SpanStatusCode.ERROR);
+    } finally {
+      if (prevPath === undefined) delete process.env['PATH'];
+      else process.env['PATH'] = prevPath;
+      await probeGit({ force: true });
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
   });
 });

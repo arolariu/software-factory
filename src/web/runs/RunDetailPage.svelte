@@ -8,6 +8,7 @@
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import { trackAction } from '../telemetry/actions.js';
   import { plural } from '../work/scope-sync.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
   import {
@@ -125,13 +126,21 @@
   }
 
   function approvePlan(revision: number) {
-    void send(() => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'approve' }, loader.signal),
-      'Plan approved. Software Factory will start piece 1.');
+    void send(
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'approve',
+      }, () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'approve' }, loader.signal)),
+      'Plan approved. Software Factory will start piece 1.',
+    );
   }
 
   function rejectPlan(revision: number) {
-    void send(() => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'reject' }, loader.signal),
-      'Plan rejected. The pull request was left untouched.');
+    void send(
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'reject',
+      }, () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'reject' }, loader.signal)),
+      'Plan rejected. The pull request was left untouched.',
+    );
   }
 
   function submitChanges(event: SubmitEvent, revision: number) {
@@ -139,7 +148,9 @@
     const trimmed = feedback.trim();
     if (!trimmed) return;
     void send(
-      () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'request_changes', feedback: trimmed }, loader.signal),
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'request_changes',
+      }, () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'request_changes', feedback: trimmed }, loader.signal)),
       'Changes requested. Copilot will revise the plan in the pull request.',
     );
   }
@@ -151,13 +162,20 @@
   } as const;
 
   function runCommand(action: keyof typeof runCommandNotice) {
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal), runCommandNotice[action]);
+    void send(
+      () => trackAction('ui.action.run.action', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action,
+      }, () => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal)),
+      runCommandNotice[action],
+    );
   }
 
   function retryConflicts(guidance: string, accepted: () => void) {
     const request = conflictRetryPending ?? { requestId: crypto.randomUUID(), guidance, uncertain: false };
     conflictRetryPending = request;
-    void send(async () => {
+    void send(() => trackAction('ui.action.run.conflict_recovery', {
+      'ui.component': 'RunDetailPage', 'run.id': runId,
+    }, async () => {
       try {
         return await runAction(runId, {
           requestId: request.requestId, action: 'retry_conflicts', ...(request.guidance ? { guidance: request.guidance } : {}),
@@ -170,7 +188,7 @@
         }
         throw error;
       }
-    }, () => {
+    }), () => {
       conflictRetryPending = null;
       conflictRetrySnapshot = loader.data;
       accepted();
@@ -179,12 +197,13 @@
   }
 
   function pieceCommand(action: 'retry_piece' | 'retry_review' | 'skip_piece', piece: Piece, rawGuidance?: string) {
+    const attrs = { 'ui.component': 'RunDetailPage', 'run.id': runId, 'piece.id': piece.id, 'operation.name': action };
     if (action === 'retry_piece') {
       const guidance = (rawGuidance ?? retryGuidanceByPiece[piece.id] ?? '').trim();
       const body = guidance
         ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
         : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
-      void send(() => runAction(runId, body, loader.signal), () => {
+      void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
         retryGuidanceByPiece = { ...retryGuidanceByPiece, [piece.id]: '' };
         return guidance
           ? `Retrying piece ${piece.ordinal} with your guidance.`
@@ -193,24 +212,37 @@
       return;
     }
     if (action === 'skip_piece') {
-      void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal),
-        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`);
+      void send(
+        () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal)),
+        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`,
+      );
       return;
     }
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal),
-      `Retrying review of piece ${piece.ordinal}.`);
+    void send(
+      () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal)),
+      `Retrying review of piece ${piece.ordinal}.`,
+    );
   }
 
   function confirmStop() {
-    void send(() => stopRun(runId, loader.signal), 'Stopping the run.');
+    void send(
+      () => trackAction('ui.action.run.stop', { 'ui.component': 'RunDetailPage', 'run.id': runId }, () => stopRun(runId, loader.signal)),
+      'Stopping the run.',
+    );
   }
 
   function stopCollisionLocal(localRunId: string) {
-    void send(() => stopRun(localRunId, loader.signal), 'Stopping local run.');
+    void send(
+      () => trackAction('ui.action.run.stop', { 'ui.component': 'RunDetailPage', 'run.id': localRunId, 'operation.name': 'stop_local' }, () => stopRun(localRunId, loader.signal)),
+      'Stopping local run.',
+    );
   }
 
   function stopCollisionRemote(remoteRunId: string) {
-    void send(() => stopRemoteRun(remoteRunId, loader.signal), 'Stopping remote run.');
+    void send(
+      () => trackAction('ui.action.run.stop', { 'ui.component': 'RunDetailPage', 'run.id': remoteRunId, 'operation.name': 'stop_remote' }, () => stopRemoteRun(remoteRunId, loader.signal)),
+      'Stopping remote run.',
+    );
   }
 
   function handleTakenOver() {
@@ -221,7 +253,10 @@
   }
 
   function checkGitHubNow() {
-    void send(() => refreshRun(runId, loader.signal), 'Checked GitHub status.');
+    void send(
+      () => trackAction('ui.action.run.refresh', { 'ui.component': 'RunDetailPage', 'run.id': runId }, () => refreshRun(runId, loader.signal)),
+      'Checked GitHub status.',
+    );
   }
 
   function openMergeConfirm(headSha: string) {
@@ -232,7 +267,9 @@
   function confirmMerge() {
     const expectedHeadSha = confirmMergeSha;
     void send(
-      () => mergeRun(runId, { requestId: crypto.randomUUID(), method: mergeMethod, expectedHeadSha }, loader.signal),
+      () => trackAction('ui.action.run.merge', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': mergeMethod,
+      }, () => mergeRun(runId, { requestId: crypto.randomUUID(), method: mergeMethod, expectedHeadSha }, loader.signal)),
       (detail) => detail.run.state === 'completed'
         ? 'Pull request merged.'
         : 'Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.',

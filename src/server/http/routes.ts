@@ -1,3 +1,4 @@
+import { trace } from '@opentelemetry/api';
 import cookiePlugin from '@fastify/cookie';
 import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 'fastify';
 import Type, { type TSchema } from 'typebox';
@@ -10,6 +11,7 @@ import { registerJobRoutes } from './job-routes.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
+import { logEvent } from '../telemetry/logger.js';
 
 const cookieName = 'factory_session';
 const cookieOptionsFor = (secure: boolean) => ({ httpOnly: true, secure, sameSite: 'lax', path: '/' }) as const;
@@ -56,10 +58,7 @@ const draftProblemCodes: Record<DraftFailureCategory, ApiFailure['code']> = {
   unknown: 'DRAFT_UNKNOWN',
 };
 
-export function logDraftFailure(
-  logger: Pick<FastifyRequest['log'], 'warn'>,
-  error: unknown,
-): DraftFailureCategory {
+export function logDraftFailure(error: unknown): DraftFailureCategory {
   const category = classifyDraftFailure(error);
   const diagnostics = error instanceof DraftExecutionError || error instanceof DraftResponseError
     ? error.diagnostics
@@ -68,9 +67,7 @@ export function logDraftFailure(
     ? diagnostics.phase : 'service';
   const attempts = Number.isSafeInteger(diagnostics?.attempts) && (diagnostics?.attempts ?? -1) >= 0 && (diagnostics?.attempts ?? 0) <= 3
     ? diagnostics!.attempts! : 0;
-  logger.warn({
-    draftFailure: { category, phase, attempts },
-  }, 'Work item draft failed');
+  logEvent('warn', 'WORK_ITEM_DRAFT_FAILED', { category, phase, attempts });
   return category;
 }
 
@@ -288,8 +285,15 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
 
     reply.hijack();
     const raw = reply.raw;
+    const sseSpan = trace.getTracer('software-factory.sse').startSpan('sse.console.stream', {
+      attributes: {
+        'run.id': request.params.id,
+        'sse.state': 'connecting',
+      },
+    });
     let closed = false;
     let lastSentSeq = Number(query.afterSeq ?? 0);
+    let replayedCount = 0;
     let unsubscribe = () => {};
     let untrack = () => {};
     let keepalive: ReturnType<typeof setInterval> | undefined;
@@ -305,6 +309,10 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       for (const wake of [...drainWaiters]) wake();
       drainWaiters.clear();
       if (!raw.writableEnded) raw.end();
+      sseSpan.setAttribute('sse.state', 'closed');
+      sseSpan.setAttribute('sse.replayed_count', replayedCount);
+      sseSpan.addEvent('sse.closed', { 'run.id': request.params.id, 'sse.replayed_count': replayedCount });
+      sseSpan.end();
     };
     const streamEntry = { sessionId: streamSessionId, close: closeStream };
 
@@ -361,11 +369,13 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     });
     raw.flushHeaders();
 
-    const writeEvent = async (event: ApiDto<'runConsoleEvent'>): Promise<boolean> => {
+    const writeEvent = async (event: ApiDto<'runConsoleEvent'>, countReplay = false): Promise<boolean> => {
       if (closed || event.seq <= lastSentSeq) return !closed;
       if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return !closed;
       lastSentSeq = event.seq;
-      return await writeChunk(`id: ${event.seq}\nevent: console\ndata: ${JSON.stringify(event)}\n\n`);
+      const wrote = await writeChunk(`id: ${event.seq}\nevent: console\ndata: ${JSON.stringify(event)}\n\n`);
+      if (wrote && countReplay) replayedCount += 1;
+      return wrote;
     };
 
     const writeDone = async (state: string | null): Promise<void> => {
@@ -379,21 +389,25 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     raw.on('close', closeStream);
     raw.on('error', closeStream);
     untrack = stream.trackStream(closeStream);
+    sseSpan.setAttribute('sse.state', 'connected');
+    sseSpan.addEvent('sse.connected', { 'run.id': request.params.id });
 
     // Flush ALL persisted SQLite replay pages (honoring socket backpressure) BEFORE attaching the live subscriber.
     for (const event of stream.initial) {
-      if (!(await writeEvent(event))) return;
+      if (!(await writeEvent(event, true))) return;
     }
     if (stream.replayMore) {
       for (const page of stream.replayMore()) {
         if (closed) return;
         for (const event of page) {
-          if (!(await writeEvent(event))) return;
+          if (!(await writeEvent(event, true))) return;
         }
       }
     }
 
     if (closed) return;
+    sseSpan.setAttribute('sse.replayed_count', replayedCount);
+    sseSpan.addEvent('sse.replayed', { 'sse.replayed_count': replayedCount });
 
     if (!stream.live) {
       await writeDone(stream.terminalState);
@@ -633,7 +647,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
         const category = classifyDraftFailure(error);
         if (error instanceof ApiFailure && category === 'unknown'
           && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
-        logDraftFailure(request.log, error);
+        logDraftFailure(error);
         throw new ApiFailure(draftProblemCodes[category]);
       }
       return json(reply, s.draftedIssue, result);
@@ -662,7 +676,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
           const category = classifyDraftFailure(error);
           if (error instanceof ApiFailure && category === 'unknown'
             && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
-          logDraftFailure(request.log, error);
+          logDraftFailure(error);
           throw new ApiFailure(draftProblemCodes[category]);
         }
         return json(reply, s.draftedIssueField, result);

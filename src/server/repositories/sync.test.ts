@@ -1,10 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, parseRepositoryAutoSyncPolicy,
   type RepositoryAutoSyncPolicy,
@@ -285,21 +290,39 @@ it('returns an unavailable snapshot before the automatically queued Sync finishe
 it('deduplicates automatic recovery while queued or running and honors the cooldown after failure', async () => {
   markUnavailable();
   const api = service();
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     issues.mockRejectedValue(new ApiFailure('PROVIDER_ERROR'));
     pullRequests.mockRejectedValue(new ApiFailure('PROVIDER_ERROR'));
     expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
     expect(api.pullRequests(requester, 'conn', { state: 'active' }).freshness).toBe('not_synced');
     await Promise.resolve();
-    expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
+    const queuedRow = db.prepare<[], { id: string }>('SELECT id FROM repository_sync').get()!;
+    expect(queuedRow).toBeDefined();
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'INFO',
+      body: 'AUTOMATIC_REPOSITORY_SYNC_QUEUED',
+      attributes: expect.objectContaining({
+        'connection.id': 'conn',
+        'operation.id': queuedRow.id,
+        'reason.code': 'unavailable',
+      }),
+    }));
     api.issues(requester, 'conn', { state: 'open' });
     api.issues(requester, 'conn', { state: 'open' });
     await Promise.resolve();
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
     await api.runNextOperation();
-    expect(logged).toHaveBeenCalledWith('Automatic repository Sync failed.', expect.objectContaining({
-      connectionId: 'conn', reason: 'unavailable', reasonCode: 'PROVIDER_ERROR',
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({
+        'error.code': 'AUTOMATIC_REPOSITORY_SYNC_FAILED',
+        'connection.id': 'conn',
+        'operation.id': queuedRow.id,
+        'reason.code': 'PROVIDER_ERROR',
+      }),
     }));
     api.issues(requester, 'conn', { state: 'open' });
     await Promise.resolve();
@@ -309,7 +332,7 @@ it('deduplicates automatic recovery while queued or running and honors the coold
     await Promise.resolve();
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 2 });
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 
@@ -338,17 +361,23 @@ it('can disable automatic recovery without disabling manual Sync', async () => {
 it('catches an automatic queue failure without changing the unavailable report', async () => {
   markUnavailable();
   const api = service();
-  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
     current = { ...current, id: 'changed' };
     await Promise.resolve();
-    expect(logged).toHaveBeenCalledWith('Automatic repository Sync could not be queued.', {
-      connectionId: 'conn', reason: 'unavailable',
-    });
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({
+        'error.code': 'AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED',
+        'connection.id': 'conn',
+      }),
+    }));
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
   } finally {
-    logged.mockRestore();
+    logs.disable();
   }
 });
 
@@ -940,4 +969,56 @@ it('annotates synced issues with createdInFactory from work_item_metadata', asyn
   const list = api.issues(requester, 'conn', { state: 'open' });
   expect(list.items?.[0]?.createdInFactory).toBe(true);
   expect(list.items?.[1]?.createdInFactory).toBeUndefined();
+});
+
+it('records failure outcome on repo.sync spans and metrics for both caught errors and all-sources-failed results', async () => {
+  const spans = new InMemorySpanExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  try {
+    const api = service();
+
+    // 1. Caught error path via failJob(...)
+    verify.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    api.sync(requester, 'conn');
+    expect(await api.runNextOperation()).toBe(true);
+
+    // 2. storeResults returning outcome.state === 'failed' (all sources rejected)
+    issues.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    pullRequests.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    api.sync(requester, 'conn');
+    expect(await api.runNextOperation()).toBe(true);
+
+    const syncSpans = spans.getFinishedSpans().filter((s) => s.name === 'repo.sync');
+    expect(syncSpans).toHaveLength(2);
+    for (const span of syncSpans) {
+      expect(span.status.code).toBe(2);
+      expect(span.attributes['operation.outcome']).toBe('failure');
+    }
+
+    const collected = await reader.collect();
+    const allMetrics = collected.resourceMetrics.scopeMetrics.flatMap((sm) => sm.metrics);
+    const syncDuration = allMetrics.find((m) => m.descriptor.name === 'factory.repo.sync.duration');
+    const domainOps = allMetrics.find((m) => m.descriptor.name === 'factory.domain.operations');
+    expect(syncDuration?.dataPoints).toHaveLength(1);
+    expect(syncDuration?.dataPoints[0]?.attributes['operation.outcome']).toBe('failure');
+    const syncOpPoints = domainOps?.dataPoints.filter((dp) => dp.attributes['operation.name'] === 'repo.sync') ?? [];
+    expect(syncOpPoints).toHaveLength(1);
+    expect(syncOpPoints[0]?.attributes['operation.outcome']).toBe('failure');
+    expect(syncOpPoints[0]?.value).toBe(2);
+  } finally {
+    await telemetry.shutdown();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
 });

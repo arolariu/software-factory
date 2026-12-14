@@ -2,6 +2,8 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RepositoryAccess } from './provider.js';
+import { domainOperation, markActiveDomainFailure } from '../telemetry/domain.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 
 type Connection = ApiDto<'connections'>['items'][number];
 
@@ -21,7 +23,11 @@ export interface AccessCheckPorts {
 }
 
 const logUnexpected = (error: unknown, connectionId: string) => {
-  console.error(`Access check failed for ${connectionId}: ${error instanceof Error ? error.message : 'unexpected error'}`);
+  recordSafeFailure(error, 'error', {
+    'connection.id': connectionId,
+    'error.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+    'reason.code': 'REPOSITORY_ACCESS_CHECK_FAILED',
+  });
 };
 
 export function createAccessChecks(ports: AccessCheckPorts):
@@ -42,20 +48,23 @@ export function createAccessChecks(ports: AccessCheckPorts):
   // Records the outcome against the generation the check resolved. Expected ApiFailure errors leave the connection as it was
   // (or deny it on ACCESS_DENIED); unexpected errors are logged and also leave it as it was.
   async function runCheck(id: string, requester: Requester) {
-    let connection: RepositoryAccess | undefined;
-    try {
-      connection = ports.resolve(id, requester);
-      if (!connection) return;
-      await ports.verify(connection, requester);
-    } catch (error) {
-      if (error instanceof ApiFailure) {
-        if (connection && error.code === 'ACCESS_DENIED') ports.deny(id, requester, connection.generation);
+    return domainOperation('repo.access_check', { 'connection.id': id }, async () => {
+      let connection: RepositoryAccess | undefined;
+      try {
+        connection = ports.resolve(id, requester);
+        if (!connection) return;
+        await ports.verify(connection, requester);
+      } catch (error) {
+        markActiveDomainFailure();
+        if (error instanceof ApiFailure) {
+          if (connection && error.code === 'ACCESS_DENIED') ports.deny(id, requester, connection.generation);
+          return;
+        }
+        onError(error, id);
         return;
       }
-      onError(error, id);
-      return;
-    }
-    ports.recordVerification(id, requester, connection.generation);
+      ports.recordVerification(id, requester, connection.generation);
+    });
   }
 
   function check(id: string, requester: Requester) {

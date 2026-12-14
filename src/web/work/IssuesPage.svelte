@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { context as otelContext, type Context } from '@opentelemetry/api';
   import { onMount, untrack } from 'svelte';
   import { marked } from 'marked';
   import type { ApiDto } from '../../shared/api/schemas.js';
@@ -23,6 +24,9 @@
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
+  import { trackAction } from '../telemetry/actions.js';
+  import { tracedFetch } from '../telemetry/fetch.js';
+  import { logUiEvent } from '../telemetry/logger.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import StatusChip from '../status/StatusChip.svelte';
@@ -208,22 +212,28 @@
     const placeholder = `<!-- screenshot-upload-${id} -->`;
     let command: Recovery | undefined;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const { mimeType } = preflightAttachmentImage(bytes, file.type);
-      let binary = '';
-      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-      }
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
-      command = { id, connectionId, batch, displayName: sanitizeAttachmentDisplayName(file.name),
-        mimeType, contentBase64: btoa(binary), busy: false };
-      const receipt = await readPortal<AttachmentUploadResponse>(
-        `/api/connections/${encodeURIComponent(connectionId)}/attachments`, loader.signal, {
-          method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ requestId: id, batchId: batch, displayName: command.displayName,
-            mimeType, contentBase64: command.contentBase64 }),
-        },
-      );
+      const receipt = await trackAction('ui.action.work.attachment_upload', {
+        'ui.component': 'IssuesPage',
+        'connection.id': connectionId,
+      }, async (ctx) => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const { mimeType } = preflightAttachmentImage(bytes, file.type);
+        let binary = '';
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+        }
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal, undefined, ctx);
+        command = { id, connectionId, batch, displayName: sanitizeAttachmentDisplayName(file.name),
+          mimeType, contentBase64: btoa(binary), busy: false };
+        return readPortal<AttachmentUploadResponse>(
+          `/api/connections/${encodeURIComponent(connectionId)}/attachments`, loader.signal, {
+            method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ requestId: id, batchId: batch, displayName: command.displayName,
+              mimeType, contentBase64: command.contentBase64 }),
+          },
+          ctx,
+        );
+      });
       if (attachmentBatch !== batch) return;
       receipts = [...receipts, receipt];
       newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
@@ -253,13 +263,19 @@
     recoveries = [];
     attachmentBatch = crypto.randomUUID();
     attachmentConnectionId = '';
-    void readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal)
-      .then(({ csrfToken }) => readPortal<void>(
+    void trackAction('ui.action.work.attachment_cancel', {
+      'ui.component': 'IssuesPage',
+      'connection.id': connId,
+      'operation.name': 'abandon_batch',
+    }, async (ctx) => {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal, undefined, ctx);
+      await readPortal<void>(
         `/api/connections/${encodeURIComponent(connId)}/attachments/batches/${encodeURIComponent(batch)}/abandon`,
         loader.signal,
         { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } },
-      ))
-      .catch(() => {});
+        ctx,
+      );
+    }).catch(() => {});
   }
 
   async function recoverUpload(item: Recovery, cancel = false) {
@@ -274,39 +290,45 @@
       newBody = newBody.slice(0, start) + placeholder + newBody.slice(start);
     }
     try {
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
-      const base = `/api/connections/${encodeURIComponent(item.connectionId)}/attachments`;
-      const headers = { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' };
-      if (cancel && item.effectId) {
-        const response = await fetch(`${base}/${encodeURIComponent(item.effectId)}/cancel`, {
-          method: 'POST', headers, body: '{}', signal: loader.signal,
-        });
-        if (!response.ok) throw new Error('Cancel failed');
-        try {
-          const receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
-            loader.signal, { method: 'POST', headers, body: '{}' });
-          receipts = [...receipts, receipt];
-        } catch (error) {
-          if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_ABANDONED')) throw error;
-        }
-      } else {
-        let receipt: AttachmentUploadResponse | undefined;
-        if (item.effectId) {
-          try {
-            receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
-              loader.signal, { method: 'POST', headers, body: '{}' });
-          } catch (error) {
-            if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_RETRYABLE')) throw error;
+      await trackAction(
+        cancel ? 'ui.action.work.attachment_cancel' : 'ui.action.work.attachment_recheck',
+        { 'ui.component': 'IssuesPage', 'connection.id': item.connectionId },
+        async (ctx) => {
+          const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal, undefined, ctx);
+          const base = `/api/connections/${encodeURIComponent(item.connectionId)}/attachments`;
+          const headers = { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' };
+          if (cancel && item.effectId) {
+            const response = await tracedFetch(`${base}/${encodeURIComponent(item.effectId)}/cancel`, {
+              method: 'POST', headers, body: '{}', signal: loader.signal,
+            }, ctx);
+            if (!response.ok) throw new Error('Cancel failed');
+            try {
+              const receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
+                loader.signal, { method: 'POST', headers, body: '{}' }, ctx);
+              receipts = [...receipts, receipt];
+            } catch (error) {
+              if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_ABANDONED')) throw error;
+            }
+          } else {
+            let receipt: AttachmentUploadResponse | undefined;
+            if (item.effectId) {
+              try {
+                receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
+                  loader.signal, { method: 'POST', headers, body: '{}' }, ctx);
+              } catch (error) {
+                if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_RETRYABLE')) throw error;
+              }
+            }
+            if (!receipt) receipt = await readPortal<AttachmentUploadResponse>(base, loader.signal, {
+              method: 'POST', headers, body: JSON.stringify({ requestId: item.id, batchId: item.batch,
+                displayName: item.displayName, mimeType: item.mimeType, contentBase64: item.contentBase64 }),
+            }, ctx);
+            receipts = [...receipts, receipt];
+            newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
           }
-        }
-        if (!receipt) receipt = await readPortal<AttachmentUploadResponse>(base, loader.signal, {
-          method: 'POST', headers, body: JSON.stringify({ requestId: item.id, batchId: item.batch,
-            displayName: item.displayName, mimeType: item.mimeType, contentBase64: item.contentBase64 }),
-        });
-        receipts = [...receipts, receipt];
-        newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
-      }
-      recoveries = recoveries.filter((entry) => entry.id !== item.id);
+          recoveries = recoveries.filter((entry) => entry.id !== item.id);
+        },
+      );
     } catch (error) {
       newBody = newBody.replace(placeholder, '');
       if (error && typeof error === 'object' && 'existingId' in error && typeof error.existingId === 'string') {
@@ -348,13 +370,19 @@
     collisionNotice = '';
     collisionError = '';
     try {
-      if (kind === 'local') {
-        await stopRun(localRunId, loader.signal);
-        collisionNotice = 'Stopping local run.';
-      } else {
-        await stopRemoteRun(remoteRunId, loader.signal);
-        collisionNotice = 'Stopping remote run.';
-      }
+      await trackAction('ui.action.run.stop', {
+        'ui.component': 'IssuesPage',
+        'run.id': kind === 'local' ? localRunId : remoteRunId,
+        'operation.name': `stop_${kind}`,
+      }, async () => {
+        if (kind === 'local') {
+          await stopRun(localRunId, loader.signal);
+          collisionNotice = 'Stopping local run.';
+        } else {
+          await stopRemoteRun(remoteRunId, loader.signal);
+          collisionNotice = 'Stopping remote run.';
+        }
+      });
       loadOverviewRuns(loader.signal);
       void loader.load();
       shell.refreshSummary?.();
@@ -519,21 +547,22 @@
     } : null;
   }
 
-  async function startPendingRun() {
+  async function runPendingStart(traceContext?: Context): Promise<void> {
     if (runStartBusy || !pendingRun) return;
+    const parentCtx = traceContext ?? otelContext.active();
     runStartBusy = true;
     const pending = pendingRun;
     pendingRun = { ...pending, error: '' };
     let attempted = pending;
     try {
-      const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal);
+      const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal, parentCtx);
       const launch = pending.launch ?? (options && defaultRunLaunch(options));
       if (!launch) throw new Error('Run options unavailable');
       attempted = { ...pending, launch };
       pendingRun = attempted;
       const receipt = await startRun(pending.connection.id, {
         startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
-      }, loader.signal);
+      }, loader.signal, parentCtx);
       const runId = confirmedRunId(receipt);
       createdRows = createdRows.map((row) =>
         row.connection.id === pending.connection.id && row.item.key === pending.issue.key
@@ -543,13 +572,28 @@
       syncNote = `✨ Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.`;
       pendingRun = null;
       shell.refreshSummary?.();
-    } catch {
+    } catch (error) {
       pendingRun = {
         ...attempted,
         error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
       };
+      throw error;
     } finally {
       runStartBusy = false;
+    }
+  }
+
+  async function startPendingRun() {
+    if (runStartBusy || !pendingRun) return;
+    const pending = pendingRun;
+    try {
+      await trackAction('ui.action.run.launch', {
+        'ui.component': 'IssuesPage',
+        'connection.id': pending.connection.id,
+        ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
+      }, () => runPendingStart());
+    } catch {
+      // pendingRun.error is already set by runPendingStart.
     }
   }
 
@@ -651,26 +695,33 @@
     aiNote = '';
     const before = { title: newTitle, body: newBody, labels: [...newLabels] };
     try {
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
-      if (!isCurrentRequest()) return undefined;
-      const labels = newLabels.slice(0, 10);
-      const payload: ApiDto<'draftIssue'> = {
-        mode,
-        ...(aiPrompt.trim() && { prompt: aiPrompt.trim() }),
-        ...(newTitle.trim() && { title: newTitle.trim() }),
-        ...(newBody.trim() && { body: newBody.trim() }),
-        ...(labels.length > 0 && { labels }),
-      };
-      const drafted = await readPortal<ApiDto<'draftedIssue'>>(
-        `/api/connections/${encodeURIComponent(conn.id)}/issues/draft`,
-        signal,
-        {
-          method: 'POST',
-          headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        },
-      );
-      if (!isCurrentRequest()) return undefined;
+      const drafted = await trackAction('ui.action.draft.generate', {
+        'ui.component': 'IssuesPage',
+        'connection.id': conn.id,
+        'operation.name': mode,
+      }, async (ctx) => {
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, ctx);
+        if (!isCurrentRequest()) return undefined;
+        const labels = newLabels.slice(0, 10);
+        const payload: ApiDto<'draftIssue'> = {
+          mode,
+          ...(aiPrompt.trim() && { prompt: aiPrompt.trim() }),
+          ...(newTitle.trim() && { title: newTitle.trim() }),
+          ...(newBody.trim() && { body: newBody.trim() }),
+          ...(labels.length > 0 && { labels }),
+        };
+        return readPortal<ApiDto<'draftedIssue'>>(
+          `/api/connections/${encodeURIComponent(conn.id)}/issues/draft`,
+          signal,
+          {
+            method: 'POST',
+            headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          },
+          ctx,
+        );
+      });
+      if (!drafted || !isCurrentRequest()) return undefined;
       if (!drafted || typeof drafted.title !== 'string' || drafted.title.length < 1 || drafted.title.length > 256 ||
           typeof drafted.body !== 'string' || drafted.body.length < 1 || drafted.body.length > 20_000 ||
           !Array.isArray(drafted.labels) || drafted.labels.length > 10 ||
@@ -723,12 +774,19 @@
     const payload: ApiDto<'draftIssueField'> = {
       field, prompt: aiPrompt.slice(0, 4000), ...context, ...(field === 'labels' && { labelPage }),
     };
-    const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', combined);
-    combined.throwIfAborted();
-    const result = await readPortal<ApiDto<'draftedIssueField'>>(
-      `/api/connections/${encodeURIComponent(conn.id)}/issues/draft-field`, combined,
-      { method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
-    );
+    const result = await trackAction('ui.action.draft.enhance_field', {
+      'ui.component': 'IssuesPage',
+      'connection.id': conn.id,
+      'operation.name': field,
+    }, async (ctx) => {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', combined, undefined, ctx);
+      combined.throwIfAborted();
+      return readPortal<ApiDto<'draftedIssueField'>>(
+        `/api/connections/${encodeURIComponent(conn.id)}/issues/draft-field`, combined,
+        { method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
+        ctx,
+      );
+    });
     combined.throwIfAborted();
     if (!creating || selectedCreateConn?.id !== conn.id || result.field !== field) throw new Error('Invalid field response');
     if (field === 'labels') {
@@ -774,53 +832,70 @@
     createBusy = true;
     createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
+    const actionName = launch ? 'ui.action.run.launch_custom' : 'ui.action.work.issue_create';
+    const actionAttrs = {
+      'ui.component': 'IssuesPage',
+      'connection.id': conn.id,
+      ...(launch ? { 'run.mode': launch.workMode } : {}),
+      ...(shouldStart && !launch ? { 'operation.name': 'create_and_start' } : {}),
+    };
     try {
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
-      const labels = [...newLabels];
-      const payload: ApiDto<'createIssue'> = { title };
-      if (newBody.trim()) payload.body = newBody.trim();
-      if (labels.length > 0) payload.labels = labels;
-      if (referencedReceipts.length) {
-        payload.attachmentBatchId = attachmentBatch;
-        payload.attachmentReceiptIds = referencedReceipts.map((receipt) => receipt.id);
-      }
-      const { issue, description } = await readPortal<ApiDto<'issueCreated'>>(
-        `/api/connections/${encodeURIComponent(conn.id)}/issues`,
-        loader.signal,
-        {
-          method: 'POST',
-          headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        },
-      );
-      createdRows = [{ connection: conn, item: issue, description }, ...createdRows];
-      syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
-      aiPrompt = '';
-      newTitle = '';
-      newBody = '';
-      receipts = [];
-      attachmentBatch = crypto.randomUUID();
-      attachmentConnectionId = '';
-      newLabels = [];
-      previousDraft = null;
-      previousFields = {};
-      aiNote = '';
-      bodyPreview = false;
-      creating = false;
-      switchState('open');
-      expandedKey = rowId(conn.id, issue.key);
-      detailReads.next();
-      detailLoading = false;
-      detailError = '';
-      startedRunId = null;
-      detail = createdDetail({ connection: conn, item: issue });
-      if (requestId) {
-        pendingRun = { connection: conn, issue, requestId, launch, error: '' };
-        syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
-        await startPendingRun();
-      } else shell.refreshSummary?.();
+      await trackAction(actionName, actionAttrs, async (ctx) => {
+        let created: ApiDto<'issueCreated'>;
+        try {
+          const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal, undefined, ctx);
+          const labels = [...newLabels];
+          const payload: ApiDto<'createIssue'> = { title };
+          if (newBody.trim()) payload.body = newBody.trim();
+          if (labels.length > 0) payload.labels = labels;
+          if (referencedReceipts.length) {
+            payload.attachmentBatchId = attachmentBatch;
+            payload.attachmentReceiptIds = referencedReceipts.map((receipt) => receipt.id);
+          }
+          created = await readPortal<ApiDto<'issueCreated'>>(
+            `/api/connections/${encodeURIComponent(conn.id)}/issues`,
+            loader.signal,
+            {
+              method: 'POST',
+              headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            },
+            ctx,
+          );
+        } catch (error) {
+          createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
+          throw error;
+        }
+        const { issue, description } = created;
+        createdRows = [{ connection: conn, item: issue, description }, ...createdRows];
+        syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
+        aiPrompt = '';
+        newTitle = '';
+        newBody = '';
+        receipts = [];
+        attachmentBatch = crypto.randomUUID();
+        attachmentConnectionId = '';
+        newLabels = [];
+        previousDraft = null;
+        previousFields = {};
+        aiNote = '';
+        bodyPreview = false;
+        creating = false;
+        switchState('open');
+        expandedKey = rowId(conn.id, issue.key);
+        detailReads.next();
+        detailLoading = false;
+        detailError = '';
+        startedRunId = null;
+        detail = createdDetail({ connection: conn, item: issue });
+        if (requestId) {
+          pendingRun = { connection: conn, issue, requestId, launch, error: '' };
+          syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
+          await runPendingStart(ctx);
+        } else shell.refreshSummary?.();
+      });
     } catch {
-      createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
+      // createError or pendingRun.error is already set by the failing phase.
     } finally {
       createBusy = false;
     }
@@ -894,7 +969,11 @@
     syncingConnections = [...new Set([...syncingConnections, ...targets.map((connection) => connection.id)])];
     syncNote = '';
     try {
-      const result = await syncConnections(targets, loader.signal, true);
+      const result = await trackAction('ui.action.work.repo_sync', {
+        'ui.component': 'IssuesPage',
+        count: targets.length,
+        ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
+      }, () => syncConnections(targets, loader.signal, true));
       if (episode === recoveryEpisode) syncNote = result.message;
       if (episode === recoveryEpisode || targets.some((connection) =>
         scopeParts.checked.some((current) => current.id === connection.id))) {
@@ -942,12 +1021,17 @@
       !eligibleTargets.some((connection) => connection.id === id));
     syncNote = '';
     for (const failure of failures) {
-      console.error('Issues snapshot load failed.', {
-        connectionId: failure.connection.id, reasonCode: failure.reasonCode,
+      logUiEvent('error', 'UI_ISSUES_SNAPSHOT_LOAD_FAILED', {
+        'ui.component': 'IssuesPage',
+        'connection.id': failure.connection.id,
+        'reason.code': failure.reasonCode,
       });
     }
     if (!failures.length) {
-      console.error('Issues snapshot load failed.', { reasonCode: 'SNAPSHOT_READ_FAILED' });
+      logUiEvent('error', 'UI_ISSUES_SNAPSHOT_LOAD_FAILED', {
+        'ui.component': 'IssuesPage',
+        'reason.code': 'SNAPSHOT_READ_FAILED',
+      });
     }
     syncingConnections = [...new Set([
       ...syncingConnections, ...eligibleTargets.map((connection) => connection.id),
@@ -983,7 +1067,10 @@
       const relevantTargets = eligibleTargets.filter((connection) =>
         episode === recoveryEpisode || scopeParts.checked.some((current) => current.id === connection.id));
       if (relevantTargets.length > 0) {
-        console.error('Issues automatic Sync failed.', { reasonCode: 'SYNC_REQUEST_FAILED' });
+        logUiEvent('error', 'UI_ISSUES_AUTO_SYNC_FAILED', {
+          'ui.component': 'IssuesPage',
+          'reason.code': 'SYNC_REQUEST_FAILED',
+        });
         automaticSyncError = 'Automatic Sync could not be started.';
         automaticSyncErrorFollowedFailure = true;
         updateAutomaticSyncFailures(relevantTargets, relevantTargets.map((connection) => ({
