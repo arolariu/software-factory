@@ -772,11 +772,13 @@ fn any_completed(events: &[SessionEvent], calls: &BTreeSet<&str>) -> bool {
     })
 }
 
-/// Whether a call of the echo server's tool completed, from the `mark`th event on.
+/// Whether a call of the echo tool completed, from the `mark`th event on.
 fn echo_call_succeeded(events: &[SessionEvent], mark: usize) -> bool {
     let since = events.get(mark..).unwrap_or_default();
     let calls = calls_where(since, |data| {
-        data["mcpServerName"] == ECHO || data["toolName"] == ECHO_RUNTIME_NAME
+        data["mcpServerName"] == ECHO
+            || data["toolName"] == ECHO_RUNTIME_NAME
+            || data["toolName"] == ECHO
     });
     any_completed(since, &calls)
 }

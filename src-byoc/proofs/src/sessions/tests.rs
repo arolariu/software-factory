@@ -669,6 +669,16 @@ fn an_echo_call_succeeds_only_when_its_mcp_call_completes() {
         &[by_server, completed("call-2", true)],
         0
     ));
+    // Registered as an SDK client shim tool with no mcpServerName.
+    let shim = started("call-shim", json!({"toolName": "echo"}));
+    assert!(echo_call_succeeded(
+        &[shim.clone(), completed("call-shim", true)],
+        0
+    ));
+    assert!(!echo_call_succeeded(
+        &[shim, completed("call-shim", false)],
+        0
+    ));
     // Another tool's success isn't the echo call's.
     let progress = started("call-3", json!({"toolName": "report_progress"}));
     assert!(!echo_call_succeeded(
