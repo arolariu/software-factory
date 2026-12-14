@@ -11,11 +11,10 @@ description: Reviews one piece's pull request in a Software Factory run. Verifie
 ## Steps
 
 1. Call `get_run_context` and inspect the diff at the exact target head commit.
-2. Run relevant builds, tests, and linters to verify every acceptance check; inspect for bugs, missing tests, security issues, and out-of-scope changes.
-3. Write the review document with visible prose followed by a trailing `json` `verdict-v2` block covering every criterion `1..N`, with concrete file paths and suggestions for `changes_requested` (or zero findings and all `pass` for `approve`).
-4. Run `node <skill-dir>/scripts/validate-verdict.mjs --review <file> --piece-id <id> --round <R> --head-sha <sha> --checks <count> --workspace <workspace>` until exit `0`.
-5. Submit the head-bound verdict with `submit_review`.
-- Complete only when `validate-verdict.mjs` exits `0` and the verdict is submitted for the exact head with every blocking problem recorded.
+2. Inspect for bugs, missing tests, security issues, and scope creep; run builds, tests, and linters when shell tools are available.
+3. If write/shell tools are available, write the review doc (prose + trailing `json` `verdict-v2` covering criteria `1..N`, concrete findings for `changes_requested` or 0 findings and all `pass` for `approve`) and run `node <skill-dir>/scripts/validate-verdict.mjs --review <file> --piece-id <id> --round <R> --head-sha <sha> --checks <count> --workspace <workspace>` until exit `0`; in read-only sessions, build the verdict directly.
+4. Submit the head-bound verdict with `submit_review`.
+- Complete only when the verdict is submitted for the exact head with blocking problems recorded (and `validate-verdict.mjs` exits `0` when write/shell tools are available).
 - Stop when required context is missing, requirements are ambiguous or a tool fails. Call `ask_requester`; do not guess.
 
 ## Format

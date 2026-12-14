@@ -11,12 +11,11 @@ description: Plans a Software Factory run. Turns the parent issue into 1 to 6 or
 
 ## Steps
 
-1. Call `get_run_context` and inspect repo layout, ADRs, build/test commands, and affected code.
-2. Split the work into 1 to 6 reviewable pieces with scope, `targetPaths`, `acceptanceChecks`, `verification`, acyclic `dependsOn`, and `visualEvidenceRequired` for UI changes.
-3. Write `docs/plans/issue-<N>/plan.md` (H2 `Problem`, `Goals`, `Non-goals`, `Approach`, `Risks`, `Pieces`, non-empty `mermaid` block, trailing `json` `plan-v2` block) and `adr.md` (`Context`, `Decision`, `Alternatives`, `Consequences`).
-4. Run `node <skill-dir>/scripts/validate-plan.mjs --plan docs/plans/issue-<N>/plan.md --adr docs/plans/issue-<N>/adr.md --issue <N>` until exit `0`.
-5. Submit the plan with `submit_plan`.
-- Complete only when `validate-plan.mjs` exits `0`, the plan is submitted, and pieces are scoped and ordered.
+1. Call `get_run_context`; inspect repo layout, ADRs, build/test commands, and affected code.
+2. Split work into 1 to 6 pieces with scope, `targetPaths`, `acceptanceChecks`, `verification`, acyclic `dependsOn`, and `visualEvidenceRequired` for UI changes.
+3. If write/shell tools are available, write `docs/plans/issue-<N>/plan.md` (H2 `Problem`, `Goals`, `Non-goals`, `Approach`, `Risks`, `Pieces`, `mermaid`, trailing `json` `plan-v2`) and `adr.md` (`Context`, `Decision`, `Alternatives`, `Consequences`), then run `node <skill-dir>/scripts/validate-plan.mjs --plan docs/plans/issue-<N>/plan.md --adr docs/plans/issue-<N>/adr.md --issue <N>` until exit `0`; in read-only sessions, prepare the structured plan directly.
+4. Submit with `submit_plan`.
+- Complete only when submitted with scoped, ordered pieces (and `validate-plan.mjs` exits `0` when write/shell tools are available).
 - Stop when required context is missing, requirements are ambiguous or a tool fails. Call `ask_requester`; do not guess.
 
 ## Format
