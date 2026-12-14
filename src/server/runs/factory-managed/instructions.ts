@@ -1042,7 +1042,7 @@ function needsVisualEvidence(spec: LocalInstructionSpec): boolean {
   return false;
 }
 
-const SHELL_SAFE_TARGET_PATH = /^[A-Za-z0-9._/@:+-]+$/;
+const SHELL_SAFE_ARG = /^[A-Za-z0-9._/@:+-]+$/;
 
 function formatBundledScriptInvocation(
   spec: LocalInstructionSpec,
@@ -1071,7 +1071,7 @@ function formatBundledScriptInvocation(
       }
       const rawTargets = spec.piece.targetPaths ?? [];
       const allShellSafe =
-        rawTargets.length > 0 && rawTargets.every((entry) => SHELL_SAFE_TARGET_PATH.test(entry));
+        rawTargets.length > 0 && rawTargets.every((entry) => SHELL_SAFE_ARG.test(entry));
       const targets = allShellSafe ? ` --target-paths "${rawTargets.join(',')}"` : '';
       return `node "${scriptPath}" --workspace "${wsArg}" --base <start-sha>${targets}`;
     }
@@ -1093,7 +1093,10 @@ function formatBundledScriptInvocation(
       }
       const baseName = oneLine(spec.baseBranch);
       const baseRef = baseName.startsWith('refs/') ? baseName : `refs/remotes/origin/${baseName}`;
-      return `node "${scriptPath}" --workspace "${wsArg}" --mode active-merge --base-ref "${baseRef}" --expected-head "${spec.headSha}" --expected-base "${spec.baseSha}"`;
+      // Omit --base-ref for branch names containing shell metacharacters; active-merge still verifies
+      // MERGE_HEAD directly against --expected-base without interpolating untrusted branch text into a shell.
+      const baseRefArg = SHELL_SAFE_ARG.test(baseRef) ? ` --base-ref "${baseRef}"` : '';
+      return `node "${scriptPath}" --workspace "${wsArg}" --mode active-merge${baseRefArg} --expected-head "${spec.headSha}" --expected-base "${spec.baseSha}"`;
     }
     default:
       return `node "${scriptPath}"`;

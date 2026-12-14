@@ -667,8 +667,10 @@ function isVerifiedBundledNodeInvocation(
       scriptIdx = k;
       continue;
     }
-    // Helper scripts take workspace paths/flags only; disallow additional args targeting readRoots.
+    // Helper scripts take workspace paths/flags only; disallow additional args targeting readRoots
+    // or containing shell command substitution ($(...) / backticks).
     if (tokenTargetsReadRoot(token, readRoots, shellBaseDir)) return false;
+    if (token.includes('$(') || token.includes('`')) return false;
   }
   return scriptIdx !== -1;
 }

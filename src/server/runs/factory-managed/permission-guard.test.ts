@@ -896,6 +896,8 @@ describe('createPermissionGuard', () => {
       `./node "${scriptPath}" --plan plan.md`,
       `./bash -c 'cat "${slashSkill}"'`,
       `"${join(workspace, 'cat')}" "${slashSkill}"`,
+      `node "${scriptPath}" --base-ref "release/$(touch\${IFS}injected)"`,
+      `node "${scriptPath}" --base-ref "release/\`touch injected\`"`,
     ];
     for (const fullCommandText of mutatingCommands) {
       expect(

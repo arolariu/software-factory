@@ -716,6 +716,30 @@ describe('renderLocalInstruction', () => {
     );
     expect(mergeRes.text).toContain('<untrusted-data source="conflicted-files">');
 
+    // Metacharacter-bearing default branch names must NOT be interpolated into --base-ref
+    const unsafeBranchMergeRes = renderLocalInstruction({
+      pass: 'resolve_conflicts',
+      pullNumber: 99,
+      baseBranch: 'release/$(touch${IFS}injected)',
+      workspacePath: '/tmp/ws-42',
+      planDirectory: 'docs/plans/issue-42',
+      baseSha,
+      headSha: sha,
+      conflictedFiles: ['src/a.ts'],
+      attempt: 1,
+      maxAttempts: 3,
+      bundledScripts: [
+        { name: 'check-merge-state.mjs', path: '/opt/factory/dist/agents/factory-merger/scripts/check-merge-state.mjs' },
+      ],
+    });
+    expect(unsafeBranchMergeRes.ok).toBe(true);
+    if (unsafeBranchMergeRes.ok) {
+      expect(unsafeBranchMergeRes.text).toContain(
+        `node "/opt/factory/dist/agents/factory-merger/scripts/check-merge-state.mjs" --workspace "/tmp/ws-42" --mode active-merge --expected-head "${sha}" --expected-base "${baseSha}"`,
+      );
+      expect(unsafeBranchMergeRes.text).not.toContain('--base-ref');
+    }
+
     // Shell-metacharacter targetPaths like src/$(touch injected).ts are NOT interpolated into --target-paths
     const shellInjectionPiece = { ...piece, targetPaths: ['src/$(touch injected).ts'] };
     const injectedRes = renderLocalInstruction({
