@@ -766,6 +766,86 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   }
 });
 
+it('exercises Inspect activity across session variants, GitHub-managed retry/recheck actions, and local session exit details', async () => {
+  const ok = { available: true as const };
+  const off = { available: false as const, reasonCode: 'NOT_APPLICABLE' };
+  const commands: unknown[] = [];
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      commands.push(JSON.parse(String(init.body)));
+      return Response.json({ operation: { id: 'op-1', kind: 'run_action', state: 'queued', problemCode: null } }, { status: 202 });
+    }
+    if (url.includes('/activity')) {
+      return Response.json({
+        runId: 'run-43', workMode: 'github_managed', live: false, finalized: true, mirrored: false,
+        sessions: [], levelCounts: { error: 0, warn: 0, info: 0, debug: 0, trace: 0 },
+        events: [], firstSeq: null, nextSeq: 0, hasEarlier: false, hasMore: false,
+      });
+    }
+    return Response.json({
+      ...sampleDetail,
+      run: { ...sampleDetail.run, workMode: 'github_managed', state: 'needs_attention' },
+      plan: null,
+      revisions: [],
+      pieces: [
+        { ...sampleDetail.pieces[0]!, id: 'p1', actions: { retryPiece: off, retryReview: ok } },
+      ],
+      sessions: [
+        {
+          id: 's-url', role: 'planner', pieceId: null, model: 'gpt-5', state: 'completed',
+          observedAt: null, url: 'https://github.com/contoso/catalog-api/tasks/1', usage: null,
+        },
+        {
+          id: 's-plain', role: 'reviewer', pieceId: 'p1', model: 'gpt-5', state: 'completed',
+          observedAt: null, url: null, usage: null,
+        },
+      ],
+      pendingItems: [
+        {
+          id: 'pi-plan', kind: 'decision', type: 'retry_planning', label: 'Planning failed', detail: 'Retry',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Retry planning', externalUrl: null,
+        },
+        {
+          id: 'pi-review', kind: 'decision', type: 'retry_review', label: 'Review failed', detail: 'Retry',
+          pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Retry review', externalUrl: null,
+        },
+        {
+          id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed', detail: 'Recheck',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+        },
+        {
+          id: 'pi-rec', kind: 'action', type: 'recheck', label: 'Needs recovery', detail: 'Recheck',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+        },
+      ],
+      actions: { approve: off, requestChanges: off, reject: off, retryPlanning: ok, retryVisualEvidence: ok, recheck: ok, stop: ok },
+    });
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Retry planning' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry planning' }).click();
+  await page.getByRole('button', { name: 'Retry review' }).first().click();
+  for (const btn of page.getByRole('button', { name: 'Recheck', exact: true }).elements()) {
+    (btn as HTMLButtonElement).click();
+  }
+
+  // Open Sessions tab and click Inspect activity on URL session and plain session
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+  await page.getByRole('button', { name: 'Inspect activity' }).first().click();
+  await expect.element(page.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+  await page.getByRole('button', { name: 'Inspect activity' }).last().click();
+  await expect.element(page.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true');
+
+  // Plan tab when plan is null shows awaiting planner message
+  await page.getByRole('tab', { name: /Plan/ }).click();
+  await expect.element(page.getByText(/once Copilot opens the plan documents/)).toBeVisible();
+  expect(commands.length).toBeGreaterThanOrEqual(2);
+});
+
 it('shows signed-out and unavailable states cleanly', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
