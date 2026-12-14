@@ -662,6 +662,7 @@ async function requestReview(
     planContext: context.planContext,
     piecePosition: context.piecePosition,
     pieceProgress: context.pieceProgress,
+    retryGuidance: piece.retryGuidance,
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
@@ -689,6 +690,7 @@ async function requestReview(
       headSha: prepared.snapshot.headSha,
       acceptanceCheckCount: piece.acceptanceChecks.length,
     }),
+    piecePatch: { retryGuidance: null },
     addReviewRound: true,
   });
 }

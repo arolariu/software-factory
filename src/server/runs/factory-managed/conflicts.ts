@@ -1031,7 +1031,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
         store.updateWorkspace(run.id, { state: 'ready', retainUntil: null });
       }
       store.resetConflictStage(run.id, pull.headSha, true);
-      store.transition(run.id, ['needs_attention'], 'working', cleared);
+      store.transition(run.id, ['needs_attention'], 'working', { ...cleared, pendingFeedback: null });
       store.addActivity(run.id, 'note', 'Visual evidence check disabled');
     });
     return;
@@ -1046,7 +1046,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
         store.updateWorkspace(run.id, { state: 'ready', retainUntil: null });
       }
       store.resetConflictStage(run.id, pull.headSha, true);
-      store.transition(run.id, ['needs_attention'], 'working', cleared);
+      store.transition(run.id, ['needs_attention'], 'working', { ...cleared, pendingFeedback: null });
       store.addActivity(run.id, 'note', 'Visual evidence rechecked');
     });
   };
@@ -1100,6 +1100,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
 
     const phaseAgent = resolvePhaseAgent('fix_visual_evidence');
     const agentScripts = phaseAgent.scripts.map((script) => script.name);
+    const visualRetryGuidance = store.run(run.id)?.pendingFeedback?.trim() || null;
     const rendered = renderLocalInstruction({
       pass: 'fix_visual_evidence',
       pullNumber: pull.number,
@@ -1108,6 +1109,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       bundledScripts: phaseAgent.scripts,
       planDirectory: documentPaths(run.parentIssueNumber).directory,
       problem,
+      retryGuidance: visualRetryGuidance,
       customInstructions: run.customInstructions,
     });
     if (!rendered.ok) {
@@ -1126,6 +1128,9 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       const current = store.run(run.id);
       if (!visualWaiting(current)) return null;
       if (queuedRetry) retireLocalSession(ctx, queuedRetry);
+      if (current.pendingFeedback !== null) {
+        store.transition(current.id, ['needs_attention'], 'needs_attention', { pendingFeedback: null });
+      }
       store.upsertWorkspace({
         runId: current.id,
         branchName,

@@ -278,10 +278,62 @@ it('supports retry_conflicts and retry_visual_evidence for factory_managed runs'
   store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
     attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
   });
-  commands.act(alice, runId, { requestId: 'fm-visual-1', action: 'retry_visual_evidence' });
+  commands.act(alice, runId, {
+    requestId: 'fm-visual-1', action: 'retry_visual_evidence', guidance: '  Use the dark theme route  ',
+  });
+  expect(store.run(runId)?.pendingFeedback).toBe('Use the dark theme route');
   expect(store.activeSession(runId, 'resolver', null)).toMatchObject({
     workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: 'high',
     headSha: 'head-1', pendingTurnId: 'mention:visual-evidence:43:1',
+  });
+});
+
+it('persists trimmed guidance on retry_planning and retry_review', () => {
+  const { store, commands } = fixture();
+  const planRunId = store.createRun(newRun(99, { workMode: 'factory_managed' }));
+  store.transition(planRunId, ['planning'], 'needs_attention', {
+    attentionCode: 'PLANNING_FAILED',
+    attentionNote: 'Should we keep SQLite?',
+  });
+  commands.act(alice, planRunId, {
+    requestId: 'plan-guidance-1',
+    action: 'retry_planning',
+    guidance: '  Yes, keep SQLite.  ',
+  });
+  expect(store.run(planRunId)).toMatchObject({
+    state: 'planning',
+    pendingFeedback: 'Yes, keep SQLite.',
+  });
+
+  // Retrying planning again with additional guidance appends to existing pendingFeedback.
+  store.transition(planRunId, ['planning'], 'needs_attention', {
+    attentionCode: 'PLANNING_FAILED',
+    attentionNote: 'One more question?',
+  });
+  commands.act(alice, planRunId, {
+    requestId: 'plan-guidance-2',
+    action: 'retry_planning',
+    guidance: 'Also keep migrations forward-only.',
+  });
+  expect(store.run(planRunId)?.pendingFeedback).toBe('Yes, keep SQLite.\n\nAlso keep migrations forward-only.');
+
+  const workRunId = working(store);
+  store.updatePiece(workRunId, 'p1', {
+    state: 'in_review',
+    blocker: 'reviewer_failed',
+    prNumber: 61,
+    headSha: 'abc123',
+  });
+  commands.act(alice, workRunId, {
+    requestId: 'review-guidance-1',
+    action: 'retry_review',
+    pieceId: 'p1',
+    guidance: '  Focus on error paths.  ',
+  });
+  expect(store.pieces(workRunId)[0]).toMatchObject({
+    pieceId: 'p1',
+    blocker: null,
+    retryGuidance: 'Focus on error paths.',
   });
 });
 

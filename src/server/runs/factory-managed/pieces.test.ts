@@ -1768,5 +1768,17 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
       attentionCode: 'PIECES_BLOCKED',
       attentionNote: null,
     });
+
+    // 3. When retry_review supplies guidance, requestReview forwards it fenced in the replacement prompt and clears retryGuidance
+    fRev.store.updatePiece(fRev.run.id, 'stream-rows', {
+      blocker: null,
+      retryGuidance: 'Reject silent truncation; require an explicit parse error.',
+    });
+    await fRev.tick();
+    const lastEnqueued = fRev.mockSup.launched.at(-1)!;
+    expect(lastEnqueued.passKind).toBe('review_piece');
+    expect(lastEnqueued.prompt).toContain('<untrusted-data source="requester-guidance">');
+    expect(lastEnqueued.prompt).toContain('Reject silent truncation; require an explicit parse error.');
+    expect(fRev.piece().retryGuidance).toBeNull();
   });
 });

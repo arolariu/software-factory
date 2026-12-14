@@ -1214,5 +1214,17 @@ describe('factoryPlanning', () => {
       attentionCode: 'PLANNING_FAILED',
       attentionNote: 'Which auth provider?\nChoices:\n1. OAuth\n2. PAT',
     });
+
+    // Retry planning with owner answer persisted in pendingFeedback -> replacement planner_initial turn includes fenced answer
+    f.store.transition(f.run.id, ['needs_attention'], 'planning', {
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: 'Use OAuth (option 1).',
+    });
+    await f.tick();
+    const retryLaunch = f.mockSup.launched.at(-1)!;
+    expect(retryLaunch.passKind).toBe('planner_initial');
+    expect(retryLaunch.prompt).toContain('<untrusted-data source="requester-guidance">');
+    expect(retryLaunch.prompt).toContain('Use OAuth (option 1).');
   });
 });

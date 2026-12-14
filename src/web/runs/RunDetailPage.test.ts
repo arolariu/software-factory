@@ -1678,3 +1678,123 @@ it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scrip
     expect(kv.textContent).not.toContain('null');
   });
 });
+
+it('submits optional owner guidance on retry_planning, retry_review, and retry_visual_evidence', async () => {
+  const sentBodies: Array<Record<string, unknown>> = [];
+  const currentDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    pull: null,
+    attention: { code: 'PLANNING_FAILED', note: 'Keep SQLite?' },
+    actions: {
+      ...sampleDetail.actions,
+      retryPlanning: { available: true },
+      retryVisualEvidence: { available: true },
+      recheck: { available: true },
+    },
+    pieces: [
+      {
+        ...sampleDetail.pieces[0]!,
+        id: 'p1',
+        state: 'in_review',
+        blocker: 'reviewer_failed',
+        blockerNote: 'Allow empty CSV?',
+        actions: { retryPiece: off, retryReview: { available: true } },
+      },
+    ],
+    pendingItems: [
+      {
+        id: 'planning-retry',
+        kind: 'action',
+        type: 'retry_planning',
+        label: 'Planning',
+        detail: 'Planning needs your answer.',
+        since: '2026-12-13T10:00:00.000Z',
+        pieceId: null,
+        pieceOrdinal: null,
+        externalUrl: null,
+        actionLabel: 'Retry planning',
+      },
+      {
+        id: 'visual-evidence',
+        kind: 'action',
+        type: 'recheck',
+        label: 'Visual evidence',
+        detail: 'Screenshots need attention.',
+        since: '2026-12-13T10:01:00.000Z',
+        pieceId: null,
+        pieceOrdinal: null,
+        externalUrl: null,
+        actionLabel: 'Recheck',
+      },
+      {
+        id: 'review-p1',
+        kind: 'action',
+        type: 'retry_review',
+        label: 'Piece 1 review',
+        detail: 'Review needs your answer.',
+        since: '2026-12-13T10:02:00.000Z',
+        pieceId: 'p1',
+        pieceOrdinal: 1,
+        externalUrl: null,
+        actionLabel: 'Retry review',
+      },
+    ],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      sentBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(currentDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance' }, context: shellContext({}) });
+
+  await vi.waitFor(() => {
+    expect(target.querySelector('#pending-planning-retry textarea')).not.toBeNull();
+  });
+
+  // 1. retry_planning with guidance
+  const planArea = target.querySelector('#pending-planning-retry textarea') as HTMLTextAreaElement;
+  planArea.value = 'Yes, keep SQLite.';
+  planArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-planning-retry button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_planning',
+      guidance: 'Yes, keep SQLite.',
+    }));
+  });
+
+  // 2. retry_visual_evidence with guidance
+  const visualArea = target.querySelector('#pending-visual-evidence textarea') as HTMLTextAreaElement;
+  visualArea.value = 'Capture /settings/agents in light mode.';
+  visualArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-visual-evidence button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_visual_evidence',
+      guidance: 'Capture /settings/agents in light mode.',
+    }));
+  });
+
+  // 3. retry_review with guidance
+  const reviewArea = target.querySelector('#pending-review-p1 textarea') as HTMLTextAreaElement;
+  reviewArea.value = 'Reject empty CSV with 400.';
+  reviewArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-review-p1 button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_review',
+      pieceId: 'p1',
+      guidance: 'Reject empty CSV with 400.',
+    }));
+  });
+});

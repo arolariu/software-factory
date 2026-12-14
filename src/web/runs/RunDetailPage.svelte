@@ -56,6 +56,9 @@
   let requestingChanges = $state(false);
   let feedback = $state('');
   let retryGuidanceByPiece = $state<Record<string, string>>({});
+  let retryReviewGuidanceByPiece = $state<Record<string, string>>({});
+  let retryPlanningGuidance = $state('');
+  let retryVisualGuidance = $state('');
   let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
@@ -159,11 +162,27 @@
     retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
   } as const;
 
-  function runCommand(action: keyof typeof runCommandNotice) {
+  function runCommand(action: keyof typeof runCommandNotice, rawGuidance?: string) {
+    const attrs = { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action };
+    if (action === 'retry_planning' || action === 'retry_visual_evidence') {
+      const fallback = action === 'retry_planning' ? retryPlanningGuidance : retryVisualGuidance;
+      const guidance = (rawGuidance ?? fallback).trim();
+      const body = guidance
+        ? { requestId: crypto.randomUUID(), action, guidance }
+        : { requestId: crypto.randomUUID(), action };
+      void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
+        if (action === 'retry_planning') retryPlanningGuidance = '';
+        else retryVisualGuidance = '';
+        return guidance
+          ? (action === 'retry_planning'
+            ? 'Retrying planning with your guidance.'
+            : 'Requesting Copilot to add visual evidence with your guidance.')
+          : runCommandNotice[action];
+      });
+      return;
+    }
     void send(
-      () => trackAction('ui.action.run.action', {
-        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action,
-      }, () => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal)),
+      () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal)),
       runCommandNotice[action],
     );
   }
@@ -216,10 +235,16 @@
       );
       return;
     }
-    void send(
-      () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal)),
-      `Retrying review of piece ${piece.ordinal}.`,
-    );
+    const guidance = (rawGuidance ?? retryReviewGuidanceByPiece[piece.id] ?? '').trim();
+    const body = guidance
+      ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
+      : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
+    void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
+      retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [piece.id]: '' };
+      return guidance
+        ? `Retrying review of piece ${piece.ordinal} with your guidance.`
+        : `Retrying review of piece ${piece.ordinal}.`;
+    });
   }
 
   function confirmStop() {
@@ -643,16 +668,64 @@
                     <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                   </a>
                 {:else if !mirrored && item.type === 'retry_planning' && detail.actions.retryPlanning.available}
-                  <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
+                  <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_planning'); }}>
+                    <label class="guidance-label" for={`${uid}-planning-guidance`}>
+                      Answer or additional context for Copilot <span class="muted">(optional)</span>
+                    </label>
+                    <textarea
+                      id={`${uid}-planning-guidance`}
+                      rows="2"
+                      maxlength="4000"
+                      bind:value={retryPlanningGuidance}
+                      placeholder="Answer the planner's question or add guidance for this retry…"
+                      disabled={busy}
+                    ></textarea>
+                    <div class="inline-actions">
+                      <button type="submit" disabled={busy}>Retry planning</button>
+                    </div>
+                  </form>
                 {:else if !mirrored && item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
                   {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
-                    <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence')} disabled={busy}>Retry with Copilot</button>
+                    <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_visual_evidence'); }}>
+                      <label class="guidance-label" for={`${uid}-visual-guidance`}>
+                        Answer or additional context for Copilot <span class="muted">(optional)</span>
+                      </label>
+                      <textarea
+                        id={`${uid}-visual-guidance`}
+                        rows="2"
+                        maxlength="4000"
+                        bind:value={retryVisualGuidance}
+                        placeholder="Answer Copilot's question or describe how to capture the screenshots…"
+                        disabled={busy}
+                      ></textarea>
+                      <div class="inline-actions">
+                        <button type="submit" class="primary" disabled={busy}>Retry with Copilot</button>
+                        <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                      </div>
+                    </form>
+                  {:else}
+                    <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                   {/if}
-                  <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                 {:else if !mirrored && item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
                   {#if targetPiece?.actions.retryReview.available}
-                    <button type="button" onclick={() => pieceCommand('retry_review', targetPiece)} disabled={busy}>Retry review</button>
+                    <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); pieceCommand('retry_review', targetPiece); }}>
+                      <label class="guidance-label" for={`${uid}-review-guidance-${targetPiece.id}`}>
+                        Answer or additional context for Copilot <span class="muted">(optional)</span>
+                      </label>
+                      <textarea
+                        id={`${uid}-review-guidance-${targetPiece.id}`}
+                        rows="2"
+                        maxlength="4000"
+                        value={retryReviewGuidanceByPiece[targetPiece.id] ?? ''}
+                        oninput={(e) => { retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [targetPiece.id]: e.currentTarget.value }; }}
+                        placeholder="Answer the reviewer's question or add guidance for this retry…"
+                        disabled={busy}
+                      ></textarea>
+                      <div class="inline-actions">
+                        <button type="submit" disabled={busy}>Retry review</button>
+                      </div>
+                    </form>
                   {/if}
                 {:else if item.type === 'runs_disabled'}
                   <a class="control-link" href="/settings/factory">Open Settings</a>

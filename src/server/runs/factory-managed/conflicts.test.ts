@@ -2196,6 +2196,35 @@ describe('Task 8 review regression tests', () => {
     expect(f.store.conflictAttempts(f.run.id)[0]?.state).toBe('running');
   });
 
+  it('forwards owner retry guidance fenced into fix_visual_evidence prompts and clears pendingFeedback on launch', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'needs_attention', {
+      attentionCode: visualEvidenceAttention,
+      attentionNote: 'Which viewport?',
+      pendingFeedback: 'Capture /settings/agents at 1440x900 in light theme.',
+    });
+    const pull = f.seedPull({ body: 'No screenshots.', files: [{ path: 'src/web/App.svelte', previousPath: null }] });
+    f.store.addSession({
+      runId: f.run.id,
+      pieceId: null,
+      role: 'resolver',
+      workMode: 'factory_managed',
+      model: 'gpt-5',
+      reasoningEffort: 'high',
+      sessionId: null,
+      headSha: pull.headSha,
+      pendingTurnId: `mention:visual-evidence:${pull.number}:1`,
+    });
+
+    await recoverFactoryVisual(f.ctx());
+
+    expect(f.launched).toHaveLength(1);
+    expect(f.launched[0]?.passKind).toBe('fix_visual_evidence');
+    expect(f.launched[0]?.prompt).toContain('<untrusted-data source="requester-guidance">');
+    expect(f.launched[0]?.prompt).toContain('Capture /settings/agents at 1440x900 in light theme.');
+    expect(f.store.run(f.run.id)?.pendingFeedback).toBeNull();
+  });
+
   it('guards against concurrent Stop during push_branch, visualEvidenceProblem, and recoverFactoryVisual', async () => {
     // 1. Concurrent Stop during push_branch prevents workspace reset to ready or scheduling
     const fPush = fixture();

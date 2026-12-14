@@ -331,6 +331,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
       },
       requesterComments,
       visualEvidence,
+      retryGuidance: run.pendingFeedback?.trim() || null,
       customInstructions: run.customInstructions,
     };
   } else if (run.pendingFeedback?.trim()) {
