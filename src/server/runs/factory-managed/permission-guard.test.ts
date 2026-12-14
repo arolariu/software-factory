@@ -745,6 +745,36 @@ describe('createPermissionGuard', () => {
         resolvedWorkingDirectory: workspace,
       }),
     ).toEqual(approved);
+    mkdirSync(join(workspace, 'src'), { recursive: true });
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat <<< "ok" && env FOO=1',
+        resolvedWorkingDirectory: '   ',
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat <<< "ok" && env FOO=1',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `cat "FileSystem::${skillPath}"`,
+        resolvedWorkingDirectory: join(workspace, 'src'),
+        possiblePaths: [skillPath],
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'C:\\Windows\\System32\\node.exe -v',
+        resolvedWorkingDirectory: join(workspace, 'src'),
+      }),
+    ).toEqual(approved);
 
     // 4. Shell cwd inside allowedReadRoot or forbidden paths inside allowedReadRoot are rejected
     expect(
@@ -828,6 +858,15 @@ describe('createPermissionGuard', () => {
       `2> log.txt rm "${skillPath}"`,
       `*> log.txt Remove-Item "${skillPath}"`,
       `< evil.md tee "${skillPath}"`,
+      `cat <<< "hello" && rm "${skillPath}"`,
+      `cat <<-EOF && rm "${skillPath}"`,
+      `rm --file="${skillPath}"`,
+      `2 > log.txt rm "${skillPath}"`,
+      `* > log.txt Remove-Item "${skillPath}"`,
+      `env -C "${workspace}" rm "${skillPath}"`,
+      `env TARGET="${skillPath}"`,
+      `env -i "${skillPath}"`,
+      `C:\\Windows\\System32\\cmd.exe /c del "${skillPath}"`,
       `0<evil.md tee "${skillPath}"`,
       `<<< "pwn" tee "${skillPath}"`,
       `<> "${skillPath}"`,
