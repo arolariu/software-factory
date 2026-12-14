@@ -1,4 +1,5 @@
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
+import { tracedFetch } from '../telemetry/fetch.js';
 import type {
   ArtifactBranchDriftResponse,
   CreateJobRequest,
@@ -39,14 +40,14 @@ function newRequestId(): string {
 }
 
 async function fetchCsrfToken(signal?: AbortSignal): Promise<string> {
-  const response = await fetch('/api/auth/csrf', signal ? { signal } : undefined);
+  const response = await tracedFetch('/api/auth/csrf', signal ? { signal } : undefined);
   if (!response.ok) throw await JobsApiError.from(response);
   const body = await response.json() as { csrfToken: string };
   return body.csrfToken;
 }
 
 async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, signal ? { signal } : undefined);
+  const response = await tracedFetch(url, signal ? { signal } : undefined);
   if (!response.ok) throw await JobsApiError.from(response);
   return await response.json() as T;
 }
@@ -60,7 +61,7 @@ async function mutateJson<T>(
   const csrfToken = await fetchCsrfToken(signal);
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(url, {
+  const response = await tracedFetch(url, {
     method,
     headers,
     ...(signal ? { signal } : {}),

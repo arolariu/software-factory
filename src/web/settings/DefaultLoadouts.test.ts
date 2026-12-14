@@ -5,13 +5,39 @@ import type {
   DefaultLoadouts, LoadoutPreview, McpServerDetail, McpServerRow, McpServerVersion, RolePreview, SkillRow, ToolDto, ToolListing,
 } from '../../shared/api/capability-schemas.js';
 import AppShell from '../AppShell.svelte';
+import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];
 
+async function enableTelemetryLogSpy() {
+  const handle = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      return new Response(null, { status: 204 });
+    }),
+  });
+  await handle.ready;
+  return vi.spyOn(handle, 'recordLog');
+}
+
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  await getBrowserTelemetry()?.shutdown();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   const seen = unexpected;
@@ -333,7 +359,7 @@ it('saves the chosen skills and tools with the current version', async () => {
 
 it('reports one pending loadout save and keeps success when the preview refresh fails', async () => {
   const pending = Promise.withResolvers<Response>();
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   let previewReads = 0;
   const wire = serve({
     ...stores(),
@@ -354,12 +380,16 @@ it('reports one pending loadout save and keeps success when the preview refresh 
   pending.resolve(json({ ...initial, version: 4 }));
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
   expect(root.querySelector('.toast[role="alert"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Could not refresh saved default loadouts preview', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED',
+    attrs: { 'ui.component': 'DefaultLoadouts' },
+  }));
   await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
 it('reports a rejected loadout save and logs the persistence error', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   serve({
     ...stores(),
     [`PUT ${loadoutsUrl}`]: () => Promise.reject(new Error('offline')),
@@ -369,7 +399,11 @@ it('reports a rejected loadout save and logs the persistence error', async () =>
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'DefaultLoadouts' },
+  }));
   await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
@@ -718,7 +752,7 @@ it('offers the listed and declared tools of every active server, reading every p
 });
 
 it('explains a refused save with a sentence for each field', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   const replies = [
     () => problem(422, 'INVALID_LOADOUT', { fields: [
       { field: 'roles.implementer.skills[1]', code: 'SKILL_ARCHIVED' },
@@ -744,8 +778,12 @@ it('explains a refused save with a sentence for each field', async () => {
   const failedSave = async (attempt: number, text: string) => {
     await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent).toContain(text));
     expect(root.querySelector('.toast[role="status"]')).toBeNull();
-    expect(error).toHaveBeenCalledTimes(attempt);
-    expect(error).toHaveBeenLastCalledWith('Settings save failed', expect.any(Error));
+    expect(recordLog).toHaveBeenCalledTimes(attempt);
+    expect(recordLog).toHaveBeenLastCalledWith(expect.objectContaining({
+      level: 'error',
+      event: 'UI_SETTINGS_SAVE_FAILED',
+      attrs: { 'ui.component': 'DefaultLoadouts' },
+    }));
     await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
   };
   await save();

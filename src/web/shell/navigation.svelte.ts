@@ -1,3 +1,7 @@
+import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { BROWSER_TRACER_NAME, getActiveBrowserContext, getBrowserTelemetry } from '../telemetry/bootstrap.js';
+import { routeTemplateOf } from './routes.js';
+
 export interface Navigation {
   readonly url: URL;
   readonly state: unknown;       // the current entry's history.state
@@ -5,6 +9,29 @@ export interface Navigation {
   go(href: string, options?: { replace?: boolean; remount?: boolean; state?: unknown }): void;
   sync(): void;                  // a page changed the URL itself with pushState or replaceState
   dispose(): void;
+}
+
+function recordNavigation(from: string, to: string, trigger: 'push' | 'replace' | 'popstate'): void {
+  const telemetry = getBrowserTelemetry();
+  if (!telemetry || !telemetry.enabled) return;
+  const attrs = {
+    'ui.route.from': from,
+    'ui.route.to': to,
+    'ui.nav.trigger': trigger,
+  };
+  const span = trace.getTracer(BROWSER_TRACER_NAME).startSpan(
+    'ui.navigate',
+    { kind: SpanKind.INTERNAL, attributes: attrs },
+    getActiveBrowserContext(),
+  );
+  span.setStatus({ code: SpanStatusCode.OK });
+  span.end();
+  telemetry.recordMetric({
+    name: 'ui.navigation.count',
+    kind: 'counter',
+    attrs,
+    value: 1,
+  });
 }
 
 export function createNavigation(): Navigation {
@@ -15,19 +42,27 @@ export function createNavigation(): Navigation {
     url = new URL(location.href);
     state = history.state;
   };
-  addEventListener('popstate', sync);
+  const onPopState = () => {
+    const from = routeTemplateOf(url);
+    sync();
+    recordNavigation(from, routeTemplateOf(url), 'popstate');
+  };
+  addEventListener('popstate', onPopState);
   return {
     get url() { return url; },
     get state() { return state; },
     get visit() { return visit; },
     go(href, { replace = false, remount = true, state: entry = null } = {}) {
+      const from = routeTemplateOf(url);
       const next = new URL(href, location.href);
       // Like a link to the page already shown, going to the current address replaces its entry.
-      history[replace || next.href === location.href ? 'replaceState' : 'pushState'](entry, '', next);
+      const effectiveReplace = replace || next.href === location.href;
+      history[effectiveReplace ? 'replaceState' : 'pushState'](entry, '', next);
       sync();
       if (remount) visit += 1;
+      recordNavigation(from, routeTemplateOf(next), effectiveReplace ? 'replace' : 'push');
     },
     sync,
-    dispose: () => removeEventListener('popstate', sync),
+    dispose: () => removeEventListener('popstate', onPopState),
   };
 }

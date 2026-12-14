@@ -1,0 +1,818 @@
+import {
+  context,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+  type Context,
+  type HrTime,
+  type Span,
+} from '@opentelemetry/api';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import {
+  StackContextManager,
+  TracerProvider,
+  type ReadableSpan,
+  type SpanProcessor,
+} from '@opentelemetry/sdk-trace';
+import type {
+  BrowserIngestRecord,
+  SafeErrorInfo,
+  TelemetryConfigResponse,
+} from '../../shared/api/telemetry-schemas.js';
+import { routeTemplateOf } from '../shell/routes.js';
+
+export const BROWSER_TRACER_NAME = 'software-factory-web';
+
+const DEFAULT_CONFIG_URL = '/api/telemetry/config';
+const DEFAULT_CSRF_URL = '/api/auth/csrf';
+const DEFAULT_INGEST_PATH = '/api/telemetry/ingest';
+const DEFAULT_FLUSH_INTERVAL_MS = 2_000;
+const DEFAULT_MAX_BATCH = 20;
+const DEFAULT_MAX_QUEUE = 200;
+const DEFAULT_BACKOFF_BASE_MS = 5_000;
+const MAX_BACKOFF_MS = 60_000;
+const MAX_BODY_BYTES = 60_000;
+const MAX_ATTR_STRING_LENGTH = 512;
+const MAX_ERROR_FRAMES = 6;
+const MAX_EVENTS = 64;
+
+const SAFE_ERROR_TYPE_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
+const SAFE_ERROR_CODE_PATTERN = /^[A-Z0-9_:-]{1,64}$/;
+
+const HARD_BLOCKED_KEY_SUBSTRINGS = [
+  'token',
+  'secret',
+  'password',
+  'passwd',
+  'cookie',
+  'authorization',
+  'auth_header',
+  'apikey',
+  'api_key',
+  'credential',
+  'private_key',
+  'prompt',
+  'transcript',
+  'body',
+  'content',
+  'message_text',
+  'diff',
+  'patch',
+  'stdout',
+  'stderr',
+  'sql_params',
+  'query_string',
+  'url.query',
+  'url.full',
+  'http.url',
+  'http.target',
+  'user_input',
+  'issue_body',
+  'pr_body',
+  'custom_instructions',
+] as const;
+
+const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /gh[pousr]_[A-Za-z0-9_]{10,}/,
+  /github_pat_[A-Za-z0-9_]{10,}/,
+  /\bBearer\s+\S+/i,
+  /\bBasic\s+[A-Za-z0-9+/=]+/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s]*\?/,
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]*@/,
+];
+
+const SPAN_KIND_TO_WIRE: Record<SpanKind, 'server' | 'client' | 'internal' | 'producer' | 'consumer'> = {
+  [SpanKind.INTERNAL]: 'internal',
+  [SpanKind.SERVER]: 'server',
+  [SpanKind.CLIENT]: 'client',
+  [SpanKind.PRODUCER]: 'producer',
+  [SpanKind.CONSUMER]: 'consumer',
+};
+
+const SPAN_STATUS_TO_WIRE: Record<SpanStatusCode, 'ok' | 'error' | 'unset'> = {
+  [SpanStatusCode.UNSET]: 'unset',
+  [SpanStatusCode.OK]: 'ok',
+  [SpanStatusCode.ERROR]: 'error',
+};
+
+export interface BrowserTelemetryOptions {
+  configUrl?: string | undefined;
+  csrfUrl?: string | undefined;
+  flushIntervalMs?: number | undefined;
+  maxBatch?: number | undefined;
+  maxQueue?: number | undefined;
+  backoffBaseMs?: number | undefined;
+  fetchFn?: typeof fetch | undefined;
+}
+
+export interface BrowserMetricInput {
+  name: string;
+  kind: 'counter' | 'up_down_counter' | 'gauge' | 'histogram';
+  unit?: string | undefined;
+  attrs?: Record<string, string | number | boolean> | undefined;
+  value?: number | undefined;
+  count?: number | undefined;
+  sum?: number | undefined;
+  min?: number | undefined;
+  max?: number | undefined;
+}
+
+export interface BrowserLogInput {
+  level: 'debug' | 'info' | 'warn' | 'error';
+  event: string;
+  attrs?: Record<string, string | number | boolean> | undefined;
+  error?: SafeErrorInfo | undefined;
+  traceId?: string | undefined;
+  spanId?: string | undefined;
+}
+
+export interface BrowserTelemetryHandle {
+  readonly enabled: boolean;
+  readonly ready: Promise<void>;
+  flush(options?: { keepalive?: boolean }): Promise<void>;
+  recordMetric(input: BrowserMetricInput): void;
+  recordLog(input: BrowserLogInput): void;
+  notifyAuthReady(): void;
+  shutdown(): Promise<void>;
+}
+
+const spanSafeErrors = new WeakMap<object, SafeErrorInfo>();
+const activeActionStack: { ctx: Context }[] = [];
+
+export function setSpanSafeError(span: Span, error: SafeErrorInfo): void {
+  spanSafeErrors.set(span as object, error);
+}
+
+export function getSpanSafeError(span: object): SafeErrorInfo | undefined {
+  return spanSafeErrors.get(span);
+}
+
+export function pushActiveActionContext(ctx: Context): { ctx: Context } {
+  const token = { ctx };
+  activeActionStack.push(token);
+  return token;
+}
+
+export function popActiveActionContext(token: { ctx: Context }): void {
+  const index = activeActionStack.lastIndexOf(token);
+  if (index >= 0) {
+    activeActionStack.splice(index, 1);
+  }
+}
+
+export function getActiveBrowserContext(): Context {
+  const active = context.active();
+  if (trace.getSpan(active)) {
+    return active;
+  }
+  const top = activeActionStack.at(-1);
+  return top ? top.ctx : active;
+}
+
+function matchesSecretPattern(value: string): boolean {
+  return SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+function isHardBlockedKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  const normalized = lower.replaceAll('-', '_');
+  return HARD_BLOCKED_KEY_SUBSTRINGS.some((blocked) => lower.includes(blocked) || normalized.includes(blocked));
+}
+
+export function sanitizeBrowserAttrs(
+  attrs: Record<string, unknown>,
+): Record<string, string | number | boolean> {
+  const safe: Record<string, string | number | boolean> = {};
+  for (const key of Object.keys(attrs)) {
+    if (!key || key.length > 128 || isHardBlockedKey(key)) continue;
+    const value: unknown = attrs[key];
+    if (typeof value === 'string') {
+      const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+      if (!cleaned) continue;
+      safe[key] = matchesSecretPattern(value) || matchesSecretPattern(cleaned)
+        ? '[REDACTED]'
+        : cleaned.slice(0, MAX_ATTR_STRING_LENGTH);
+    } else if (typeof value === 'boolean') {
+      safe[key] = value;
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      safe[key] = value;
+    }
+  }
+  return safe;
+}
+
+function ownProperty(target: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  return descriptor && 'value' in descriptor ? descriptor.value : undefined;
+}
+
+function extractSafeType(error: object): string {
+  const ctorName = typeof error.constructor === 'function' ? error.constructor.name : undefined;
+  if (typeof ctorName === 'string' && ctorName !== 'Object' && ctorName !== 'Error' && SAFE_ERROR_TYPE_PATTERN.test(ctorName)) {
+    return ctorName;
+  }
+  const ownName = ownProperty(error, 'name');
+  if (typeof ownName === 'string' && SAFE_ERROR_TYPE_PATTERN.test(ownName)) {
+    return ownName;
+  }
+  return 'Error';
+}
+
+function extractSafeCode(error: object, depth = 0, seen = new Set<object>()): string | undefined {
+  if (depth > 4 || seen.has(error)) return undefined;
+  seen.add(error);
+
+  const rawCode = ownProperty(error, 'code');
+  if (typeof rawCode === 'string' && SAFE_ERROR_CODE_PATTERN.test(rawCode) && !matchesSecretPattern(rawCode)) {
+    return rawCode;
+  }
+
+  const rawStatus = ownProperty(error, 'status') ?? ownProperty(error, 'statusCode');
+  if (typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599) {
+    return `HTTP_${rawStatus}`;
+  }
+
+  const cause = ownProperty(error, 'cause');
+  if (typeof cause === 'object' && cause !== null) {
+    return extractSafeCode(cause, depth + 1, seen);
+  }
+  return undefined;
+}
+
+function normalizeBrowserFrame(rawLocation: string): string | undefined {
+  const normalized = rawLocation.replaceAll('\\', '/').trim();
+  if (!normalized || normalized.includes('node_modules/')) return undefined;
+
+  const assetsMatch = /(?:^|\/)(assets\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+):(\d+)(?::(\d+))?/.exec(normalized);
+  if (assetsMatch) {
+    return assetsMatch[3]
+      ? `${assetsMatch[1]}:${assetsMatch[2]}:${assetsMatch[3]}`
+      : `${assetsMatch[1]}:${assetsMatch[2]}`;
+  }
+
+  const srcMatch = /(?:^|\/)((?:src|dist)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+):(\d+)(?::\d+)?/.exec(normalized);
+  if (srcMatch) {
+    return `${srcMatch[1]}:${srcMatch[2]}`;
+  }
+  return undefined;
+}
+
+function extractBrowserFrames(stack: unknown): string[] {
+  if (typeof stack !== 'string') return [];
+  const frames: string[] = [];
+  for (const line of stack.split(/\r?\n/)) {
+    if (frames.length >= MAX_ERROR_FRAMES) break;
+    const match = /^\s*at\s+(?:.+?\((.+)\)|(.+))$/.exec(line);
+    const location = match ? (match[1] ?? match[2]) : undefined;
+    if (!location) continue;
+    const frame = normalizeBrowserFrame(location);
+    if (frame && frame.length <= 200 && !matchesSecretPattern(frame)) {
+      frames.push(frame);
+    }
+  }
+  return frames;
+}
+
+export function normalizeBrowserError(error: unknown, fallbackCode = 'UI_ERROR'): SafeErrorInfo {
+  const safeFallback = SAFE_ERROR_CODE_PATTERN.test(fallbackCode) && !matchesSecretPattern(fallbackCode)
+    ? fallbackCode
+    : 'UI_ERROR';
+
+  if (typeof error === 'string') {
+    const code = SAFE_ERROR_CODE_PATTERN.test(error) && !matchesSecretPattern(error) ? error : safeFallback;
+    return { type: 'Error', code };
+  }
+
+  if (typeof error === 'object' && error !== null) {
+    const type = extractSafeType(error);
+    const code = extractSafeCode(error) ?? safeFallback;
+    const stack = error instanceof Error ? error.stack : ownProperty(error, 'stack');
+    const frames = extractBrowserFrames(stack);
+    return frames.length > 0 ? { type, code, frames } : { type, code };
+  }
+
+  return { type: 'Error', code: safeFallback };
+}
+
+function hrTimeToUnixNano(hrTime: HrTime): string {
+  const seconds = BigInt(Math.max(0, Math.trunc(hrTime[0])));
+  const nanos = BigInt(Math.max(0, Math.trunc(hrTime[1])));
+  return (seconds * 1_000_000_000n + nanos).toString();
+}
+
+function hrTimeToIso(hrTime: HrTime): string {
+  const ms = hrTime[0] * 1_000 + Math.floor(hrTime[1] / 1_000_000);
+  return new Date(ms).toISOString();
+}
+
+function hrTimeToMs(hrTime: HrTime): number {
+  const ms = hrTime[0] * 1_000 + hrTime[1] / 1_000_000;
+  return ms > 0 ? Math.round(ms * 1_000) / 1_000 : 0;
+}
+
+function nowUnixNano(): { ts: string; timeUnixNano: string } {
+  const ms = Date.now();
+  return {
+    ts: new Date(ms).toISOString(),
+    timeUnixNano: (BigInt(ms) * 1_000_000n).toString(),
+  };
+}
+
+function currentRouteTemplate(): string {
+  return routeTemplateOf(new URL(location.href));
+}
+
+function roundMs(value: number): number {
+  return value > 0 ? Math.round(value * 1_000) / 1_000 : 0;
+}
+
+type BatcherState = 'buffering' | 'enabled' | 'disabled';
+
+class BrowserIngestBatcher {
+  readonly #configUrl: string;
+  readonly #csrfUrl: string;
+  readonly #maxBatch: number;
+  readonly #maxQueue: number;
+  readonly #backoffBaseMs: number;
+  readonly #fetchFn: () => typeof fetch;
+  readonly #flushIntervalOverride: number | undefined;
+
+  #state: BatcherState = 'buffering';
+  #ingestPath = DEFAULT_INGEST_PATH;
+  #flushIntervalMs = DEFAULT_FLUSH_INTERVAL_MS;
+  #queue: BrowserIngestRecord[] = [];
+  #cachedCsrfToken: string | null = null;
+  #timer: ReturnType<typeof setInterval> | null = null;
+  #inFlight: Promise<void> | null = null;
+  #backoffMs = 0;
+  #pausedUntil = 0;
+  #closed = false;
+
+  constructor(options: BrowserTelemetryOptions) {
+    this.#configUrl = options.configUrl ?? DEFAULT_CONFIG_URL;
+    this.#csrfUrl = options.csrfUrl ?? DEFAULT_CSRF_URL;
+    this.#maxBatch = Math.min(50, Math.max(1, options.maxBatch ?? DEFAULT_MAX_BATCH));
+    this.#maxQueue = Math.max(this.#maxBatch, options.maxQueue ?? DEFAULT_MAX_QUEUE);
+    this.#backoffBaseMs = Math.max(100, options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS);
+    this.#flushIntervalOverride = options.flushIntervalMs;
+    this.#fetchFn = () => options.fetchFn ?? globalThis.fetch;
+  }
+
+  get enabled(): boolean {
+    return !this.#closed && this.#state !== 'disabled';
+  }
+
+  async loadConfig(): Promise<void> {
+    try {
+      const response = await this.#fetchFn()(this.#configUrl, { cache: 'no-store' });
+      if (!response.ok) {
+        this.#disable();
+        return;
+      }
+      const config = (await response.json()) as TelemetryConfigResponse;
+      if (this.#closed || !config || config.enabled !== true) {
+        this.#disable();
+        return;
+      }
+      this.#ingestPath = config.ingestPath;
+      this.#flushIntervalMs = this.#flushIntervalOverride ?? config.flushIntervalMs;
+      this.#state = 'enabled';
+      this.#startTimer();
+      await this.#refreshCsrfToken();
+    } catch {
+      this.#disable();
+    }
+  }
+
+  enqueue(record: BrowserIngestRecord): void {
+    if (this.#closed || this.#state === 'disabled') return;
+    this.#queue.push(record);
+    this.#trimQueue();
+    if (this.#state === 'enabled' && this.#queue.length >= this.#maxBatch && Date.now() >= this.#pausedUntil) {
+      void this.flush();
+    }
+  }
+
+  notifyAuthReady(): void {
+    if (this.#state !== 'enabled') return;
+    this.#backoffMs = 0;
+    this.#pausedUntil = 0;
+  }
+
+  async flush(options?: { keepalive?: boolean }): Promise<void> {
+    if (this.#closed || this.#state !== 'enabled' || this.#queue.length === 0) return;
+    if (options?.keepalive) {
+      this.#flushKeepalive();
+      return;
+    }
+    if (Date.now() < this.#pausedUntil) return;
+    if (this.#inFlight) return this.#inFlight;
+    this.#inFlight = this.#flushOneBatch().finally(() => {
+      this.#inFlight = null;
+    });
+    return this.#inFlight;
+  }
+
+  async shutdown(): Promise<void> {
+    this.#closed = true;
+    this.#stopTimer();
+    this.#state = 'disabled';
+    this.#queue = [];
+    this.#cachedCsrfToken = null;
+  }
+
+  #disable(): void {
+    this.#stopTimer();
+    this.#state = 'disabled';
+    this.#queue = [];
+    this.#cachedCsrfToken = null;
+  }
+
+  #startTimer(): void {
+    this.#stopTimer();
+    this.#timer = setInterval(() => {
+      void this.flush();
+    }, this.#flushIntervalMs);
+  }
+
+  #stopTimer(): void {
+    if (this.#timer !== null) {
+      clearInterval(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  #trimQueue(): void {
+    if (this.#queue.length > this.#maxQueue) {
+      this.#queue.splice(0, this.#queue.length - this.#maxQueue);
+    }
+  }
+
+  #requeueFront(batch: BrowserIngestRecord[]): void {
+    this.#queue = [...batch, ...this.#queue];
+    this.#trimQueue();
+  }
+
+  #takeBatch(): { batch: BrowserIngestRecord[]; body: string } | null {
+    const batch: BrowserIngestRecord[] = [];
+    let body = '{"records":[]}';
+    while (this.#queue.length > 0 && batch.length < this.#maxBatch) {
+      const candidate = this.#queue[0]!;
+      const nextBody = JSON.stringify({ records: [...batch, candidate] });
+      if (nextBody.length > MAX_BODY_BYTES) {
+        if (batch.length === 0) {
+          this.#queue.shift();
+          continue;
+        }
+        break;
+      }
+      this.#queue.shift();
+      batch.push(candidate);
+      body = nextBody;
+    }
+    return batch.length > 0 ? { batch, body } : null;
+  }
+
+  #applyBackoff(retryAfterSeconds?: number): void {
+    if (retryAfterSeconds !== undefined && retryAfterSeconds > 0) {
+      this.#backoffMs = Math.min(retryAfterSeconds * 1_000, MAX_BACKOFF_MS);
+    } else {
+      this.#backoffMs = this.#backoffMs === 0
+        ? this.#backoffBaseMs
+        : Math.min(this.#backoffMs * 2, MAX_BACKOFF_MS);
+    }
+    this.#pausedUntil = Date.now() + this.#backoffMs;
+  }
+
+  async #refreshCsrfToken(): Promise<string | null> {
+    try {
+      const response = await this.#fetchFn()(this.#csrfUrl, { cache: 'no-store' });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { csrfToken?: unknown };
+      if (typeof data.csrfToken === 'string' && data.csrfToken.length > 0) {
+        this.#cachedCsrfToken = data.csrfToken;
+        return this.#cachedCsrfToken;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  #flushKeepalive(): void {
+    if (!this.#cachedCsrfToken) return;
+    const taken = this.#takeBatch();
+    if (!taken) return;
+    void Promise.resolve(this.#fetchFn()(this.#ingestPath, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': this.#cachedCsrfToken,
+      },
+      body: taken.body,
+    })).catch(() => {});
+  }
+
+  async #postBatch(body: string, csrfToken: string): Promise<Response> {
+    return this.#fetchFn()(this.#ingestPath, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+      },
+      body,
+    });
+  }
+
+  async #flushOneBatch(): Promise<void> {
+    const token = this.#cachedCsrfToken ?? (await this.#refreshCsrfToken());
+    if (!token) {
+      this.#applyBackoff();
+      return;
+    }
+    const taken = this.#takeBatch();
+    if (!taken) return;
+
+    try {
+      let response = await this.#postBatch(taken.body, token);
+
+      if (response.status === 403) {
+        const problem = (await response.json().catch(() => undefined)) as { code?: unknown } | undefined;
+        if (problem?.code === 'CSRF_INVALID') {
+          this.#cachedCsrfToken = null;
+          const freshToken = await this.#refreshCsrfToken();
+          if (freshToken) {
+            response = await this.#postBatch(taken.body, freshToken);
+          } else {
+            this.#requeueFront(taken.batch);
+            this.#applyBackoff();
+            return;
+          }
+        }
+      }
+
+      if (response.ok) {
+        this.#backoffMs = 0;
+        this.#pausedUntil = 0;
+        return;
+      }
+
+      if (response.status === 401) {
+        this.#cachedCsrfToken = null;
+        this.#requeueFront(taken.batch);
+        this.#applyBackoff();
+        return;
+      }
+
+      if (response.status === 429) {
+        const retryAfter = Number(response.headers.get('Retry-After'));
+        this.#requeueFront(taken.batch);
+        this.#applyBackoff(Number.isFinite(retryAfter) ? retryAfter : undefined);
+        return;
+      }
+
+      if (response.status >= 500) {
+        this.#requeueFront(taken.batch);
+        this.#applyBackoff();
+      }
+      // Other 4xx errors drop the invalid batch rather than looping forever.
+    } catch {
+      this.#requeueFront(taken.batch);
+      this.#applyBackoff();
+    }
+  }
+}
+
+class BrowserIngestSpanProcessor implements SpanProcessor {
+  readonly #batcher: BrowserIngestBatcher;
+
+  constructor(batcher: BrowserIngestBatcher) {
+    this.#batcher = batcher;
+  }
+
+  onStart(): void {
+    // No-op: spans are converted and enqueued on completion.
+  }
+
+  onEnd(span: ReadableSpan): void {
+    if (!this.#batcher.enabled) return;
+    const sc = span.spanContext();
+    const parentSpanId = span.parentSpanContext?.spanId;
+    const attrs = sanitizeBrowserAttrs(span.attributes as Record<string, unknown>);
+    const events = span.events
+      .filter((event) => event.name !== 'exception')
+      .slice(0, MAX_EVENTS)
+      .map((event) => {
+        const eventAttrs = sanitizeBrowserAttrs((event.attributes ?? {}) as Record<string, unknown>);
+        return Object.keys(eventAttrs).length > 0
+          ? { ts: hrTimeToIso(event.time), name: event.name, attrs: eventAttrs }
+          : { ts: hrTimeToIso(event.time), name: event.name };
+      });
+
+    let safeError = getSpanSafeError(span as object);
+    if (!safeError && span.status.code === SpanStatusCode.ERROR) {
+      safeError = { type: 'Error', code: 'UI_SPAN_ERROR' };
+    }
+
+    this.#batcher.enqueue({
+      signal: 'trace',
+      ts: hrTimeToIso(span.startTime),
+      startTimeUnixNano: hrTimeToUnixNano(span.startTime),
+      endTimeUnixNano: hrTimeToUnixNano(span.endTime),
+      traceId: sc.traceId,
+      spanId: sc.spanId,
+      ...(parentSpanId ? { parentSpanId } : {}),
+      name: span.name,
+      kind: SPAN_KIND_TO_WIRE[span.kind],
+      status: SPAN_STATUS_TO_WIRE[span.status.code],
+      durationMs: hrTimeToMs(span.duration),
+      attrs,
+      ...(events.length > 0 ? { events } : {}),
+      ...(safeError ? { error: safeError } : {}),
+    });
+  }
+
+  forceFlush(): Promise<void> {
+    return this.#batcher.flush();
+  }
+
+  shutdown(): Promise<void> {
+    return this.#batcher.shutdown();
+  }
+}
+
+let activeTelemetry: BrowserTelemetryHandle | null = null;
+
+export function getBrowserTelemetry(): BrowserTelemetryHandle | null {
+  return activeTelemetry;
+}
+
+export function initBrowserTelemetry(options: BrowserTelemetryOptions = {}): BrowserTelemetryHandle {
+  if (activeTelemetry) {
+    void activeTelemetry.shutdown();
+  }
+
+  const batcher = new BrowserIngestBatcher(options);
+  const contextManager = new StackContextManager().enable();
+  context.disable();
+  context.setGlobalContextManager(contextManager);
+
+  const processor = new BrowserIngestSpanProcessor(batcher);
+  const provider = new TracerProvider({
+    resource: resourceFromAttributes({ 'service.name': BROWSER_TRACER_NAME }),
+    spanProcessors: [processor],
+  });
+  trace.disable();
+  trace.setGlobalTracerProvider(provider);
+
+  const recordMetric = (input: BrowserMetricInput): void => {
+    if (!batcher.enabled) return;
+    const { ts, timeUnixNano } = nowUnixNano();
+    const sc = trace.getSpanContext(getActiveBrowserContext());
+    batcher.enqueue({
+      signal: 'metric',
+      ts,
+      timeUnixNano,
+      ...(sc ? { traceId: sc.traceId, spanId: sc.spanId } : {}),
+      name: input.name,
+      kind: input.kind,
+      ...(input.unit ? { unit: input.unit } : {}),
+      attrs: sanitizeBrowserAttrs(input.attrs ?? {}),
+      ...(input.value !== undefined ? { value: input.value } : {}),
+      ...(input.count !== undefined ? { count: input.count } : {}),
+      ...(input.sum !== undefined ? { sum: input.sum } : {}),
+      ...(input.min !== undefined ? { min: input.min } : {}),
+      ...(input.max !== undefined ? { max: input.max } : {}),
+    });
+  };
+
+  const recordLog = (input: BrowserLogInput): void => {
+    if (!batcher.enabled) return;
+    const { ts, timeUnixNano } = nowUnixNano();
+    const sc = trace.getSpanContext(getActiveBrowserContext());
+    const traceId = input.traceId ?? sc?.traceId;
+    const spanId = input.spanId ?? sc?.spanId;
+    batcher.enqueue({
+      signal: 'log',
+      ts,
+      timeUnixNano,
+      ...(traceId ? { traceId } : {}),
+      ...(spanId ? { spanId } : {}),
+      level: input.level,
+      event: input.event,
+      attrs: sanitizeBrowserAttrs(input.attrs ?? {}),
+      ...(input.error ? { error: input.error } : {}),
+    });
+  };
+
+  let docLoadEmitted = false;
+  const emitDocumentLoadSpan = (): void => {
+    if (docLoadEmitted || !batcher.enabled) return;
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    if (!nav) return;
+    docLoadEmitted = true;
+
+    const totalEnd = nav.loadEventEnd > 0 ? nav.loadEventEnd : nav.domComplete;
+    const span = trace.getTracer(BROWSER_TRACER_NAME).startSpan('ui.document.load', {
+      kind: SpanKind.INTERNAL,
+      attributes: {
+        'ui.route': currentRouteTemplate(),
+        'ui.load.dns_ms': roundMs(nav.domainLookupEnd - nav.domainLookupStart),
+        'ui.load.connect_ms': roundMs(nav.connectEnd - nav.connectStart),
+        'ui.load.ttfb_ms': roundMs(nav.responseStart - nav.requestStart),
+        'ui.load.dom_interactive_ms': roundMs(nav.domInteractive - nav.startTime),
+        'ui.load.total_ms': roundMs(totalEnd - nav.startTime),
+      },
+    });
+    span.setStatus({ code: SpanStatusCode.OK });
+    span.end();
+  };
+
+  const onWindowError = (event: ErrorEvent): void => {
+    const safeError = normalizeBrowserError(event.error, 'UNCAUGHT_ERROR');
+    const route = currentRouteTemplate();
+    recordLog({
+      level: 'error',
+      event: 'UI_UNCAUGHT_ERROR',
+      attrs: { 'ui.route': route, 'error.type': safeError.type, 'error.code': safeError.code },
+      error: safeError,
+    });
+    recordMetric({
+      name: 'ui.errors.count',
+      kind: 'counter',
+      attrs: { 'ui.route': route, 'error.code': safeError.code },
+      value: 1,
+    });
+  };
+
+  const onUnhandledRejection = (event: PromiseRejectionEvent): void => {
+    const safeError = normalizeBrowserError(event.reason, 'UNHANDLED_REJECTION');
+    const route = currentRouteTemplate();
+    recordLog({
+      level: 'error',
+      event: 'UI_UNHANDLED_REJECTION',
+      attrs: { 'ui.route': route, 'error.type': safeError.type, 'error.code': safeError.code },
+      error: safeError,
+    });
+    recordMetric({
+      name: 'ui.errors.count',
+      kind: 'counter',
+      attrs: { 'ui.route': route, 'error.code': safeError.code },
+      value: 1,
+    });
+  };
+
+  const onPageHide = (): void => {
+    void batcher.flush({ keepalive: true });
+  };
+
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden') {
+      void batcher.flush({ keepalive: true });
+    }
+  };
+
+  if (document.readyState === 'complete') {
+    emitDocumentLoadSpan();
+  } else {
+    window.addEventListener('load', emitDocumentLoadSpan, { once: true });
+  }
+  window.addEventListener('error', onWindowError);
+  window.addEventListener('unhandledrejection', onUnhandledRejection);
+  window.addEventListener('pagehide', onPageHide);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  const ready = batcher.loadConfig();
+
+  const handle: BrowserTelemetryHandle = {
+    get enabled() {
+      return batcher.enabled;
+    },
+    ready,
+    flush: (flushOptions) =>
+      flushOptions?.keepalive ? batcher.flush(flushOptions) : provider.forceFlush(),
+    recordMetric,
+    recordLog,
+    notifyAuthReady: () => batcher.notifyAuthReady(),
+    shutdown: async () => {
+      window.removeEventListener('load', emitDocumentLoadSpan);
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      activeActionStack.length = 0;
+      await provider.shutdown();
+      contextManager.disable();
+      if (activeTelemetry === handle) {
+        trace.disable();
+        context.disable();
+        activeTelemetry = null;
+      }
+    },
+  };
+
+  activeTelemetry = handle;
+  return handle;
+}

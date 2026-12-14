@@ -1,0 +1,899 @@
+import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../shared/api/telemetry-schemas.js';
+import { readPortal } from '../portal-read.js';
+import { listJobs } from '../jobs/jobs-client.js';
+import { openRunConsoleStream } from '../runs/console-client.js';
+import { createNavigation } from '../shell/navigation.svelte.js';
+import { trackAction } from './actions.js';
+import { getBrowserTelemetry, initBrowserTelemetry, type BrowserTelemetryHandle } from './bootstrap.js';
+import { normalizeApiRoute, tracedFetch } from './fetch.js';
+import { logUiEvent, normalizeBrowserError } from './logger.js';
+
+const ENABLED_CONFIG: TelemetryConfigResponse = {
+  enabled: true,
+  serviceName: 'software-factory-web',
+  serviceVersion: '0.1.0',
+  deploymentEnvironment: 'test',
+  samplingRatio: 1,
+  ingestPath: '/api/telemetry/ingest',
+  flushIntervalMs: 60_000,
+};
+
+const DISABLED_CONFIG: TelemetryConfigResponse = {
+  ...ENABLED_CONFIG,
+  enabled: false,
+};
+
+let activeHandle: BrowserTelemetryHandle | null = null;
+
+afterEach(async () => {
+  if (activeHandle) {
+    await activeHandle.shutdown();
+    activeHandle = null;
+  }
+  const stray = getBrowserTelemetry();
+  if (stray) {
+    await stray.shutdown();
+  }
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function parseIngestedBatches(
+  calls: readonly (readonly unknown[])[],
+): { records: BrowserIngestRecord[]; headers: Headers; init: RequestInit | undefined }[] {
+  return calls
+    .filter(([url, init]) => String(url) === '/api/telemetry/ingest' && (init as RequestInit | undefined)?.method === 'POST')
+    .map(([, rawInit]) => {
+      const init = rawInit as RequestInit | undefined;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { records?: BrowserIngestRecord[] };
+      return {
+        records: body.records ?? [],
+        headers: new Headers(init?.headers),
+        init,
+      };
+    });
+}
+
+function allIngestedRecords(
+  calls: readonly (readonly unknown[])[],
+): BrowserIngestRecord[] {
+  return parseIngestedBatches(calls).flatMap((batch) => batch.records);
+}
+
+describe('browser telemetry bootstrap & lifecycle', () => {
+  it('registers TracerProvider with StackContextManager, emits ui.document.load, and buffers pre-config spans until config resolves', async () => {
+    const configDeferred = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return configDeferred.promise;
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-boot' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') return new Response(null, { status: 204 });
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    expect(getBrowserTelemetry()).toBe(activeHandle);
+    expect(activeHandle.enabled).toBe(true);
+
+    // Emit a span while config is still pending — should buffer, not post yet
+    await trackAction('ui.boot.probe', { 'ui.component': 'AppShell' }, () => 'ok');
+    expect(parseIngestedBatches(fetchMock.mock.calls)).toHaveLength(0);
+
+    // Now resolve /api/telemetry/config and flush
+    configDeferred.resolve(Response.json(ENABLED_CONFIG));
+    await activeHandle.ready;
+    await activeHandle.flush();
+
+    const records = allIngestedRecords(fetchMock.mock.calls);
+    const docLoad = records.find((r) => r.signal === 'trace' && r.name === 'ui.document.load');
+    expect(docLoad).toBeDefined();
+    if (docLoad?.signal === 'trace') {
+      expect(docLoad.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(docLoad.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(docLoad.startTimeUnixNano).toMatch(/^\d{1,22}$/);
+      expect(docLoad.endTimeUnixNano).toMatch(/^\d{1,22}$/);
+      expect(typeof docLoad.attrs['ui.load.total_ms']).toBe('number');
+    }
+
+    const preConfigAction = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.boot.probe');
+    expect(preConfigAction).toBeDefined();
+  });
+
+  it('enters no-op mode and discards buffered records when /api/telemetry/config returns enabled: false', async () => {
+    const configDeferred = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/telemetry/config') return configDeferred.promise;
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    logUiEvent('info', 'UI_PRE_CONFIG_EVENT', { 'ui.component': 'Test' });
+
+    configDeferred.resolve(Response.json(DISABLED_CONFIG));
+    await activeHandle.ready;
+    expect(activeHandle.enabled).toBe(false);
+
+    logUiEvent('info', 'UI_POST_DISABLE_EVENT', { 'ui.component': 'Test' });
+    activeHandle.recordLog({ level: 'info', event: 'DIRECT_DISABLED_LOG' });
+    activeHandle.recordMetric({ name: 'ui.disabled.metric', kind: 'counter', value: 1 });
+    activeHandle.notifyAuthReady();
+    await activeHandle.flush();
+
+    expect(parseIngestedBatches(fetchMock.mock.calls)).toHaveLength(0);
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/auth/csrf')).toBe(false);
+  });
+
+  it('enters no-op mode cleanly if /api/telemetry/config fetch rejects or returns 503', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+    expect(activeHandle.enabled).toBe(false);
+    await activeHandle.flush();
+    expect(parseIngestedBatches(fetchMock.mock.calls)).toHaveLength(0);
+
+    // Also verify network rejection on config fetch disables cleanly
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+    expect(activeHandle.enabled).toBe(false);
+  });
+});
+
+describe('tracedFetch and normalizeApiRoute', () => {
+  it('normalizes parameterized API routes without leaking IDs or query strings', () => {
+    expect(normalizeApiRoute('/api/runs/run-123?foo=bar&token=ghp_secret123456')).toBe('/api/runs/:id');
+    expect(normalizeApiRoute('/api/connections/conn-1/jobs/job-9/runs/rk-1/drafts/d-2/publish')).toBe(
+      '/api/connections/:id/jobs/:jobId/runs/:id/drafts/:draftId/publish',
+    );
+    expect(normalizeApiRoute('/api/connections/conn-1/issues/draft?x=1')).toBe('/api/connections/:id/issues/draft');
+    expect(normalizeApiRoute('/api/connections/conn-1/issues/42/close')).toBe('/api/connections/:id/issues/:key/close');
+    expect(normalizeApiRoute('/api/runners/pairings/pair-7')).toBe('/api/runners/pairings/:id');
+    expect(normalizeApiRoute('/api/auth/github/start')).toBe('/api/auth/:provider/start');
+    expect(normalizeApiRoute('/api/jobs/sync')).toBe('/api/jobs/sync');
+    expect(normalizeApiRoute('/api/me')).toBe('/api/me');
+  });
+
+  it('passes through untouched when browser telemetry is not initialized', async () => {
+    const fetchMock = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const signal = new AbortController().signal;
+    await tracedFetch('/api/runs/run-123', { signal });
+    expect(fetchMock).toHaveBeenCalledWith('/api/runs/run-123', { signal });
+  });
+
+  it('creates ui.http.request span with normalized route, injects W3C traceparent, records duration metric, and skips /api/telemetry/*', async () => {
+    const seenTraceparents: (string | null)[] = [];
+    let telemetryCallTraceparent: string | null | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-fetch' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url.startsWith('/api/telemetry/recent')) {
+        telemetryCallTraceparent = new Headers(init?.headers).get('traceparent');
+        return Response.json({ records: [], lastSeq: 0, dropped: 0 });
+      }
+      if (url.startsWith('/api/runs/run-123')) {
+        seenTraceparents.push(new Headers(init?.headers).get('traceparent'));
+        return Response.json({ id: 'run-123' });
+      }
+      if (url === '/api/jobs') {
+        return Response.json({ items: [] });
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    // 1. Standard tracedFetch with query string
+    const res = await tracedFetch('/api/runs/run-123?foo=bar');
+    expect(res.ok).toBe(true);
+    expect(seenTraceparents[0]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+
+    // 2. Self-exclusion on /api/telemetry/*
+    await tracedFetch('/api/telemetry/recent?limit=10');
+    expect(telemetryCallTraceparent).toBeNull();
+
+    // 3. readPortal and jobs-client route through tracedFetch
+    await readPortal('/api/runs/run-123?page=2', new AbortController().signal);
+    await listJobs(new AbortController().signal);
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const httpSpans = records.filter(
+      (r) => r.signal === 'trace' && r.name === 'ui.http.request' && r.attrs['http.route'] === '/api/runs/:id',
+    );
+    expect(httpSpans).toHaveLength(2);
+    const httpSpan = httpSpans[0];
+    if (httpSpan?.signal === 'trace') {
+      expect(httpSpan.kind).toBe('client');
+      expect(httpSpan.status).toBe('ok');
+      expect(httpSpan.attrs['http.request.method']).toBe('GET');
+      expect(httpSpan.attrs['http.response.status_code']).toBe(200);
+      expect(seenTraceparents[0]).toBe(`00-${httpSpan.traceId}-${httpSpan.spanId}-01`);
+    }
+    const secondSpan = httpSpans[1];
+    if (secondSpan?.signal === 'trace') {
+      expect(seenTraceparents[1]).toBe(`00-${secondSpan.traceId}-${secondSpan.spanId}-01`);
+    }
+
+    // Must not self-trace /api/telemetry/*
+    expect(
+      records.some((r) => r.signal === 'trace' && r.attrs['http.route'] === '/api/telemetry/recent'),
+    ).toBe(false);
+
+    // Must emit ui.http.request.duration metric
+    const durationMetric = records.find(
+      (r) => r.signal === 'metric' && r.name === 'ui.http.request.duration' && r.attrs['http.route'] === '/api/runs/:id',
+    );
+    expect(durationMetric).toBeDefined();
+    if (durationMetric?.signal === 'metric') {
+      expect(durationMetric.kind).toBe('histogram');
+      expect(durationMetric.unit).toBe('ms');
+    }
+  });
+
+  it('handles AbortError cleanly without error status and records errors for 500/network failures', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-err' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/runs/abort-me') throw new DOMException('Aborted', 'AbortError');
+      if (url === '/api/runs/fail-500') return new Response(null, { status: 500 });
+      if (url === '/api/runs/net-fail') throw new TypeError('Failed to fetch secret=ghp_1234567890abcdef');
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    await expect(tracedFetch('/api/runs/abort-me')).rejects.toThrow();
+    const res500 = await tracedFetch('/api/runs/fail-500');
+    expect(res500.status).toBe(500);
+    await expect(tracedFetch('/api/runs/net-fail')).rejects.toThrow();
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const abortedSpan = records.find((r) => r.signal === 'trace' && r.attrs['http.aborted'] === true);
+    expect(abortedSpan).toBeDefined();
+    if (abortedSpan?.signal === 'trace') {
+      expect(abortedSpan.status).not.toBe('error');
+    }
+
+    const errorMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.http.request.errors');
+    expect(errorMetrics).toHaveLength(2); // 500 + network error, NOT abort
+
+    const serialized = JSON.stringify(records);
+    expect(serialized).not.toContain('ghp_1234567890abcdef');
+  });
+});
+
+describe('trackAction context propagation', () => {
+  it('propagates parent action traceId into tracedFetch traceparent header across sync and async awaits', async () => {
+    const seenTraceparents: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        const tp = new Headers(init?.headers).get('traceparent');
+        if (tp) seenTraceparents.push(tp);
+        return Response.json({ csrfToken: 'csrf-act' });
+      }
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/connections/conn-1/runs') {
+        const tp = new Headers(init?.headers).get('traceparent');
+        if (tp) seenTraceparents.push(tp);
+        return Response.json({ runId: 'run-new' }, { status: 201 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+    seenTraceparents.length = 0;
+
+    // Direct sync callback form from brief
+    await trackAction('ui.run.launch', { 'connection.id': 'conn-1' }, () =>
+      tracedFetch('/api/connections/conn-1/runs', { method: 'POST' }),
+    );
+
+    // Multi-step async callback (CSRF + POST after await)
+    await trackAction('ui.run.launch_async', { 'connection.id': 'conn-1' }, async () => {
+      await tracedFetch('/api/auth/csrf');
+      return tracedFetch('/api/connections/conn-1/runs', { method: 'POST' });
+    });
+
+    // Failing action records safe error and rethrows
+    await expect(
+      trackAction('ui.run.fail', { 'connection.id': 'conn-1' }, async () => {
+        throw Object.assign(new Error('Bearer secret_token_value_123'), { code: 'RUN_START_BLOCKED' });
+      }),
+    ).rejects.toThrow();
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const launchSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.run.launch');
+    expect(launchSpan).toBeDefined();
+    if (launchSpan?.signal === 'trace') {
+      expect(seenTraceparents[0]).toMatch(new RegExp(`^00-${launchSpan.traceId}-[0-9a-f]{16}-01$`));
+      const childHttp = records.find(
+        (r) =>
+          r.signal === 'trace' &&
+          r.name === 'ui.http.request' &&
+          r.traceId === launchSpan.traceId &&
+          r.parentSpanId === launchSpan.spanId,
+      );
+      expect(childHttp).toBeDefined();
+    }
+
+    const asyncLaunchSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.run.launch_async');
+    expect(asyncLaunchSpan).toBeDefined();
+    if (asyncLaunchSpan?.signal === 'trace') {
+      // Both the CSRF fetch and the POST after await carry the parent action's traceId!
+      expect(seenTraceparents[1]).toMatch(new RegExp(`^00-${asyncLaunchSpan.traceId}-[0-9a-f]{16}-01$`));
+      expect(seenTraceparents[2]).toMatch(new RegExp(`^00-${asyncLaunchSpan.traceId}-[0-9a-f]{16}-01$`));
+    }
+
+    const failedSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.run.fail');
+    expect(failedSpan).toBeDefined();
+    if (failedSpan?.signal === 'trace') {
+      expect(failedSpan.status).toBe('error');
+      expect(failedSpan.error?.code).toBe('RUN_START_BLOCKED');
+    }
+    expect(JSON.stringify(records)).not.toContain('secret_token_value_123');
+
+    const actionCounts = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
+    expect(actionCounts.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('navigation and SSE console instrumentation', () => {
+  it('emits ui.navigate spans and metrics with route templates on go() and popstate', async () => {
+    const originalUrl = location.href;
+    history.replaceState(null, '', '/overview');
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-nav' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const nav = createNavigation();
+    try {
+      nav.go('/runs/run-abc-123?tab=console');
+      nav.go('/connections/conn-99/pull-requests?state=open', { replace: true });
+      const popped = new Promise<void>((resolve) =>
+        addEventListener('popstate', () => resolve(), { once: true }),
+      );
+      history.back();
+      await popped;
+    } finally {
+      nav.dispose();
+      history.replaceState(null, '', originalUrl);
+    }
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+    const navSpans = records.filter((r) => r.signal === 'trace' && r.name === 'ui.navigate');
+    expect(navSpans).toHaveLength(3);
+
+    expect(navSpans[0]?.attrs).toEqual({
+      'ui.route.from': '/overview',
+      'ui.route.to': '/runs/:runId',
+      'ui.nav.trigger': 'push',
+    });
+    expect(navSpans[1]?.attrs).toEqual({
+      'ui.route.from': '/runs/:runId',
+      'ui.route.to': '/connections/:connectionId/pull-requests',
+      'ui.nav.trigger': 'replace',
+    });
+    expect(navSpans[2]?.attrs).toEqual({
+      'ui.route.from': '/connections/:connectionId/pull-requests',
+      'ui.route.to': '/overview',
+      'ui.nav.trigger': 'popstate',
+    });
+
+    const navMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.navigation.count');
+    expect(navMetrics).toHaveLength(3);
+  });
+
+  it('emits ui.sse.console lifecycle spans, malformed frame warning log, and reconnect/duration metrics', async () => {
+    class FakeEventSource {
+      static CLOSED = 2;
+      static latest: FakeEventSource | null = null;
+      readonly url: string;
+      readonly listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readyState = 1;
+      constructor(url: string) {
+        this.url = url;
+        FakeEventSource.latest = this;
+      }
+      addEventListener(type: string, listener: (ev: MessageEvent) => void) {
+        const set = this.listeners.get(type) ?? new Set();
+        set.add(listener);
+        this.listeners.set(type, set);
+      }
+      emit(type: string, data: unknown) {
+        const ev = { data: typeof data === 'string' ? data : JSON.stringify(data) } as MessageEvent;
+        for (const fn of this.listeners.get(type) ?? []) fn(ev);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-sse' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const handle = openRunConsoleStream('run-sse-1', {
+      onEvent: () => {},
+      onDone: () => {},
+    });
+    const es = FakeEventSource.latest!;
+    es.onopen?.();
+    es.onerror?.(); // reconnecting
+    es.onopen?.(); // live again
+    es.emit('console', '{bad-json');
+    es.emit('done', { state: 'completed' });
+    handle.close();
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const sseSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.sse.console');
+    expect(sseSpan).toBeDefined();
+    if (sseSpan?.signal === 'trace') {
+      expect(sseSpan.attrs['run.id']).toBe('run-sse-1');
+      expect(sseSpan.attrs['ui.sse.state']).toBe('closed');
+      expect(sseSpan.attrs['ui.sse.reconnects']).toBe(1);
+      expect(sseSpan.attrs['run.state']).toBe('completed');
+      const eventNames = (sseSpan.events ?? []).map((e) => e.name);
+      expect(eventNames).toContain('ui.sse.connecting');
+      expect(eventNames).toContain('ui.sse.live');
+      expect(eventNames).toContain('ui.sse.reconnecting');
+      expect(eventNames).toContain('ui.sse.done');
+      expect(eventNames).toContain('ui.sse.closed');
+    }
+
+    const malformedLog = records.find((r) => r.signal === 'log' && r.event === 'UI_SSE_MALFORMED_FRAME');
+    expect(malformedLog).toBeDefined();
+    if (malformedLog?.signal === 'log') {
+      expect(malformedLog.level).toBe('warn');
+      expect(malformedLog.attrs['run.id']).toBe('run-sse-1');
+    }
+
+    const durationMetric = records.find((r) => r.signal === 'metric' && r.name === 'ui.sse.console.duration');
+    expect(durationMetric).toBeDefined();
+  });
+});
+
+describe('global error handlers & SafeErrorInfo normalization', () => {
+  it('captures window error and unhandledrejection with normalized SafeErrorInfo and strips raw secret messages', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-global' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    const secretErr = new TypeError('Leaked ghp_abcdefghijklmnopqrstuvwxyz12345 and Bearer eyJhbGciOiJIUzI1NiJ9');
+    window.dispatchEvent(new ErrorEvent('error', { error: secretErr, message: secretErr.message }));
+
+    const rejErr = Object.assign(new Error('Secret github_pat_1234567890_secret'), { code: 'PROMISE_BOOM' });
+    const rejEvent = new Event('unhandledrejection') as PromiseRejectionEvent;
+    Object.defineProperty(rejEvent, 'reason', { value: rejErr });
+    window.dispatchEvent(rejEvent);
+
+    await activeHandle.flush();
+    const records = allIngestedRecords(fetchMock.mock.calls);
+
+    const uncaught = records.find((r) => r.signal === 'log' && r.event === 'UI_UNCAUGHT_ERROR');
+    expect(uncaught).toBeDefined();
+    if (uncaught?.signal === 'log') {
+      expect(uncaught.level).toBe('error');
+      expect(uncaught.error?.type).toBe('TypeError');
+      expect(uncaught.error?.code).toBe('UNCAUGHT_ERROR');
+    }
+
+    const rejection = records.find((r) => r.signal === 'log' && r.event === 'UI_UNHANDLED_REJECTION');
+    expect(rejection).toBeDefined();
+    if (rejection?.signal === 'log') {
+      expect(rejection.level).toBe('error');
+      expect(rejection.error?.code).toBe('PROMISE_BOOM');
+    }
+
+    const serialized = JSON.stringify(records);
+    expect(serialized).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz12345');
+    expect(serialized).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+    expect(serialized).not.toContain('github_pat_1234567890_secret');
+
+    // Direct normalizeBrowserError frame sanitization check
+    const framed = normalizeBrowserError({
+      name: 'RangeError',
+      status: 422,
+      stack: [
+        'RangeError: secret ghp_123456789012345',
+        '    at boom (http://127.0.0.1:3000/assets/index-abc123.js:42:17)',
+        '    at test (http://127.0.0.1:3000/src/web/main.ts:12:5)',
+        '    at skip (http://127.0.0.1:3000/node_modules/svelte/index.js:1:1)',
+      ].join('\n'),
+    }, 'FALLBACK');
+    expect(framed).toEqual({
+      type: 'RangeError',
+      code: 'HTTP_422',
+      frames: ['assets/index-abc123.js:42:17', 'src/web/main.ts:12'],
+    });
+  });
+});
+
+describe('Review Focus #5: 401 retention/backoff, 403 CSRF_INVALID refresh, and pagehide keepalive flush', () => {
+  it('retains up to 200 newest records on 401, backs off without tight loops, and flushes after auth recovers', async () => {
+    let ingestStatus = 401;
+    let ingestAttempts = 0;
+    const deliveredEvents: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-401' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        ingestAttempts += 1;
+        if (ingestStatus === 401) {
+          return Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 });
+        }
+        const body = JSON.parse(String(init.body)) as { records: BrowserIngestRecord[] };
+        for (const rec of body.records) {
+          if (rec.signal === 'log') deliveredEvents.push(rec.event);
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url === '/api/me') return Response.json({ user: { displayName: 'Owner' } });
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({
+      flushIntervalMs: 60_000,
+      backoffBaseMs: 30_000,
+      maxBatch: 50,
+      maxQueue: 200,
+    });
+    await activeHandle.ready;
+
+    // First trigger 401 on initial batch
+    logUiEvent('info', 'EV_0');
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(1);
+
+    // Enqueue 230 log records -> queue must retain only the newest 200 (EV_31..EV_230)
+    for (let i = 1; i <= 230; i += 1) {
+      logUiEvent('info', `EV_${i}`);
+    }
+
+    // Backoff prevents tight retry loops during repeated flush calls
+    await activeHandle.flush();
+    await activeHandle.flush();
+    expect(ingestAttempts).toBe(1);
+
+    // Once user signs in (a successful /api/* tracedFetch occurs), backoff clears and ingest succeeds
+    ingestStatus = 204;
+    await tracedFetch('/api/me');
+    // Drain all retained records across batches
+    for (let i = 0; i < 6; i += 1) {
+      await activeHandle.flush();
+    }
+
+    // Oldest records (EV_0..EV_30) were dropped; newest retained records (up to 200 total incl. /api/me span+metric) were delivered!
+    expect(deliveredEvents).not.toContain('EV_0');
+    expect(deliveredEvents).not.toContain('EV_30');
+    expect(deliveredEvents).toContain('EV_230');
+    expect(deliveredEvents.length).toBeGreaterThanOrEqual(195);
+    expect(deliveredEvents.length).toBeLessThanOrEqual(200);
+  });
+
+  it('refreshes /api/auth/csrf once on 403 CSRF_INVALID and retries the batch with the fresh token', async () => {
+    let csrfCounter = 0;
+    let ingestAttempts = 0;
+    const ingestTokens: (string | null)[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        csrfCounter += 1;
+        return Response.json({ csrfToken: `csrf-v${csrfCounter}` });
+      }
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        ingestAttempts += 1;
+        const token = new Headers(init.headers).get('X-CSRF-Token');
+        ingestTokens.push(token);
+        if (ingestAttempts === 1) {
+          return Response.json({ code: 'CSRF_INVALID' }, { status: 403 });
+        }
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    logUiEvent('info', 'UI_CSRF_RETRY_EVENT', { 'ui.component': 'Test' });
+    await activeHandle.flush();
+
+    expect(csrfCounter).toBe(2); // initial warm + 1 refresh on 403 CSRF_INVALID
+    expect(ingestAttempts).toBe(2);
+    expect(ingestTokens).toEqual(['csrf-v1', 'csrf-v2']);
+  });
+
+  it('flushes on pagehide via fetch(..., { keepalive: true }) with JSON content-type and X-CSRF-Token', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-unload' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    logUiEvent('info', 'UI_PAGEHIDE_EVENT', { 'ui.component': 'Shell' });
+    window.dispatchEvent(new Event('pagehide'));
+
+    const batches = parseIngestedBatches(fetchMock.mock.calls);
+    expect(batches.length).toBeGreaterThanOrEqual(1);
+    const keepaliveBatch = batches.find((b) => b.init?.keepalive === true);
+    expect(keepaliveBatch).toBeDefined();
+    expect(keepaliveBatch?.headers.get('Content-Type')).toBe('application/json');
+    expect(keepaliveBatch?.headers.get('X-CSRF-Token')).toBe('csrf-unload');
+    expect(keepaliveBatch?.records.some((r) => r.signal === 'log' && r.event === 'UI_PAGEHIDE_EVENT')).toBe(true);
+  });
+
+  it('handles visibilitychange:hidden, 429/500/400/network errors, 403 CSRF refresh failure, auto-flush, and re-init cleanly', async () => {
+    vi.useFakeTimers();
+    let mode: '429' | '500' | 'net' | '400' | '403-other' | '403-csrf-fail' | 'ok' = '429';
+    let csrfAvailable = true;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        if (!csrfAvailable) return new Response(null, { status: 503 });
+        return Response.json({ csrfToken: 'csrf-edge' });
+      }
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        if (mode === '429') return new Response(null, { status: 429, headers: { 'Retry-After': '1' } });
+        if (mode === '500') return new Response(null, { status: 500 });
+        if (mode === 'net') throw new TypeError('offline');
+        if (mode === '400') return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
+        if (mode === '403-other') return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+        if (mode === '403-csrf-fail') {
+          csrfAvailable = false;
+          return Response.json({ code: 'CSRF_INVALID' }, { status: 403 });
+        }
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Calling trackAction and logUiEvent before init is a safe passthrough / no-op
+    expect(await trackAction('plain.action', {}, () => 42)).toBe(42);
+    logUiEvent('debug', 'NOOP_BEFORE_INIT');
+
+    // First init, then re-init cleanly replaces previous handle
+    const first = initBrowserTelemetry({ flushIntervalMs: 500, backoffBaseMs: 200, maxBatch: 2 });
+    await first.ready;
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 500, backoffBaseMs: 200, maxBatch: 2 });
+    await activeHandle.ready;
+
+    // 429 with Retry-After requeues and backs off; then periodic timer fires and hits 500
+    logUiEvent('info', 'EDGE_RETRY', { 'ui.component': 'Edge', password: 'drop', 'ui.action': 'ghp_1234567890abcdef', empty: '   ', flag: true, count: 3 }, new Error('safe'));
+    await activeHandle.flush();
+    mode = '500';
+    await vi.advanceTimersByTimeAsync(1_500);
+    activeHandle.notifyAuthReady();
+
+    // Network failure requeues and backs off
+    mode = 'net';
+    await activeHandle.flush();
+    activeHandle.notifyAuthReady();
+
+    // 403 CSRF_INVALID where CSRF refresh fails requeues and backs off
+    mode = '403-csrf-fail';
+    await activeHandle.flush();
+    activeHandle.notifyAuthReady();
+
+    // Restore CSRF, test 403 non-CSRF drops batch, then 400 drops batch
+    csrfAvailable = true;
+    mode = '403-other';
+    await activeHandle.flush();
+    mode = '400';
+    logUiEvent('warn', 'EDGE_400');
+    await activeHandle.flush();
+
+    // Success + visibilitychange:hidden keepalive flush + explicit traceId/spanId on recordLog
+    mode = 'ok';
+    activeHandle.recordLog({
+      level: 'info',
+      event: 'EDGE_VISIBILITY',
+      traceId: '11111111111111111111111111111111',
+      spanId: '2222222222222222',
+    });
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    // Oversized single record (>60KB) is dropped cleanly, and two ~35KB records split across batches
+    const hugeAttrs: Record<string, string> = {};
+    for (let i = 0; i < 160; i += 1) {
+      hugeAttrs[`k_${i}`] = 'x'.repeat(450);
+    }
+    activeHandle.recordLog({ level: 'info', event: 'OVERSIZED', attrs: hugeAttrs });
+    await activeHandle.flush();
+
+    const halfAttrs: Record<string, string> = {};
+    for (let i = 0; i < 80; i += 1) {
+      halfAttrs[`h_${i}`] = 'y'.repeat(450);
+    }
+    activeHandle.recordLog({ level: 'info', event: 'HALF_1', attrs: halfAttrs });
+    activeHandle.recordLog({ level: 'info', event: 'HALF_2', attrs: halfAttrs });
+    logUiEvent('info', 'AFTER_OVERSIZED');
+    await activeHandle.flush();
+    await activeHandle.flush();
+
+    // Flush when CSRF token is unavailable (network error / empty payload) backs off cleanly, and pagehide without CSRF is a no-op
+    await activeHandle.shutdown();
+    let csrfMode: 'throw' | 'empty' = 'throw';
+    const noCsrfFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') {
+        if (csrfMode === 'throw') throw new TypeError('csrf offline');
+        return Response.json({});
+      }
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', noCsrfFetch);
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000, backoffBaseMs: 500 });
+    await activeHandle.ready;
+    logUiEvent('info', 'NO_CSRF_LOG');
+    window.dispatchEvent(new Event('pagehide'));
+    csrfMode = 'empty';
+    await activeHandle.flush();
+    expect(parseIngestedBatches(noCsrfFetch.mock.calls)).toHaveLength(0);
+    await activeHandle.shutdown();
+    vi.stubGlobal('fetch', fetchMock);
+    // Also exercise deferred document load listener (readyState !== 'complete')
+    const readyStateDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'readyState');
+    Object.defineProperty(document, 'readyState', { value: 'interactive', configurable: true });
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 500, backoffBaseMs: 200, maxBatch: 2 });
+    window.dispatchEvent(new Event('load'));
+    if (readyStateDesc) {
+      Object.defineProperty(document, 'readyState', readyStateDesc);
+    } else {
+      Object.defineProperty(document, 'readyState', { value: 'complete', configurable: true });
+    }
+    await activeHandle.ready;
+
+    // Verify cross-origin fetch (no traceparent), existing traceparent preserved, aborted signal, and plain/prefixed action names
+    let crossOriginTp: string | null = null;
+    let preservedTp: string | null = null;
+    const origImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://example.test/ext') {
+        crossOriginTp = new Headers(init?.headers).get('traceparent');
+        return Response.json({ ok: true });
+      }
+      if (url === '/api/me') {
+        preservedTp = new Headers(init?.headers).get('traceparent');
+        return Response.json({ ok: true });
+      }
+      if (url === '/api/aborted-signal') {
+        throw new Error('aborted');
+      }
+      return origImpl(input, init);
+    });
+    await tracedFetch('https://example.test/ext');
+    expect(crossOriginTp).toBeNull();
+    await tracedFetch('/api/me', { headers: { traceparent: '00-11111111111111111111111111111111-2222222222222222-01' } });
+    expect(preservedTp).toBe('00-11111111111111111111111111111111-2222222222222222-01');
+    const abortedCtl = new AbortController();
+    abortedCtl.abort();
+    await expect(tracedFetch('/api/aborted-signal', { signal: abortedCtl.signal })).rejects.toThrow();
+    expect(normalizeApiRoute('/')).toBe('/');
+    expect(normalizeApiRoute('/overview?x=1')).toBe('/overview');
+    expect(normalizeApiRoute('http://[::1')).toBe('/unknown');
+
+    // Span with ERROR status without explicit SafeErrorInfo gets fallback UI_SPAN_ERROR
+    const rawErrSpan = trace.getTracer('software-factory-web').startSpan('ui.raw.error');
+    rawErrSpan.setStatus({ code: SpanStatusCode.ERROR });
+    rawErrSpan.end();
+
+    // Concurrent flush calls share inFlight promise cleanly
+    await trackAction('sync.now', {}, () => 'a');
+    await trackAction('ui.action.sync_prefixed', {}, () => 'b');
+    await Promise.all([activeHandle.flush(), activeHandle.flush()]);
+    for (let i = 0; i < 8; i += 1) {
+      await activeHandle.flush();
+    }
+
+    // Direct normalizeBrowserError branches (string code, non-code string, cause cycle, primitive, >6 frames, assets without col)
+    expect(normalizeBrowserError('CUSTOM_CODE')).toEqual({ type: 'Error', code: 'CUSTOM_CODE' });
+    expect(normalizeBrowserError('not a safe code with spaces', 'SAFE_FALLBACK')).toEqual({ type: 'Error', code: 'SAFE_FALLBACK' });
+    expect(normalizeBrowserError(null, 'bad fallback!')).toEqual({ type: 'Error', code: 'UI_ERROR' });
+    const cyclic: Record<string, unknown> = {};
+    cyclic['cause'] = cyclic;
+    expect(normalizeBrowserError(cyclic, 'CYCLE_FALLBACK')).toEqual({ type: 'Error', code: 'CYCLE_FALLBACK' });
+    expect(normalizeBrowserError({
+      cause: { statusCode: 502 },
+      stack: [
+        '  at fn (http://x/assets/app.js:10)',
+        '  at a (http://x/src/a.ts:1:1)',
+        '  at b (http://x/src/b.ts:2:1)',
+        '  at c (http://x/src/c.ts:3:1)',
+        '  at d (http://x/src/d.ts:4:1)',
+        '  at e (http://x/src/e.ts:5:1)',
+        '  at f (http://x/src/f.ts:6:1)',
+      ].join('\n'),
+    })).toEqual({
+      type: 'Error',
+      code: 'HTTP_502',
+      frames: ['assets/app.js:10', 'src/a.ts:1', 'src/b.ts:2', 'src/c.ts:3', 'src/d.ts:4', 'src/e.ts:5'],
+    });
+
+    const delivered = allIngestedRecords(fetchMock.mock.calls);
+    expect(delivered.some((r) => r.signal === 'log' && r.event === 'EDGE_VISIBILITY')).toBe(true);
+    expect(delivered.some((r) => r.signal === 'log' && r.event === 'AFTER_OVERSIZED')).toBe(true);
+    expect(delivered.some((r) => r.signal === 'log' && r.event === 'OVERSIZED')).toBe(false);
+    expect(delivered.some((r) => r.signal === 'trace' && r.name === 'ui.action.sync.now')).toBe(true);
+    expect(delivered.some((r) => r.signal === 'trace' && r.name === 'ui.action.sync_prefixed')).toBe(true);
+    expect(delivered.some((r) => r.signal === 'trace' && r.name === 'ui.raw.error' && r.error?.code === 'UI_SPAN_ERROR')).toBe(true);
+  });
+});

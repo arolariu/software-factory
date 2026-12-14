@@ -1,8 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
 import { openRunConsoleStream, readRunConsole, type ConsoleConnectionState } from './console-client.js';
 
-afterEach(() => {
+afterEach(async () => {
+  await getBrowserTelemetry()?.shutdown();
   vi.unstubAllGlobals();
 });
 
@@ -135,4 +137,47 @@ it('streams SSE events, deduplicates by seq, tracks connection state transitions
   es2.emit('done', 'invalid-json');
   expect(done2).toEqual([null]);
   handle2.close();
+});
+
+it('records SSE lifecycle metrics and malformed frame warnings when browser telemetry is active', async () => {
+  FakeEventSource.instances = [];
+  vi.stubGlobal('EventSource', FakeEventSource);
+
+  const telemetry = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (String(input) === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      return new Response(null, { status: 204 });
+    }),
+  });
+  await telemetry.ready;
+  const logSpy = vi.spyOn(telemetry, 'recordLog');
+  const metricSpy = vi.spyOn(telemetry, 'recordMetric');
+
+  const handle = openRunConsoleStream('run-tel', { onEvent: () => {}, onDone: () => {} });
+  const es = FakeEventSource.instances[0]!;
+  es.onopen?.();
+  es.onerror?.();
+  es.emit('console', 'bad-frame');
+  es.emit('done', 'bad-done');
+  handle.close();
+
+  expect(logSpy).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'warn',
+    event: 'UI_SSE_MALFORMED_FRAME',
+    attrs: { 'run.id': 'run-tel' },
+  }));
+  expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({ name: 'ui.sse.reconnects' }));
+  expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({ name: 'ui.sse.console.duration' }));
 });

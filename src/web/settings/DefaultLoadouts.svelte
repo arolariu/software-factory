@@ -26,6 +26,7 @@
   } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
+  import { logUiEvent } from '../telemetry/logger.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
 
   let {
@@ -264,7 +265,7 @@
       alert = message;
       fields = problemFields(error).map((field) => fieldMessage(field, { roles: sent }));
       if (saving) {
-        console.error('Settings save failed', error);
+        logUiEvent('error', 'UI_SETTINGS_SAVE_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
         shell.notifyToast({ kind: 'error', message });
       }
     } finally {
@@ -294,7 +295,7 @@
         // Defaults saved elsewhere replace the ones on the page, for the requester to review before saving again.
         if (problemCode(error) === 'SETTINGS_CHANGED') {
           try { await load(); }
-          catch (recoveryError) { console.error('Could not reload changed default loadouts', recoveryError); }
+          catch (recoveryError) { logUiEvent('error', 'UI_LOADOUTS_RELOAD_FAILED', { 'ui.component': 'DefaultLoadouts' }, recoveryError); }
         }
         throw error;
       }
@@ -305,7 +306,7 @@
       try {
         preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
       } catch (error) {
-        console.error('Could not refresh saved default loadouts preview', error);
+        logUiEvent('error', 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
       }
     }, true);
   }

@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { initBrowserTelemetry } from '../telemetry/bootstrap.js';
 import { createNavigation, type Navigation } from './navigation.svelte.js';
+import { routeTemplateOf } from './routes.js';
 
 let originalUrl: string;
 let navigation: Navigation;
@@ -104,4 +106,68 @@ it('stops following Back once disposed', async () => {
   await back();
   expect(where()).toBe('/start');
   expect(navigation.url.pathname).toBe('/one');
+});
+
+it('records ui.navigate metrics with normalized route templates when telemetry is active', async () => {
+  const telemetry = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      return new Response(null, { status: 204 });
+    }),
+  });
+  const metricSpy = vi.spyOn(telemetry, 'recordMetric');
+  try {
+    await telemetry.ready;
+    navigation.go('/runs/run-42?tab=console');
+    navigation.go('/issues?state=open', { replace: true });
+    await back();
+    expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'ui.navigation.count',
+      attrs: { 'ui.route.from': '/not-found', 'ui.route.to': '/runs/:runId', 'ui.nav.trigger': 'push' },
+    }));
+    expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'ui.navigation.count',
+      attrs: { 'ui.route.from': '/runs/:runId', 'ui.route.to': '/issues', 'ui.nav.trigger': 'replace' },
+    }));
+    expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'ui.navigation.count',
+      attrs: { 'ui.route.from': '/issues', 'ui.route.to': '/not-found', 'ui.nav.trigger': 'popstate' },
+    }));
+    // Cover all routeTemplateOf page variants
+    const samples: [string, string][] = [
+      ['/overview', '/overview'],
+      ['/runs', '/runs'],
+      ['/pull-requests', '/pull-requests'],
+      ['/insights', '/insights'],
+      ['/active-sessions', '/active-sessions'],
+      ['/information', '/information'],
+      ['/jobs', '/jobs'],
+      ['/settings', '/settings'],
+      ['/settings/agents', '/settings/agents'],
+      ['/settings/plugins', '/settings/plugins'],
+      ['/settings/skills', '/settings/skills'],
+      ['/settings/mcp-servers', '/settings/mcp-servers'],
+      ['/settings/runners', '/settings/runners'],
+      ['/connections', '/connections'],
+      ['/connections/conn-1/runs', '/connections/:connectionId/runs'],
+    ];
+    for (const [path, expected] of samples) {
+      expect(routeTemplateOf(new URL(path, location.origin))).toBe(expected);
+    }
+  } finally {
+    await telemetry.shutdown();
+  }
 });

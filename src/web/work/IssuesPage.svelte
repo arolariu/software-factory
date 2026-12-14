@@ -23,6 +23,7 @@
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
+  import { logUiEvent } from '../telemetry/logger.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import StatusChip from '../status/StatusChip.svelte';
@@ -942,12 +943,17 @@
       !eligibleTargets.some((connection) => connection.id === id));
     syncNote = '';
     for (const failure of failures) {
-      console.error('Issues snapshot load failed.', {
-        connectionId: failure.connection.id, reasonCode: failure.reasonCode,
+      logUiEvent('error', 'UI_ISSUES_SNAPSHOT_LOAD_FAILED', {
+        'ui.component': 'IssuesPage',
+        'connection.id': failure.connection.id,
+        'reason.code': failure.reasonCode,
       });
     }
     if (!failures.length) {
-      console.error('Issues snapshot load failed.', { reasonCode: 'SNAPSHOT_READ_FAILED' });
+      logUiEvent('error', 'UI_ISSUES_SNAPSHOT_LOAD_FAILED', {
+        'ui.component': 'IssuesPage',
+        'reason.code': 'SNAPSHOT_READ_FAILED',
+      });
     }
     syncingConnections = [...new Set([
       ...syncingConnections, ...eligibleTargets.map((connection) => connection.id),
@@ -983,7 +989,10 @@
       const relevantTargets = eligibleTargets.filter((connection) =>
         episode === recoveryEpisode || scopeParts.checked.some((current) => current.id === connection.id));
       if (relevantTargets.length > 0) {
-        console.error('Issues automatic Sync failed.', { reasonCode: 'SYNC_REQUEST_FAILED' });
+        logUiEvent('error', 'UI_ISSUES_AUTO_SYNC_FAILED', {
+          'ui.component': 'IssuesPage',
+          'reason.code': 'SYNC_REQUEST_FAILED',
+        });
         automaticSyncError = 'Automatic Sync could not be started.';
         automaticSyncErrorFollowedFailure = true;
         updateAutomaticSyncFailures(relevantTargets, relevantTargets.map((connection) => ({

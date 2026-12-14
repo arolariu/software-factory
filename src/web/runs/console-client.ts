@@ -1,5 +1,8 @@
+import { SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { readPortal } from '../portal-read.js';
+import { BROWSER_TRACER_NAME, getActiveBrowserContext, getBrowserTelemetry } from '../telemetry/bootstrap.js';
+import { logUiEvent } from '../telemetry/logger.js';
 
 export type ConsoleConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
@@ -54,9 +57,84 @@ export function openRunConsoleStream(
   const url = `/api/runs/${encodeURIComponent(runId)}/console/stream${query}`;
   let closed = false;
   let lastSeq = options.afterSeq ?? 0;
+  let reconnects = 0;
+  let doneState: string | null = null;
+  let spanEnded = false;
+  const startedAt = performance.now();
+
+  const telemetry = getBrowserTelemetry();
+  const span: Span | null = telemetry?.enabled
+    ? trace.getTracer(BROWSER_TRACER_NAME).startSpan(
+        'ui.sse.console',
+        {
+          kind: SpanKind.CLIENT,
+          attributes: {
+            'run.id': runId,
+            'ui.sse.state': 'connecting',
+            'ui.sse.reconnects': 0,
+          },
+        },
+        getActiveBrowserContext(),
+      )
+    : null;
+
+  const endStreamSpan = (): void => {
+    if (!span || spanEnded) return;
+    spanEnded = true;
+    const durationMs = Math.max(0, Math.round((performance.now() - startedAt) * 1_000) / 1_000);
+    span.setAttribute('ui.sse.state', 'closed');
+    span.setAttribute('ui.sse.reconnects', reconnects);
+    span.setAttribute('duration_ms', durationMs);
+    if (doneState) {
+      span.setAttribute('run.state', doneState);
+    }
+    span.addEvent('ui.sse.closed', {
+      'ui.sse.state': 'closed',
+      'ui.sse.reconnects': reconnects,
+      duration_ms: durationMs,
+    });
+    span.setStatus({ code: SpanStatusCode.OK });
+    span.end();
+    getBrowserTelemetry()?.recordMetric({
+      name: 'ui.sse.console.duration',
+      kind: 'histogram',
+      unit: 'ms',
+      attrs: {
+        'ui.sse.state': 'closed',
+        ...(doneState ? { 'run.state': doneState } : {}),
+      },
+      value: durationMs,
+      count: 1,
+      sum: durationMs,
+      min: durationMs,
+      max: durationMs,
+    });
+  };
 
   const setState = (state: ConsoleConnectionState): void => {
+    if (state === 'reconnecting') {
+      reconnects += 1;
+      getBrowserTelemetry()?.recordMetric({
+        name: 'ui.sse.reconnects',
+        kind: 'counter',
+        attrs: { 'ui.sse.state': 'reconnecting' },
+        value: 1,
+      });
+    }
+    if (span && !spanEnded) {
+      span.setAttribute('ui.sse.state', state);
+      span.setAttribute('ui.sse.reconnects', reconnects);
+      if (state !== 'closed') {
+        span.addEvent(`ui.sse.${state}`, {
+          'ui.sse.state': state,
+          'ui.sse.reconnects': reconnects,
+        });
+      }
+    }
     options.onStateChange?.(state);
+    if (state === 'closed') {
+      endStreamSpan();
+    }
   };
 
   setState('connecting');
@@ -85,7 +163,7 @@ export function openRunConsoleStream(
       lastSeq = parsed.seq;
       options.onEvent(parsed);
     } catch {
-      // Ignore malformed SSE frames.
+      logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
     }
   });
 
@@ -95,7 +173,11 @@ export function openRunConsoleStream(
       const parsed = JSON.parse(String(raw.data)) as { state?: unknown };
       if (typeof parsed.state === 'string') state = parsed.state;
     } catch {
-      // Keep null terminal state on malformed payload.
+      logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
+    }
+    doneState = state;
+    if (span && !spanEnded) {
+      span.addEvent('ui.sse.done', state ? { 'run.state': state } : {});
     }
     options.onDone?.(state);
     close();

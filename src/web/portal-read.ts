@@ -1,4 +1,5 @@
 import type { ApiDto, ApiProblem } from '../shared/api/schemas.js';
+import { tracedFetch } from './telemetry/fetch.js';
 
 export class PortalReadError extends Error {
   readonly code: string;
@@ -23,7 +24,7 @@ export class PortalReadError extends Error {
 }
 
 export async function readPortal<T>(url: string, signal: AbortSignal, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...init, signal });
+  const response = await tracedFetch(url, { ...init, signal });
   if (!response.ok) throw await PortalReadError.from(response);
   return await response.json() as T;
 }

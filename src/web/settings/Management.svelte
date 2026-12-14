@@ -13,6 +13,7 @@
   import ShortcutSetting from '../shell/ShortcutSetting.svelte';
   import { useShell } from '../shell/context.js';
   import { pageTitles } from '../shell/routes.js';
+  import { logUiEvent } from '../telemetry/logger.js';
   import DefaultLoadouts, { type LoadoutRole, type LoadoutsSummary } from './DefaultLoadouts.svelte';
 
   const shell = useShell();
@@ -392,7 +393,7 @@
       if (lifetime.signal.aborted) return;
       message = 'That action could not be completed. Check your session or try again.';
       if (saving) {
-        console.error('Settings save failed', error);
+        logUiEvent('error', 'UI_SETTINGS_SAVE_FAILED', { 'ui.component': 'Management' }, error);
         shell.notifyToast({ kind: 'error', message });
       }
     }

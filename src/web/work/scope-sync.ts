@@ -1,6 +1,7 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode, readPortal } from '../portal-read.js';
 import type { Freshness } from '../shell/freshness.js';
+import { logUiEvent } from '../telemetry/logger.js';
 
 export type Connection = ApiDto<'connections'>['items'][number];
 export type WithheldRepo = { id: string; connectionId: string; name: string; provider: Connection['provider'] };
@@ -212,7 +213,7 @@ export async function syncConnections(
     } catch (error) {
       const reasonCode = problemCode(error) || 'SYNC_REQUEST_FAILED';
       outcomes.push({ connectionId: conn.id, started: false, state: 'not_started', problemCode: reasonCode });
-      console.error('Repository Sync request failed.', { connectionId: conn.id, reasonCode });
+      logUiEvent('error', 'UI_REPO_SYNC_REQUEST_FAILED', { 'connection.id': conn.id, 'reason.code': reasonCode }, error);
       // continue syncing remaining connections in scope
     }
   }
@@ -223,9 +224,10 @@ export async function syncConnections(
     outcomes.push(...terminal);
     for (const outcome of terminal) {
       if (outcome.state !== 'completed') {
-        console.error('Repository Sync did not complete.', {
-          connectionId: outcome.connectionId, state: outcome.state,
-          reasonCode: outcome.problemCode,
+        logUiEvent('error', 'UI_REPO_SYNC_INCOMPLETE', {
+          'connection.id': outcome.connectionId,
+          outcome: outcome.state,
+          ...(outcome.problemCode ? { 'reason.code': outcome.problemCode } : {}),
         });
       }
     }

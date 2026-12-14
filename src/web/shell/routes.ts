@@ -144,3 +144,29 @@ export function workbenchHref(connectionId: string, view: WorkbenchView, state?:
 export function lastConnectionOf(saved: string | null): string | null {
   return saved?.startsWith('/connections/') ? routeOf(new URL(saved, location.origin)).connectionId : null;
 }
+
+export function routeTemplateOf(url: URL): string {
+  const route = routeOf(url);
+  switch (route.page) {
+    case 'overview': return '/overview';
+    case 'runs': return '/runs';
+    case 'run-detail': return '/runs/:runId';
+    case 'issues': return '/issues';
+    case 'pull-requests': return '/pull-requests';
+    case 'insights': return '/insights';
+    case 'active-sessions': return '/active-sessions';
+    case 'information': return '/information';
+    case 'jobs': return '/jobs';
+    case 'agents': return '/settings/agents';
+    case 'plugins': return '/settings/plugins';
+    case 'skills': return '/settings/skills';
+    case 'mcp-servers': return '/settings/mcp-servers';
+    case 'runners': return '/settings/runners';
+    case 'settings': return '/settings';
+    case 'workbench':
+      return route.connectionId !== null
+        ? `/connections/:connectionId/${route.view ?? 'issues'}`
+        : '/connections';
+    case 'not-found': return '/not-found';
+  }
+}

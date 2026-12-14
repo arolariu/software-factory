@@ -642,6 +642,13 @@ src/web/jobs/**
 !src/web/jobs/JobsPage.svelte
 !src/web/jobs/JobsPage.test.ts
 !src/web/jobs/JobsPage.e2e.test.ts
+!src/web/telemetry/
+src/web/telemetry/**
+!src/web/telemetry/bootstrap.ts
+!src/web/telemetry/fetch.ts
+!src/web/telemetry/actions.ts
+!src/web/telemetry/logger.ts
+!src/web/telemetry/telemetry.test.ts
 !src-byoc/
 src-byoc/**
 !src-byoc/Cargo.toml
