@@ -1095,4 +1095,61 @@ describe('BYOC store', () => {
     expect(() => h.store.saveArtifactSnapshot(runnerId, 3, '{not-json')).toThrow(/CHECK/);
     expect(() => h.store.saveArtifactSnapshot(runnerId, 0, firstJson)).toThrow(/CHECK/);
   });
+
+  it('tracks engineAvailable on hello/heartbeat, copilotTokenLent flags, getRunnerById, and listActiveRunners', () => {
+    const p1 = h.store.createPairing('u1', 'e'.repeat(64), h.now() + 60_000);
+    const c1 = h.store.claimPairing({
+      secretHash: p1.secretHash,
+      publicKey: 'pk-eng-1',
+      name: 'Engine Box',
+      platform: 'linux',
+      arch: 'x64',
+      version: '0.2.0',
+      protocolVersion: 1,
+    });
+    if (c1.kind !== 'claimed') throw new Error('expected claimed');
+    const runnerId = c1.runner.id;
+
+    expect(c1.runner.engineAvailable).toBe(false);
+    expect(c1.runner.copilotTokenLent).toBe(false);
+    expect(h.store.getCopilotTokenLent(runnerId)).toBe(false);
+    expect(h.store.getCopilotTokenLent('missing')).toBe(false);
+
+    const afterHello = h.store.recordHello(runnerId, {
+      version: '0.2.0',
+      platform: 'linux',
+      arch: 'x64',
+      capacity: 3,
+      linkPath: 'direct',
+      engineAvailable: true,
+    })!;
+    expect(afterHello.engineAvailable).toBe(true);
+
+    // Heartbeat omitting engineAvailable preserves previous value
+    const afterHbKeep = h.store.recordHeartbeat(runnerId, {
+      capacity: 3,
+      runningSessions: 1,
+      parkedSessions: 0,
+      linkPath: 'direct',
+    })!;
+    expect(afterHbKeep.engineAvailable).toBe(true);
+
+    // Heartbeat setting engineAvailable: false flips it
+    const afterHbFalse = h.store.recordHeartbeat(runnerId, {
+      capacity: 3,
+      runningSessions: 0,
+      parkedSessions: 0,
+      linkPath: 'relay',
+      engineAvailable: false,
+    })!;
+    expect(afterHbFalse.engineAvailable).toBe(false);
+
+    h.store.setCopilotTokenLent(runnerId, true);
+    expect(h.store.getCopilotTokenLent(runnerId)).toBe(true);
+    expect(h.store.getRunnerById(runnerId)?.copilotTokenLent).toBe(true);
+    expect(h.store.listActiveRunners().map((r) => r.id)).toEqual([runnerId]);
+
+    h.store.setCopilotTokenLent(runnerId, false);
+    expect(h.store.getCopilotTokenLent(runnerId)).toBe(false);
+  });
 });

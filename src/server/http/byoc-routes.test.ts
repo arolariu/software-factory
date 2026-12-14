@@ -173,6 +173,15 @@ function createMockByoc(): ByocModule {
     cancelCopilotGrant: vi.fn(),
     sweepExpiredPairings: vi.fn(),
     pollCopilotFlows: vi.fn(async () => {}),
+    runSchedulerPass: vi.fn(),
+    enqueueLease: vi.fn(),
+    getLease: vi.fn(() => null),
+    getActiveLeaseForSession: vi.fn(() => null),
+    revokeRunLeases: vi.fn(async () => {}),
+    listOpenQuestions: vi.fn(() => []),
+    answerQuestion: vi.fn(),
+    availableRunnersForRun: vi.fn(() => []),
+    recordToolAudit: vi.fn(),
   };
 }
 
