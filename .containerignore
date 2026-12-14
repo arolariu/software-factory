@@ -417,9 +417,13 @@ src/server/runs/activity/**
 !src/server/runs/activity/lifecycle.ts
 !src/server/runs/factory-managed/
 src/server/runs/factory-managed/**
+!src/server/runs/factory-managed/agent-binding.ts
+!src/server/runs/factory-managed/agent-binding.test.ts
 !src/server/runs/factory-managed/conflicts.ts
 !src/server/runs/factory-managed/conflicts.test.ts
 !src/server/runs/factory-managed/context.ts
+!src/server/runs/factory-managed/factory-tools.ts
+!src/server/runs/factory-managed/factory-tools.test.ts
 !src/server/runs/factory-managed/git-exec.ts
 !src/server/runs/factory-managed/git-exec.test.ts
 !src/server/runs/factory-managed/host-port.ts
