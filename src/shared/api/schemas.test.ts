@@ -669,25 +669,74 @@ it('validates management InstanceSettings and UpdateInstanceSettings with instan
   }
 });
 
-it('validates local session details, runConsoleQuery, runConsoleEvent, and runConsole schemas', () => {
-  expect(Value.Check(s.runConsoleQuery, {})).toBe(true);
-  expect(Value.Check(s.runConsoleQuery, { sessionId: 'sess-1', afterSeq: '5', limit: '200' })).toBe(true);
-  expect(Value.Check(s.runConsoleQuery, { limit: '501' })).toBe(false);
-  expect(Value.Check(s.runConsoleQuery, { limit: '0' })).toBe(false);
+it('validates unified runActivity schemas (levels, categories, statuses, query, event, response)', () => {
+  for (const level of ['error', 'warn', 'info', 'debug', 'trace']) {
+    expect(Value.Check(s.runActivityLevel, level)).toBe(true);
+  }
+  expect(Value.Check(s.runActivityLevel, 'verbose')).toBe(false);
 
+  for (const category of [
+    'lifecycle', 'tool', 'subagent', 'skill', 'message', 'reasoning',
+    'permission', 'hook', 'mcp', 'context', 'usage', 'error', 'other',
+  ]) {
+    expect(Value.Check(s.runActivityCategory, category)).toBe(true);
+  }
+  expect(Value.Check(s.runActivityCategory, 'bogus')).toBe(false);
+
+  for (const status of ['running', 'succeeded', 'failed', 'denied', 'cancelled', 'info']) {
+    expect(Value.Check(s.runActivityStatus, status)).toBe(true);
+  }
+  expect(Value.Check(s.runActivityStatus, 'unknown')).toBe(false);
+
+  // Query validation
+  expect(Value.Check(s.runActivityQuery, {})).toBe(true);
+  expect(Value.Check(s.runActivityQuery, {
+    minLevel: 'debug',
+    categories: 'tool,subagent',
+    sessionId: 'sess-1',
+    pieceId: 'piece-1',
+    afterSeq: '10',
+    beforeSeq: '50',
+    tail: '1',
+    limit: '200',
+  })).toBe(true);
+  expect(Value.Check(s.runActivityQuery, { tail: 'true', limit: '500' })).toBe(true);
+  expect(Value.Check(s.runActivityQuery, { minLevel: 'verbose' })).toBe(false);
+  expect(Value.Check(s.runActivityQuery, { categories: 'tool,not_a_category' })).toBe(false);
+  expect(Value.Check(s.runActivityQuery, { categories: '' })).toBe(false);
+  expect(Value.Check(s.runActivityQuery, { categories: 'tool,' })).toBe(false);
+  expect(Value.Check(s.runActivityQuery, { limit: '501' })).toBe(false);
+  expect(Value.Check(s.runActivityQuery, { limit: '0' })).toBe(false);
+
+  // Event validation
   const event = {
-    seq: 1,
+    seq: 42,
+    eventId: 'tool:tc-1',
+    parentEventId: 'subagent:sa-1',
+    pieceId: 'piece-1',
     sessionRowId: 'sess-1',
-    kind: 'tool_result',
-    occurredAt: '2026-12-12T10:00:00.000Z',
-    payload: { summary: 'Tool powershell succeeded', detail: 'ok', success: true },
+    runtimeSource: 'factory_managed',
+    sdkType: 'tool.execution_complete',
+    category: 'tool',
+    level: 'info',
+    status: 'succeeded',
+    title: 'Ran glob src/**/*.ts',
+    occurredAt: '2026-12-13T10:00:00.000Z',
+    payload: { toolName: 'glob', durationMs: 12 },
   };
-  expect(Value.Check(s.runConsoleEvent, event)).toBe(true);
-  expect(Value.Check(s.runConsoleEvent, { ...event, kind: 'bogus_kind' })).toBe(false);
+  expect(Value.Check(s.runActivityEvent, event)).toBe(true);
+  expect(Value.Check(s.runActivityEvent, { ...event, parentEventId: null, pieceId: null, sessionRowId: null })).toBe(true);
+  expect(Value.Check(s.runActivityEvent, { ...event, level: 'fatal' })).toBe(false);
+  expect(Value.Check(s.runActivityEvent, { ...event, category: 'bogus' })).toBe(false);
+  expect(Value.Check(s.runActivityEvent, { ...event, runtimeSource: 'bogus' })).toBe(false);
 
-  const consoleDto = {
+  // Full response DTO validation
+  const activityDto = {
     runId: 'run-1',
+    workMode: 'factory_managed',
     live: true,
+    finalized: false,
+    mirrored: false,
     sessions: [{
       id: 'sess-1',
       sessionId: 'sdk-1',
@@ -695,17 +744,70 @@ it('validates local session details, runConsoleQuery, runConsoleEvent, and runCo
       pieceId: null,
       model: 'claude-opus-4.6',
       passKind: 'planner_initial',
+      agentName: 'planner',
       state: 'in_progress',
       failureCategory: null,
-      startedAt: '2026-12-12T10:00:00.000Z',
+      startedAt: '2026-12-13T10:00:00.000Z',
       endedAt: null,
+    }, {
+      id: 'sess-2',
+      sessionId: 'sdk-2',
+      role: 'planner',
+      pieceId: null,
+      model: 'claude-opus-4.6',
+      passKind: 'planner_fix',
+      agentName: null,
+      state: 'completed',
+      failureCategory: null,
+      startedAt: '2026-12-12T10:05:00.000Z',
+      endedAt: '2026-12-12T10:06:00.000Z',
     }],
+    levelCounts: { error: 0, warn: 1, info: 3, debug: 5, trace: 2 },
     events: [event],
-    nextSeq: 1,
+    firstSeq: 42,
+    nextSeq: 42,
+    hasEarlier: false,
     hasMore: false,
   };
-  expect(Value.Check(s.runConsole, consoleDto)).toBe(true);
-  expect(Value.Check(s.runConsole, { ...consoleDto, extra: true })).toBe(false);
+  expect(Value.Check(s.runActivity, activityDto)).toBe(true);
+  expect(Value.Check(s.runActivity, { ...activityDto, extra: true })).toBe(false);
+
+  const localDetail = {
+    passKind: 'planner_initial',
+    status: 'completed',
+    startedAt: '2026-12-12T10:00:00.000Z',
+    endedAt: '2026-12-12T10:01:00.000Z',
+    durationMs: 60_000,
+    failureCategory: null,
+    errorCode: null,
+    errorNote: null,
+    errorDetail: null,
+    exitCode: 0,
+    exitSignal: null,
+    retryCount: 0,
+    toolCallCount: 4,
+    failedToolCount: 0,
+    promptSummary: 'Plan issue #1',
+    lastOutputExcerpt: 'Plan written',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
+    statusHistory: [{ status: 'completed', at: '2026-12-12T10:01:00.000Z' }],
+  };
+  const sessionLocalSchema = s.runDetail.properties.sessions.items.properties.local;
+  expect(Value.Check(sessionLocalSchema, localDetail)).toBe(true);
+  expect(Value.Check(sessionLocalSchema, {
+    ...localDetail,
+    agentPackage: null,
+    agentName: null,
+    agentSkills: [],
+    agentScripts: [],
+  })).toBe(true);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentPackage: '' })).toBe(false);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentName: '' })).toBe(false);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentSkills: [''] })).toBe(false);
+  expect(Value.Check(sessionLocalSchema, { ...localDetail, agentScripts: [''] })).toBe(false);
 });
 
 it('validates BYOC work mode, runnerId, runOptions BYOC fields, runDetail questions, and answerRunQuestion', () => {

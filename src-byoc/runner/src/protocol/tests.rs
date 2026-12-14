@@ -643,22 +643,38 @@ fn session_rpc_payloads_round_trip_redact_tokens_reject_unknown_fields_and_encod
         lease_id: "lease-1".to_owned(),
         epoch: 3,
         session_id: "sess-1".to_owned(),
-        events: vec![SessionEventItem {
-            seq: 1,
-            kind: "status".to_owned(),
-            payload: json!({ "step": "clone" }),
-            occurred_at: "2026-12-14T10:00:00Z".to_owned(),
-        }],
+        events: vec![
+            SessionEventItem {
+                seq: 1,
+                kind: "status".to_owned(),
+                payload: json!({ "step": "clone" }),
+                occurred_at: "2026-12-14T10:00:00Z".to_owned(),
+                sdk_type: None,
+                event_id: None,
+                parent_event_id: None,
+            },
+            SessionEventItem {
+                seq: 2,
+                kind: "tool_start".to_owned(),
+                payload: json!({ "toolName": "view" }),
+                occurred_at: "2026-12-14T10:00:01Z".to_owned(),
+                sdk_type: Some("tool.execution_start".to_owned()),
+                event_id: Some("ev-2".to_owned()),
+                parent_event_id: Some("ev-1".to_owned()),
+            },
+        ],
     };
+    let events_val = serde_json::to_value(
+        JsonRpcMessage::request(24u64, METHOD_SESSION_EVENTS, &events_req).unwrap(),
+    )
+    .unwrap()["params"]
+        .clone();
+    assert!(events_val["events"][0].get("sdkType").is_none());
+    assert_eq!(events_val["events"][1]["sdkType"], "tool.execution_start");
+    assert_eq!(events_val["events"][1]["eventId"], "ev-2");
+    assert_eq!(events_val["events"][1]["parentEventId"], "ev-1");
     assert_eq!(
-        serde_json::from_value::<SessionEventsParams>(
-            serde_json::to_value(
-                JsonRpcMessage::request(24u64, METHOD_SESSION_EVENTS, &events_req).unwrap()
-            )
-            .unwrap()["params"]
-                .clone()
-        )
-        .unwrap(),
+        serde_json::from_value::<SessionEventsParams>(events_val).unwrap(),
         events_req
     );
     let events_res = SessionEventsResult { acked_seq: 1 };

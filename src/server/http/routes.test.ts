@@ -1,3 +1,7 @@
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,8 +15,10 @@ import { DraftExecutionError, DraftResponseError } from '../identity/work-item-d
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunStore } from '../persistence/run-store.js';
+import type { ActivityStreamMessage } from '../runs/activity/bus.js';
 import { seedRun } from '../runs/fake-ports.js';
 import { createRuns } from '../runs/module.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { ApiFailure } from './problems.js';
 import type { PortalModules } from './portal-modules.js';
 import { logDraftFailure, registerPortalRoutes } from './routes.js';
@@ -1035,7 +1041,7 @@ it('serves distinct cancellation-aware per-field drafting with classified failur
   });
 });
 
-it('logs only bounded draft failure metadata without provider or response text', () => {
+it('logs only bounded draft failure metadata without provider or response text', async () => {
   const prompt = 'PRIVATE_PROMPT_DETAILS';
   const title = 'PRIVATE_TITLE_DETAILS';
   const body = 'PRIVATE_BODY_DETAILS';
@@ -1046,51 +1052,59 @@ it('logs only bounded draft failure metadata without provider or response text',
     source: new Error(['Bearer', 'sample-secret'].join(' ')),
     response,
   });
-  const warn = vi.fn();
 
-  expect(logDraftFailure({ warn }, error)).toBe('invalid_response');
+  const exporter = new InMemoryLogRecordExporter();
+  const provider = new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] });
+  logs.setGlobalLoggerProvider(provider);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-  const [record, message] = warn.mock.calls[0]!;
-  const serialized = JSON.stringify(record);
-  expect(message).toBe('Work item draft failed');
-  expect(record).toMatchObject({
-    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
-  });
-  expect(record.draftFailure).toEqual({ category: 'invalid_response', phase: 'validate', attempts: 2 });
-  for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
-    expect(serialized).not.toContain(privateText);
+  try {
+    expect(logDraftFailure(error)).toBe('invalid_response');
+    expect(warn).not.toHaveBeenCalled();
+
+    const first = exporter.getFinishedLogRecords().at(-1);
+    const serialized = JSON.stringify(first);
+    expect(first?.body).toBe('WORK_ITEM_DRAFT_FAILED');
+    expect(first?.severityText).toBe('WARN');
+    expect(first?.attributes).toMatchObject({ category: 'invalid_response', phase: 'validate', attempts: 2 });
+    for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
+      expect(serialized).not.toContain(privateText);
+    }
+    expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
+
+    exporter.reset();
+    logDraftFailure(new DraftResponseError('INVALID_JSON', {
+      phase: 'validate', attempts: 2, response,
+    }));
+    expect(exporter.getFinishedLogRecords().at(-1)?.attributes).toMatchObject({
+      category: 'invalid_response', phase: 'validate', attempts: 2,
+    });
+
+    exporter.reset();
+    logDraftFailure(new DraftExecutionError('network', {
+      phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
+    }));
+    const networkLog = exporter.getFinishedLogRecords().at(-1);
+    expect(networkLog?.attributes).toMatchObject({ category: 'network', phase: 'service', attempts: 0 });
+    expect(JSON.stringify(networkLog)).not.toContain('short');
+    expect(JSON.stringify(networkLog)).not.toContain('sample-secret');
+
+    exporter.reset();
+    logDraftFailure('opaque failure');
+    expect(exporter.getFinishedLogRecords().at(-1)?.attributes).toMatchObject({
+      category: 'unknown', phase: 'service', attempts: 0,
+    });
+
+    exporter.reset();
+    logDraftFailure({ code: 'ETIMEDOUT' });
+    expect(exporter.getFinishedLogRecords().at(-1)?.attributes).toMatchObject({
+      category: 'timeout', phase: 'service', attempts: 0,
+    });
+  } finally {
+    warn.mockRestore();
+    logs.disable();
+    await provider.shutdown();
   }
-  expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
-
-  const invalidResponseLog = vi.fn();
-  logDraftFailure({ warn: invalidResponseLog }, new DraftResponseError('INVALID_JSON', {
-    phase: 'validate', attempts: 2, response,
-  }));
-  expect(invalidResponseLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
-  });
-
-  const fallbackLog = vi.fn();
-  logDraftFailure({ warn: fallbackLog }, new DraftExecutionError('network', {
-    phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
-  }));
-  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'network', phase: 'service', attempts: 0 },
-  });
-  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('short');
-  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('sample-secret');
-
-  const stringLog = vi.fn();
-  logDraftFailure({ warn: stringLog }, 'opaque failure');
-  expect(stringLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'unknown', phase: 'service', attempts: 0 },
-  });
-
-  const codeLog = vi.fn();
-  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' });
-  expect(codeLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'timeout', phase: 'service', attempts: 0 },
-  });
 });
 
 it('serves optional task cloud-status, record-cloud-outcome, runs overview, and guards unavailable optional ports', async () => {
@@ -1103,6 +1117,14 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
     { method: 'GET', url: '/api/tasks/t1/cloud-status', headers: { cookie } },
     { method: 'GET', url: '/api/runs', headers: { cookie } },
     { method: 'GET', url: '/api/runs/run%3A1/pull', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/activity', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/activity/stream', headers: { cookie } },
+    { method: 'GET', url: '/api/runs/run%3A1/takeover-preview', headers: { cookie } },
+    { method: 'GET', url: '/api/connections/c/artifacts/branch/drift', headers: { cookie } },
+    { method: 'POST', url: '/api/connections/c/attachments', headers, payload: { requestId: 'req-1', batchId: 'b1', displayName: 'a.png', mimeType: 'image/png', contentBase64: 'aGVsbG8=' } },
+    { method: 'POST', url: '/api/connections/c/attachments/a1/recheck', headers },
+    { method: 'POST', url: '/api/connections/c/attachments/a1/cancel', headers },
+    { method: 'POST', url: '/api/connections/c/attachments/batches/b1/abandon', headers },
     { method: 'POST', url: '/api/tasks/t1/record-cloud-outcome', headers, payload: { expectedState: 'completed' } },
     { method: 'POST', url: '/api/connections/c/issues', headers, payload: { title: 'Test' } },
     { method: 'POST', url: '/api/runs/run%3A1/refresh', headers },
@@ -1112,6 +1134,29 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
     expect(response.statusCode, request.url).toBe(409);
     expect(response.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
   }
+
+  // Artifact branch drift route forwards optional offset & limit query parameters
+  const getArtifactBranchDrift = vi.fn(async () => ({
+    baseSha: null,
+    headSha: null,
+    files: [],
+    valid: true,
+    totalFiles: 0,
+    offset: 0,
+    limit: 50,
+    hasMore: false,
+    truncated: false,
+    omittedCount: 0,
+  }));
+  const driftApp = await server({
+    ...f,
+    repositories: { ...f.repositories, getArtifactBranchDrift },
+  });
+  expect((await driftApp.inject({ url: '/api/connections/c/artifacts/branch/drift', headers: { cookie } })).statusCode).toBe(200);
+  expect(getArtifactBranchDrift).toHaveBeenLastCalledWith(requester, 'c');
+  expect((await driftApp.inject({ url: '/api/connections/c/artifacts/branch/drift?offset=2&limit=5', headers: { cookie } })).statusCode).toBe(200);
+  expect(getArtifactBranchDrift).toHaveBeenLastCalledWith(requester, 'c', { offset: 2, limit: 5 });
+  await driftApp.close();
 
   // Azure DevOps rejects reconnect_copilot and accepts connect (without hostId)
   expect((await appWithoutOptionals.inject({
@@ -1512,37 +1557,54 @@ it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover wi
   expect(staleRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
 });
 
-it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/stream with Last-Event-ID resume, dedup, and clean shutdown (Review Focus #2 & #3)', async () => {
-  const { createConsoleEventBus } = await import('../runs/factory-managed/console-bus.js');
-  const bus = createConsoleEventBus();
+it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream with filters, Last-Event-ID resume, dedup, finalization & shutdown, and retires /console with 404', async () => {
+  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const bus = createActivityEventBus();
   const base = runFixtures();
-  const consolePayload = {
+  const sampleEvent = {
+    seq: 1,
+    eventId: 'tool:tc-1',
+    parentEventId: null,
+    pieceId: 'piece-1',
+    sessionRowId: 'sess-1',
+    runtimeSource: 'factory_managed' as const,
+    sdkType: 'tool.execution_complete',
+    category: 'tool' as const,
+    level: 'info' as const,
+    status: 'succeeded' as const,
+    title: 'Started',
+    occurredAt: '2026-12-13T10:00:00.000Z',
+    payload: { summary: 'Started' },
+  };
+  const activityPayload = {
     runId: 'run-1',
+    workMode: 'factory_managed' as const,
     live: true,
+    finalized: false,
+    mirrored: false,
     sessions: [],
-    events: [{
-      seq: 1,
-      sessionRowId: 'sess-1',
-      kind: 'status' as const,
-      occurredAt: '2026-12-12T10:00:00.000Z',
-      payload: { summary: 'Started' },
-    }],
+    levelCounts: { error: 0, warn: 0, info: 1, debug: 0, trace: 0 },
+    events: [sampleEvent],
+    firstSeq: 1,
     nextSeq: 1,
+    hasEarlier: false,
     hasMore: false,
   };
-  const consoleRead = vi.fn(() => consolePayload);
-  const consoleStream = vi.fn(
+  const activityRead = vi.fn(() => activityPayload);
+  const activityStream = vi.fn(
     (
       _req,
       runId: string,
-      query: { afterSeq?: string; sessionId?: string },
-    ): import('./portal-modules.js').RunConsoleStreamHandle => {
+      query: { afterSeq?: string; sessionId?: string; pieceId?: string; minLevel?: string; categories?: string },
+    ): import('./portal-modules.js').RunActivityStreamHandle => {
       if (runId === 'missing') throw new ApiFailure('NOT_FOUND');
       const afterSeq = Number(query.afterSeq ?? 0);
-      const initial = consolePayload.events.filter((e) => e.seq > afterSeq);
+      const initial = activityPayload.events.filter((e) => e.seq > afterSeq);
       return {
         initial,
+        countsSnapshot: () => ({ seq: 1, levelCounts: { error: 0, warn: 0, info: 1, debug: 2, trace: 0 } }),
         live: true,
+        finalized: false,
         terminalState: null,
         subscribe: (listener) => bus.subscribe(runId, listener),
         trackStream: (close) => bus.trackStream(close),
@@ -1552,24 +1614,50 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
 
   const app = await server({
     ...fixtures(),
-    runs: { ...base, console: consoleRead, consoleStream },
+    runs: { ...base, activity: activityRead, activityStream },
   });
 
-  // 1. Auth & snapshot endpoint
-  expect((await app.inject({ url: '/api/runs/run-1/console' })).statusCode).toBe(401);
-  const snap = await app.inject({ url: '/api/runs/run-1/console?afterSeq=0&limit=50', headers: { cookie } });
+  // 1. Legacy /console routes are cleanly retired (404)
+  expect((await app.inject({ url: '/api/runs/run-1/console', headers: { cookie } })).statusCode).toBe(404);
+  expect((await app.inject({ url: '/api/runs/run-1/console/stream', headers: { cookie } })).statusCode).toBe(404);
+
+  // 2. Auth, query validation (400 on invalid minLevel / unknown categories), and snapshot endpoint
+  expect((await app.inject({ url: '/api/runs/run-1/activity' })).statusCode).toBe(401);
+  expect((await app.inject({ url: '/api/runs/run-1/activity?minLevel=verbose', headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ url: '/api/runs/run-1/activity?categories=tool,bogus', headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ url: '/api/runs/run-1/activity/stream?minLevel=verbose', headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ url: '/api/runs/run-1/activity/stream?categories=unknown', headers: { cookie } })).statusCode).toBe(400);
+
+  const snap = await app.inject({
+    url: '/api/runs/run-1/activity?minLevel=debug&categories=tool,subagent&sessionId=sess-1&pieceId=piece-1&afterSeq=0&limit=50',
+    headers: { cookie },
+  });
   expect(snap.statusCode).toBe(200);
   expect(snap.headers['cache-control']).toBe('no-store');
-  expect(snap.json()).toEqual(consolePayload);
+  expect(snap.json()).toEqual(activityPayload);
+  expect(activityRead).toHaveBeenCalledWith(
+    requester,
+    'run-1',
+    expect.objectContaining({
+      minLevel: 'debug',
+      categories: 'tool,subagent',
+      sessionId: 'sess-1',
+      pieceId: 'piece-1',
+      afterSeq: '0',
+      limit: '50',
+    }),
+  );
 
-  // 2. SSE auth / 404 errors return normal JSON Problem BEFORE hijack
-  expect((await app.inject({ url: '/api/runs/run-1/console/stream' })).statusCode).toBe(401);
-  expect((await app.inject({ url: '/api/runs/missing/console/stream', headers: { cookie } })).statusCode).toBe(404);
+  // 3. SSE auth / 404 errors return normal JSON Problem BEFORE hijack
+  expect((await app.inject({ url: '/api/runs/run-1/activity/stream' })).statusCode).toBe(401);
+  expect((await app.inject({ url: '/api/runs/missing/activity/stream', headers: { cookie } })).statusCode).toBe(404);
 
-  // 3. Real loopback HTTP SSE streaming: initial replay + live dedup + Last-Event-ID + done
+  // 4. Real loopback HTTP SSE streaming: initial replay + live dedup + live minLevel/categories/sessionId/pieceId filtering + Last-Event-ID + done
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   try {
-    const res = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    const res = await fetch(`${address}/api/runs/run-1/activity/stream?minLevel=info&categories=tool,subagent`, {
+      headers: { cookie },
+    });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/event-stream');
 
@@ -1585,111 +1673,200 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     };
 
     await readUntil('id: 1');
-    // Duplicate seq 1 pushed live MUST be deduplicated (Review Focus #2); seq 2 MUST arrive
-    bus.publish({ seq: 1, runId: 'run-1', sessionRowId: 'sess-1', kind: 'status', occurredAt: 1_000, payload: { summary: 'Dup' } });
-    bus.publish({ seq: 2, runId: 'run-1', sessionRowId: 'sess-1', kind: 'tool_start', occurredAt: 2_000, payload: { summary: 'Tool view' } });
-    bus.notifyDone('run-1', 'completed');
+    // Duplicate seq 1 pushed live MUST be deduplicated
+    bus.publish({
+      seq: 1, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'tool:tc-1', sourceVersion: null, parentEventId: null, sdkType: 'tool.execution_complete',
+      category: 'tool', level: 3, status: 'succeeded', title: 'Dup', payload: {}, occurredAt: 1_000,
+    });
+    // Debug event filtered out by minLevel=info
+    bus.publish({
+      seq: 2, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'tool:tc-2', sourceVersion: null, parentEventId: null, sdkType: 'tool.execution_start',
+      category: 'tool', level: 4, status: 'running', title: 'Filtered debug', payload: {}, occurredAt: 1_500,
+    });
+    // Info event with wrong category filtered out by categories=tool,subagent
+    bus.publish({
+      seq: 3, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'msg:1', sourceVersion: null, parentEventId: null, sdkType: 'assistant.message',
+      category: 'message', level: 3, status: 'info', title: 'Filtered category', payload: {}, occurredAt: 1_600,
+    });
+    // Matching live event MUST arrive
+    bus.publish({
+      seq: 4, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'subagent:sa-1', sourceVersion: null, parentEventId: null, sdkType: 'subagent.started',
+      category: 'subagent', level: 3, status: 'running', title: 'Subagent Explore', payload: {}, occurredAt: 2_000,
+    });
+    bus.notifyFinalized('run-1', 'completed');
     await readUntil('event: done');
 
     expect(received.match(/^id: 1$/gm)?.length).toBe(1);
-    expect(received).toContain('id: 2');
-    expect(received).toContain('Tool view');
-    expect(received).toContain('event: done');
+    expect(received).toContain('event: activity');
+    expect(received).toContain('event: counts\ndata: {"seq":1,"levelCounts":{"error":0,"warn":0,"info":1,"debug":2,"trace":0}}');
+    expect(received).toContain('event: count\ndata: {"seq":2,"level":"debug"}');
+    expect(received).toContain('event: count\ndata: {"seq":3,"level":"info"}');
+    expect(received).not.toContain('Filtered debug');
+    expect(received).not.toContain('Filtered category');
+    expect(received).toContain('id: 4');
+    expect(received).toContain('Subagent Explore');
+    expect(received).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
 
-    // Resume with Last-Event-ID: 1 skips seq 1 cleanly and closes on bus.closeAllStreams() (Review Focus #3)
-    const res2 = await fetch(`${address}/api/runs/run-1/console/stream?sessionId=sess-1`, {
+    // Resume with Last-Event-ID: 1 + sessionId + pieceId filters live events and closes on bus.closeAllStreams()
+    const res2 = await fetch(`${address}/api/runs/run-1/activity/stream?sessionId=sess-1&pieceId=piece-1`, {
       headers: { cookie, 'Last-Event-ID': '1' },
     });
     expect(res2.status).toBe(200);
-    expect(consoleStream).toHaveBeenLastCalledWith(
+    expect(activityStream).toHaveBeenLastCalledWith(
       requester,
       'run-1',
-      expect.objectContaining({ afterSeq: '1', sessionId: 'sess-1' }),
+      expect.objectContaining({ afterSeq: '1', sessionId: 'sess-1', pieceId: 'piece-1' }),
     );
-    // Unrelated sessionId event is filtered out
-    bus.publish({ seq: 3, runId: 'run-1', sessionRowId: 'other-sess', kind: 'status', occurredAt: 3_000, payload: { summary: 'Other' } });
+    bus.publish({
+      seq: 5, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'other-sess', runtimeSource: 'github_managed',
+      eventId: 'gh:other-sess', sourceVersion: null, parentEventId: null, sdkType: 'github.task_state',
+      category: 'lifecycle', level: 3, status: 'info', title: 'OtherSession', payload: {}, occurredAt: 3_000,
+    });
+    bus.publish({
+      seq: 6, runId: 'run-1', pieceId: 'other-piece', sessionRowId: 'sess-1', runtimeSource: 'github_managed',
+      eventId: 'gh:other-piece', sourceVersion: null, parentEventId: null, sdkType: 'github.task_state',
+      category: 'lifecycle', level: 3, status: 'info', title: 'OtherPiece', payload: {}, occurredAt: 3_100,
+    });
     bus.closeAllStreams();
     const text2 = await res2.text();
     expect(text2).not.toContain('id: 1');
-    expect(text2).not.toContain('Other');
+    expect(text2).not.toContain('OtherSession');
+    expect(text2).not.toContain('OtherPiece');
 
-    // Terminal run emits initial events + event: done immediately and closes
-    consoleStream.mockReturnValueOnce({
-      initial: consolePayload.events,
+    // Terminal & finalized run emits initial events + event: done with finalized:true immediately and closes
+    activityStream.mockReturnValueOnce({
+      initial: activityPayload.events,
       live: false,
+      finalized: true,
       terminalState: 'completed',
       subscribe: () => () => {},
       trackStream: () => () => {},
     });
-    const res3 = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    const res3 = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
     expect(res3.status).toBe(200);
     const text3 = await res3.text();
     expect(text3).toContain('id: 1');
-    expect(text3).toContain('event: done');
+    expect(text3).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
 
-    // Critical #1 regression: app.close() resolves promptly while an SSE client is actively connected (without manual bus.closeAllStreams)
-    const openStreamRes = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
-    expect(openStreamRes.status).toBe(200);
-    // Thread 6 regression: synchronous done inside stream.subscribe() invokes the returned unsubscribe callback
-    const syncDoneUnsub = vi.fn();
-    consoleStream.mockReturnValueOnce({
-      initial: [],
+    // Non-live, unfinalized stream replays events and closes WITHOUT emitting event: done
+    activityStream.mockReturnValueOnce({
+      initial: activityPayload.events,
+      live: false,
+      finalized: false,
+      terminalState: null,
+      subscribe: () => () => {},
+      trackStream: () => () => {},
+    });
+    const resNonLive = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
+    expect(resNonLive.status).toBe(200);
+    const textNonLive = await resNonLive.text();
+    expect(textNonLive).toContain('id: 1');
+    expect(textNonLive).not.toContain('event: done');
+
+    // Mirrored non-terminal run stays open as a live stream, pushes hydrated snapshot updates, and ends on done
+    let mirroredListener: ((msg: ActivityStreamMessage) => void) | null = null;
+    activityStream.mockReturnValueOnce({
+      initial: activityPayload.events,
       live: true,
+      finalized: false,
       terminalState: null,
       subscribe: (listener) => {
-        listener({ type: 'done', runId: 'run-1', state: 'completed' });
+        mirroredListener = listener;
+        return () => { mirroredListener = null; };
+      },
+      trackStream: () => () => {},
+    });
+    const mirroredPromise = fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
+    await vi.waitFor(() => expect(mirroredListener).not.toBeNull());
+    mirroredListener!({
+      type: 'event',
+      event: {
+        seq: 2, runId: 'run-1', pieceId: null, sessionRowId: null, runtimeSource: 'engine',
+        eventId: 'mirror:hydrated-2', sourceVersion: null, parentEventId: null,
+        sdkType: 'engine.snapshot_hydrated', category: 'lifecycle', level: 3, status: 'info',
+        title: 'Mirrored snapshot updated', payload: {}, occurredAt: 1_700_000_002_000,
+      },
+    });
+    mirroredListener!({ type: 'done', runId: 'run-1', state: 'completed', finalized: true });
+    const resMirroredLive = await mirroredPromise;
+    expect(resMirroredLive.status).toBe(200);
+    const textMirroredLive = await resMirroredLive.text();
+    expect(textMirroredLive).toContain('id: 1');
+    expect(textMirroredLive).toContain('id: 2');
+    expect(textMirroredLive).toContain('Mirrored snapshot updated');
+    expect(textMirroredLive).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
+
+    // app.close() resolves promptly while an SSE client is actively connected
+    const openStreamRes = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
+    expect(openStreamRes.status).toBe(200);
+
+    // Synchronous done inside stream.subscribe() invokes the returned unsubscribe callback
+    const syncDoneUnsub = vi.fn();
+    activityStream.mockReturnValueOnce({
+      initial: [],
+      live: true,
+      finalized: false,
+      terminalState: null,
+      subscribe: (listener) => {
+        listener({ type: 'done', runId: 'run-1', state: 'completed', finalized: true });
         return syncDoneUnsub;
       },
       trackStream: () => () => {},
     });
-    const syncDoneRes = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    const syncDoneRes = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
     expect(syncDoneRes.status).toBe(200);
-    expect(await syncDoneRes.text()).toContain('event: done');
+    expect(await syncDoneRes.text()).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
     expect(syncDoneUnsub).toHaveBeenCalledOnce();
 
-    // Thread 1 regression: revoking authorization (grant denied) stops further event delivery and closes the open stream
+    // Revoking authorization stops further event delivery and closes the open stream
     let authorized = true;
-    consoleStream.mockReturnValueOnce({
+    activityStream.mockReturnValueOnce({
       initial: [],
       live: true,
+      finalized: false,
       terminalState: null,
       isAuthorized: () => authorized,
       subscribe: (listener) => bus.subscribe('run-auth-check', listener),
       trackStream: (close) => bus.trackStream(close),
     });
-    const authRes = await fetch(`${address}/api/runs/run-auth-check/console/stream`, { headers: { cookie } });
+    const authRes = await fetch(`${address}/api/runs/run-auth-check/activity/stream`, { headers: { cookie } });
     expect(authRes.status).toBe(200);
     authorized = false;
     bus.publish({
-      seq: 10, runId: 'run-auth-check', sessionRowId: 'sess-1', kind: 'status',
-      occurredAt: 4_000, payload: { summary: 'MUST_NOT_LEAK_AFTER_REVOKE' },
+      seq: 10, runId: 'run-auth-check', pieceId: null, sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'sec:1', sourceVersion: null, parentEventId: null, sdkType: 'supervisor.status',
+      category: 'lifecycle', level: 3, status: 'info', title: 'MUST_NOT_LEAK_AFTER_REVOKE', payload: {}, occurredAt: 4_000,
     });
     const authText = await authRes.text();
     expect(authText).not.toContain('MUST_NOT_LEAK_AFTER_REVOKE');
 
-    // Thread 2 regression: multi-page replay streams large payloads cleanly under backpressure
+    // Multi-page replay streams large payloads cleanly under backpressure
     const largeChunk = 'x'.repeat(2_000);
-    consoleStream.mockReturnValueOnce({
-      initial: [{ seq: 1, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:00.000Z', payload: { summary: largeChunk } }],
+    activityStream.mockReturnValueOnce({
+      initial: [{ ...sampleEvent, seq: 1, payload: { summary: largeChunk } }],
       *replayMore() {
         yield Array.from({ length: 40 }, (_, i) => ({
+          ...sampleEvent,
           seq: i + 2,
-          sessionRowId: 'sess-1',
-          kind: 'tool_result' as const,
-          occurredAt: '2026-12-12T10:00:01.000Z',
+          eventId: `tool:tc-${i + 2}`,
           payload: { summary: largeChunk },
         }));
       },
       live: false,
+      finalized: true,
       terminalState: 'completed',
       subscribe: () => () => {},
       trackStream: () => () => {},
     });
-    const bpRes = await fetch(`${address}/api/runs/run-bp/console/stream`, { headers: { cookie } });
+    const bpRes = await fetch(`${address}/api/runs/run-bp/activity/stream`, { headers: { cookie } });
     expect(bpRes.status).toBe(200);
     const bpText = await bpRes.text();
     expect(bpText).toContain('id: 41');
-    expect(bpText).toContain('event: done');
+    expect(bpText).toContain('event: done\ndata: {"runId":"run-bp","state":"completed","finalized":true}');
 
     const closePromise = app.close();
     await Promise.race([
@@ -1769,5 +1946,266 @@ it('serves POST /api/runs/:id/questions/:questionId/answer with owner auth, Orig
   } finally {
     await app.close();
     await bare.close();
+  }
+});
+
+it('disposes live SSE activityStream and releases activityBus when client disconnects or logs out mid-replay before subscribe() runs', async () => {
+  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const bus = createActivityEventBus();
+  const base = runFixtures();
+  const largePayload = 'z'.repeat(64 * 1024);
+  const sampleEvent = {
+    seq: 1,
+    eventId: 'tool:tc-1',
+    parentEventId: null,
+    pieceId: 'piece-1',
+    sessionRowId: 'sess-1',
+    runtimeSource: 'factory_managed' as const,
+    sdkType: 'tool.execution_complete',
+    category: 'tool' as const,
+    level: 'info' as const,
+    status: 'succeeded' as const,
+    title: 'Started',
+    occurredAt: '2026-12-13T10:00:00.000Z',
+    payload: { summary: 'Started' },
+  };
+
+  interface TrackedHandle {
+    handle: import('./portal-modules.js').RunActivityStreamHandle;
+    replayStarted: Promise<void>;
+    buffered: import('../runs/activity/bus.js').ActivityStreamMessage[];
+    busListenerSpy: ReturnType<typeof vi.fn>;
+    unsubBusSpy: ReturnType<typeof vi.fn>;
+    subscribeSpy: ReturnType<typeof vi.fn>;
+    disposeSpy: ReturnType<typeof vi.fn>;
+  }
+
+  const makeBackpressuredLiveHandle = (runId: string): TrackedHandle => {
+    const buffered: import('../runs/activity/bus.js').ActivityStreamMessage[] = [];
+    let released = false;
+    let markReplayStarted!: () => void;
+    const replayStarted = new Promise<void>((resolve) => { markReplayStarted = resolve; });
+
+    const busListenerSpy = vi.fn((msg: import('../runs/activity/bus.js').ActivityStreamMessage) => {
+      if (released) return;
+      buffered.push(msg);
+    });
+    const realUnsub = bus.subscribe(runId, busListenerSpy);
+    const unsubBusSpy = vi.fn(realUnsub);
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      buffered.length = 0;
+      unsubBusSpy();
+    };
+    const disposeSpy = vi.fn(release);
+    const subscribeSpy = vi.fn(() => release);
+
+    const handle: import('./portal-modules.js').RunActivityStreamHandle = {
+      initial: [sampleEvent],
+      *replayMore() {
+        markReplayStarted();
+        for (let page = 0; page < 200; page += 1) {
+          yield [
+            {
+              ...sampleEvent,
+              seq: page + 2,
+              eventId: `tool:bp-${page + 2}`,
+              payload: { summary: largePayload },
+            },
+          ];
+        }
+      },
+      live: true,
+      finalized: false,
+      terminalState: null,
+      subscribe: subscribeSpy,
+      trackStream: (close) => bus.trackStream(() => {
+        release();
+        close();
+      }),
+      dispose: disposeSpy,
+    };
+    return { handle, replayStarted, buffered, busListenerSpy, unsubBusSpy, subscribeSpy, disposeSpy };
+  };
+
+  const trackedByRun = new Map<string, TrackedHandle>();
+  const activityStream = vi.fn((_req, runId: string) => {
+    const tracked = makeBackpressuredLiveHandle(runId);
+    trackedByRun.set(runId, tracked);
+    return tracked.handle;
+  });
+
+  const app = await server({
+    ...fixtures(),
+    runs: { ...base, activityStream },
+  });
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  const publishLive = (runId: string, seq: number): void => {
+    bus.publish({
+      seq,
+      runId,
+      pieceId: 'piece-1',
+      sessionRowId: 'sess-1',
+      runtimeSource: 'factory_managed',
+      eventId: `live:${seq}`,
+      sourceVersion: null,
+      parentEventId: null,
+      sdkType: 'supervisor.status',
+      category: 'lifecycle',
+      level: 3,
+      status: 'info',
+      title: `Live ${seq}`,
+      payload: {},
+      occurredAt: 2_000 + seq,
+    });
+  };
+
+  try {
+    // 1. Client disconnects mid-replay while server is paused on backpressured writeEvent
+    const disconnectRes = await fetch(`${address}/api/runs/run-mid-disconnect/activity/stream`, { headers: { cookie } });
+    expect(disconnectRes.status).toBe(200);
+    const t1 = trackedByRun.get('run-mid-disconnect')!;
+    await t1.replayStarted;
+    publishLive('run-mid-disconnect', 1000);
+    expect(t1.buffered).toHaveLength(1);
+    await disconnectRes.body!.cancel();
+
+    await vi.waitFor(() => {
+      expect(t1.disposeSpy).toHaveBeenCalledOnce();
+    });
+    expect(t1.subscribeSpy).not.toHaveBeenCalled();
+    expect(t1.unsubBusSpy).toHaveBeenCalledOnce();
+    expect(t1.buffered).toHaveLength(0);
+    expect(bus.activeStreamCount()).toBe(0);
+    publishLive('run-mid-disconnect', 1001);
+    expect(t1.busListenerSpy).toHaveBeenCalledTimes(1);
+    expect(t1.buffered).toHaveLength(0);
+
+    // 2. Owner logs out mid-replay while server is paused on backpressured writeEvent
+    const logoutStreamRes = await fetch(`${address}/api/runs/run-mid-logout/activity/stream`, { headers: { cookie } });
+    expect(logoutStreamRes.status).toBe(200);
+    const t2 = trackedByRun.get('run-mid-logout')!;
+    await t2.replayStarted;
+    publishLive('run-mid-logout', 2000);
+    expect(t2.buffered).toHaveLength(1);
+
+    const logoutRes = await app.inject({ method: 'POST', url: '/api/auth/logout', headers });
+    expect(logoutRes.statusCode).toBe(204);
+
+    await vi.waitFor(() => {
+      expect(t2.disposeSpy).toHaveBeenCalledOnce();
+    });
+    expect(t2.subscribeSpy).not.toHaveBeenCalled();
+    expect(t2.unsubBusSpy).toHaveBeenCalledOnce();
+    expect(t2.buffered).toHaveLength(0);
+    expect(bus.activeStreamCount()).toBe(0);
+    publishLive('run-mid-logout', 2001);
+    expect(t2.busListenerSpy).toHaveBeenCalledTimes(1);
+    expect(t2.buffered).toHaveLength(0);
+    await logoutStreamRes.body!.cancel();
+  } finally {
+    await app.close();
+  }
+});
+
+it('emits sse.activity.stream span events and tracks factory.sse.streams.active observable gauge', async () => {
+  const spans = new InMemorySpanExporter();
+  const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const reader = new PeriodicExportingMetricReader({ exporter: metricExporter, exportIntervalMillis: 60_000 });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+
+  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const bus = createActivityEventBus();
+  const base = runFixtures();
+  const activityStream = vi.fn(
+    (_req, runId: string): import('./portal-modules.js').RunActivityStreamHandle => ({
+      initial: [{
+        seq: 1,
+        eventId: 'supervisor:status:1',
+        parentEventId: null,
+        pieceId: null,
+        sessionRowId: 'sess-1',
+        runtimeSource: 'factory_managed' as const,
+        sdkType: 'supervisor.status',
+        category: 'lifecycle' as const,
+        level: 'info' as const,
+        status: 'info' as const,
+        title: 'Started',
+        occurredAt: '2026-12-12T10:00:00.000Z',
+        payload: { summary: 'Started' },
+      }],
+      live: true,
+      finalized: false,
+      terminalState: null,
+      subscribe: (listener) => bus.subscribe(runId, listener),
+      trackStream: (close) => bus.trackStream(close),
+    }),
+  );
+
+  const app = await server({
+    ...fixtures(),
+    runs: { ...base, activityStream },
+  });
+
+  try {
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const res = await fetch(`${address}/api/runs/run-sse-1/activity/stream`, { headers: { cookie } });
+    expect(res.status).toBe(200);
+    const bodyReader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('id: 1')) {
+      const chunk = await bodyReader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+
+    const activeMetrics = await reader.collect();
+    const activeGauge = activeMetrics.resourceMetrics.scopeMetrics
+      .flatMap((sm) => sm.metrics)
+      .find((m) => m.descriptor.name === 'factory.sse.streams.active');
+    expect(activeGauge?.dataPoints[0]?.value).toBe(1);
+
+    bus.notifyFinalized('run-sse-1', 'completed');
+    while (!text.includes('event: done')) {
+      const chunk = await bodyReader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    await bodyReader.cancel();
+
+    const closedMetrics = await reader.collect();
+    const closedGauge = closedMetrics.resourceMetrics.scopeMetrics
+      .flatMap((sm) => sm.metrics)
+      .find((m) => m.descriptor.name === 'factory.sse.streams.active');
+    expect(closedGauge?.dataPoints[0]?.value).toBe(0);
+
+    const sseSpan = spans.getFinishedSpans().find((s) => s.name === 'sse.activity.stream');
+    expect(sseSpan).toBeDefined();
+    expect(sseSpan?.attributes).toMatchObject({
+      'run.id': 'run-sse-1',
+      'sse.state': 'closed',
+      'sse.replayed_count': 1,
+    });
+    const eventNames = sseSpan?.events.map((e) => e.name) ?? [];
+    expect(eventNames).toContain('sse.connected');
+    expect(eventNames).toContain('sse.replayed');
+    expect(eventNames).toContain('sse.closed');
+    const replayedEvent = sseSpan?.events.find((e) => e.name === 'sse.replayed');
+    expect(replayedEvent?.attributes?.['sse.replayed_count']).toBe(1);
+  } finally {
+    bus.closeAllStreams();
+    await app.close();
+    await telemetry.shutdown();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
   }
 });

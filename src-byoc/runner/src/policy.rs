@@ -12,6 +12,30 @@ pub enum Role {
     Planner,
     Implementer,
     Reviewer,
+    Merger,
+}
+
+impl Role {
+    /// The canonical agent name inside the factory-bundled Open Plugin package for this role.
+    pub fn default_agent_name(self) -> &'static str {
+        match self {
+            Role::Planner => "planner",
+            Role::Implementer => "implementer",
+            Role::Reviewer => "reviewer",
+            Role::Merger => "merger",
+        }
+    }
+
+    /// The read-only mount path of the factory-bundled Open Plugin package for this role inside
+    /// the session container's `/loadout`.
+    pub fn default_plugin_directory(self) -> &'static str {
+        match self {
+            Role::Planner => "/loadout/plugins/factory-planner",
+            Role::Implementer => "/loadout/plugins/factory-implementer",
+            Role::Reviewer => "/loadout/plugins/factory-reviewer",
+            Role::Merger => "/loadout/plugins/factory-merger",
+        }
+    }
 }
 
 pub const READ_TOOLS: &[&str] = &["view", "glob", "grep"];
@@ -19,13 +43,13 @@ pub const SHELL_TOOLS: &[&str] = &["bash", "read_bash", "write_bash", "stop_bash
 pub const WRITE_TOOLS: &[&str] = &["create", "edit", "apply_patch"];
 pub const SHARED_TOOLS: &[&str] = &["skill", "task", "ask_user", "report_intent"];
 
-/// The runtime's built-in tools that `role` gets. Every role reads and has scoped write tools
+/// The runtime's built-in tools that `role` gets. Every role reads and has write tools
 /// (`Planner` and `Reviewer` are restricted to their allowed prefixes by [`decide_scoped`]), and
-/// only implementers run a shell.
+/// only implementers and mergers run a shell.
 pub fn builtin_tools(role: Role) -> Vec<&'static str> {
     let groups: &[&[&'static str]] = match role {
         Role::Planner | Role::Reviewer => &[READ_TOOLS, WRITE_TOOLS, SHARED_TOOLS],
-        Role::Implementer => &[READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS],
+        Role::Implementer | Role::Merger => &[READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS],
     };
     groups.concat()
 }
@@ -95,7 +119,7 @@ pub fn decide_scoped(
 ) -> Decision {
     match permission {
         Permission::Shell => match role {
-            Role::Implementer => Decision::Allow,
+            Role::Implementer | Role::Merger => Decision::Allow,
             Role::Planner => Decision::Deny("planners can't run shell commands".to_owned()),
             Role::Reviewer => Decision::Deny("reviewers can't run shell commands".to_owned()),
         },
@@ -120,7 +144,7 @@ fn decide_write(role: Role, path: &str, scope: &WriteScope) -> Decision {
         return Decision::Deny(reason);
     }
     match role {
-        Role::Implementer => Decision::Allow,
+        Role::Implementer | Role::Merger => Decision::Allow,
         Role::Planner | Role::Reviewer => {
             if scope.allows_relative_segments(&rel) {
                 Decision::Allow
@@ -134,10 +158,10 @@ fn decide_write(role: Role, path: &str, scope: &WriteScope) -> Decision {
 }
 
 /// Resolves an absolute path inside `/workspace` into normalized segments below `/workspace`.
-/// Returns `None` if `path` is not absolute, contains `\\` or NUL, does not start with
-/// `/workspace`, or uses `..` to climb out of `/workspace`.
+/// Returns `None` if `path` is not absolute, starts with `//`, contains `\\` or NUL, does not
+/// start with `/workspace`, or uses `..` to climb out of `/workspace`.
 fn workspace_relative_segments(path: &str) -> Option<Vec<&str>> {
-    if path.contains('\\') || path.contains('\0') {
+    if path.contains('\\') || path.contains('\0') || path.starts_with("//") {
         return None;
     }
     let path = path.strip_prefix('/')?;
@@ -208,6 +232,11 @@ fn forbidden_write_reason(rel: &[&str], path: &str) -> Option<String> {
     None
 }
 
+/// Whether `path` is an absolute POSIX path contained within the read-only `/loadout` mount.
+pub(crate) fn is_within_loadout(path: &str) -> bool {
+    inside(path, LOADOUT)
+}
+
 fn within(path: &str, roots: &[&str]) -> Decision {
     if roots.iter().any(|root| inside(path, root)) {
         Decision::Allow
@@ -218,9 +247,10 @@ fn within(path: &str, roots: &[&str]) -> Decision {
 
 /// Whether the absolute path `path` is `root` or under it, lexically: skipping empty and `.`
 /// segments, it starts with `root`'s segments, and each later `..` removes a segment below `root`.
-/// A `..` that would climb out of `root` makes the path outside.
+/// A `..` that would climb out of `root`, a NUL byte, a backslash, or a leading `//` makes the
+/// path outside.
 fn inside(path: &str, root: &str) -> bool {
-    if path.contains('\\') || path.contains('\0') {
+    if path.contains('\0') || path.contains('\\') || path.starts_with("//") {
         return false;
     }
     let Some(path) = path.strip_prefix('/') else {

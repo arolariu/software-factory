@@ -27,6 +27,8 @@
   import type { PluginRow } from '../../shared/api/plugin-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
+  import { trackAction } from '../telemetry/actions.js';
+  import { logUiEvent } from '../telemetry/logger.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
 
   let {
@@ -298,7 +300,7 @@
       alert = message;
       fields = problemFields(error).map((field) => fieldMessage(field, { roles: sent }));
       if (saving) {
-        console.error('Settings save failed', error);
+        logUiEvent('error', 'UI_SETTINGS_SAVE_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
         shell.notifyToast({ kind: 'error', message });
       }
     } finally {
@@ -325,15 +327,17 @@
     event.preventDefault();
     const body: DefaultLoadouts = { version: stored!.version, roles: $state.snapshot(chosen!) };
     sent = namesOf(body.roles, stored!.roles, preview!);
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.loadouts_save', {
+      'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'save',
+    }, async (ctx) => {
       let saved: DefaultLoadouts;
       try {
-        saved = (await sendStore<DefaultLoadouts>(loadoutsUrl, 'PUT', body, lifetime.signal))!;
+        saved = (await sendStore<DefaultLoadouts>(loadoutsUrl, 'PUT', body, lifetime.signal, ctx))!;
       } catch (error) {
         // Defaults saved elsewhere replace the ones on the page, for the requester to review before saving again.
         if (problemCode(error) === 'SETTINGS_CHANGED') {
           try { await load(); }
-          catch (recoveryError) { console.error('Could not reload changed default loadouts', recoveryError); }
+          catch (recoveryError) { logUiEvent('error', 'UI_LOADOUTS_RELOAD_FAILED', { 'ui.component': 'DefaultLoadouts' }, recoveryError); }
         }
         throw error;
       }
@@ -342,18 +346,20 @@
       status = 'Saved your default loadouts.';
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
       try {
-        preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
+        preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal, ctx);
       } catch (error) {
-        console.error('Could not refresh saved default loadouts preview', error);
+        logUiEvent('error', 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
       }
-    }, true);
+    }), true);
   }
 
   function showPreview() {
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.loadouts_preview', {
+      'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'preview',
+    }, async () => {
       preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
       previewing = true;
-    });
+    }));
   }
 </script>
 

@@ -4,6 +4,12 @@ import { isIPv4, isIPv6 } from 'node:net';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import type { GatewayState, GatewayStatusDto, LinkPath, RelayMode } from '../../shared/api/byoc-schemas.js';
+import {
+  domainOperation,
+  domainSyncOperation,
+  recordByocGatewayRestart,
+} from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 
 export const MAX_LINK_FRAME_BYTES = 1 << 20;
 export const MAX_STDOUT_LINE_BYTES = 6 * MAX_LINK_FRAME_BYTES + 4096;
@@ -449,6 +455,15 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     }
     const delayMs = Math.min(MAX_BACKOFF_MS, backoffBaseMs * 2 ** backoffAttempt);
     backoffAttempt += 1;
+    const restartReason = reason ?? 'GATEWAY_EXITED';
+    recordByocGatewayRestart(restartReason);
+    logEvent('warn', 'BYOC_GATEWAY_BACKOFF', {
+      'byoc.event': 'backoff_scheduled',
+      'byoc.state': state,
+      'byoc.restart_attempt': backoffAttempt,
+      'reason.code': restartReason,
+      duration_ms: delayMs,
+    });
     backoffTimer = setTimeout(() => {
       backoffTimer = null;
       spawnChild(false);
@@ -518,6 +533,12 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     state = 'unavailable';
     reason = exitReason;
     readyAddr = null;
+    logEvent(logLevel, 'BYOC_GATEWAY_EXITED', {
+      'byoc.event': 'unexpected_exit',
+      'byoc.state': state,
+      'reason.code': exitReason,
+      'byoc.restart_attempt': backoffAttempt,
+    });
     log(logLevel, logMessage);
     options.onReset?.();
     scheduleBackoff();
@@ -536,12 +557,14 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     try {
       decoded = JSON.parse(trimmed);
     } catch {
+      logEvent('warn', 'BYOC_GATEWAY_MALFORMED_STDOUT', { 'byoc.event': 'malformed_json' });
       log('warn', 'Gateway emitted malformed JSON on stdout');
       return;
     }
 
     const event = parseGatewayEvent(decoded);
     if (!event) {
+      logEvent('warn', 'BYOC_GATEWAY_MALFORMED_STDOUT', { 'byoc.event': 'malformed_event' });
       log('warn', 'Gateway emitted malformed event on stdout');
       return;
     }
@@ -558,6 +581,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         };
         backoffAttempt = 0;
         ephemeralRetryUsed = false;
+        logEvent('info', 'BYOC_GATEWAY_READY', {
+          'byoc.event': 'ready',
+          'byoc.state': state,
+        });
         options.onReady?.(event.boundPort, {
           id: readyAddr.id,
           direct: [...readyAddr.direct],
@@ -573,6 +600,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
           !ephemeralRetryUsed;
 
         if (canRetryEphemeral) {
+          logEvent('warn', 'BYOC_GATEWAY_BIND_RETRY', {
+            'byoc.event': 'ephemeral_port_retry',
+            'reason.code': event.code,
+          });
           log('warn', 'Gateway failed to bind saved port; retrying with an ephemeral port');
           ephemeralRetryUsed = true;
           session.stopping = true;
@@ -591,6 +622,11 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         state = 'unavailable';
         reason = `GATEWAY_FATAL:${event.code}`;
         readyAddr = null;
+        logEvent('error', 'BYOC_GATEWAY_FATAL', {
+          'byoc.event': 'fatal',
+          'byoc.state': state,
+          'reason.code': `GATEWAY_FATAL:${event.code}`,
+        });
         log('error', `Gateway fatal (${event.code}): ${redactSecret(event.message, session.secretHex)}`);
         break;
       }
@@ -612,6 +648,7 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         break;
       }
       case 'error': {
+        logEvent('warn', 'BYOC_GATEWAY_ERROR', { 'byoc.event': 'gateway_error' });
         log('warn', `Gateway error: ${redactSecret(event.message, session.secretHex)}`);
         break;
       }
@@ -619,12 +656,21 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
   };
 
   const spawnChild = (forceEphemeralPort: boolean) => {
+    domainSyncOperation('byoc.gateway.spawn', {
+      'byoc.event': forceEphemeralPort ? 'spawn_ephemeral' : 'spawn',
+      'byoc.restart_attempt': backoffAttempt,
+    }, () => {
     const binaryPath = resolveBinary();
     if (!binaryPath) {
       running = false;
       state = 'unavailable';
       reason = 'GATEWAY_BINARY_MISSING';
       readyAddr = null;
+      logEvent('warn', 'BYOC_GATEWAY_BINARY_MISSING', {
+        'byoc.event': 'binary_missing',
+        'byoc.state': state,
+        'reason.code': 'GATEWAY_BINARY_MISSING',
+      });
       return;
     }
 
@@ -653,6 +699,11 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
       state = 'unavailable';
       reason = 'GATEWAY_SPAWN_ERROR';
       readyAddr = null;
+      logEvent('error', 'BYOC_GATEWAY_SPAWN_FAILED', {
+        'byoc.event': 'spawn_error',
+        'byoc.state': state,
+        'reason.code': 'GATEWAY_SPAWN_ERROR',
+      }, error);
       const message = error instanceof Error ? error.message : String(error);
       log('error', `Gateway spawn error: ${redactSecret(message, secretHex)}`);
       scheduleBackoff();
@@ -684,6 +735,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     if (proc.stdout) {
       proc.stdout.on('error', (err) => {
         if (activeSession === session && !session.stopping) {
+          logEvent('warn', 'BYOC_GATEWAY_STDOUT_ERROR', {
+            'byoc.event': 'stdout_error',
+            'error.code': 'GATEWAY_STDOUT_ERROR',
+          }, err);
           log('warn', `Gateway stdout error: ${redactSecret(err.message, session.secretHex)}`);
         }
       });
@@ -693,6 +748,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         (line) => handleStdoutLine(session, line),
         () => {
           if (activeSession === session && !session.stopping) {
+            logEvent('warn', 'BYOC_GATEWAY_STDOUT_OVERSIZED', {
+              'byoc.event': 'stdout_oversized',
+              'reason.code': 'STDOUT_LINE_LIMIT_EXCEEDED',
+            });
             log('warn', 'Gateway stdout line exceeded maximum event size limit; discarding line');
           }
         },
@@ -702,6 +761,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     if (proc.stderr) {
       proc.stderr.on('error', (err) => {
         if (activeSession === session && !session.stopping) {
+          logEvent('warn', 'BYOC_GATEWAY_STDERR_ERROR', {
+            'byoc.event': 'stderr_error',
+            'error.code': 'GATEWAY_STDERR_ERROR',
+          }, err);
           log('warn', `Gateway stderr error: ${redactSecret(err.message, session.secretHex)}`);
         }
       });
@@ -721,6 +784,10 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         },
         () => {
           if (activeSession === session && !session.stopping) {
+            logEvent('warn', 'BYOC_GATEWAY_STDERR_OVERSIZED', {
+              'byoc.event': 'stderr_oversized',
+              'reason.code': 'STDERR_LINE_LIMIT_EXCEEDED',
+            });
             log('warn', 'Gateway stderr line exceeded 1 MiB limit; discarding line');
           }
         },
@@ -765,6 +832,7 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
       revokedKeys: [...policy.revokedKeys],
       allowPairing: policy.allowPairing,
     });
+    });
   };
 
   const start = (): void => {
@@ -808,23 +876,26 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
   };
 
   const restart = async (): Promise<void> => {
-    lifecycleGeneration += 1;
-    const gen = lifecycleGeneration;
-    clearBackoffTimer();
-    backoffAttempt = 0;
-    ephemeralRetryUsed = false;
-    running = true;
-    state = 'starting';
-    reason = null;
-    readyAddr = null;
+    return domainOperation('byoc.gateway.restart', { 'byoc.event': 'restart' }, async () => {
+      recordByocGatewayRestart('SETTINGS_RESTART');
+      lifecycleGeneration += 1;
+      const gen = lifecycleGeneration;
+      clearBackoffTimer();
+      backoffAttempt = 0;
+      ephemeralRetryUsed = false;
+      running = true;
+      state = 'starting';
+      reason = null;
+      readyAddr = null;
 
-    await teardownActiveSession();
+      await teardownActiveSession();
 
-    if (lifecycleGeneration !== gen) {
-      return;
-    }
+      if (lifecycleGeneration !== gen) {
+        return;
+      }
 
-    spawnChild(false);
+      spawnChild(false);
+    });
   };
 
   const status = (): GatewayStatusDto => ({

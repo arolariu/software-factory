@@ -1,11 +1,12 @@
 <script lang="ts">
   import { icons } from './icons.js';
   import { matchCommands, type Command } from './commands.js';
+  import { trackAction } from '../telemetry/actions.js';
 
   let { open = $bindable(false), commands, onRun }: {
     open?: boolean;
     commands: readonly Command[];
-    onRun: (command: Command) => void;
+    onRun: (command: Command) => void | Promise<void>;
   } = $props();
 
   const uid = $props.id();
@@ -58,7 +59,10 @@
 
   function run(command: Command) {
     open = false;
-    onRun(command);
+    void trackAction('ui.action.palette.execute', {
+      'ui.component': 'CommandPalette',
+      'operation.name': command.action.kind,
+    }, () => onRun(command));
   }
 
   function onInputKey(event: KeyboardEvent) {

@@ -5,7 +5,6 @@ import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';
 import { createEffectsRunner } from '../effects-runner.js';
-import { createConsoleEventBus } from '../factory-managed/console-bus.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../fake-ports.js';
 import type { PhaseContext } from '../phase.js';
 import type { Plan, PullInfo } from '../types.js';
@@ -172,7 +171,6 @@ async function makeFixture() {
     listOpenQuestions: vi.fn(() => []),
   };
 
-  const consoleBus = createConsoleEventBus();
   let ids = 0;
   const makeCtx = (): ByocPhaseContext => {
     const latestRun = store.run(run.id)!;
@@ -198,7 +196,6 @@ async function makeFixture() {
       github: ports.github,
       byoc,
       loadoutDigest: (_runId, role) => `digest-${role}`,
-      consoleBus,
       store,
       effects: runner,
       phaseCtx,

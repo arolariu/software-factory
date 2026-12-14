@@ -374,6 +374,65 @@ it('rejects WebP RIFF, chunk ordering, padding and frame variants', async () => 
   const length = duplicateChunk.length - 8;
   duplicateChunk.writeUInt32LE(length, 4);
   await rejectsImage(duplicateChunk, 'image/webp');
+
+  // Interlaced (Adam7) PNG, palette overflow on 1-bit colorType 3, and non-zero IEND length
+  const interlacedPng = await sharp({
+    create: { width: 9, height: 9, channels: 4, background: { r: 20, g: 40, b: 60, alpha: 1 } },
+  }).png({ progressive: true }).toBuffer();
+  await expect(validateAttachmentImage(interlacedPng, 'image/png')).resolves.toMatchObject({ mimeType: 'image/png' });
+
+  const oneBitIhdr = Uint8Array.from(fixtures['image/png'].subarray(16, 29));
+  oneBitIhdr[8] = 1; // bitDepth 1 -> max 2 palette entries
+  oneBitIhdr[9] = 3; // colorType 3
+  await rejectsImage(
+    buildPng([pngChunk('PLTE', new Uint8Array(9)), pngChunk('IDAT', deflateSync(Uint8Array.of(0, 0)))], oneBitIhdr),
+    'image/png',
+  );
+
+  // GIF with >= 16 pixels triggers LZW code-size growth (> 3 bits) and valid multi-code dictionary
+  const largerGif = await sharp({
+    create: { width: 16, height: 16, channels: 3, background: { r: 100, g: 150, b: 200 } },
+  }).gif().toBuffer();
+  await expect(validateAttachmentImage(largerGif, 'image/gif')).resolves.toMatchObject({ mimeType: 'image/gif' });
+
+  // GIF without global OR local palette is rejected
+  const noPaletteGif = Uint8Array.from([
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x00, 0, 0,
+    0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 2, 2, 0x4c, 0x01, 0, 0x3b,
+  ]);
+  await rejectsImage(noPaletteGif, 'image/gif');
+
+  // Multi-component interleaved JPEG (YCbCr 4:2:0) exercises interleaved MCU & AC ZRL paths
+  const interleavedJpeg = await sharp({
+    create: { width: 16, height: 16, channels: 3, background: { r: 200, g: 50, b: 20 } },
+  }).jpeg({ chromaSubsampling: '4:2:0', quality: 80 }).toBuffer();
+  await expect(validateAttachmentImage(interleavedJpeg, 'image/jpeg')).resolves.toMatchObject({ mimeType: 'image/jpeg' });
+
+  // Animated lossy WebP with alpha exercises ANMF ALPH sub-chunk; tampered ALPH/VP8/padding variants are rejected
+  const rawAnim = Buffer.from([
+    255, 0, 0, 128, 0, 255, 0, 255,
+    0, 0, 255, 128, 255, 255, 0, 255,
+    0, 255, 0, 128, 255, 0, 0, 255,
+    255, 255, 0, 128, 0, 0, 255, 255,
+  ]);
+  const lossyAnim = await sharp(rawAnim, { raw: { width: 2, height: 4, channels: 4, pageHeight: 2 } })
+    .webp({ lossless: false, alphaQuality: 80, delay: [50, 50] })
+    .toBuffer();
+  await expect(validateAttachmentImage(lossyAnim, 'image/webp')).resolves.toMatchObject({ mimeType: 'image/webp' });
+
+  // Reject ANMF with invalid reserved flag bits, short ANMF (<24), and odd-chunk non-zero padding byte
+  const anmfPos = lossyAnim.indexOf('ANMF');
+  if (anmfPos > 0) {
+    const badFlags = Uint8Array.from(lossyAnim);
+    badFlags[anmfPos + 8 + 15] = 0x04;
+    await rejectsImage(badFlags, 'image/webp');
+  }
+  const oddChunkBadPad = Buffer.concat([
+    Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'),
+    Buffer.from('VP8 '), Buffer.from([5, 0, 0, 0]), Buffer.from([0, 0, 0, 0, 0, 0x01]),
+  ]);
+  oddChunkBadPad.writeUInt32LE(oddChunkBadPad.length - 8, 4);
+  await rejectsImage(oddChunkBadPad, 'image/webp');
 });
 
 it('fails closed for deterministic single-byte mutations of every supported image', { timeout: 60_000 }, async () => {

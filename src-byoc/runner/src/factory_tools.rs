@@ -13,7 +13,12 @@ use crate::{canonical::tool_definition_hash, policy::Role, protocol::ToolCallRes
 /// A full commit SHA in lower-case hex: the only pattern in the schemas.
 const HEAD_SHA_PATTERN: &str = "^[0-9a-f]{40}$";
 
-const ALL_ROLES: &[Role] = &[Role::Planner, Role::Implementer, Role::Reviewer];
+const ALL_ROLES: &[Role] = &[
+    Role::Planner,
+    Role::Implementer,
+    Role::Reviewer,
+    Role::Merger,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FactoryTool {
@@ -149,7 +154,7 @@ impl FactoryTool {
     pub fn roles(self) -> &'static [Role] {
         match self {
             FactoryTool::SubmitPlan | FactoryTool::SubmitReview => &[],
-            FactoryTool::ReportProgress => &[Role::Implementer],
+            FactoryTool::ReportProgress => &[Role::Implementer, Role::Merger],
             FactoryTool::GetRunContext | FactoryTool::AskOwner | FactoryTool::ReportFinding => {
                 ALL_ROLES
             }

@@ -27,12 +27,15 @@ import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositor
 import type { MetadataStore } from '../repositories/metadata-store.js';
 import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
+import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
+import { createActivityIngest } from './activity/ingest.js';
+import { createSdkEventNormalizer, type SdkEventNormalizer } from './activity/normalize.js';
+import type { ActivityCategory, ActivityLevel, ActivityStatus } from './activity/types.js';
 import { byocBranchName, type ByocRuntimePort } from './byoc/context.js';
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
 import { captureCost, costObservationMarker } from './costs.js';
 import { createRunEngine, type ByocEngineDeps } from './engine.js';
-import { createConsoleEventBus } from './factory-managed/console-bus.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';
 import {
   createLocalSessionSupervisor,
@@ -45,7 +48,13 @@ import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
-import { createRunReads, toByocQuestionDto, toConsoleEventDto } from './reads.js';
+import {
+  createRunReads,
+  parseActivityCategories,
+  parseActivityMinLevel,
+  toActivityEventDto,
+  toByocQuestionDto,
+} from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
 import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
@@ -54,11 +63,13 @@ import {
   runStates,
   type AccessLostCode,
   type AgentTaskState,
+  type LocalSessionEventKind,
   type LocalTurnStatus,
   type RunRecord,
   type RunState,
   type RunSyncMode,
 } from './types.js';
+import { recordRunStarted, recordRunTerminal } from '../telemetry/domain.js';
 
 export interface RunsByocBridge {
   isRunActive(runId: string): boolean;
@@ -126,6 +137,7 @@ export function createRuns(deps: {
   metadata?: Pick<MetadataStore, 'recordSyncedBlobs' | 'cancelOutbox'>;
   metadataSync?: RunMetadataSync;
   verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>;
+  activityBus?: ActivityEventBus;
   now?: () => number;
 }) {
   const { db, options, cursorKey, identity, catalog, artifacts, metadata, metadataSync, now = Date.now } = deps;
@@ -134,16 +146,16 @@ export function createRuns(deps: {
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
-  const consoleBus = createConsoleEventBus();
+  const activityBus = deps.activityBus ?? createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus: activityBus, now });
   const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
   const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
   const supervisor = deps.supervisor
     ?? (workspace
       ? createLocalSessionSupervisor({
         store,
-        consoleBus,
+        activityIngest,
         maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? defaultMaxConcurrentLocalSessions,
-        log: (entry) => { console.info('Local Copilot session lifecycle.', entry); },
         now,
         ...deps.localSessionOptions,
       })
@@ -152,7 +164,6 @@ export function createRuns(deps: {
     ? {
       workspace,
       supervisor,
-      consoleBus,
       workspacesRoot: workspacesRoot ?? '',
       visualUploader: deps.visualUploader ?? null,
     }
@@ -198,16 +209,121 @@ export function createRuns(deps: {
     }
   }
 
-  function appendByocStatusEvent(
+  const MAX_BYOC_NORMALIZERS = 256;
+  const byocNormalizers = new Map<string, SdkEventNormalizer>();
+  let byocSyntheticCounter = 0;
+
+  function getByocNormalizer(runId: string, sessionRowId: string, pieceId: string | null): SdkEventNormalizer {
+    const key = `${runId}:${sessionRowId}:${pieceId ?? ''}`;
+    const existing = byocNormalizers.get(key);
+    if (existing !== undefined) {
+      byocNormalizers.delete(key);
+      byocNormalizers.set(key, existing);
+      return existing;
+    }
+    const created = createSdkEventNormalizer({
+      runId,
+      sessionRowId,
+      pieceId,
+      runtimeSource: 'byoc',
+      now,
+    });
+    byocNormalizers.set(key, created);
+    if (byocNormalizers.size > MAX_BYOC_NORMALIZERS) {
+      const oldest = byocNormalizers.keys().next().value as string | undefined;
+      if (oldest !== undefined) byocNormalizers.delete(oldest);
+    }
+    return created;
+  }
+
+  function flushByocNormalizer(runId: string, sessionRowId: string): void {
+    const prefix = `${runId}:${sessionRowId}:`;
+    for (const [key, normalizer] of [...byocNormalizers]) {
+      if (!key.startsWith(prefix)) continue;
+      byocNormalizers.delete(key);
+      for (const item of normalizer.flush()) {
+        activityIngest.record(item);
+      }
+    }
+  }
+
+  function mapSyntheticByocKind(
+    kind: LocalSessionEventKind,
+    payload: Record<string, unknown>,
+  ): { sdkType: string; category: ActivityCategory; level: ActivityLevel; status: ActivityStatus } {
+    switch (kind) {
+      case 'error':
+        return { sdkType: 'byoc.error', category: 'error', level: 1, status: 'failed' };
+      case 'truncated':
+        return { sdkType: 'byoc.truncated', category: 'context', level: 2, status: 'info' };
+      case 'retry':
+        return { sdkType: 'byoc.retry', category: 'lifecycle', level: 2, status: 'running' };
+      case 'permission':
+        return { sdkType: 'byoc.permission', category: 'permission', level: 3, status: 'info' };
+      case 'prompt':
+        return { sdkType: 'byoc.prompt', category: 'message', level: 3, status: 'info' };
+      case 'assistant_message':
+        return { sdkType: 'byoc.assistant_message', category: 'message', level: 3, status: 'info' };
+      case 'tool_start':
+        return { sdkType: 'byoc.tool_start', category: 'tool', level: 3, status: 'running' };
+      case 'tool_result':
+        return {
+          sdkType: 'byoc.tool_result',
+          category: 'tool',
+          level: 3,
+          status: payload['outcome'] === 'ok' ? 'succeeded' : 'failed',
+        };
+      case 'usage':
+        return { sdkType: 'byoc.usage', category: 'usage', level: 4, status: 'info' };
+      default:
+        return {
+          sdkType: payload['toolName'] === 'report_finding' ? 'supervisor.status' : 'byoc.status',
+          category: 'lifecycle',
+          level: 3,
+          status: 'info',
+        };
+    }
+  }
+
+  function syntheticByocTitle(sdkType: string, payload: Record<string, unknown>): string {
+    for (const field of ['summary', 'message', 'text', 'tool'] as const) {
+      const value = payload[field];
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value.trim();
+      }
+    }
+    return sdkType;
+  }
+
+  function appendByocSyntheticActivity(
     runId: string,
     sessionRowId: string,
-    kind: 'status' | 'tool_result',
+    kind: LocalSessionEventKind,
     payload: Record<string, unknown>,
     occurredAt = now(),
+    sourceVersion?: string,
   ): void {
     if (!store.run(runId)) return;
-    const ev = store.appendLocalSessionEvent({ runId, sessionRowId, kind, payload, occurredAt });
-    consoleBus.publish(ev);
+    const session = store.sessions(runId).find((item) => item.id === sessionRowId);
+    const pieceId = session?.pieceId ?? null;
+    const mapped = mapSyntheticByocKind(kind, payload);
+    const eventId = sourceVersion ?? `byoc:${sessionRowId}:${mapped.sdkType}:${occurredAt}:${++byocSyntheticCounter}`;
+    activityIngest.record({
+      runId,
+      pieceId,
+      sessionRowId,
+      runtimeSource: 'byoc',
+      eventId,
+      ...(sourceVersion !== undefined ? { sourceVersion } : {}),
+      parentEventId: null,
+      sdkType: mapped.sdkType,
+      category: mapped.category,
+      level: mapped.level,
+      status: mapped.status,
+      title: syntheticByocTitle(mapped.sdkType, payload),
+      payload,
+      occurredAt,
+    });
   }
 
   const byocBridge: RunsByocBridge = {
@@ -288,14 +404,15 @@ export function createRuns(deps: {
       recordProgress(runId, sessionRowId, status) {
         const session = store.sessions(runId).find((item) => item.id === sessionRowId);
         store.addActivity(runId, 'note', status, session?.pieceId ?? null);
-        appendByocStatusEvent(runId, sessionRowId, 'status', { summary: status });
+        appendByocSyntheticActivity(runId, sessionRowId, 'status', { summary: status });
         publishRunChange(runId, { urgent: false, stateChanged: false });
       },
       recordFinding(runId, sessionRowId, finding) {
         const session = store.sessions(runId).find((item) => item.id === sessionRowId);
         const label = `Finding (${finding.path}): ${finding.summary}`;
         store.addActivity(runId, 'note', label, session?.pieceId ?? null);
-        appendByocStatusEvent(runId, sessionRowId, 'status', {
+        appendByocSyntheticActivity(runId, sessionRowId, 'status', {
+          toolName: 'report_finding',
           summary: label,
           path: finding.path,
           ...(finding.severity ? { severity: finding.severity } : {}),
@@ -305,14 +422,35 @@ export function createRuns(deps: {
       },
       appendSessionEvent(input) {
         if (!store.run(input.runId)) return;
-        const ev = store.appendLocalSessionEvent({
-          runId: input.runId,
-          sessionRowId: input.sessionRowId,
-          kind: input.kind,
-          payload: input.payload,
-          occurredAt: input.occurredAt,
-        });
-        consoleBus.publish(ev);
+        const sourceVersion = `byoc:${input.sessionRowId}:${input.seq}`;
+        const sdkType = input.sdkType?.trim();
+        if (sdkType) {
+          const session = store.sessions(input.runId).find((item) => item.id === input.sessionRowId);
+          const normalizer = getByocNormalizer(input.runId, input.sessionRowId, session?.pieceId ?? null);
+          const rawEvent = {
+            type: sdkType,
+            ...(input.eventId !== undefined ? { id: input.eventId } : {}),
+            ...(input.parentEventId !== undefined ? { parentId: input.parentEventId } : {}),
+            timestamp: new Date(input.occurredAt).toISOString(),
+            data: input.payload,
+          };
+          const normalized = normalizer.ingest(rawEvent);
+          const items = normalized.length > 0 ? normalized : normalizer.flush();
+          for (let idx = 0; idx < items.length; idx += 1) {
+            const item = items[idx]!;
+            const itemVersion = items.length === 1 ? sourceVersion : `${sourceVersion}:${idx}`;
+            activityIngest.record({ ...item, sourceVersion: itemVersion });
+          }
+          return;
+        }
+        appendByocSyntheticActivity(
+          input.runId,
+          input.sessionRowId,
+          input.kind,
+          input.payload,
+          input.occurredAt,
+          sourceVersion,
+        );
       },
       recordUsage(input) {
         const session = store.sessions(input.runId).find((item) => item.id === input.sessionRowId);
@@ -396,6 +534,9 @@ export function createRuns(deps: {
             store.schedule(lease.runId, at);
           }
         });
+        if (isEnded) {
+          flushByocNormalizer(lease.runId, lease.sessionRowId);
+        }
         publishRunChange(lease.runId, { urgent: isEnded || lease.state === 'waiting_owner', stateChanged: false });
       },
       onRunnerLost(runId) {
@@ -416,7 +557,7 @@ export function createRuns(deps: {
       onQuestionAsked(question) {
         const session = store.sessions(question.runId).find((item) => item.id === question.sessionRowId);
         store.addActivity(question.runId, 'note', 'Agent asked the owner a question', session?.pieceId ?? null);
-        appendByocStatusEvent(question.runId, question.sessionRowId, 'status', {
+        appendByocSyntheticActivity(question.runId, question.sessionRowId, 'status', {
           summary: 'Waiting for owner answer',
           questionId: question.id,
         }, question.createdAt);
@@ -429,7 +570,7 @@ export function createRuns(deps: {
       publishRunChange(runId, { urgent: true, stateChanged: false });
     },
     onToolActivity(entry) {
-      appendByocStatusEvent(entry.runId, entry.sessionRowId, 'tool_result', {
+      appendByocSyntheticActivity(entry.runId, entry.sessionRowId, 'tool_result', {
         tool: entry.toolName,
         outcome: entry.outcome,
         ...(entry.errorCode !== null ? { errorCode: entry.errorCode } : {}),
@@ -467,7 +608,6 @@ export function createRuns(deps: {
         if (!digest) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
         return digest;
       },
-      consoleBus,
       onTerminal(runId) {
         byocDeps.mcpGateway?.()?.closeForRun(runId);
       },
@@ -481,11 +621,13 @@ export function createRuns(deps: {
     change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
   ): void {
     const run = store.run(runId);
-    if (run && change.stateChanged && isTerminal(run.state)) {
-      consoleBus.notifyDone(runId, run.state);
+    if (!run || run.syncMode !== 'owned') return;
+    if (change.initial) recordRunStarted(run.workMode);
+    else if (change.stateChanged && isTerminal(run.state)) {
+      recordRunTerminal(run.state, run.workMode);
       byocDeps?.mcpGateway?.()?.closeForRun(runId);
     }
-    if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return;
+    if (run.workMode === 'byoc') return;
     const needsBump = !change.initial
       && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
     const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
@@ -627,6 +769,7 @@ export function createRuns(deps: {
       requesterId: input.requesterId,
       localInstanceId: factoryInstance.get().instanceId,
       store,
+      activityIngest,
       onSteppedDown: (runId) => {
         cancelInFlightRun(runId);
         input.onSteppedDown?.(runId);
@@ -654,7 +797,7 @@ export function createRuns(deps: {
     now,
   });
   const engine = createRunEngine({
-    store, effects, access, requestKey, now,
+    store, effects, access, requestKey, now, activityIngest,
     ...(local && { local }),
     ...(byocEngine && { byoc: byocEngine }),
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
@@ -792,7 +935,7 @@ export function createRuns(deps: {
   };
 
   const commands = createRunCommands({
-    store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance,
+    store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance, activityIngest,
     ...(takeoverPort && { takeover: takeoverPort }),
     onRunChanged: publishRunChange,
     ...(byocDeps?.runLoadouts && {
@@ -907,16 +1050,28 @@ export function createRuns(deps: {
     insights: insights.insights,
     insightsRuns: insights.insightsRuns,
     detail: reads.detail,
-    console: reads.console,
-    consoleStream(requester, runId, query) {
+    activity: reads.activity,
+    activityStream(requester, runId, query) {
       visibleRun(requester, runId);
+      const minLevel = parseActivityMinLevel(query.minLevel);
+      const categories = parseActivityCategories(query.categories);
       let cursor = Number(query.afterSeq ?? 0);
-      const buffered: import('./factory-managed/console-bus.js').ConsoleStreamMessage[] = [];
-      let liveListener: ((msg: import('./factory-managed/console-bus.js').ConsoleStreamMessage) => void) | null = null;
+      const buffered: ActivityStreamMessage[] = [];
+      let liveListener: ((msg: ActivityStreamMessage) => void) | null = null;
       let busUnsubscribed = false;
 
+      const matchesLiveScope = (msg: ActivityStreamMessage): boolean => {
+        if (msg.type === 'done') return true;
+        const { event } = msg;
+        if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return false;
+        if (query.pieceId !== undefined && event.pieceId !== query.pieceId) return false;
+        return true;
+      };
+
       // Subscribe BEFORE querying SQLite so zero live events or `done` signals can slip past the replay boundary.
-      const unsubBus = consoleBus.subscribe(runId, (msg) => {
+      const unsubBus = activityBus.subscribe(runId, (msg) => {
+        if (busUnsubscribed) return;
+        if (!matchesLiveScope(msg)) return;
         if (liveListener) {
           liveListener(msg);
         } else {
@@ -924,13 +1079,24 @@ export function createRuns(deps: {
         }
       });
 
-      const readPage = (): ApiDto<'runConsoleEvent'>[] => {
-        const page = store.localSessionEvents(runId, {
+      const releaseBus = (): void => {
+        if (busUnsubscribed) return;
+        busUnsubscribed = true;
+        liveListener = null;
+        buffered.length = 0;
+        unsubBus();
+      };
+
+      const readPage = (): ApiDto<'runActivityEvent'>[] => {
+        const page = store.activityEvents(runId, {
+          minLevel,
+          ...(categories !== undefined ? { categories } : {}),
           ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          ...(query.pieceId !== undefined ? { pieceId: query.pieceId } : {}),
           afterSeq: cursor,
           limit: 500,
         });
-        const dtos = page.map(toConsoleEventDto);
+        const dtos = page.map(toActivityEventDto);
         const last = page.at(-1);
         if (last) cursor = last.seq;
         return dtos;
@@ -939,7 +1105,7 @@ export function createRuns(deps: {
       const firstPage = readPage();
       let hasMorePages = firstPage.length === 500;
 
-      function* replayMore(): Iterable<ApiDto<'runConsoleEvent'>[]> {
+      function* replayMore(): Iterable<ApiDto<'runActivityEvent'>[]> {
         while (hasMorePages) {
           const nextPage = readPage();
           if (nextPage.length === 0) {
@@ -955,18 +1121,23 @@ export function createRuns(deps: {
       }
 
       const latestRun = store.run(runId);
-      const canStream =
-        latestRun !== undefined && !isTerminal(latestRun.state) && latestRun.syncMode === 'owned';
-      const terminalState = canStream ? null : (latestRun?.state ?? null);
+      const finalized = latestRun !== undefined && latestRun.activityFinalizedAt !== null;
+      const terminalAndFinalized = latestRun !== undefined && isTerminal(latestRun.state) && finalized;
+      const canStream = latestRun !== undefined && !terminalAndFinalized;
+      const terminalState = terminalAndFinalized ? latestRun.state : null;
       if (!canStream) {
-        busUnsubscribed = true;
-        unsubBus();
+        releaseBus();
       }
 
       return {
         initial: firstPage,
         replayMore,
+        countsSnapshot: () => store.activityLevelCountsSnapshot(runId, {
+          ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          ...(query.pieceId !== undefined ? { pieceId: query.pieceId } : {}),
+        }),
         live: canStream,
+        finalized,
         terminalState,
         isAuthorized() {
           const current = store.run(runId);
@@ -984,14 +1155,13 @@ export function createRuns(deps: {
             if (busUnsubscribed) break;
             listener(msg);
           }
-          return () => {
-            if (busUnsubscribed) return;
-            busUnsubscribed = true;
-            liveListener = null;
-            unsubBus();
-          };
+          return releaseBus;
         },
-        trackStream: (close) => consoleBus.trackStream(close),
+        trackStream: (close) => activityBus.trackStream(() => {
+          releaseBus();
+          close();
+        }),
+        dispose: releaseBus,
       };
     },
     async pull(requester, runId) {
@@ -1123,6 +1293,7 @@ export function createRuns(deps: {
     port,
     byocBridge,
     runNext: engine.runNext,
+    advanceFinalizations: engine.advanceFinalizations,
     cancelRun: engine.cancelRun,
     recoverInterrupted: engine.recoverInterrupted,
     hydrateCosts: (signal: AbortSignal, signalScope: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) =>
@@ -1160,10 +1331,10 @@ export function createRuns(deps: {
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
     closeStreams(): void {
-      consoleBus.closeAllStreams();
+      activityBus.closeAllStreams();
     },
     async close(): Promise<void> {
-      consoleBus.closeAllStreams();
+      activityBus.closeAllStreams();
       await supervisor?.abortAll();
     },
   };

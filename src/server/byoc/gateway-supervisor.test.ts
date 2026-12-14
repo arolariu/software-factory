@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createGatewaySupervisor,
@@ -1316,6 +1318,60 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     recovered.stdout.emit('error', new Error('late stdout error'));
     recovered.stderr.emit('error', new Error('late stderr error'));
     await stopPromise;
+  });
+
+  it('emits structured OTel warn logs without raw output for stream errors and oversized frames even when onLog is omitted', async () => {
+    const exporter = new InMemoryLogRecordExporter();
+    logs.setGlobalLoggerProvider(new LoggerProvider({
+      processors: [new SimpleLogRecordProcessor({ exporter })],
+    }));
+    const child = createMockChild({ exitOnShutdown: true });
+    const supervisor = makeSupervisor(() => child, {
+      envBin: process.execPath,
+    });
+    try {
+      supervisor.start();
+
+      child.stdout.emit('error', Object.assign(new Error(`raw stdout leak ${SECRET_HEX}`), { code: 'EPIPE' }));
+      child.stdout.write(`${'a'.repeat(MAX_STDOUT_LINE_BYTES + 32)}raw-stdout-frame-${SECRET_HEX}\n`);
+      child.stderr.emit('error', new Error(`raw stderr leak ${SECRET_HEX}`));
+      child.stderr.write(`${'e'.repeat(MAX_STDERR_LINE_BYTES + 32)}raw-stderr-line-${SECRET_HEX}\n`);
+
+      const records = exporter.getFinishedLogRecords();
+      const stdoutErr = records.find((r) => r.body === 'BYOC_GATEWAY_STDOUT_ERROR');
+      const stdoutBig = records.find((r) => r.body === 'BYOC_GATEWAY_STDOUT_OVERSIZED');
+      const stderrErr = records.find((r) => r.body === 'BYOC_GATEWAY_STDERR_ERROR');
+      const stderrBig = records.find((r) => r.body === 'BYOC_GATEWAY_STDERR_OVERSIZED');
+
+      expect(stdoutErr?.severityText).toBe('WARN');
+      expect(stdoutErr?.attributes).toMatchObject({ 'byoc.event': 'stdout_error', 'error.code': 'EPIPE' });
+      expect(stdoutBig?.severityText).toBe('WARN');
+      expect(stdoutBig?.attributes).toMatchObject({
+        'byoc.event': 'stdout_oversized',
+        'reason.code': 'STDOUT_LINE_LIMIT_EXCEEDED',
+      });
+      expect(stderrErr?.severityText).toBe('WARN');
+      expect(stderrErr?.attributes).toMatchObject({
+        'byoc.event': 'stderr_error',
+        'error.code': 'GATEWAY_STDERR_ERROR',
+      });
+      expect(stderrBig?.severityText).toBe('WARN');
+      expect(stderrBig?.attributes).toMatchObject({
+        'byoc.event': 'stderr_oversized',
+        'reason.code': 'STDERR_LINE_LIMIT_EXCEEDED',
+      });
+
+      const serialized = JSON.stringify(records);
+      expect(serialized).not.toContain(SECRET_HEX);
+      expect(serialized).not.toContain('raw stdout leak');
+      expect(serialized).not.toContain('raw stderr leak');
+      expect(serialized).not.toContain('raw-stdout-frame');
+      expect(serialized).not.toContain('raw-stderr-line');
+
+      await supervisor.stop();
+    } finally {
+      logs.disable();
+    }
   });
 });
 

@@ -1,9 +1,84 @@
 import { readFileSync } from 'node:fs';
 import type SQLite from 'better-sqlite3';
+import { lifecycleActivitySourceVersion } from '../runs/activity/lifecycle.js';
+import { fitActivityPayload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS, redactSecrets } from '../runs/activity/redact.js';
 
 interface Migration {
   version: number;
   sql: string;
+  after?: (db: SQLite.Database) => void;
+}
+
+const BACKFILL_SANITIZE_BATCH_SIZE = 500;
+
+function sanitizeBackfilledActivityEvents(db: SQLite.Database): void {
+  const selectBatch = db.prepare<
+    [number, number],
+    {
+      seq: number;
+      run_id: string;
+      piece_id: string | null;
+      sdk_type: string;
+      source_version: string | null;
+      title: string;
+      payload_json: string;
+      occurred_at: number;
+    }
+  >(
+    'SELECT seq, run_id, piece_id, sdk_type, source_version, title, payload_json, occurred_at FROM run_activity_events WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+  );
+  const updateRow = db.prepare(
+    'UPDATE run_activity_events SET event_id = ?, source_version = ?, title = ?, payload_json = ? WHERE seq = ?',
+  );
+  const updateSanitizedOnly = db.prepare(
+    'UPDATE run_activity_events SET title = ?, payload_json = ? WHERE seq = ?',
+  );
+  const occurrenceCounts = new Map<string, number>();
+  let currentOccurredAt: number | null = null;
+  let lastSeq = 0;
+
+  while (true) {
+    const batch = selectBatch.all(lastSeq, BACKFILL_SANITIZE_BATCH_SIZE);
+    if (batch.length === 0) break;
+
+    for (const row of batch) {
+      lastSeq = row.seq;
+      if (currentOccurredAt !== row.occurred_at) {
+        occurrenceCounts.clear();
+        currentOccurredAt = row.occurred_at;
+      }
+
+      let parsed: Record<string, unknown> = {};
+      try {
+        const candidate: unknown = JSON.parse(row.payload_json);
+        if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsed = candidate as Record<string, unknown>;
+        }
+      } catch {
+        parsed = {};
+      }
+
+      const sanitizedPayload = fitActivityPayload(parsed, MAX_ACTIVITY_PAYLOAD_JSON_CHARS);
+      const sanitizedTitle = (redactSecrets(row.title).trim() || row.sdk_type || 'Activity event').slice(0, 300);
+
+      if (row.source_version?.startsWith('legacy-activity:')) {
+        const kind = typeof parsed['kind'] === 'string' ? parsed['kind'] : row.sdk_type.replace(/^engine\./, '');
+        const label = typeof parsed['label'] === 'string' ? parsed['label'] : row.title;
+        const baseKey = `${row.run_id}\0${row.occurred_at}\0${kind}\0${row.piece_id ?? ''}\0${label}`;
+        const occurrence = occurrenceCounts.get(baseKey) ?? 0;
+        occurrenceCounts.set(baseKey, occurrence + 1);
+        const canonical = lifecycleActivitySourceVersion(
+          { occurredAt: row.occurred_at, kind, pieceId: row.piece_id, label },
+          occurrence,
+        );
+        updateRow.run(canonical, canonical, sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
+      } else {
+        updateSanitizedOnly.run(sanitizedTitle, JSON.stringify(sanitizedPayload), row.seq);
+      }
+    }
+
+    if (batch.length < BACKFILL_SANITIZE_BATCH_SIZE) break;
+  }
 }
 
 const readMigration = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -49,9 +124,15 @@ const migrations: readonly Migration[] = [
   { version: 38, sql: readMigration('./20261213151500-management-local-concurrency.sql') },
   { version: 39, sql: readMigration('./20261213153000-capabilities-agents.sql') },
   { version: 40, sql: readMigration('./20261213180000-capabilities-plugins.sql') },
-  { version: 41, sql: readMigration('./20261213190000-runs-byoc-work-mode.sql') },
-  { version: 42, sql: readMigration('./20261213190100-capabilities-run-loadouts.sql') },
-  { version: 43, sql: readMigration('./20261213190200-byoc-leases-questions-audit.sql') },
+  {
+    version: 41,
+    sql: readMigration('./20261213220000-runs-unified-activity-events.sql'),
+    after: sanitizeBackfilledActivityEvents,
+  },
+  { version: 42, sql: readMigration('./20261213230000-runs-local-turn-agent.sql') },
+  { version: 43, sql: readMigration('./20261214100000-runs-byoc-work-mode.sql') },
+  { version: 44, sql: readMigration('./20261214100100-capabilities-run-loadouts.sql') },
+  { version: 45, sql: readMigration('./20261214100200-byoc-leases-questions-audit.sql') },
 ];
 
 const requiredTables = [
@@ -63,7 +144,7 @@ const requiredTables = [
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
-  'run_cost_checkpoints', 'run_workspaces', 'run_local_turns', 'run_local_session_events',
+  'run_cost_checkpoints', 'run_workspaces', 'run_local_turns', 'run_local_session_events', 'run_activity_events',
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
   'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
@@ -85,6 +166,8 @@ const requiredIndexes = [
   'run_sessions_insights_window', 'run_cost_checkpoints_by_session',
   'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
   'run_local_turns_active', 'run_local_session_events_by_run', 'run_local_session_events_by_session',
+  'run_activity_events_by_run', 'run_activity_events_by_run_level', 'run_activity_events_by_session',
+  'run_activity_events_dedup', 'run_activity_events_prune', 'runs_pending_activity_finalization',
   'repository_issue_updates_unsettled',
   'artifact_effects_unsettled',
   'artifact_metadata_outbox_due',
@@ -113,9 +196,10 @@ export function migrate(db: SQLite.Database, steps = migrations): void {
   const version = () => db.pragma('user_version', { simple: true }) as number;
   if (version() > steps.length) throw new Error('The database requires a newer image.');
 
-  const apply = db.transaction(({ version: next, sql }: Migration) => {
+  const apply = db.transaction(({ version: next, sql, after }: Migration) => {
     if (version() >= next) return;
     db.exec(sql);
+    after?.(db);
     const fkErrors = db.pragma('foreign_key_check') as unknown[];
     if (fkErrors.length > 0) throw new Error('Migration violated foreign key constraints.');
     db.pragma(`user_version = ${next}`);

@@ -14,6 +14,7 @@ import type {
   RunStore,
 } from '../persistence/run-store.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
+import type { ActivityIngestPort } from './activity/types.js';
 import { neutralizeGitHubText } from './instructions.js';
 import { verifiedSessionUrl } from './session-url.js';
 import type {
@@ -51,6 +52,7 @@ export interface HydrateRunSnapshotInput {
   requesterId: string;
   localInstanceId: string;
   store: RunStore;
+  activityIngest?: ActivityIngestPort;
   identityId?: string;
   onSteppedDown?: (runId: string) => void;
   now?: () => number;
@@ -63,6 +65,7 @@ export interface HydrateRunBlobInput {
   requesterId: string;
   localInstanceId: string;
   store: RunStore;
+  activityIngest?: ActivityIngestPort;
   expectedRunId?: string;
   identityId?: string;
   onSteppedDown?: (runId: string) => void;
@@ -754,6 +757,7 @@ export function hydrateRunBlob(input: HydrateRunBlobInput): HydrateRunBlobResult
     requesterId: input.requesterId,
     localInstanceId: input.localInstanceId,
     store: input.store,
+    ...(input.activityIngest !== undefined && { activityIngest: input.activityIngest }),
     ...(input.identityId !== undefined && { identityId: input.identityId }),
     ...(input.onSteppedDown !== undefined && { onSteppedDown: input.onSteppedDown }),
     ...(input.now !== undefined && { now: input.now }),

@@ -1,6 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { expect, it, vi } from 'vitest';
 import { createRegistry } from '../identity/github-hosts.js';
 import { migrate } from '../persistence/migrations.js';
@@ -132,15 +134,25 @@ it.each([
 
 it('rejects rebind from the CLI with legacy config or without a terminal', async () => {
   const exitCode = process.exitCode;
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.disable();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   const argv = ['node', 'factory', 'rebind-github-app'];
   try {
     await runCli({ FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, argv);
-    expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: /Legacy file-configured identity mode is not supported/ });
+    expect(exporter.getFinishedLogRecords().at(-1)).toMatchObject({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'LEGACY_IDENTITY_UNSUPPORTED' }),
+    });
     await runCli({}, argv);
-    expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Owner rebind requires an interactive operator terminal.' });
+    expect(exporter.getFinishedLogRecords().at(-1)).toMatchObject({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'REBIND_TERMINAL_REQUIRED' }),
+    });
     expect(process.exitCode).toBe(1);
-  } finally { process.exitCode = exitCode; error.mockRestore(); }
+  } finally { process.exitCode = exitCode; logs.disable(); }
 });
 
 it('does not overwrite a successful concurrent owner rebind', async () => {
@@ -166,14 +178,20 @@ it('rejects rebinding an unmigrated database', async () => {
 
 it('stops polling when the device code expires while waiting for the next poll interval', async () => {
   const f = fixture();
-  const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
-    device_code: 'fixture-device', user_code: 'ABCD-EFGH', verification_uri: 'https://github.com/login/device', expires_in: 30, interval: 1,
-  }));
+  let started = false;
+  const wire = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+    started = true;
+    return Response.json({
+      device_code: 'fixture-device', user_code: 'ABCD-EFGH', verification_uri: 'https://github.com/login/device', expires_in: 30, interval: 1,
+    });
+  });
   vi.stubGlobal('fetch', wire);
-  const nowSpy = vi.spyOn(Date, 'now')
-    .mockReturnValueOnce(1_000)
-    .mockReturnValueOnce(1_000)
-    .mockReturnValueOnce(31_000);
+  let afterStartCalls = 0;
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+    if (!started) return 1_000;
+    afterStartCalls += 1;
+    return afterStartCalls <= 2 ? 1_000 : 31_000;
+  });
   try {
     await expect(rebindManagedOwner(f.directory, origin, 'old-app', 'new-app', true, vi.fn()))
       .rejects.toThrow('Replacement approval expired.');

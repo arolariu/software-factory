@@ -274,3 +274,44 @@ it('treats 400 as definitive and 408/429 as uncertain, with first-account fallba
   await vi.waitFor(() => expect(requestIds).toHaveLength(4));
   expect(requestIds[3]).toBe(requestIds[2]);
 });
+
+it('handles generic preview/submit failures without codes, live warning with null owner name, and backdrop click close', async () => {
+  let failPreview = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/runs/run-43/takeover-preview') {
+      if (failPreview) {
+        failPreview = false;
+        return new Response(null, { status: 500 });
+      }
+      return Response.json({ ...samplePreview, ownerDeviceName: null, liveDeviceWarning: true });
+    }
+    if (url === '/api/copilot/accounts') return Response.json(sampleAccounts);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-tok' });
+    if (url === '/api/runs/run-43/takeover' && init?.method === 'POST') {
+      return new Response(null, { status: 500 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const controller = new AbortController();
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver: vi.fn() },
+  });
+
+  await expect.element(page.getByText('Could not load takeover preview. Refresh and try again.')).toBeVisible();
+  await unmount(instance);
+  instance = undefined;
+
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver: vi.fn() },
+  });
+  await expect.element(page.getByText(/Another device published a run update within the last 5 minutes/)).toBeVisible();
+  await page.getByRole('button', { name: 'Take over run' }).click();
+  await expect.element(page.getByText(/Takeover wasn't confirmed/)).toBeVisible();
+
+  const dialog = target.querySelector<HTMLDialogElement>('dialog')!;
+  dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await vi.waitFor(() => expect(dialog.open).toBe(false));
+});

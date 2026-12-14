@@ -62,14 +62,15 @@ it('seeds the built-ins on creation and composes the stores on one clock', () =>
   const stores = createCapabilityStores({ db, vault, release: 'rev-1', clock: () => 1_000 });
   const skillRows = stores.skills.list(owner, {}).items;
   expect(skillRows.map(({ name, origin, sourceRelease, updatedAt }) => ({ name, origin, sourceRelease, updatedAt })))
-    .toEqual(['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer']
+    .toEqual(['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer', 'factory-visual-evidence']
       .map((name) => ({ name, origin: 'builtin', sourceRelease: 'rev-1', updatedAt: iso(1_000) })));
   expect(stores.servers.list(owner, {}).items).toMatchObject([{ name: 'software-factory', origin: 'builtin', updatedAt: iso(1_000) }]);
   expect(db.prepare('SELECT source_release FROM mcp_server_versions').pluck().all()).toEqual(['rev-1']);
-  // The loadouts resolve against the same stores: each role starts with its built-in skill and the tools it requires.
+  // The loadouts resolve against the same stores: each role starts with its built-in skills and the tools it requires.
   const { roles } = stores.loadouts.preview(owner);
   expect([roles.planner.ready, roles.implementer.ready, roles.reviewer.ready]).toEqual([true, true, true]);
   expect(roles.planner.skills.map((skill) => skill.name)).toEqual(['factory-planner']);
+  expect(roles.implementer.skills.map((skill) => skill.name)).toEqual(['factory-implementer', 'factory-visual-evidence']);
   expect(typeof stores.runLoadouts.pinForRun).toBe('function');
   expect(typeof stores.runLoadouts.getManifest).toBe('function');
   expect(typeof stores.runLoadouts.readBlobChunk).toBe('function');

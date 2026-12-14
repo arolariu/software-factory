@@ -1,9 +1,11 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { agentNameRegex, type AgentPhase } from '../../shared/agent-format.js';
   import type { AgentDetail, AgentSaved, AgentVersionContent } from '../../shared/api/capability-schemas.js';
   import { safeMarkdown } from '../markdown.js';
   import { PortalReadError, problemCode, problemFields } from '../portal-read.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { downloadTextFile, fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import AgentEditor from './AgentEditor.svelte';
@@ -74,21 +76,21 @@
     }
   }
 
-  async function show(version: number) {
-    shown = await readStore<AgentVersionContent>(`${path}/versions/${version}`, lifetime.signal);
+  async function show(version: number, traceContext?: Context) {
+    shown = await readStore<AgentVersionContent>(`${path}/versions/${version}`, lifetime.signal, traceContext);
     comparison = undefined;
   }
 
-  async function load() {
+  async function load(applyStartEditing = false) {
     detail = await readStore<AgentDetail>(path, lifetime.signal);
     await show(detail.agent.latestVersion);
-    if (startEditing && detail.agent.origin === 'owner' && shown) {
+    if (applyStartEditing && startEditing && detail.agent.origin === 'owner' && shown) {
       editing = { baseVersion: detail.agent.latestVersion, agentMd: shown.agentMd, note: '' };
     }
   }
 
   onMount(() => {
-    void perform(load);
+    void perform(() => load(true));
     return () => lifetime.abort();
   });
 
@@ -114,18 +116,20 @@
 
   function save(baseVersion: number, agentMd: string, note: string) {
     conflict = undefined;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_edit', {
+      'ui.component': 'AgentDetail', 'capability.kind': 'agent', 'capability.action': 'edit', 'agent.id': id,
+    }, async (ctx) => {
       let saved: AgentSaved;
       try {
         saved = (await sendStore<AgentSaved>(`${path}/versions`, 'POST', {
           baseVersion,
           agentMd,
           ...(note ? { note } : {}),
-        }, lifetime.signal))!;
+        }, lifetime.signal, ctx))!;
       } catch (error) {
         if (problemCode(error) !== 'AGENT_CHANGED') throw error;
-        const fresh = await readStore<AgentDetail>(path, lifetime.signal);
-        const latest = await readStore<AgentVersionContent>(`${path}/versions/${fresh.agent.latestVersion}`, lifetime.signal);
+        const fresh = await readStore<AgentDetail>(path, lifetime.signal, ctx);
+        const latest = await readStore<AgentVersionContent>(`${path}/versions/${fresh.agent.latestVersion}`, lifetime.signal, ctx);
         editing = { baseVersion: latest.version, agentMd, note };
         conflict = { latest, agentMd, note };
         alert = `A newer revision (v${latest.version}) was committed.`;
@@ -133,12 +137,12 @@
       }
       editing = undefined;
       detail = saved.detail;
-      await show(saved.version);
+      await show(saved.version, ctx);
       status = saved.created
         ? `Committed ${saved.detail.agent.name} v${saved.version} to ${saved.detail.agent.gitBranch}.`
         : `Nothing changed: ${saved.detail.agent.name} v${saved.version} already matches this definition.`;
       onchanged?.();
-    });
+    }));
   }
 
   function cancelEdit() {
@@ -149,11 +153,13 @@
 
   function remove() {
     confirmingDelete = false;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_delete', {
+      'ui.component': 'AgentDetail', 'capability.kind': 'agent', 'capability.action': 'delete', 'agent.id': id,
+    }, async () => {
       await sendStore(path, 'DELETE', undefined, lifetime.signal);
       onchanged?.();
       onback();
-    });
+    }));
   }
 
   function cancelDelete() {
@@ -164,7 +170,9 @@
   function duplicate(event: SubmitEvent) {
     event.preventDefault();
     const nextName = copyName.trim();
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.agent_duplicate', {
+      'ui.component': 'AgentDetail', 'capability.kind': 'agent', 'capability.action': 'duplicate', 'agent.id': id,
+    }, async () => {
       const nameInvalid = fieldMessage({ field: 'name', code: 'NAME_INVALID' });
       if (nextName.length > 64 || !agentNameRegex.test(nextName)) {
         alert = nameInvalid;
@@ -180,7 +188,7 @@
       }
       onchanged?.();
       onopen(saved.detail.agent.id);
-    });
+    }));
   }
 </script>
 

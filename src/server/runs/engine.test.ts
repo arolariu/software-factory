@@ -1,6 +1,9 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
@@ -10,6 +13,8 @@ import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
+import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
+import { createActivityIngest } from './activity/ingest.js';
 import { captureCost } from './costs.js';
 import { createFakePorts, fakeBaseMainSha, seedRun, type FakePorts } from './fake-ports.js';
 import { reviewPath } from './github-managed/documents.js';
@@ -29,6 +34,8 @@ import {
   type RunRecord, type WorkMode,
 } from './types.js';
 import { totalUsage } from './usage.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
+import * as domainTelemetry from '../telemetry/domain.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -108,6 +115,32 @@ function runningPlanner(store: RunStore, ports: FakePorts, runId: string, sessio
 
 const stateRows = (store: RunStore, runId: string) =>
   store.activity(runId, 20).filter(({ kind }) => kind === 'state').map(({ label }) => label);
+
+it('exports a real planning session as a child of its run and phase', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+  });
+  try {
+    const { engine, clock, ports, run } = fixture({ githubPlanning });
+    await engine.runNext();
+    clock.now += pollMs.active;
+    ports.copilot.openPull({ closes: 42, files: { 'README.md': 'secret-canary' } });
+    await engine.runNext();
+    const exported = spans.getFinishedSpans();
+    const session = exported.find((span) => span.name === 'run.session')!;
+    const phase = exported.find((span) => span.spanContext().spanId === session.parentSpanContext?.spanId)!;
+    const advance = exported.find((span) => span.spanContext().spanId === phase.parentSpanContext?.spanId)!;
+    expect([advance.name, phase.name, session.name]).toEqual(['run.advance', 'run.phase', 'run.session']);
+    expect(session.attributes).toMatchObject({
+      'run.id': run.id, 'run.phase': 'planning', 'session.role': 'planner', 'operation.outcome': 'success',
+    });
+    expect(JSON.stringify(exported)).not.toContain('secret-canary');
+  } finally {
+    await telemetry.shutdown();
+    trace.disable(); logs.disable(); metrics.disable(); propagation.disable(); context.disable();
+  }
+});
 
 it('advances one due run per call and never overlaps', async () => {
   const gate = Promise.withResolvers<void>();
@@ -436,17 +469,26 @@ it('leaves a run needing auth when its generation cannot be read', async () => {
 });
 
 it('logs an unexpected phase error without details and retries later', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  const failing = vi.fn<Phase>(async () => { throw new Error('Plan text and ghu_secret'); });
-  const { engine, store, clock, run } = fixture({ githubPlanning: failing });
-  await engine.runNext();
-  expect(log).toHaveBeenCalledExactlyOnceWith('Team run worker failed.');
-  expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    const failing = vi.fn<Phase>(async () => { throw new Error('Plan text and ghu_secret'); });
+    const { engine, store, clock, run } = fixture({ githubPlanning: failing });
+    await engine.runNext();
+    const workerErrors = () => exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'TEAM_RUN_WORKER_FAILED',
+    );
+    expect(workerErrors()).toHaveLength(1);
+    expect(JSON.stringify(exporter.getFinishedLogRecords())).not.toMatch(/Plan text|ghu_secret/);
+    expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
 
-  const { engine: other, open } = fixture();
-  open.mockRejectedValueOnce(new ApiFailure('TEMPORARILY_UNAVAILABLE'));
-  await other.runNext();
-  expect(log).toHaveBeenCalledTimes(2);
+    const { engine: other, open } = fixture();
+    open.mockRejectedValueOnce(new ApiFailure('TEMPORARILY_UNAVAILABLE'));
+    await other.runNext();
+    expect(workerErrors()).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('treats a rejected grant or a rate limit during a phase as the provider asks', async () => {
@@ -1054,24 +1096,32 @@ it('advances the generation past an unknown piece effect, blocking only that pie
 });
 
 it('deduplicates safe worker failure notes and supports immediate refreshRun', async () => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  let failCount = 2;
-  const planningPhase = vi.fn<Phase>(async () => {
-    if (failCount-- > 0) throw new ApiFailure('PROVIDER_ERROR');
-  });
-  const { engine, store, clock, run } = fixture({ githubPlanning: planningPhase });
-  await engine.runNext();
-  clock.now += pollMs.waiting;
-  await engine.runNext();
-  // Two identical failures produce one deduplicated activity note.
-  const notes = store.activity(run.id, 10).filter(({ kind }) => kind === 'note');
-  expect(notes.map(({ label }) => label)).toEqual(['GitHub status check failed (PROVIDER_ERROR); retrying automatically']);
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    let failCount = 2;
+    const planningPhase = vi.fn<Phase>(async () => {
+      if (failCount-- > 0) throw new ApiFailure('PROVIDER_ERROR');
+    });
+    const { engine, store, clock, run } = fixture({ githubPlanning: planningPhase });
+    await engine.runNext();
+    clock.now += pollMs.waiting;
+    await engine.runNext();
+    // Two identical failures produce one deduplicated activity note.
+    const notes = store.activity(run.id, 10).filter(({ kind }) => kind === 'note');
+    expect(notes.map(({ label }) => label)).toEqual(['GitHub status check failed (PROVIDER_ERROR); retrying automatically']);
 
-  // refreshRun advances immediately even before nextPollAt arrives.
-  store.schedule(run.id, clock.now + 60_000);
-  await engine.refreshRun(run.id);
-  expect(planningPhase).toHaveBeenCalledTimes(3);
-  expect(log).toHaveBeenCalledTimes(2);
+    // refreshRun advances immediately even before nextPollAt arrives.
+    store.schedule(run.id, clock.now + 60_000);
+    await engine.refreshRun(run.id);
+    expect(planningPhase).toHaveBeenCalledTimes(3);
+    const workerErrors = exporter.getFinishedLogRecords().filter(
+      (r) => r.severityText === 'ERROR' && r.body === 'OPERATION_FAILED' && r.attributes['error.code'] === 'TEAM_RUN_WORKER_FAILED',
+    );
+    expect(workerErrors).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('ends an evidence-held run if the parent issue is deleted', async () => {
@@ -1438,6 +1488,7 @@ it('expires conflict resolution locally before opening provider access', async (
 });
 
 it('retires the resolver row when conflict resolution expires', async () => {
+  const recordAttempt = vi.spyOn(domainTelemetry, 'recordConflictAttempt');
   const { clock, store, engine, run } = fixture();
   store.transition(run.id, ['planning'], 'resolving_conflicts');
   store.startConflictStage(run.id, 'head-1');
@@ -1459,6 +1510,9 @@ it('retires the resolver row when conflict resolution expires', async () => {
 
   expect(store.activeSession(run.id, 'resolver', null)).toBeUndefined();
   expect(store.sessions(run.id).find(({ id }) => id === resolver.id)?.active).toBe(false);
+  expect(recordAttempt).toHaveBeenCalledExactlyOnceWith('failed', 'owner', 1);
+  await engine.runNext();
+  expect(recordAttempt).toHaveBeenCalledTimes(1);
 });
 
 it('wakes a resolving run no later than its copied conflict deadline after rate limiting', async () => {
@@ -3352,10 +3406,13 @@ it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualE
   });
   const revokeRunLeases = vi.fn(async () => {});
   const onTerminal = vi.fn();
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
 
   const engine = createRunEngine({
     store,
     effects,
+    activityIngest,
     access: {
       open: async () => { throw new Error('BYOC must use openRepository, never portal Copilot open'); },
       openRepository: async () => ports.github,
@@ -3389,11 +3446,665 @@ it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualE
   store.schedule(run.id, clock.now);
   expect(store.nextDue(clock.now)).toBeUndefined();
 
-  // Stopping revokes leases, transitions to stopped, and notifies onTerminal.
+  // Stopping revokes leases, transitions to stopped, finalizes activity, and notifies onTerminal.
   store.transition(run.id, ['needs_recovery'], 'stopping');
   store.schedule(run.id, clock.now);
   await engine.runNext();
   expect(revokeRunLeases).toHaveBeenCalledWith(run.id, 'RUN_STOPPED');
   expect(onTerminal).toHaveBeenCalledWith(run.id);
   expect(store.run(run.id)!.state).toBe('stopped');
+  expect(store.run(run.id)!.activityFinalizedAt).toBe(clock.now);
+});
+
+it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS_LOST/ISSUE_GONE/factory_managed, and drains deferred github_managed finalizations with 5s/15s/30s backoff', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 10_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now });
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const doneEvents: ActivityStreamMessage[] = [];
+
+  const open = vi.fn<RunAccess['open']>(async () => ports);
+  const openLocal = vi.fn<NonNullable<RunAccess['openLocal']>>(async () => ({
+    github: ports.github,
+    host: toPullRequestHostPort(ports.github),
+    remoteUrl: 'https://github.com/org/repo.git',
+    gitAuth: async () => ({ username: 'x-access-token', token: 'tok' }),
+    copilotToken: async () => 'ghu_tok',
+    author: { name: 'Alice', email: 'alice@example.com' },
+  }));
+  const workspace: GitWorkspacePort = {
+    ensureWorkspace: vi.fn(async ({ runId }) => ({
+      workspacePath: join(tmpdir(), runId), relativePath: runId,
+      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, diverged: false,
+    })),
+    resetToHead: vi.fn(async () => {}),
+    validateChanges: vi.fn(async () => ({ ok: true as const, files: [] })),
+    diffFiles: vi.fn(async () => []),
+    readFile: vi.fn(async () => null),
+    commitAll: vi.fn(async () => null),
+    push: vi.fn(async ({ expectedSha }) => ({ sha: expectedSha })),
+    syncBaseAndTestMerge: vi.fn(async () => ({
+      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
+    })),
+    startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    abortMergeIfActive: vi.fn(async () => {}),
+    scanConflictMarkers: vi.fn(async () => 'clean' as const),
+    isAncestor: vi.fn(async () => true),
+    cleanup: vi.fn(async () => {}),
+  };
+  const supervisor: LocalSessionSupervisor = {
+    enqueue: vi.fn(),
+    isLive: vi.fn(() => false),
+    abortForRun: vi.fn(async () => {}),
+    abortAll: vi.fn(async () => {}),
+    recoverInterrupted: vi.fn(() => 0),
+  };
+
+  const engine = createRunEngine({
+    store,
+    effects,
+    access: { open, openLocal },
+    activityIngest,
+    local: { workspace, supervisor, workspacesRoot: tmpdir() },
+    now,
+    phases: {
+      githubPlanning: async (ctx) => {
+        ctx.store.addActivity(ctx.run.id, 'note', 'Engine observation note');
+        ctx.store.setPull(ctx.run.id, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'a'.repeat(40) });
+      },
+      githubWatch,
+    },
+    localPhases: {
+      factoryWatch: async (lctx) => {
+        lctx.store.transition(lctx.run.id, ['ready_for_review'], 'completed', { attentionCode: null, attentionNote: null });
+      },
+    },
+  });
+
+  const ensureIssue = (number: number) => {
+    if (!ports.state.issues.some((i) => i.number === number)) {
+      ports.state.issues.push({
+        number,
+        id: String(100_000 + number),
+        url: `https://github.com/org/repo/issues/${number}`,
+        state: 'open',
+        title: `Issue #${number}`,
+        body: '',
+        assigneeLogins: [],
+        authorLogin: 'alice',
+        createdAt: 0,
+        subIssueIds: [],
+        blockedByIds: [],
+        assignment: null,
+      });
+    }
+  };
+  for (const num of [43, 44, 45, 46, 47, 48, 49]) ensureIssue(num);
+
+  // 1. Engine mirrors engine.* lifecycle events (note, pull_head_changed, checks_updated, review_verdict)
+  const rObs = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 42 });
+  store.createPieces(rObs.id, plan);
+  const revSess = store.addSession({
+    runId: rObs.id, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed',
+    model: 'claude-sonnet-4', reasoningEffort: null, sessionId: 'rev-1', headSha: 'a'.repeat(40), pendingTurnId: null,
+  });
+  const obsRound = store.addRound({ runId: rObs.id, pieceId: 'p1', headSha: 'a'.repeat(40), reviewerSession: revSess.id });
+  await engine.refreshRun(rObs.id);
+  const obsEvents = store.activityEvents(rObs.id, { minLevel: 'trace', limit: 100 });
+  expect(obsEvents.some((e) => e.sdkType === 'engine.note' && e.title.includes('Engine observation note'))).toBe(true);
+  expect(obsEvents.some((e) => e.sdkType === 'engine.pull_head_changed' && e.payload['headSha'] === 'a'.repeat(40))).toBe(true);
+
+  // Exercise checks_updated + review_verdict mirroring via a custom phase update
+  const rChecks = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 49 });
+  store.createPieces(rChecks.id, plan);
+  const revSess2 = store.addSession({
+    runId: rChecks.id, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed',
+    model: 'claude-sonnet-4', reasoningEffort: null, sessionId: 'rev-2', headSha: 'b'.repeat(40), pendingTurnId: null,
+  });
+  const round2 = store.addRound({ runId: rChecks.id, pieceId: 'p1', headSha: 'b'.repeat(40), reviewerSession: revSess2.id });
+  expect(obsRound.attempt).toBe(1);
+  const checksEngine = createRunEngine({
+    store, effects, access: { open }, activityIngest, now,
+    phases: {
+      githubPlanning: async (ctx) => {
+        ctx.store.updatePiece(ctx.run.id, 'p1', {
+          prNumber: 99, prUrl: 'https://github.com/org/repo/pull/99', headSha: 'b'.repeat(40),
+          checks: 'passed', checksPassed: 3, checksTotal: 3,
+        });
+        ctx.store.updateRound(ctx.run.id, 'p1', round2.attempt, {
+          state: 'posted',
+          verdict: { verdict: 'approve', findings: [] },
+        });
+      },
+    },
+  });
+  await checksEngine.refreshRun(rChecks.id);
+  const checkEvents = store.activityEvents(rChecks.id, { minLevel: 'trace', limit: 100 });
+  expect(checkEvents.some((e) => e.sdkType === 'engine.checks_updated' && e.status === 'succeeded')).toBe(true);
+  expect(checkEvents.some((e) => e.sdkType === 'engine.review_verdict' && e.status === 'succeeded')).toBe(true);
+
+  // 2. Immediate finalization on ISSUE_GONE
+  const rGone = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 999 });
+  bus.subscribe(rGone.id, (m) => { if (m.type === 'done') doneEvents.push(m); });
+  await engine.refreshRun(rGone.id);
+  expect(store.run(rGone.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+  expect(store.run(rGone.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(doneEvents.some((m) => m.type === 'done' && m.runId === rGone.id && m.finalized)).toBe(true);
+
+  // 3. Immediate finalization on ACCESS_LOST (CONNECTION_REMOVED)
+  const rAccess = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 43 });
+  bus.subscribe(rAccess.id, (m) => { if (m.type === 'done') doneEvents.push(m); });
+  open.mockRejectedValueOnce(new RunAccessLost('CONNECTION_REMOVED'));
+  await expect(engine.refreshRun(rAccess.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(store.run(rAccess.id)).toMatchObject({ state: 'stopped', attentionCode: 'CONNECTION_REMOVED' });
+  expect(store.run(rAccess.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(doneEvents.some((m) => m.type === 'done' && m.runId === rAccess.id && m.finalized)).toBe(true);
+
+  // 4. Immediate finalization on mergeRun
+  const rMerge = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 44 });
+  const { pullNumber } = ports.copilot.openPull({ closes: 44, files: { 'src/x.ts': 'export const x = 1;' } });
+  const mergePull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  mergePull.draft = false;
+  store.setPull(rMerge.id, { number: pullNumber, url: mergePull.url, headSha: mergePull.headSha, draft: false });
+  store.transition(rMerge.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(rMerge.id, mergePull.headSha);
+  store.updateConflictStage(rMerge.id, { outcome: 'skipped', expectedHeadSha: mergePull.headSha });
+  bus.subscribe(rMerge.id, (m) => { if (m.type === 'done') doneEvents.push(m); });
+  await expect(engine.mergeRun('alice', rMerge.id, {
+    requestId: 'merge-fin-1', method: 'squash', expectedHeadSha: mergePull.headSha,
+  })).resolves.toEqual({ status: 'merged' });
+  expect(store.run(rMerge.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(doneEvents.some((m) => m.type === 'done' && m.runId === rMerge.id && m.state === 'completed')).toBe(true);
+
+  // 5. Immediate finalization on completed factory_managed run when no live session remains
+  const rLocal = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 45 });
+  store.transition(rLocal.id, ['planning'], 'ready_for_review');
+  bus.subscribe(rLocal.id, (m) => { if (m.type === 'done') doneEvents.push(m); });
+  await engine.refreshRun(rLocal.id);
+  expect(store.run(rLocal.id)?.state).toBe('completed');
+  expect(store.run(rLocal.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(doneEvents.some((m) => m.type === 'done' && m.runId === rLocal.id && m.state === 'completed')).toBe(true);
+
+  // 6. Deferred finalization: transient task observation failure retries 3 times with 5s/15s/30s backoff, then force-finalizes with warn engine.finalization_incomplete
+  const rDefer = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 46 });
+  store.addSession({
+    runId: rDefer.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'gh-task-defer', headSha: null, pendingTurnId: null,
+  });
+  store.transition(rDefer.id, ['planning'], 'completed');
+  expect(store.run(rDefer.id)?.activityFinalizedAt).toBeNull();
+  bus.subscribe(rDefer.id, (m) => { if (m.type === 'done') doneEvents.push(m); });
+
+  const taskSpy = vi.spyOn(ports.tasks, 'task').mockRejectedValue(new ApiFailure('PROVIDER_ERROR'));
+
+  // Attempt 1 fails -> backoff 5s
+  await engine.advanceFinalizations();
+  expect(taskSpy).toHaveBeenCalledTimes(1);
+  expect(store.run(rDefer.id)?.activityFinalizedAt).toBeNull();
+
+  // Before 5s backoff elapses -> skipped
+  clock.now += 4_999;
+  await engine.advanceFinalizations();
+  expect(taskSpy).toHaveBeenCalledTimes(1);
+  expect(store.run(rDefer.id)?.activityFinalizedAt).toBeNull();
+
+  // At +5s -> attempt 2 fails -> backoff 15s
+  clock.now += 1;
+  await engine.advanceFinalizations();
+  expect(taskSpy).toHaveBeenCalledTimes(2);
+  expect(store.run(rDefer.id)?.activityFinalizedAt).toBeNull();
+
+  // Before 15s backoff elapses -> skipped
+  clock.now += 14_999;
+  await engine.advanceFinalizations();
+  expect(taskSpy).toHaveBeenCalledTimes(2);
+
+  // At +15s -> attempt 3 fails -> exhausted -> force-finalizes with warn engine.finalization_incomplete
+  clock.now += 1;
+  await engine.advanceFinalizations();
+  expect(taskSpy).toHaveBeenCalledTimes(3);
+  expect(store.run(rDefer.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.activityEvents(rDefer.id, { minLevel: 'warn' })).toEqual(expect.arrayContaining([
+    expect.objectContaining({ sdkType: 'engine.finalization_incomplete', level: 2, category: 'lifecycle' }),
+  ]));
+  expect(doneEvents.some((m) => m.type === 'done' && m.runId === rDefer.id && m.finalized)).toBe(true);
+
+  // 7. Permanent ACCESS_LOST during advanceFinalizations force-finalizes immediately with warn engine.finalization_incomplete
+  taskSpy.mockRestore();
+  const rPerm = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 47 });
+  store.addSession({
+    runId: rPerm.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'gh-task-perm', headSha: null, pendingTurnId: null,
+  });
+  store.transition(rPerm.id, ['planning'], 'stopped');
+  open.mockRejectedValueOnce(new RunAccessLost('ACCESS_LOST'));
+  await engine.advanceFinalizations();
+  expect(store.run(rPerm.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.activityEvents(rPerm.id, { minLevel: 'warn' })).toEqual(expect.arrayContaining([
+    expect.objectContaining({ sdkType: 'engine.finalization_incomplete', level: 2 }),
+  ]));
+
+  // 8. After restart downtime > 60s, advanceFinalizations starts a fresh recovery window and attempts at least one drain;
+  //    if that fails transiently and then 60s elapse within the recovery window, it force-finalizes with FINALIZATION_TIMEOUT
+  const rTimeout = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 48 });
+  store.addSession({
+    runId: rTimeout.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: 'gh-task-timeout', headSha: null, pendingTurnId: null,
+  });
+  store.transition(rTimeout.id, ['planning'], 'stopped');
+  clock.now += 120_000; // simulates >60s downtime before restart
+  const timeoutSpy = vi.spyOn(ports.tasks, 'task').mockRejectedValueOnce(new Error('transient after restart'));
+  await engine.advanceFinalizations();
+  expect(timeoutSpy).toHaveBeenCalledTimes(1);
+  expect(store.run(rTimeout.id)?.activityFinalizedAt).toBeNull();
+  clock.now += 60_000;
+  await engine.advanceFinalizations();
+  expect(store.run(rTimeout.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.activityEvents(rTimeout.id, { minLevel: 'warn' })).toEqual(expect.arrayContaining([
+    expect.objectContaining({ sdkType: 'engine.finalization_incomplete', level: 2 }),
+  ]));
+  timeoutSpy.mockRestore();
+
+  // 9. github_managed terminal transition during refreshRun whose initial final observation fails transiently,
+  //    then succeeds on retry via advanceFinalizations() (capturing github.* observations and finalizing cleanly)
+  ensureIssue(50);
+  const rRecover = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 50 });
+  const recTaskId = ports.copilot.newTask(44, 'completed');
+  const recTask = ports.state.tasks.find((t) => t.id === recTaskId)!;
+  recTask.model = 'claude-sonnet-5';
+  recTask.usage = { aiCredits: 1.25, premiumRequests: 1 };
+  store.createPieces(rRecover.id, plan);
+  store.addSession({
+    runId: rRecover.id, pieceId: 'p1', role: 'implementer', workMode: 'github_managed',
+    model: 'auto', reasoningEffort: null, sessionId: recTaskId, headSha: null, pendingTurnId: null,
+  });
+  const recEngine = createRunEngine({
+    store, effects, access: { open }, activityIngest, now,
+    phases: {
+      githubPlanning: async (ctx) => {
+        ctx.store.transition(ctx.run.id, ['planning'], 'completed');
+      },
+    },
+  });
+  const onceFail = vi.spyOn(ports.tasks, 'task').mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await recEngine.refreshRun(rRecover.id);
+  expect(store.run(rRecover.id)?.state).toBe('completed');
+  expect(store.run(rRecover.id)?.activityFinalizedAt).toBeNull();
+  onceFail.mockRestore();
+
+  // After 5s backoff, advanceFinalizations() succeeds and emits github.* observations without finalization_incomplete
+  clock.now += 5_000;
+  await recEngine.advanceFinalizations();
+  expect(store.run(rRecover.id)?.activityFinalizedAt).toBe(clock.now);
+  const recEvents = store.activityEvents(rRecover.id, { minLevel: 'trace', limit: 50 });
+  expect(recEvents.some((e) => e.sdkType === 'github.task_state')).toBe(true);
+  expect(recEvents.some((e) => e.sdkType === 'github.model_resolved')).toBe(true);
+  expect(recEvents.some((e) => e.sdkType === 'github.usage_observed')).toBe(true);
+  expect(recEvents.some((e) => e.sdkType === 'engine.finalization_incomplete')).toBe(false);
+
+  // 10. Stopping path persists providerState and deduplicates unchanged github.task_state polls while capturing transitions
+  ensureIssue(51);
+  const rStopGh = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 51 });
+  const stopTaskId = ports.copilot.newTask(44, 'in_progress');
+  const stopSession = store.addSession({
+    runId: rStopGh.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: stopTaskId, headSha: null, pendingTurnId: 'assign:plan:1',
+  });
+  store.updateSession(stopSession.id, { providerState: 'in_progress' });
+  store.appendActivityEvent({
+    runId: rStopGh.id,
+    pieceId: null,
+    sessionRowId: stopSession.id,
+    runtimeSource: 'github_managed',
+    eventId: `github:task:${stopTaskId}`,
+    sourceVersion: `github:task_state:${stopSession.id}:${stopTaskId}:t1:in_progress`,
+    sdkType: 'github.task_state',
+    category: 'lifecycle',
+    level: 3,
+    status: 'running',
+    title: 'GitHub task in progress',
+    payload: { taskId: stopTaskId, state: 'in_progress' },
+    occurredAt: clock.now,
+  });
+  store.transition(rStopGh.id, ['planning'], 'stopping');
+  await engine.refreshRun(rStopGh.id);
+  // First unchanged poll during stopping does NOT duplicate in_progress
+  expect(
+    store.activityEvents(rStopGh.id, { minLevel: 'trace', limit: 50 })
+      .filter((e) => e.sdkType === 'github.task_state')
+      .map((e) => e.payload['state']),
+  ).toEqual(['in_progress']);
+  // Transition to queued -> back to in_progress during stopping records both
+  ports.copilot.task(stopTaskId, 'queued');
+  await engine.refreshRun(rStopGh.id);
+  ports.copilot.task(stopTaskId, 'in_progress');
+  await engine.refreshRun(rStopGh.id);
+  expect(
+    store.activityEvents(rStopGh.id, { minLevel: 'trace', limit: 50 })
+      .filter((e) => e.sdkType === 'github.task_state')
+      .map((e) => e.payload['state']),
+  ).toEqual(['in_progress', 'queued', 'in_progress']);
+
+  // 11. Connection removal (immediate finalization) defers finalization while a factory_managed session is still live
+  let localLive = true;
+  const liveRun = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 52 });
+  const liveSess = store.addSession({
+    runId: liveRun.id, pieceId: null, role: 'planner', workMode: 'factory_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: null, headSha: null, pendingTurnId: null,
+  });
+  store.addLocalTurn({
+    sessionRowId: liveSess.id, runId: liveRun.id, passKind: 'planner_initial', baseSha: 'a'.repeat(40),
+  });
+  const liveEngine = createRunEngine({
+    store,
+    effects,
+    access: {
+      open: vi.fn(async () => { throw new RunAccessLost('CONNECTION_REMOVED'); }),
+      openLocal: vi.fn(async () => { throw new RunAccessLost('CONNECTION_REMOVED'); }),
+    },
+    local: {
+      workspace: {
+        provision: vi.fn(),
+        prepareBranch: vi.fn(),
+        hasChanges: vi.fn(),
+        commitAll: vi.fn(),
+        push: vi.fn(),
+        cleanup: vi.fn(async () => {}),
+        ensureDirectory: vi.fn(),
+        readFile: vi.fn(),
+        listFiles: vi.fn(),
+        diffNameOnly: vi.fn(),
+        headSha: vi.fn(),
+        resetHard: vi.fn(),
+      } as unknown as NonNullable<Parameters<typeof createRunEngine>[0]['local']>['workspace'],
+      supervisor: {
+        enqueue: vi.fn(),
+        isLive: vi.fn(() => localLive),
+        abortForRun: vi.fn(async () => {}),
+        abortAll: vi.fn(async () => {}),
+        recoverInterrupted: vi.fn(() => 0),
+      },
+      workspacesRoot: '/tmp/ws',
+      visualUploader: null,
+    },
+    activityIngest,
+    now: () => clock.now,
+  });
+  await liveEngine.refreshRun(liveRun.id).catch(() => {});
+  expect(store.run(liveRun.id)?.state).toBe('stopped');
+  expect(store.run(liveRun.id)?.activityFinalizedAt).toBeNull();
+  localLive = false;
+  await liveEngine.advanceFinalizations();
+  expect(store.run(liveRun.id)?.activityFinalizedAt).toBe(clock.now);
+
+  // 12. Ownership epoch step-down during an awaited final drain aborts writes and never emits stale terminal done
+  ensureIssue(53);
+  const rEpoch = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 53 });
+  const epochTaskId = ports.copilot.newTask(44, 'completed');
+  store.addSession({
+    runId: rEpoch.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: epochTaskId, headSha: null, pendingTurnId: null,
+  });
+  store.transition(rEpoch.id, ['planning'], 'stopped');
+  const epochDone: ActivityStreamMessage[] = [];
+  const unsubEpoch = bus.subscribe(rEpoch.id, (m) => epochDone.push(m));
+  const realTask = ports.tasks.task.bind(ports.tasks);
+  const epochSpy = vi.spyOn(ports.tasks, 'task').mockImplementationOnce(async (id) => {
+    // Simulate remote takeover flipping the run to active mirrored at a higher epoch while awaiting GitHub
+    db.prepare("UPDATE runs SET sync_mode='mirrored', ownership_epoch=ownership_epoch+1, state='working' WHERE id=?").run(rEpoch.id);
+    return realTask(id);
+  });
+  await engine.advanceFinalizations();
+  epochSpy.mockRestore();
+  unsubEpoch();
+  expect(store.run(rEpoch.id)?.activityFinalizedAt).toBeNull();
+  expect(store.activityEvents(rEpoch.id, { minLevel: 'trace', limit: 50 }).some((e) => e.sdkType === 'github.task_state')).toBe(false);
+  expect(epochDone.some((m) => m.type === 'done')).toBe(false);
+
+  // 13. advanceFinalizations bounds per-tick provider drains (default 3) so a backlog cannot stall active runs
+  const backlogIds: string[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    ensureIssue(60 + i);
+    const bRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 60 + i });
+    const bTask = ports.copilot.newTask(44, 'completed');
+    store.addSession({
+      runId: bRun.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+      model: 'gpt-5', reasoningEffort: null, sessionId: bTask, headSha: null, pendingTurnId: null,
+    });
+    store.transition(bRun.id, ['planning'], 'stopped');
+    backlogIds.push(bRun.id);
+  }
+  await engine.advanceFinalizations();
+  const finalizedAfterTick1 = backlogIds.filter((id) => store.run(id)?.activityFinalizedAt !== null);
+  expect(finalizedAfterTick1).toHaveLength(3);
+  await engine.advanceFinalizations();
+  const finalizedAfterTick2 = backlogIds.filter((id) => store.run(id)?.activityFinalizedAt !== null);
+  expect(finalizedAfterTick2).toHaveLength(5);
+});
+
+it('prunes debug and trace activity events after 30 days while retaining error, warn, and info events', async () => {
+  const { db, clock, store, engine, run } = fixture();
+  store.transition(run.id, ['planning'], 'completed');
+  store.markActivityFinalized(run.id, clock.now);
+
+  for (const [level, sdkType] of [
+    [1, 'session.error'],
+    [2, 'session.warning'],
+    [3, 'tool.execution_start'],
+    [4, 'assistant.reasoning'],
+    [5, 'tool.shell_output'],
+  ] as const) {
+    store.appendActivityEvent({
+      runId: run.id,
+      runtimeSource: 'factory_managed',
+      eventId: `ev-${level}`,
+      sdkType,
+      category: 'lifecycle',
+      level,
+      status: 'info',
+      title: `Event level ${level}`,
+      payload: {},
+      occurredAt: clock.now,
+    });
+  }
+
+  // Advance 31 days and trigger retention sweep via recoverInterrupted() / runNext()
+  clock.now += 31 * 86_400_000;
+  engine.recoverInterrupted();
+
+  const remaining = store.activityEvents(run.id, { minLevel: 'trace', limit: 50 });
+  expect(remaining.filter((e) => e.sdkType !== 'engine.state_changed').map((e) => e.level)).toEqual([1, 2, 3]);
+  expect(remaining.every((e) => e.level <= 3)).toBe(true);
+  expect(db.prepare('SELECT count(*) AS c FROM run_activity_events WHERE run_id = ? AND level >= 4').get(run.id)).toEqual({ c: 0 });
+});
+
+it('persists terminal engine.state_changed before setting activity_finalized_at or notifying done across async workspace cleanup', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 20_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const bus = createActivityEventBus();
+  const baseIngest = createActivityIngest({ store, bus, now });
+
+  const finalizeSnapshots: Array<{ runId: string; state: string; finalizedBefore: number | null; stateChangedTitles: string[] }> = [];
+  const activityIngest = {
+    record: baseIngest.record,
+    recordMany: baseIngest.recordMany,
+    finalize(runId: string, state: string, at?: number): void {
+      const events = store.activityEvents(runId, { minLevel: 'trace', limit: 100 });
+      finalizeSnapshots.push({
+        runId,
+        state,
+        finalizedBefore: store.run(runId)?.activityFinalizedAt ?? null,
+        stateChangedTitles: events.filter((e) => e.sdkType === 'engine.state_changed').map((e) => e.title),
+      });
+      baseIngest.finalize(runId, state, at);
+    },
+  };
+
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const open = vi.fn<RunAccess['open']>(async () => ports);
+  const openLocal = vi.fn<NonNullable<RunAccess['openLocal']>>(async () => ({
+    github: ports.github,
+    host: toPullRequestHostPort(ports.github),
+    remoteUrl: 'https://github.com/org/repo.git',
+    gitAuth: async () => ({ username: 'x-access-token', token: 'tok' }),
+    copilotToken: async () => 'ghu_tok',
+    author: { name: 'Alice', email: 'alice@example.com' },
+  }));
+
+  let cleanupStarted: (() => void) | null = null;
+  let releaseCleanup: (() => void) | null = null;
+  const armCleanupGate = () => {
+    const started = new Promise<void>((resolve) => { cleanupStarted = resolve; });
+    const release = new Promise<void>((resolve) => { releaseCleanup = resolve; });
+    return { started, release: () => releaseCleanup?.(), gate: release };
+  };
+  let activeCleanupGate: Promise<void> = Promise.resolve();
+
+  const workspace: GitWorkspacePort = {
+    ensureWorkspace: vi.fn(async ({ runId }) => ({
+      workspacePath: join(tmpdir(), runId), relativePath: runId,
+      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, diverged: false,
+    })),
+    resetToHead: vi.fn(async () => {}),
+    validateChanges: vi.fn(async () => ({ ok: true as const, files: [] })),
+    diffFiles: vi.fn(async () => []),
+    readFile: vi.fn(async () => null),
+    commitAll: vi.fn(async () => null),
+    push: vi.fn(async ({ expectedSha }) => ({ sha: expectedSha })),
+    syncBaseAndTestMerge: vi.fn(async () => ({
+      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
+    })),
+    startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    abortMergeIfActive: vi.fn(async () => {}),
+    scanConflictMarkers: vi.fn(async () => 'clean' as const),
+    isAncestor: vi.fn(async () => true),
+    cleanup: vi.fn(async () => {
+      cleanupStarted?.();
+      await activeCleanupGate;
+    }),
+  };
+  const supervisor: LocalSessionSupervisor = {
+    enqueue: vi.fn(),
+    isLive: vi.fn(() => false),
+    abortForRun: vi.fn(async () => {}),
+    abortAll: vi.fn(async () => {}),
+    recoverInterrupted: vi.fn(() => 0),
+  };
+
+  const engine = createRunEngine({
+    store,
+    effects,
+    access: { open, openLocal },
+    activityIngest,
+    local: { workspace, supervisor, workspacesRoot: tmpdir() },
+    now,
+  });
+
+  const seedWs = (id: string) => store.upsertWorkspace({
+    runId: id, branchName: `factory/issue-${id.slice(0, 8)}`, workspacePath: id,
+    baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, state: 'busy', retainUntil: null,
+  });
+
+  // 1. finishMerged (mergeRun) with pending async cleanupWorkspace
+  const rMerge = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 42 });
+  seedWs(rMerge.id);
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/m.ts': 'export const m = 1;' } });
+  const mergePull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  mergePull.draft = false;
+  store.setPull(rMerge.id, { number: pullNumber, url: mergePull.url, headSha: mergePull.headSha, draft: false });
+  store.transition(rMerge.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(rMerge.id, mergePull.headSha);
+  store.updateConflictStage(rMerge.id, { outcome: 'skipped', expectedHeadSha: mergePull.headSha });
+
+  const mergeMessages: ActivityStreamMessage[] = [];
+  bus.subscribe(rMerge.id, (m) => mergeMessages.push(m));
+  const mergeGate = armCleanupGate();
+  activeCleanupGate = mergeGate.gate;
+  const mergePromise = engine.mergeRun('alice', rMerge.id, {
+    requestId: 'merge-async-cleanup-1', method: 'squash', expectedHeadSha: mergePull.headSha,
+  });
+  await mergeGate.started;
+
+  expect(store.run(rMerge.id)?.state).toBe('completed');
+  expect(store.run(rMerge.id)?.activityFinalizedAt).toBeNull();
+  expect(mergeMessages.some((m) => m.type === 'done')).toBe(false);
+
+  mergeGate.release();
+  await expect(mergePromise).resolves.toEqual({ status: 'merged' });
+  expect(store.run(rMerge.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.workspace(rMerge.id)?.state).toBe('cleaned');
+  expect(finalizeSnapshots[0]).toMatchObject({ runId: rMerge.id, state: 'completed', finalizedBefore: null });
+  expect(finalizeSnapshots[0]!.stateChangedTitles).toContain('Completed');
+  const mergeStateIdx = mergeMessages.findIndex((m) => m.type === 'event' && m.event.sdkType === 'engine.state_changed');
+  const mergeDoneIdx = mergeMessages.findIndex((m) => m.type === 'done');
+  expect(mergeStateIdx).toBeGreaterThanOrEqual(0);
+  expect(mergeDoneIdx).toBeGreaterThan(mergeStateIdx);
+
+  // 2. stopLocal with pending async cleanupWorkspace
+  const rStop = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 42 });
+  seedWs(rStop.id);
+  store.transition(rStop.id, ['planning'], 'stopping');
+
+  const stopMessages: ActivityStreamMessage[] = [];
+  bus.subscribe(rStop.id, (m) => stopMessages.push(m));
+  const stopGate = armCleanupGate();
+  activeCleanupGate = stopGate.gate;
+  const stopPromise = engine.refreshRun(rStop.id);
+  await stopGate.started;
+
+  expect(store.run(rStop.id)?.state).toBe('stopped');
+  expect(store.run(rStop.id)?.activityFinalizedAt).toBeNull();
+  expect(stopMessages.some((m) => m.type === 'done')).toBe(false);
+
+  stopGate.release();
+  await stopPromise;
+  expect(store.run(rStop.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.workspace(rStop.id)?.state).toBe('cleaned');
+  expect(finalizeSnapshots[1]).toMatchObject({ runId: rStop.id, state: 'stopped', finalizedBefore: null });
+  expect(finalizeSnapshots[1]!.stateChangedTitles).toContain('Stopped');
+  const stopStateIdx = stopMessages.findIndex((m) => m.type === 'event' && m.event.sdkType === 'engine.state_changed');
+  const stopDoneIdx = stopMessages.findIndex((m) => m.type === 'done');
+  expect(stopStateIdx).toBeGreaterThanOrEqual(0);
+  expect(stopDoneIdx).toBeGreaterThan(stopStateIdx);
+
+  // 3. endLocal (ISSUE_GONE) with pending async cleanupWorkspace
+  const rEnd = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 998 });
+  seedWs(rEnd.id);
+
+  const endMessages: ActivityStreamMessage[] = [];
+  bus.subscribe(rEnd.id, (m) => endMessages.push(m));
+  const endGate = armCleanupGate();
+  activeCleanupGate = endGate.gate;
+  const endPromise = engine.refreshRun(rEnd.id);
+  await endGate.started;
+
+  expect(store.run(rEnd.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+  expect(store.run(rEnd.id)?.activityFinalizedAt).toBeNull();
+  expect(endMessages.some((m) => m.type === 'done')).toBe(false);
+
+  endGate.release();
+  await endPromise;
+  expect(store.run(rEnd.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.workspace(rEnd.id)?.state).toBe('cleaned');
+  expect(finalizeSnapshots[2]).toMatchObject({ runId: rEnd.id, state: 'failed', finalizedBefore: null });
+  expect(finalizeSnapshots[2]!.stateChangedTitles).toContain('Failed');
+  const endStateIdx = endMessages.findIndex((m) => m.type === 'event' && m.event.sdkType === 'engine.state_changed');
+  const endDoneIdx = endMessages.findIndex((m) => m.type === 'done');
+  expect(endStateIdx).toBeGreaterThanOrEqual(0);
+  expect(endDoneIdx).toBeGreaterThan(endStateIdx);
 });

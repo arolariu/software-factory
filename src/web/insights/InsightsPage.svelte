@@ -8,6 +8,7 @@
   import { useShell } from '../shell/context.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
+  import { trackAction } from '../telemetry/actions.js';
   import { scopeContextLabel } from '../work/scope-sync.js';
   import InsightsAnalytics from './InsightsAnalytics.svelte';
   import InsightsRunsDrawer from './InsightsRunsDrawer.svelte';
@@ -197,13 +198,16 @@
     nextCursor = null;
     hasPage = false;
     stale = false;
-    void loadRuns(next);
+    return loadRuns(next);
   }
 
   function handleChartSelect(patch: InsightsFilter, mode: 'toggle' | 'replace' = 'toggle') {
     highlightRunId = null;
     if (mode === 'replace') {
-      applyFilter(patch, true);
+      void trackAction('ui.action.insights.filter_change', {
+        'ui.component': 'InsightsPage',
+        'operation.name': 'replace',
+      }, () => applyFilter(patch, true));
       return;
     }
     const base: InsightsFilter = activeDrill && filter ? { ...filter } : {};
@@ -215,22 +219,39 @@
     } else {
       Object.assign(base, patch);
     }
-    applyFilter(base, true);
+    void trackAction('ui.action.insights.filter_change', {
+      'ui.component': 'InsightsPage',
+      'operation.name': 'toggle',
+    }, () => applyFilter(base, true));
   }
 
   function inspectRun(run: InsightsRunPoint | InsightsTopRun) {
     highlightRunId = run.runId;
     const next: InsightsFilter = activeDrill && filter ? { ...filter } : {};
-    applyFilter(next, true);
+    void trackAction('ui.action.insights.drawer_open', {
+      'ui.component': 'InsightsPage',
+      'run.id': run.runId,
+    }, () => applyFilter(next, true));
   }
 
   function openInspector() {
     highlightRunId = null;
     if (activeDrill && filter) {
-      drawerOpen = true;
+      void trackAction('ui.action.insights.drawer_open', { 'ui.component': 'InsightsPage' }, () => {
+        drawerOpen = true;
+      });
       return;
     }
-    applyFilter({}, true);
+    void trackAction('ui.action.insights.drawer_open', { 'ui.component': 'InsightsPage' }, () => applyFilter({}, true));
+  }
+
+  function selectMetric(next: InsightsMetric) {
+    void trackAction('ui.action.insights.tab_change', {
+      'ui.component': 'InsightsPage',
+      'operation.name': next,
+    }, () => {
+      metric = next;
+    });
   }
 
   function toggleUnknown() {
@@ -238,12 +259,24 @@
     if (excludeUnknown && filter?.model === 'Unknown') {
       const next = { ...filter };
       delete next.model;
-      applyFilter(next, drawerOpen);
+      void trackAction('ui.action.insights.filter_change', {
+        'ui.component': 'InsightsPage',
+        'operation.name': 'toggle_unknown',
+      }, () => applyFilter(next, drawerOpen));
       return;
     }
     if (activeDrill && filter) {
-      applyFilter({ ...filter }, drawerOpen);
+      const current = { ...filter };
+      void trackAction('ui.action.insights.filter_change', {
+        'ui.component': 'InsightsPage',
+        'operation.name': 'toggle_unknown',
+      }, () => applyFilter(current, drawerOpen));
+      return;
     }
+    void trackAction('ui.action.insights.filter_change', {
+      'ui.component': 'InsightsPage',
+      'operation.name': 'toggle_unknown',
+    }, () => {});
   }
 
   function removeBarDimension(dimension: keyof InsightsFilter | 'time') {
@@ -256,12 +289,18 @@
     } else {
       delete next[dimension];
     }
-    applyFilter(next, drawerOpen);
+    void trackAction('ui.action.insights.filter_change', {
+      'ui.component': 'InsightsPage',
+      'operation.name': `remove_${String(dimension)}`,
+    }, () => applyFilter(next, drawerOpen));
   }
 
   function onRangeChange(event: Event) {
     range = (event.currentTarget as HTMLSelectElement).value as TimeRange;
-    void loader.load();
+    void trackAction('ui.action.insights.range_change', {
+      'ui.component': 'InsightsPage',
+      'operation.name': range,
+    }, () => loader.load());
   }
 
   async function refreshSnapshot(): Promise<void> {
@@ -281,7 +320,7 @@
       <div class="segmented" role="group" aria-label="Primary metric">
         {#each metricOptions as option (option.id)}
           <button type="button" aria-pressed={metric === option.id}
-            onclick={() => { metric = option.id; }}>{option.label}</button>
+            onclick={() => selectMetric(option.id)}>{option.label}</button>
         {/each}
       </div>
       {#if attribution?.hasUnknown}
@@ -370,7 +409,8 @@
           {#if !drawerOpen}
             <button type="button" class="primary compact" onclick={() => { drawerOpen = true; }}>Open matching runs</button>
           {/if}
-          <button type="button" class="quiet-action" onclick={() => applyFilter({}, drawerOpen)}>Clear all</button>
+          <button type="button" class="quiet-action"
+            onclick={() => void trackAction('ui.action.insights.filter_change', { 'ui.component': 'InsightsPage', 'operation.name': 'clear' }, () => applyFilter({}, drawerOpen))}>Clear all</button>
         </div>
       </div>
     {/if}

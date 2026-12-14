@@ -3,7 +3,6 @@ import type { RunStore } from '../../persistence/run-store.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { PhaseContext } from '../phase.js';
 import type { PullInfo, RunRecord, SessionRecord } from '../types.js';
-import type { ConsoleEventBus } from './console-bus.js';
 import type { GitAuth } from './git-exec.js';
 import type { PullRequestHostPort } from './host-port.js';
 import type { LocalSessionSupervisor } from './local-sessions.js';
@@ -46,7 +45,6 @@ export interface LocalPhaseContext {
   host: PullRequestHostPort;
   workspace: GitWorkspacePort;
   supervisor: LocalSessionSupervisor;
-  consoleBus?: ConsoleEventBus | undefined;
   store: RunStore;
   effects: EffectsRunner;
   phaseCtx: PhaseContext;
@@ -130,8 +128,9 @@ export function recordPostTurnValidationFailure(
 ): void {
   const at = ctx.now();
   const safeSummary = redactAndTruncate(input.summary, { maxChars: 500 }).text;
+  const safeShortSummary = redactAndTruncate(input.summary, { maxChars: 240 }).text;
   const safeDetail = input.detail ? redactAndTruncate(input.detail).text : null;
-  const event = ctx.store.atomic(() => {
+  ctx.store.atomic(() => {
     ctx.store.updateLocalTurn(sessionRowId, {
       failureCategory: 'validation',
       errorCode: input.code,
@@ -139,20 +138,42 @@ export function recordPostTurnValidationFailure(
       errorDetail: safeDetail,
       heartbeatAt: at,
     });
-    return ctx.store.appendLocalSessionEvent({
-      runId: ctx.run.id,
-      sessionRowId,
-      kind: 'error',
-      payload: {
-        failureCategory: 'validation',
-        errorCode: input.code,
-        summary: redactAndTruncate(input.summary, { maxChars: 240 }).text,
-        ...(safeDetail !== null ? { detail: safeDetail } : {}),
-      },
-      occurredAt: at,
-    });
+    if (ctx.phaseCtx.activityIngest) {
+      const sessionRow = ctx.store.sessions(ctx.run.id).find((s) => s.id === sessionRowId);
+      ctx.phaseCtx.activityIngest.record({
+        runId: ctx.run.id,
+        pieceId: sessionRow?.pieceId ?? null,
+        sessionRowId,
+        runtimeSource: 'factory_managed',
+        eventId: `validation:${sessionRowId}:${input.code}:${at}`,
+        sdkType: 'supervisor.validation_error',
+        category: 'error',
+        level: 1,
+        status: 'failed',
+        title: safeShortSummary,
+        payload: {
+          failureCategory: 'validation',
+          errorCode: input.code,
+          summary: safeShortSummary,
+          ...(safeDetail !== null ? { detail: safeDetail } : {}),
+        },
+        occurredAt: at,
+      });
+    } else {
+      ctx.store.appendLocalSessionEvent({
+        runId: ctx.run.id,
+        sessionRowId,
+        kind: 'error',
+        payload: {
+          failureCategory: 'validation',
+          errorCode: input.code,
+          summary: safeShortSummary,
+          ...(safeDetail !== null ? { detail: safeDetail } : {}),
+        },
+        occurredAt: at,
+      });
+    }
   });
-  ctx.consoleBus?.publish(event);
 }
 
 export function commitSubject(branchName: string, commitSha: string): string {

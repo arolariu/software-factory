@@ -1148,11 +1148,60 @@ it('preserves partially checkpointed cumulative totals through reconstruction an
   }
 });
 
-it('populates sessions[].local telemetry on detail() for factory_managed runs, omits it for github_managed, and serves paginated runConsole snapshots', () => {
+it('projects the full unclipped AGENT_QUESTION errorNote into piece.blockerNote unless superseded by a newer retry failure', () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000, { workMode: 'factory_managed' });
+  working(store, runId);
+
+  const fullQuestion =
+    `How should we handle malformed CSV rows with ${'extra context '.repeat(20)}?\nChoices:\n1. Reject with 400\n2. Skip and log`;
+  expect(fullQuestion.length).toBeGreaterThan(250);
+
+  clock.now = 2_000;
+  const implSession = store.addSession({
+    runId, pieceId: 'p1', role: 'implementer', workMode: 'factory_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: 'implement_piece',
+  });
+  store.addLocalTurn({
+    sessionRowId: implSession.id, runId, passKind: 'implement_piece', baseSha: 'a'.repeat(40),
+  });
+  clock.now = 2_500;
+  store.updateLocalTurn(implSession.id, {
+    status: 'failed',
+    errorCode: 'AGENT_QUESTION',
+    errorNote: fullQuestion,
+    endedAt: 2_500,
+  });
+  store.updateSession(implSession.id, { active: false });
+  store.updatePiece(runId, 'p1', { blocker: 'implementer_failed' });
+  // Even though run_activity stores a clipped 200-char label, piece.blockerNote surfaces the FULL question + choices.
+  store.addActivity(runId, 'note', `${fullQuestion.slice(0, 199)}…`, 'p1');
+
+  const detail = reads.detail(alice, runId);
+  expect(detail.pieces.find((p) => p.id === 'p1')?.blockerNote).toBe(fullQuestion);
+
+  // If a subsequent pre-launch retry failure records a newer non-question note, blockerNote surfaces the real failure.
+  clock.now = 4_000;
+  store.addActivity(runId, 'note', 'The run branch diverged from the local workspace; reconcile or retry.', 'p1');
+  const detailAfterFailure = reads.detail(alice, runId);
+  expect(detailAfterFailure.pieces.find((p) => p.id === 'p1')?.blockerNote).toBe(
+    'The run branch diverged from the local workspace; reconcile or retry.',
+  );
+});
+
+it('populates sessions[].local telemetry on detail() for factory_managed runs, omits it for github_managed, and serves filtered paginated runActivity snapshots', () => {
   const { store, reads, create } = fixture();
   const localRunId = create(42, 1_000, { workMode: 'factory_managed' });
+  store.createPieces(localRunId, {
+    summary: 'Plan',
+    pieces: [{ id: 'p1', title: 'Piece 1', scope: 's', acceptanceChecks: ['a'], dependsOn: [] }],
+  });
   const localSess = store.addSession({
     ...session(localRunId, null, 'planner', 'sdk-local-1'),
+    workMode: 'factory_managed',
+  });
+  const implSess = store.addSession({
+    ...session(localRunId, 'p1', 'implementer', 'sdk-local-2'),
     workMode: 'factory_managed',
   });
   store.addLocalTurn({
@@ -1161,6 +1210,10 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     passKind: 'planner_initial',
     baseSha: 'a'.repeat(40),
     promptSummary: 'Plan issue #42',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
   });
   store.updateLocalTurn(localSess.id, {
     status: 'failed',
@@ -1182,20 +1235,74 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
       { status: 'failed', at: 1_600, note: 'LOCAL_TOOL_ERROR_LOOP' },
     ],
   });
-  store.appendLocalSessionEvent({
+  // Legacy / unattributed local turn (null agentPackage/agentName, empty skills/scripts)
+  store.updateSession(localSess.id, { active: false });
+  const legacySess = store.addSession({
+    ...session(localRunId, null, 'planner', 'sdk-local-legacy'),
+    workMode: 'factory_managed',
+  });
+  store.addLocalTurn({
+    sessionRowId: legacySess.id,
     runId: localRunId,
+    passKind: 'planner_fix',
+    baseSha: 'b'.repeat(40),
+  });
+  const evInfo = store.appendActivityEvent({
+    runId: localRunId,
+    pieceId: null,
     sessionRowId: localSess.id,
-    kind: 'status',
+    runtimeSource: 'factory_managed',
+    eventId: 'lifecycle:start',
+    sdkType: 'supervisor.status',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'Starting planner_initial',
     payload: { summary: 'Starting planner_initial' },
     occurredAt: 1_100,
-  });
-  store.appendLocalSessionEvent({
+  })!;
+  const evDebug = store.appendActivityEvent({
     runId: localRunId,
+    pieceId: 'p1',
+    sessionRowId: implSess.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-1',
+    sdkType: 'tool.execution_start',
+    category: 'tool',
+    level: 4,
+    status: 'running',
+    title: 'Running glob',
+    payload: { toolName: 'glob' },
+    occurredAt: 1_200,
+  })!;
+  const evTrace = store.appendActivityEvent({
+    runId: localRunId,
+    pieceId: 'p1',
+    sessionRowId: implSess.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'subagent:sa-1',
+    sdkType: 'subagent.started',
+    category: 'subagent',
+    level: 5,
+    status: 'running',
+    title: 'Subagent trace',
+    payload: { agentName: 'explore' },
+    occurredAt: 1_300,
+  })!;
+  const evError = store.appendActivityEvent({
+    runId: localRunId,
+    pieceId: null,
     sessionRowId: localSess.id,
-    kind: 'error',
-    payload: { summary: 'Exceeded consecutive tool failures.' },
+    runtimeSource: 'factory_managed',
+    eventId: 'error:loop',
+    sdkType: 'supervisor.error',
+    category: 'error',
+    level: 1,
+    status: 'failed',
+    title: 'Exceeded consecutive tool failures.',
+    payload: { errorCode: 'LOCAL_TOOL_ERROR_LOOP' },
     occurredAt: 1_600,
-  });
+  })!;
 
   const detail = reads.detail(alice, localRunId);
   expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
@@ -1214,45 +1321,122 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     failedToolCount: 5,
     promptSummary: 'Plan issue #42',
     lastOutputExcerpt: 'Tried running tests',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
   });
-  expect(detail.sessions[0]?.local?.statusHistory).toHaveLength(3);
+  expect(detail.sessions.find((s) => s.id === localSess.id)?.local?.statusHistory).toHaveLength(3);
+  expect(detail.sessions.find((s) => s.id === legacySess.id)?.local).toMatchObject({
+    passKind: 'planner_fix',
+    agentPackage: null,
+    agentName: null,
+    agentSkills: [],
+    agentScripts: [],
+  });
 
-  // github_managed session leaves `local` undefined
+  // github_managed session leaves `local` undefined and serves unified runActivity too
   const ghRunId = create(43, 2_000, { workMode: 'github_managed' });
-  store.addSession(session(ghRunId, null, 'planner', 'gh-1'));
+  const ghSess = store.addSession(session(ghRunId, null, 'planner', 'gh-1'));
+  store.appendActivityEvent({
+    runId: ghRunId,
+    pieceId: null,
+    sessionRowId: ghSess.id,
+    runtimeSource: 'github_managed',
+    eventId: 'github:task:1',
+    sdkType: 'github.task_state',
+    category: 'lifecycle',
+    level: 3,
+    status: 'running',
+    title: 'GitHub task queued',
+    payload: { state: 'queued' },
+    occurredAt: 2_100,
+  });
   const ghDetail = reads.detail(alice, ghRunId);
   expect(Value.Check(ApiSchemas.runDetail, ghDetail)).toBe(true);
   expect(ghDetail.sessions[0]?.local).toBeUndefined();
+  const ghActivity = reads.activity(alice, ghRunId, {});
+  expect(Value.Check(ApiSchemas.runActivity, ghActivity)).toBe(true);
+  expect(ghActivity.workMode).toBe('github_managed');
+  expect(ghActivity.live).toBe(true);
+  expect(ghActivity.finalized).toBe(false);
+  expect(ghActivity.mirrored).toBe(false);
+  expect(ghActivity.events).toHaveLength(1);
+  expect(ghActivity.events[0]).toMatchObject({ runtimeSource: 'github_managed', sdkType: 'github.task_state', level: 'info' });
 
-  // Paginated console snapshot
-  const page1 = reads.console(alice, localRunId, { limit: '1' });
-  expect(Value.Check(ApiSchemas.runConsole, page1)).toBe(true);
+  // Default minLevel=info returns error + info only, while levelCounts reflects all 5 tiers
+  const defaultPage = reads.activity(alice, localRunId, {});
+  expect(Value.Check(ApiSchemas.runActivity, defaultPage)).toBe(true);
+  expect(defaultPage.workMode).toBe('factory_managed');
+  expect(defaultPage.live).toBe(true);
+  expect(defaultPage.finalized).toBe(false);
+  expect(defaultPage.mirrored).toBe(false);
+  expect(defaultPage.events.map((e) => e.seq)).toEqual([evInfo.seq, evError.seq]);
+  expect(defaultPage.levelCounts).toEqual({ error: 1, warn: 0, info: 1, debug: 1, trace: 1 });
+  expect(defaultPage.sessions[0]).toMatchObject({ id: localSess.id, passKind: 'planner_initial', failureCategory: 'tool_error' });
+
+  // Explicit minLevel=debug and trace
+  expect(reads.activity(alice, localRunId, { minLevel: 'debug' }).events.map((e) => e.seq)).toEqual([
+    evInfo.seq, evDebug.seq, evError.seq,
+  ]);
+  expect(reads.activity(alice, localRunId, { minLevel: 'trace' }).events.map((e) => e.seq)).toEqual([
+    evInfo.seq, evDebug.seq, evTrace.seq, evError.seq,
+  ]);
+
+  // Comma-separated categories, sessionId, pieceId, and scoped levelCounts
+  const catFiltered = reads.activity(alice, localRunId, {
+    minLevel: 'trace',
+    categories: 'tool,subagent',
+    sessionId: implSess.id,
+    pieceId: 'p1',
+  });
+  expect(Value.Check(ApiSchemas.runActivity, catFiltered)).toBe(true);
+  expect(catFiltered.events.map((e) => e.seq)).toEqual([evDebug.seq, evTrace.seq]);
+  expect(catFiltered.levelCounts).toEqual({ error: 0, warn: 0, info: 0, debug: 1, trace: 1 });
+
+  // Reject invalid minLevel or unknown categories
+  expect(() => reads.activity(alice, localRunId, { minLevel: 'verbose' as ApiDto<'runActivityLevel'> })).toThrowError();
+  expect(() => reads.activity(alice, localRunId, { categories: 'tool,bogus' })).toThrowError();
+
+  // Forward pagination (limit + afterSeq)
+  const page1 = reads.activity(alice, localRunId, { minLevel: 'info', limit: '1' });
+  expect(Value.Check(ApiSchemas.runActivity, page1)).toBe(true);
   expect(page1.events).toHaveLength(1);
+  expect(page1.events[0]?.seq).toBe(evInfo.seq);
   expect(page1.hasMore).toBe(true);
-  expect(page1.nextSeq).toBe(page1.events[0]!.seq);
-  expect(page1.sessions[0]).toMatchObject({ id: localSess.id, passKind: 'planner_initial', failureCategory: 'tool_error' });
+  expect(page1.nextSeq).toBe(evInfo.seq);
 
-  const page2 = reads.console(alice, localRunId, { afterSeq: String(page1.nextSeq), limit: '10' });
-  expect(page2.events).toHaveLength(1);
+  const page2 = reads.activity(alice, localRunId, { minLevel: 'info', afterSeq: String(page1.nextSeq), limit: '10' });
+  expect(page2.events.map((e) => e.seq)).toEqual([evError.seq]);
   expect(page2.hasMore).toBe(false);
+  expect(page2.hasEarlier).toBe(true);
 
-  // Bounded tail read returns latest events in ascending order + hasEarlier / beforeSeq
-  const tailPage = reads.console(alice, localRunId, { tail: '1', limit: '1' });
-  expect(Value.Check(ApiSchemas.runConsole, tailPage)).toBe(true);
-  expect(tailPage.events).toHaveLength(1);
-  expect(tailPage.events[0]?.seq).toBe(page2.events[0]?.seq);
+  // Bounded tail read + beforeSeq
+  const tailPage = reads.activity(alice, localRunId, { minLevel: 'info', tail: '1', limit: '1' });
+  expect(Value.Check(ApiSchemas.runActivity, tailPage)).toBe(true);
+  expect(tailPage.events.map((e) => e.seq)).toEqual([evError.seq]);
   expect(tailPage.hasEarlier).toBe(true);
-  expect(tailPage.firstSeq).toBe(tailPage.events[0]?.seq);
+  expect(tailPage.firstSeq).toBe(evError.seq);
 
-  const earlierPage = reads.console(alice, localRunId, { beforeSeq: String(tailPage.firstSeq), limit: '5' });
-  expect(earlierPage.events).toHaveLength(1);
-  expect(earlierPage.events[0]?.seq).toBe(page1.events[0]?.seq);
+  const earlierPage = reads.activity(alice, localRunId, { minLevel: 'info', beforeSeq: String(tailPage.firstSeq), limit: '5' });
+  expect(earlierPage.events.map((e) => e.seq)).toEqual([evInfo.seq]);
   expect(earlierPage.hasEarlier).toBe(false);
 
-  // Active mirrored run reports live: false because console events are host-local only (Thread 3)
+  // Terminal run stays live until finalized; once finalized, live=false and finalized=true
+  store.transition(localRunId, ['planning'], 'stopped', { attentionCode: null, attentionNote: null });
+  const unfinalizedTerminal = reads.activity(alice, localRunId, {});
+  expect(unfinalizedTerminal.finalized).toBe(false);
+  expect(unfinalizedTerminal.live).toBe(true);
+
+  store.markActivityFinalized(localRunId, 2_500);
+  const finalizedTerminal = reads.activity(alice, localRunId, {});
+  expect(finalizedTerminal.finalized).toBe(true);
+  expect(finalizedTerminal.live).toBe(false);
+
+  // Active mirrored run reports live: false and mirrored: true
   store.hydrateMirroredRun({
     run: {
-      id: 'mirrored-console-run', requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      id: 'mirrored-activity-run', requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
       connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
       defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '199', parentIssueNumber: 199,
       title: 'Mirrored local run', issueUrl: 'https://github.com/org/repo/issues/199', workMode: 'factory_managed',
@@ -1267,9 +1451,12 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
     conflictStage: null, conflictAttempts: [], effects: [], activity: [],
   });
-  expect(reads.console(alice, 'mirrored-console-run', {}).live).toBe(false);
+  const mirroredRes = reads.activity(alice, 'mirrored-activity-run', {});
+  expect(mirroredRes.live).toBe(false);
+  expect(mirroredRes.mirrored).toBe(true);
+  expect(mirroredRes.finalized).toBe(false);
 
-  expect(() => reads.console({ id: 'bob' }, localRunId, {})).toThrowError();
+  expect(() => reads.activity({ id: 'bob' }, localRunId, {})).toThrowError();
 });
 
 it('exposes runnerId, byocQuestions, and live console events for workMode=byoc runs', () => {
@@ -1286,8 +1473,20 @@ it('exposes runnerId, byocQuestions, and live console events for workMode=byoc r
     reasoningEffort: null, sessionId: null, headSha: null, pendingTurnId: 'planner_initial',
   });
   store.addLocalTurn({ sessionRowId: sess.id, runId, passKind: 'planner_initial', baseSha: 'a'.repeat(40) });
-  store.appendLocalSessionEvent({
-    runId, sessionRowId: sess.id, kind: 'status', payload: { summary: 'BYOC planning started' },
+  store.appendActivityEvent({
+    runId,
+    pieceId: null,
+    sessionRowId: sess.id,
+    runtimeSource: 'byoc',
+    eventId: `byoc:${sess.id}:1`,
+    sourceVersion: `byoc:${sess.id}:1`,
+    sdkType: 'byoc.status',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'BYOC planning started',
+    payload: { summary: 'BYOC planning started' },
+    occurredAt: 10_000,
   });
 
   const byocReads = createRunReads({
@@ -1325,8 +1524,12 @@ it('exposes runnerId, byocQuestions, and live console events for workMode=byoc r
     answeredAt: null,
   }]);
 
-  const consoleSnap = byocReads.console(alice, runId, {});
-  expect(consoleSnap.live).toBe(true);
-  expect(consoleSnap.events).toHaveLength(1);
-  expect(consoleSnap.events[0]!.payload).toEqual({ summary: 'BYOC planning started' });
+  const activitySnap = byocReads.activity(alice, runId, {});
+  expect(activitySnap.live).toBe(true);
+  expect(activitySnap.events).toHaveLength(1);
+  expect(activitySnap.events[0]).toMatchObject({
+    runtimeSource: 'byoc',
+    sdkType: 'byoc.status',
+    payload: { summary: 'BYOC planning started' },
+  });
 });

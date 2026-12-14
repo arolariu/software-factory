@@ -10,7 +10,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../identity/credentials.js';
 import { assertInstanceOwner } from '../management/owner.js';
-import { recordAudit } from './audit.js';
+import { recordAudit, runCapabilityOp } from './audit.js';
 import type { McpServerStore } from './mcp-store.js';
 import { buildLoadoutPreview, parsePlugin, PluginInvalid, pluginLimits, type ParsedPlugin } from './plugin-format.js';
 import { readZipArchive, writeZipArchive, ZipArchiveError } from './zip-archive.js';
@@ -303,7 +303,7 @@ export function createPluginStore(
   }
 
   function setArchived(requester: Requester, id: string, archive: boolean): PluginDetail {
-    return db.transaction(() => {
+    return runCapabilityOp('plugin', archive ? 'archive' : 'restore', () => db.transaction(() => {
       assertInstanceOwner(db, requester);
       const plugin = find(id);
       if ((plugin.archived_at !== null) !== archive) {
@@ -318,7 +318,7 @@ export function createPluginStore(
         }, at);
       }
       return detailOf(find(id));
-    }).immediate();
+    }).immediate(), id);
   }
 
   return {
@@ -352,7 +352,7 @@ export function createPluginStore(
     },
 
     create(requester: Requester, input: CreatePlugin): PluginSaved {
-      return withVault((put) => {
+      return runCapabilityOp('plugin', 'create', () => withVault((put) => {
         assertInstanceOwner(db, requester);
         const parsed = parseValidated(input);
         const holder = byName.get(parsed.name);
@@ -367,11 +367,11 @@ export function createPluginStore(
           result: { detail: detailOf(find(id)), version: 1, created: true, strippedSecrets: parsed.strippedSecrets },
           deleteRefs,
         };
-      });
+      }));
     },
 
     addVersion(requester: Requester, id: string, input: AddPluginVersion): PluginSaved {
-      return withVault<PluginSaved>((put) => {
+      return runCapabilityOp('plugin', 'add_version', () => withVault<PluginSaved>((put) => {
         assertInstanceOwner(db, requester);
         const plugin = find(id);
         if (input.baseVersion !== plugin.version) throw new ApiFailure('PLUGIN_CHANGED');
@@ -401,7 +401,7 @@ export function createPluginStore(
           result: { detail: detailOf(find(id)), version: nextVersion, created: true, strippedSecrets: parsed.strippedSecrets },
           deleteRefs,
         };
-      });
+      }), id);
     },
 
     importZip(requester: Requester, input: ImportPluginZip): PluginZipPreview | PluginSaved {
@@ -491,17 +491,19 @@ export function createPluginStore(
     restore: (requester: Requester, id: string) => setArchived(requester, id, false),
 
     remove(requester: Requester, id: string): void {
-      const refs = db.transaction(() => {
-        assertInstanceOwner(db, requester);
-        find(id);
-        const directRefs = directLoadoutCount.get(id)?.count ?? 0;
-        if (servers.ownedServerLoadoutCount(id) > 0 || directRefs > 0) throw new ApiFailure('PLUGIN_IN_USE');
-        const vaultRefs = servers.collectOwnedServerVaultRefs(id);
-        deletePlugin.run(id);
-        recordAudit(db, { actor: requester.id, action: 'PLUGIN_DELETED', objectType: 'plugin', objectId: id }, clock());
-        return vaultRefs;
-      }).immediate();
-      for (const ref of refs) vault.delete(ref);
+      runCapabilityOp('plugin', 'remove', () => {
+        const refs = db.transaction(() => {
+          assertInstanceOwner(db, requester);
+          find(id);
+          const directRefs = directLoadoutCount.get(id)?.count ?? 0;
+          if (servers.ownedServerLoadoutCount(id) > 0 || directRefs > 0) throw new ApiFailure('PLUGIN_IN_USE');
+          const vaultRefs = servers.collectOwnedServerVaultRefs(id);
+          deletePlugin.run(id);
+          recordAudit(db, { actor: requester.id, action: 'PLUGIN_DELETED', objectType: 'plugin', objectId: id }, clock());
+          return vaultRefs;
+        }).immediate();
+        for (const ref of refs) vault.delete(ref);
+      }, id);
     },
 
     latestVersions(): Map<string, LatestPluginVersion> {

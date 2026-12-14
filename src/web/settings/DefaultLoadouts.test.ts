@@ -6,13 +6,39 @@ import type {
 } from '../../shared/api/capability-schemas.js';
 import type { PluginRow } from '../../shared/api/plugin-schemas.js';
 import AppShell from '../AppShell.svelte';
+import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];
 
+async function enableTelemetryLogSpy() {
+  const handle = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      return new Response(null, { status: 204 });
+    }),
+  });
+  await handle.ready;
+  return vi.spyOn(handle, 'recordLog');
+}
+
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  await getBrowserTelemetry()?.shutdown();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   const seen = unexpected;
@@ -90,6 +116,7 @@ const skill = (name: string, extra: Partial<SkillRow> = {}): SkillRow => ({
 const builtInSkill = (name: string) => skill(name, { origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0' });
 const plannerSkill = builtInSkill('factory-planner');
 const implementerSkill = builtInSkill('factory-implementer');
+const visualEvidenceSkill = builtInSkill('factory-visual-evidence');
 const reviewerSkill = builtInSkill('factory-reviewer');
 const mergerSkill = builtInSkill('factory-merger');
 const conventions = skill('repo-conventions', { latestVersion: 4 });
@@ -156,7 +183,7 @@ const initial: DefaultLoadouts = {
   version: 3,
   roles: {
     planner: { skills: ['factory-planner-id'], plugins: [], tools: [factoryTool('get_run_context'), factoryTool('submit_plan')] },
-    implementer: { skills: ['factory-implementer-id'], plugins: [], tools: [factoryTool('get_run_context')] },
+    implementer: { skills: ['factory-implementer-id', 'factory-visual-evidence-id'], plugins: [], tools: [factoryTool('get_run_context')] },
     reviewer: { skills: ['factory-reviewer-id'], plugins: [], tools: [factoryTool('get_run_context'), factoryTool('submit_review')] },
   },
 };
@@ -179,7 +206,9 @@ const rolePreview = (extra: Partial<RolePreview> = {}): RolePreview => ({
 const initialPreview: LoadoutPreview = {
   roles: {
     planner: rolePreview({ skills: [resolvedSkill(plannerSkill)], tools: [required('get_run_context'), required('submit_plan')] }),
-    implementer: rolePreview({ skills: [resolvedSkill(implementerSkill)], tools: [required('get_run_context')] }),
+    implementer: rolePreview({
+      skills: [resolvedSkill(implementerSkill), resolvedSkill(visualEvidenceSkill)], tools: [required('get_run_context')],
+    }),
     reviewer: rolePreview({
       skills: [resolvedSkill(reviewerSkill)], tools: [required('get_run_context'), required('submit_review')],
     }),
@@ -192,7 +221,7 @@ interface Stores { skills?: SkillRow[]; plugins?: PluginRow[]; servers?: McpServ
 // The reads the section makes: the skills, plugins, and active servers to choose from, each server's detail, the stored defaults and the
 // preview of what they resolve to.
 function stores({
-  skills = [plannerSkill, implementerSkill, reviewerSkill, mergerSkill, conventions], plugins = [releaseKit], servers = [factory, sentry],
+  skills = [plannerSkill, implementerSkill, visualEvidenceSkill, reviewerSkill, mergerSkill, conventions], plugins = [releaseKit], servers = [factory, sentry],
   loadouts = initial, preview = initialPreview,
 }: Stores = {}): Routes {
   return {
@@ -266,6 +295,8 @@ it('shows each role with its required tools locked', async () => {
 
   // Switch to Implementer role bench.
   await selectRole('Implementer');
+  await expect.element(choice('Implementer', 'factory-implementer')).toBeChecked();
+  await expect.element(choice('Implementer', 'factory-visual-evidence')).toBeChecked();
   await expect.element(choice('Implementer', 'factory-merger')).not.toBeChecked();
   await expect.element(choice('Implementer', 'factory-merger')).toBeEnabled();
   await expect.element(choice('Implementer', 'get_run_context')).toBeChecked();
@@ -353,7 +384,7 @@ it('saves the chosen skills and tools with the current version', async () => {
 
 it('reports one pending loadout save and keeps success when the preview refresh fails', async () => {
   const pending = Promise.withResolvers<Response>();
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   let previewReads = 0;
   const wire = serve({
     ...stores(),
@@ -374,12 +405,16 @@ it('reports one pending loadout save and keeps success when the preview refresh 
   pending.resolve(json({ ...initial, version: 4 }));
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
   expect(root.querySelector('.toast[role="alert"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Could not refresh saved default loadouts preview', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED',
+    attrs: { 'ui.component': 'DefaultLoadouts' },
+  }));
   await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
 it('reports a rejected loadout save and logs the persistence error', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   serve({
     ...stores(),
     [`PUT ${loadoutsUrl}`]: () => Promise.reject(new Error('offline')),
@@ -389,7 +424,11 @@ it('reports a rejected loadout save and logs the persistence error', async () =>
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
     .toContain('That action could not be completed. Check your session or try again.'));
   expect(root.querySelector('.toast[role="status"]')).toBeNull();
-  expect(error).toHaveBeenCalledWith('Settings save failed', expect.any(Error));
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'DefaultLoadouts' },
+  }));
   await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
@@ -721,7 +760,7 @@ it('offers the listed and declared tools of every active server, reading every p
   const flagged = { ...conventions, hiddenCharacters: 1 };
   serve({
     ...stores({ servers: [factory, hybrid] }),
-    'GET /api/settings/skills': () => json({ items: [plannerSkill, implementerSkill], nextCursor: 'skills 2' }),
+    'GET /api/settings/skills': () => json({ items: [plannerSkill, implementerSkill, visualEvidenceSkill], nextCursor: 'skills 2' }),
     'GET /api/settings/skills?cursor=skills+2': () => json({ items: [reviewerSkill, mergerSkill, flagged], nextCursor: null }),
     'GET /api/settings/mcp-servers': () => json({ items: [factory.server], nextCursor: 'servers-2' }),
     'GET /api/settings/mcp-servers?cursor=servers-2': () => json({ items: [hybrid.server], nextCursor: null }),
@@ -735,16 +774,17 @@ it('offers the listed and declared tools of every active server, reading every p
   await expect.element(choice('Implementer', 'repo-conventions')).toHaveAccessibleName('repo-conventions v4 1 hidden character');
   expect(texts(roleGroup('Implementer').getByRole('group', { name: 'Skills', exact: true }).element(), 'label'))
     .toEqual([
-      'factory-planner v2 built-in', 'factory-implementer v2 built-in', 'factory-reviewer v2 built-in', 'factory-merger v2 built-in',
+      'factory-planner v2 built-in', 'factory-implementer v2 built-in', 'factory-visual-evidence v2 built-in',
+      'factory-reviewer v2 built-in', 'factory-merger v2 built-in',
       'repo-conventions v4 1 hidden character',
     ]);
 });
 
 it('explains a refused save with a sentence for each field', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   const replies = [
     () => problem(422, 'INVALID_LOADOUT', { fields: [
-      { field: 'roles.implementer.skills[1]', code: 'SKILL_ARCHIVED' },
+      { field: 'roles.implementer.skills[2]', code: 'SKILL_ARCHIVED' },
       { field: 'roles.implementer.tools[1]', code: 'TOOL_REVIEW_PENDING' },
     ] }),
     () => problem(422, 'REQUIRED_TOOL', { fields: [{ field: 'roles.planner.tools', code: 'SUBMIT_PLAN' }] }),
@@ -767,8 +807,12 @@ it('explains a refused save with a sentence for each field', async () => {
   const failedSave = async (attempt: number, text: string) => {
     await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent).toContain(text));
     expect(root.querySelector('.toast[role="status"]')).toBeNull();
-    expect(error).toHaveBeenCalledTimes(attempt);
-    expect(error).toHaveBeenLastCalledWith('Settings save failed', expect.any(Error));
+    expect(recordLog).toHaveBeenCalledTimes(attempt);
+    expect(recordLog).toHaveBeenLastCalledWith(expect.objectContaining({
+      level: 'error',
+      event: 'UI_SETTINGS_SAVE_FAILED',
+      attrs: { 'ui.component': 'DefaultLoadouts' },
+    }));
     await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
   };
   await save();
@@ -971,7 +1015,7 @@ it('renders per-role plugin picker, saves plugins in PUT /api/copilot/default-lo
 });
 
 it('explains refused plugin loadout field errors for PLUGIN_ARCHIVED and PLUGIN_MISSING', async () => {
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const recordLog = await enableTelemetryLogSpy();
   serve({
     ...stores({ plugins: [releaseKit, securityPack] }),
     [`PUT ${loadoutsUrl}`]: () => problem(422, 'INVALID_LOADOUT', {
@@ -991,5 +1035,9 @@ it('explains refused plugin loadout field errors for PLUGIN_ARCHIVED and PLUGIN_
     'Planner · release-kit: This plugin is archived. Restore it in Plugins, or untick it.',
     'Planner · security-pack: This plugin no longer exists.',
   ]);
-  expect(error).toHaveBeenCalled();
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'DefaultLoadouts' },
+  }));
 });

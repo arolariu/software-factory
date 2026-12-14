@@ -766,7 +766,7 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   vi.restoreAllMocks();
 });
 
-function syncFixture() {
+function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus }) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -856,6 +856,7 @@ function syncFixture() {
     access,
     instance,
     metadataSync,
+    ...(extra?.activityBus ? { activityBus: extra.activityBus } : {}),
     now: () => clock.now,
   });
   const store = createRunStore(db, () => clock.now);
@@ -2204,7 +2205,7 @@ it('guards takeoverPort.readRemoteSnapshot against drifted branches after headCh
   expect(runs.pendingTakeoverConnections()).toEqual([{ requesterId: 'alice', connectionId: 'conn' }]);
 });
 
-it('exposes console and consoleStream on runs.port, closes streams on close(), and never leaks local session events or errorDetail into branch snapshots (Review Focus #3 & #4)', async () => {
+it('exposes activity and activityStream on runs.port for both factory_managed and github_managed runs, filters replay & live events, closes streams on close(), and never leaks local session events or errorDetail into branch snapshots', async () => {
   const { runs, store } = syncFixture();
   const runId = store.createRun({
     requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
@@ -2224,34 +2225,90 @@ it('exposes console and consoleStream on runs.port, closes streams on close(), a
     errorDetail: 'LOCAL_ONLY_STACK_TRACE',
     lastOutputExcerpt: 'LOCAL_ONLY_OUTPUT_EXCERPT',
   });
-  store.appendLocalSessionEvent({
+  store.appendActivityEvent({
     runId,
+    pieceId: null,
     sessionRowId: sess.id,
-    kind: 'tool_result',
-    payload: { summary: 'LOCAL_ONLY_CONSOLE_EVENT' },
+    runtimeSource: 'factory_managed',
+    eventId: 'tool:local-only',
+    sdkType: 'tool.execution_complete',
+    category: 'tool',
+    level: 3,
+    status: 'succeeded',
+    title: 'LOCAL_ONLY_ACTIVITY_EVENT',
+    payload: { summary: 'LOCAL_ONLY_ACTIVITY_EVENT' },
+  });
+  store.appendActivityEvent({
+    runId,
+    pieceId: null,
+    sessionRowId: sess.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'trace:local-only',
+    sdkType: 'assistant.message_delta',
+    category: 'message',
+    level: 5,
+    status: 'info',
+    title: 'LOCAL_ONLY_TRACE_EVENT',
+    payload: { summary: 'LOCAL_ONLY_TRACE_EVENT' },
   });
 
-  // 1. ADR 0023 boundary: branch snapshot MUST NEVER include local console events, errorDetail, or lastOutputExcerpt (Review Focus #4)
+  // 1. ADR 0023 boundary: branch snapshot MUST NEVER include local activity events, errorDetail, or lastOutputExcerpt
   const serialized = runs.serializeRunForBranch(runId);
   expect(serialized).not.toBeNull();
   const snapText = serialized!.bytes.toString('utf8');
-  expect(snapText).not.toContain('LOCAL_ONLY_CONSOLE_EVENT');
+  expect(snapText).not.toContain('LOCAL_ONLY_ACTIVITY_EVENT');
   expect(snapText).not.toContain('LOCAL_ONLY_STACK_TRACE');
   expect(snapText).not.toContain('LOCAL_ONLY_OUTPUT_EXCERPT');
   expect(snapText).not.toContain('LOCAL_ONLY_PROMPT');
 
-  // 2. console and consoleStream work and close() drains tracked streams (Review Focus #3)
-  const snap = await runs.port.console!(alice, runId, {});
+  // 2. activity and activityStream work for factory_managed runs (default minLevel=info hides trace)
+  const snap = await runs.port.activity!(alice, runId, {});
   expect(snap.events).toHaveLength(1);
-  const stream = await runs.port.consoleStream!(alice, runId, {});
+  expect(snap.levelCounts).toMatchObject({ info: 1, trace: 1 });
+  expect(snap.finalized).toBe(false);
+  expect(snap.mirrored).toBe(false);
+  const stream = await runs.port.activityStream!(alice, runId, { minLevel: 'info', categories: 'tool' });
   expect(stream.initial).toHaveLength(1);
   expect(stream.live).toBe(true);
+  expect(stream.finalized).toBe(false);
   const onClose = vi.fn();
   stream.trackStream(onClose);
   await runs.close();
   expect(onClose).toHaveBeenCalledOnce();
 
-  // Critical #2 regression: consoleStream replays >500 persisted events across pages without cap gaps, and closeStreams() drains streams
+  // 3. activity and activityStream work for github_managed runs even when local workspaces are NOT configured,
+  //    and live plan reject finalizes and emits done with finalized: true via activityBus!
+  const ghRunId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '90', parentIssueNumber: 90, title: 'GitHub run 90',
+    issueUrl: 'https://github.com/org/repo/issues/90', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  store.transition(ghRunId, ['planning'], 'awaiting_approval', { attentionCode: null, attentionNote: null });
+  store.appendRevision(ghRunId, {
+    summary: 's',
+    pieces: [{ id: 'p1', title: 'P1', scope: 's', acceptanceChecks: ['a'], dependsOn: [] }],
+  }, { headSha: 'b'.repeat(40), outsideFiles: 0 });
+  const ghStream = await runs.port.activityStream!(alice, ghRunId, { minLevel: 'info' });
+  expect(ghStream.live).toBe(true);
+  expect(ghStream.finalized).toBe(false);
+  const ghMessages: import('./activity/bus.js').ActivityStreamMessage[] = [];
+  const unsubGh = ghStream.subscribe((msg) => ghMessages.push(msg));
+  await runs.port.decide(alice, ghRunId, { requestId: 'req-reject-90', revision: 1, decision: 'reject' });
+  unsubGh();
+  expect(ghMessages.some((m) => m.type === 'done' && m.runId === ghRunId && m.state === 'rejected' && m.finalized === true)).toBe(true);
+  const ghAfter = await runs.port.activity!(alice, ghRunId, {});
+  expect(ghAfter.finalized).toBe(true);
+  expect(ghAfter.live).toBe(false);
+  const ghPostStream = await runs.port.activityStream!(alice, ghRunId, {});
+  expect(ghPostStream.live).toBe(false);
+  expect(ghPostStream.finalized).toBe(true);
+  expect(ghPostStream.terminalState).toBe('rejected');
+
+  // 4. Multi-page replay (>500 persisted events) without cap gaps, and closeStreams() drains streams
   const runIdMany = store.createRun({
     requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -2266,11 +2323,21 @@ it('exposes console and consoleStream on runs.port, closes streams on close(), a
     modelSource: 'configured', reasoningEffort: null, sessionId: 'sdk-89', headSha: null, pendingTurnId: 'planner_initial',
   });
   for (let i = 1; i <= 1_050; i += 1) {
-    store.appendLocalSessionEvent({
-      runId: runIdMany, sessionRowId: sessMany.id, kind: 'status', payload: { summary: `Event ${i}` },
+    store.appendActivityEvent({
+      runId: runIdMany,
+      pieceId: null,
+      sessionRowId: sessMany.id,
+      runtimeSource: 'factory_managed',
+      eventId: `ev:${i}`,
+      sdkType: 'supervisor.status',
+      category: 'lifecycle',
+      level: 3,
+      status: 'info',
+      title: `Event ${i}`,
+      payload: { summary: `Event ${i}` },
     });
   }
-  const bigStream = await runs.port.consoleStream!(alice, runIdMany, {});
+  const bigStream = await runs.port.activityStream!(alice, runIdMany, {});
   const replayed = [...bigStream.initial];
   for (const page of bigStream.replayMore!()) {
     replayed.push(...page);
@@ -2437,6 +2504,17 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
   bridge.runPorts.appendSessionEvent!({
     runId, sessionRowId: sess.id, seq: 1, kind: 'assistant_message', payload: { text: 'hello' }, occurredAt: clock.now,
   });
+  // SDK-normalized BYOC event (with sdkType/eventId/parentEventId) + idempotent reconnect dedup on seq
+  bridge.runPorts.appendSessionEvent!({
+    runId, sessionRowId: sess.id, seq: 2, kind: 'tool_start',
+    sdkType: 'tool.execution_start', eventId: 'ev-byoc-2', parentEventId: 'sub-1',
+    payload: { toolCallId: 'tc-byoc-1', toolName: 'view' }, occurredAt: clock.now,
+  });
+  bridge.runPorts.appendSessionEvent!({
+    runId, sessionRowId: sess.id, seq: 2, kind: 'tool_start',
+    sdkType: 'tool.execution_start', eventId: 'ev-byoc-2', parentEventId: 'sub-1',
+    payload: { toolCallId: 'tc-byoc-1', toolName: 'view' }, occurredAt: clock.now,
+  });
   bridge.runPorts.recordUsage!({
     runId, sessionRowId: sess.id, role: 'planner', aiCredits: 1.5, premiumRequests: 2, source: 'sdk',
   });
@@ -2467,8 +2545,15 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
   bridge.runPorts.onRunnerLost!(runId, runnerId, ['lease-1']);
   expect(store.run(runId)).toMatchObject({ state: 'needs_recovery', attentionCode: 'RUNNER_LOST' });
 
-  const consoleSnap = await runs.port.console!(alice, runId, {});
-  expect(consoleSnap.events.length).toBeGreaterThanOrEqual(4);
+  const activitySnap = await runs.port.activity!(alice, runId, { minLevel: 'trace' });
+  expect(activitySnap.events.length).toBeGreaterThanOrEqual(5);
+  expect(activitySnap.events.filter((e) => e.sdkType === 'tool.execution_start')).toHaveLength(1);
+  expect(activitySnap.events.find((e) => e.sdkType === 'tool.execution_start')).toMatchObject({
+    runtimeSource: 'byoc',
+    category: 'tool',
+    status: 'running',
+  });
+  expect(activitySnap.events.some((e) => e.sdkType === 'byoc.assistant_message' && e.runtimeSource === 'byoc')).toBe(true);
 });
 
 it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, and answerQuestion guards', async () => {
@@ -2877,6 +2962,162 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
     await runs.runNext();
   }
   expect(store.run(noDigestRunId)).toBeDefined();
+});
+
+it('releases activityBus subscription and clears buffered events when an activityStream closes before subscribe() runs', async () => {
+  const { createActivityEventBus } = await import('./activity/bus.js');
+  const realBus = createActivityEventBus();
+  const subscriptions: Array<{
+    listenerSpy: ReturnType<typeof vi.fn>;
+    unsubSpy: ReturnType<typeof vi.fn>;
+  }> = [];
+  const trackedBus: import('./activity/bus.js').ActivityEventBus = {
+    publish: (event) => realBus.publish(event),
+    notifyFinalized: (id, state) => realBus.notifyFinalized(id, state),
+    subscribe: (id, listener) => {
+      const listenerSpy = vi.fn(listener);
+      const realUnsub = realBus.subscribe(id, listenerSpy);
+      const unsubSpy = vi.fn(realUnsub);
+      subscriptions.push({ listenerSpy, unsubSpy });
+      return unsubSpy;
+    },
+    trackStream: (closeFn) => realBus.trackStream(closeFn),
+    closeAllStreams: () => realBus.closeAllStreams(),
+    activeStreamCount: () => realBus.activeStreamCount(),
+  };
+
+  const { runs, store } = syncFixture({ activityBus: trackedBus });
+  const runId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '91', parentIssueNumber: 91, title: 'Leak check run',
+    issueUrl: 'https://github.com/org/repo/issues/91', workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+
+  const publishLive = (seq: number): void => {
+    trackedBus.publish({
+      seq,
+      runId,
+      pieceId: null,
+      sessionRowId: 'sess-91',
+      runtimeSource: 'factory_managed',
+      eventId: `ev:${seq}`,
+      sourceVersion: null,
+      parentEventId: null,
+      sdkType: 'supervisor.status',
+      category: 'lifecycle',
+      level: 3,
+      status: 'info',
+      title: `Live ${seq}`,
+      payload: {},
+      occurredAt: 1_000 + seq,
+    });
+  };
+
+  // 1. Explicit dispose() before subscribe() (e.g. mid-replay client disconnect or logout)
+  const s1 = await runs.port.activityStream!(alice, runId, {});
+  expect(s1.live).toBe(true);
+  expect(subscriptions).toHaveLength(1);
+  publishLive(1);
+  expect(subscriptions[0]!.listenerSpy).toHaveBeenCalledTimes(1);
+  expect(subscriptions[0]!.unsubSpy).not.toHaveBeenCalled();
+
+  s1.dispose!();
+  expect(subscriptions[0]!.unsubSpy).toHaveBeenCalledOnce();
+  publishLive(2);
+  expect(subscriptions[0]!.listenerSpy).toHaveBeenCalledTimes(1);
+  const lateListener1 = vi.fn();
+  s1.subscribe(lateListener1)();
+  expect(lateListener1).not.toHaveBeenCalled();
+
+  // 2. trackStream close callback via runs.closeStreams() before subscribe() (e.g. server close mid-replay)
+  const s2 = await runs.port.activityStream!(alice, runId, {});
+  expect(s2.live).toBe(true);
+  expect(subscriptions).toHaveLength(2);
+  const onClose = vi.fn();
+  s2.trackStream(onClose);
+  publishLive(3);
+  expect(subscriptions[1]!.listenerSpy).toHaveBeenCalledTimes(1);
+
+  runs.closeStreams();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(subscriptions[1]!.unsubSpy).toHaveBeenCalledOnce();
+  publishLive(4);
+  expect(subscriptions[1]!.listenerSpy).toHaveBeenCalledTimes(1);
+  const lateListener2 = vi.fn();
+  s2.subscribe(lateListener2)();
+  expect(lateListener2).not.toHaveBeenCalled();
+});
+
+it('streams live hydrated snapshot updates and done on activityStream for non-terminal mirrored runs while keeping REST activity.live false', async () => {
+  const { createActivityEventBus } = await import('./activity/bus.js');
+  const activityBus = createActivityEventBus();
+  const { runs, store } = syncFixture({ activityBus });
+  const mirroredId = 'mirrored-sse-run';
+  store.hydrateMirroredRun({
+    run: {
+      id: mirroredId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '92',
+      parentIssueNumber: 92, title: 'Mirrored run 92', issueUrl: 'https://github.com/org/repo/issues/92',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: 10_000, createdAt: 10_000, updatedAt: 10_000,
+      ownerDeviceId: 'device-remote', ownerDeviceName: 'Remote-Mac', ownershipEpoch: 1,
+      snapshotVersion: 2, remoteBlobSha: 'a'.repeat(40),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  store.appendActivityEvent({
+    runId: mirroredId, pieceId: null, sessionRowId: null, runtimeSource: 'engine',
+    eventId: 'mirror:init', sdkType: 'engine.snapshot_hydrated', category: 'lifecycle',
+    level: 3, status: 'info', title: 'Initial mirrored snapshot', payload: {},
+  });
+
+  // REST read still reports mirrored: true, live: false per Spec §6.5
+  const snap = await runs.port.activity!(alice, mirroredId, {});
+  expect(snap.mirrored).toBe(true);
+  expect(snap.live).toBe(false);
+  expect(snap.finalized).toBe(false);
+
+  // SSE stream stays open (live: true) and delivers live hydrated updates + done
+  const stream = await runs.port.activityStream!(alice, mirroredId, {});
+  expect(stream.live).toBe(true);
+  expect(stream.finalized).toBe(false);
+  expect(stream.initial).toHaveLength(1);
+
+  const received: import('./activity/bus.js').ActivityStreamMessage[] = [];
+  const unsub = stream.subscribe((msg) => received.push(msg));
+
+  const hydrated = store.appendActivityEvent({
+    runId: mirroredId, pieceId: null, sessionRowId: null, runtimeSource: 'engine',
+    eventId: 'mirror:update', sdkType: 'engine.snapshot_hydrated', category: 'lifecycle',
+    level: 3, status: 'info', title: 'Hydrated snapshot update', payload: {},
+  })!;
+  activityBus.publish(hydrated);
+  store.transition(mirroredId, ['working'], 'completed', {});
+  store.markActivityFinalized(mirroredId, 20_000);
+  activityBus.notifyFinalized(mirroredId, 'completed');
+  unsub();
+
+  expect(received).toEqual([
+    { type: 'event', event: hydrated },
+    { type: 'done', runId: mirroredId, state: 'completed', finalized: true },
+  ]);
+
+  // Once terminal + finalized, subsequent activityStream closes immediately with terminalState
+  const postStream = await runs.port.activityStream!(alice, mirroredId, {});
+  expect(postStream.live).toBe(false);
+  expect(postStream.finalized).toBe(true);
+  expect(postStream.terminalState).toBe('completed');
 });
 
 

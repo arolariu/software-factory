@@ -237,6 +237,7 @@ impl<'a> SessionRig<'a> {
             instructions: INSTRUCTIONS.to_owned(),
             loadout: LoadoutSpec {
                 shim_tools: setup.shim_tools,
+                ..LoadoutSpec::default()
             },
         })?;
         plan.config_discovery = setup.config_discovery;

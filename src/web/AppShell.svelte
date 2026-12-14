@@ -28,6 +28,8 @@
   import { createNavigation } from './shell/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
+  import { trackAction } from './telemetry/actions.js';
+  import { tracedFetch } from './telemetry/fetch.js';
   import './portal.css';
 
   const navigation = createNavigation();
@@ -165,7 +167,7 @@
 
   function loadRunnersCount() {
     const { signal } = shellController;
-    fetch('/api/runners', { signal })
+    tracedFetch('/api/runners', { signal })
       .then(async (response) => {
         if (signal.aborted) return;
         if (response.status === 401) {
@@ -184,7 +186,7 @@
 
   function loadRunsSummary() {
     const { signal } = shellController;
-    fetch('/api/runs?range=7d', { signal })
+    tracedFetch('/api/runs?range=7d', { signal })
       .then(async (response) => {
         if (!response.ok || signal.aborted) return;
         const body = await response.json() as Partial<RunsOverview>;
@@ -223,7 +225,7 @@
     const accountTicket = creditLoads.next();
     credits = null;
     creditsLoading = true;
-    fetch('/api/me', { signal })
+    tracedFetch('/api/me', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
         if (!signal.aborted) {
@@ -231,7 +233,7 @@
         }
       })
       .catch(() => {});
-    fetch('/api/copilot/accounts', { signal })
+    tracedFetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
         if (!signal.aborted && creditLoads.current(accountTicket)) {
@@ -250,7 +252,7 @@
           creditsLoading = false;
         }
       });
-    fetch('/api/connections', { signal })
+    tracedFetch('/api/connections', { signal })
       .then(async (response) => {
         if (!response.ok) {
           if (!signal.aborted && response.status === 401) {
@@ -275,13 +277,13 @@
         startRunnersPoll();
         if (items.length > 0) {
           loadShellSummary();
-          fetch('/api/settings/agents', { signal })
+          tracedFetch('/api/settings/agents', { signal })
             .then(async (res) => {
               const body = res.ok ? await res.json() as { items?: unknown[] } : null;
               if (!signal.aborted && Array.isArray(body?.items)) agentsCount = body.items.length;
             })
             .catch(() => {});
-          fetch('/api/settings/plugins?archived=false', { signal })
+          tracedFetch('/api/settings/plugins?archived=false', { signal })
             .then(async (res) => {
               const body = res.ok ? await res.json() as { items?: { needsSecret?: boolean }[] } : null;
               if (!signal.aborted && Array.isArray(body?.items)) {
@@ -290,13 +292,13 @@
               }
             })
             .catch(() => {});
-          fetch('/api/skills', { signal })
+          tracedFetch('/api/skills', { signal })
             .then(async (res) => {
               const body = res.ok ? await res.json() as { items?: unknown[] } : null;
               if (!signal.aborted && Array.isArray(body?.items)) skillsCount = body.items.length;
             })
             .catch(() => {});
-          fetch('/api/mcp-servers', { signal })
+          tracedFetch('/api/mcp-servers', { signal })
             .then(async (res) => {
               const body = res.ok ? await res.json() as { items?: unknown[] } : null;
               if (!signal.aborted && Array.isArray(body?.items)) mcpCount = body.items.length;
@@ -346,7 +348,7 @@
     }
   }
 
-  async function checkAccess(connectionId: string): Promise<void> {
+  async function performCheckAccess(connectionId: string): Promise<void> {
     checking = new Set([...checking, connectionId]);
     try {
       const answer = await requestAccessCheck(connectionId, shellController.signal);
@@ -360,16 +362,24 @@
     }
   }
 
+  async function checkAccess(connectionId: string): Promise<void> {
+    await trackAction('ui.action.work.access_check', { 'ui.component': 'AppShell', 'connection.id': connectionId }, () =>
+      performCheckAccess(connectionId),
+    );
+  }
+
   async function signOut() {
     signOutError = false;
     try {
-      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal);
-      const response = await fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { 'X-CSRF-Token': csrfToken },
-        signal: shellController.signal,
+      await trackAction('ui.action.auth.logout', { 'ui.component': 'AppShell' }, async (ctx) => {
+        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal, undefined, ctx);
+        const response = await tracedFetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { 'X-CSRF-Token': csrfToken },
+          signal: shellController.signal,
+        }, ctx);
+        if (!response.ok) throw new Error('Sign out failed');
       });
-      if (!response.ok) throw new Error('Sign out failed');
       me = null;
       connections = null;
       copilot = null;
@@ -405,7 +415,7 @@
     else sessionStorage.setItem(scopeStorageKey, repoId);
   }
 
-  function setScope(repoId: string | null) {
+  function applyScope(repoId: string | null) {
     unknownRepository = false;
     remember(repoId);
     const entry = { scope: repoId };
@@ -418,6 +428,15 @@
     } else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
     // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
     else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
+  }
+
+  function setScope(repoId: string | null) {
+    void trackAction('ui.action.scope.change', {
+      'ui.component': 'AppShell',
+      'ui.scope_kind': repoId === null ? 'all' : 'repository',
+    }, () => {
+      applyScope(repoId);
+    });
   }
 
   function intercept(event: MouseEvent) {
@@ -433,11 +452,11 @@
     navigation.go(`${pathname}${search}${hash}`);
   }
 
-  function runCommand(command: Command) {
+  function runCommand(command: Command): void | Promise<void> {
     switch (command.action.kind) {
       case 'navigate': navigation.go(command.action.href); break;
-      case 'scope': setScope(command.action.repoId); break;
-      case 'check-access': void checkAccess(command.action.connectionId); break;
+      case 'scope': applyScope(command.action.repoId); break;
+      case 'check-access': return performCheckAccess(command.action.connectionId);
       case 'shortcuts': shortcutsOpen = true; break;
     }
   }
@@ -539,7 +558,7 @@
     const wide = matchMedia('(min-width: 768px)');
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
-    fetch('/api/build', { signal: shellController.signal })
+    tracedFetch('/api/build', { signal: shellController.signal })
       .then(async (response) => { if (response.ok && !shellController.signal.aborted) build = await response.json(); })
       .catch(() => {});
     loadSession();

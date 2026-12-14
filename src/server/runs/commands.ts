@@ -10,6 +10,7 @@ import type { FactoryInstanceIdentity } from '../management/instance.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persistence/run-store.js';
 import type { FileCommitProvenanceReason } from '../repositories/artifact-github.js';
+import type { ActivityIngestPort } from './activity/types.js';
 import type { RunCapabilities } from './capabilities.js';
 import { neutralizeGitHubText } from './instructions.js';
 import { compactRunBranchSnapshot } from './snapshot-codec.js';
@@ -18,6 +19,7 @@ import {
   type Availability,
 } from './states.js';
 import { runLimits, runStates, type PieceRecord, type RunRecord, type RunState } from './types.js';
+import { recordSessionFinished, recordSessionStarted } from '../telemetry/domain.js';
 
 export interface RemoteRunSnapshot {
   snapshot: RunBranchSnapshot;
@@ -111,6 +113,7 @@ function ensure(availability: Availability): void {
 export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
+  activityIngest?: ActivityIngestPort;
   onRejected?: (runId: string) => void;
   pinLoadout?: (requester: Requester, runId: string) => void;
   onStopByoc?: (runId: string) => void;
@@ -120,7 +123,7 @@ export function createRunCommands(deps: {
   onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean }) => void;
   newId?: () => string; now?: () => number;
 }) {
-  const { store, effects, capabilities, requestKey, onRejected, newId = randomUUID, now = Date.now } = deps;
+  const { store, effects, capabilities, requestKey, activityIngest, onRejected, newId = randomUUID, now = Date.now } = deps;
   const fingerprint = (kind: RequestKind, target: string, input: unknown) =>
     createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
 
@@ -155,13 +158,26 @@ export function createRunCommands(deps: {
       store.schedule(runId, now());
       return { operationId: store.recordRequest(requester.id, input.requestId, kind, signed, runId).operationId };
     });
-    if (applied) deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
+    if (applied) {
+      deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
+    }
     return outcome;
   }
 
   function deactivatePlanner(runId: string): void {
     const planner = store.activeSession(runId, 'planner', null);
-    if (planner) store.updateSession(planner.id, { active: false });
+    if (!planner) return;
+    store.updateSession(planner.id, { active: false });
+    const run = store.run(runId);
+    if (!run || run.workMode !== 'github_managed') return;
+    const state = planner.providerState;
+    const outcome = planner.turnEndedAt !== null || state === 'completed' || state === 'idle'
+      ? 'success'
+      : state === 'failed' || state === 'timed_out' ? 'failure' : 'cancelled';
+    queueMicrotask(() => {
+      const persisted = store.sessions(runId).find(({ id }) => id === planner.id);
+      if (persisted && !persisted.active) recordSessionFinished(planner.role, outcome, run.workMode);
+    });
   }
 
   function recheck(requester: Requester, run: RunRecord, pieces: readonly PieceRecord[]): void {
@@ -346,11 +362,29 @@ export function createRunCommands(deps: {
       `Conflict resolution retry ${attempt.attempt} requested${trimmed ? ' with owner guidance' : ''}`);
   }
 
-  function retryVisualEvidence(run: RunRecord): void {
+  function combinePlanningFeedback(existing: string | null, newest: string, maxChars = 4_000): string {
+    if (existing === null) return newest.slice(0, maxChars);
+    const sep = '\n\n';
+    if (existing.length + sep.length + newest.length <= maxChars) {
+      return `${existing}${sep}${newest}`;
+    }
+    const budgetForExisting = maxChars - sep.length - newest.length;
+    if (budgetForExisting <= 1) {
+      return newest.slice(0, maxChars);
+    }
+    const trimmedExisting = existing.slice(0, budgetForExisting - 1).trimEnd();
+    return trimmedExisting ? `${trimmedExisting}…${sep}${newest}` : newest.slice(0, maxChars);
+  }
+
+  function retryVisualEvidence(run: RunRecord, guidance?: string): void {
     const pull = run.pull!;
     const unresolved = effects.unsettled(run.id).some(({ subject, state }) =>
       subject.startsWith(visualEvidencePrefix) && (state === 'in_flight' || state === 'uncertain'));
     if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const trimmed = guidance?.trim() || null;
+    if (trimmed !== null && run.workMode !== 'factory_managed') {
+      throw new ApiFailure('INVALID_REQUEST');
+    }
     const prefix = visualEvidenceSubjectPrefix(pull.number);
     const nextAttempt = run.workMode === 'factory_managed'
       ? store.sessions(run.id).filter((session) =>
@@ -359,13 +393,26 @@ export function createRunCommands(deps: {
           || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false)),
       ).length + 1
       : effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
-    store.addSession({
+    if (run.workMode === 'factory_managed') {
+      store.transition(run.id, ['needs_attention'], 'needs_attention', { pendingFeedback: trimmed });
+    }
+    const session = store.addSession({
       runId: run.id, pieceId: null, role: 'resolver', workMode: run.workMode,
       model: run.workMode === 'factory_managed' ? run.implementer.model : 'auto',
       reasoningEffort: run.workMode === 'factory_managed' ? run.implementer.reasoningEffort : null,
       sessionId: null, headSha: pull.headSha, pendingTurnId: `${prefix}${nextAttempt}`,
     });
-    store.addActivity(run.id, 'note', `Requested Copilot visual-evidence retry ${nextAttempt}`);
+    if (run.workMode === 'github_managed') {
+      queueMicrotask(() => {
+        const persisted = store.sessions(run.id).find(({ id }) => id === session.id);
+        if (persisted?.active) recordSessionStarted(session.role, run.workMode);
+      });
+    }
+    store.addActivity(
+      run.id,
+      'note',
+      `Requested Copilot visual-evidence retry ${nextAttempt}${trimmed ? ' with additional context' : ''}`,
+    );
   }
 
   function retryPiece(run: RunRecord, piece: PieceRecord, guidance?: string): void {
@@ -511,10 +558,17 @@ export function createRunCommands(deps: {
           if (ws && ws.state !== 'cleaned') {
             store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
           }
+          if (activityIngest) {
+            activityIngest.finalize(runId, 'rejected', now());
+          } else {
+            store.markActivityFinalized(runId, now());
+          }
           rejected = true;
         }
       });
-      if (rejected) onRejected?.(runId);
+      if (rejected) {
+        onRejected?.(runId);
+      }
       return result;
     },
     act(requester: Requester, runId: string, input: ApiDto<'runAction'>): ApiDto<'operationAccepted'> {
@@ -534,7 +588,7 @@ export function createRunCommands(deps: {
           }
           if (input.action === 'retry_visual_evidence') {
             ensure(actions.retryVisualEvidence);
-            retryVisualEvidence(run);
+            retryVisualEvidence(run, 'guidance' in input ? input.guidance : undefined);
             return;
           }
           if (input.action === 'recheck') {
@@ -543,13 +597,36 @@ export function createRunCommands(deps: {
             return;
           }
           ensure(actions.retryPlanning);
+          const trimmedPlanningGuidance = ('guidance' in input ? input.guidance : undefined)?.trim() || null;
+          if (trimmedPlanningGuidance !== null && run.workMode !== 'factory_managed') {
+            throw new ApiFailure('INVALID_REQUEST');
+          }
+          const existingFeedback = run.pendingFeedback?.trim() || null;
+          const nextPendingFeedback = trimmedPlanningGuidance !== null
+            ? combinePlanningFeedback(existingFeedback, trimmedPlanningGuidance)
+            : undefined;
           // A planner waiting for the requester still accepts input, so it goes on; any other planner is replaced.
           if (run.attentionCode === 'PLANNER_WAITING') {
-            store.transition(runId, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null });
+            store.transition(runId, ['needs_attention'], 'planning', {
+              attentionCode: null,
+              attentionNote: null,
+              ...(nextPendingFeedback !== undefined && { pendingFeedback: nextPendingFeedback }),
+            });
+            if (trimmedPlanningGuidance !== null) {
+              store.addActivity(runId, 'note', 'Planning retry requested with additional context');
+            }
             return;
           }
           deactivatePlanner(runId);
-          store.transition(runId, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null, planCorrectionUsed: false });
+          store.transition(runId, ['needs_attention'], 'planning', {
+            attentionCode: null,
+            attentionNote: null,
+            planCorrectionUsed: false,
+            ...(nextPendingFeedback !== undefined && { pendingFeedback: nextPendingFeedback }),
+          });
+          if (trimmedPlanningGuidance !== null) {
+            store.addActivity(runId, 'note', 'Planning retry requested with additional context');
+          }
           return;
         }
         const piece = pieces.find(({ pieceId }) => pieceId === input.pieceId);
@@ -561,13 +638,20 @@ export function createRunCommands(deps: {
         });
         if (input.action === 'retry_review') {
           ensure(actions.retryReview);
-          store.updatePiece(runId, piece.pieceId, { blocker: null });
+          const trimmedReviewGuidance = ('guidance' in input ? input.guidance : undefined)?.trim() || null;
+          if (trimmedReviewGuidance !== null && run.workMode !== 'factory_managed') {
+            throw new ApiFailure('INVALID_REQUEST');
+          }
+          store.updatePiece(runId, piece.pieceId, { blocker: null, retryGuidance: trimmedReviewGuidance });
+          if (trimmedReviewGuidance !== null) {
+            store.addActivity(runId, 'note', 'Review retry requested with additional context', piece.pieceId);
+          }
         } else if (input.action === 'skip_piece') {
           ensure(actions.skipPiece);
           skipPiece(run, piece, pieces);
         } else {
           ensure(actions.retryPiece);
-          retryPiece(run, piece, input.guidance);
+          retryPiece(run, piece, 'guidance' in input ? input.guidance : undefined);
         }
         if (parked(run)) store.resume(runId);
       });

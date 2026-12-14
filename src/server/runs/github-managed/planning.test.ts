@@ -12,6 +12,7 @@ import { takeUpMs } from './copilot-sessions.js';
 import * as ghInstructions from './instructions.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
 import { githubPlanning } from './planning.js';
+import * as domainTelemetry from '../../telemetry/domain.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -557,12 +558,14 @@ it('a retry after the take-up limit waits for a late session to end before askin
   requestChanges('Leave paging for later.');
   await tick();
   expect(posted('mention:revise:2')).toHaveLength(1);
+  const recordFinished = vi.spyOn(domainTelemetry, 'recordSessionFinished');
   // No session takes the request up within 10 minutes.
   clock.now += takeUpMs;
   await tick();
   expect(current()).toMatchObject({
     state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: "Copilot didn't start on the request within 10 minutes",
   });
+  expect(recordFinished).toHaveBeenCalledExactlyOnceWith('planner', 'failure', 'github_managed');
 
   // Copilot then takes it up late. Twenty minutes on, while that session still runs, the developer retries planning: nothing is
   // posted, and no row is reserved, tick after tick.

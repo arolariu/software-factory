@@ -72,18 +72,18 @@ function has(bytes: Uint8Array, offset: number, expected: readonly number[]): bo
 }
 
 function uint32(bytes: Uint8Array, offset: number): number {
-  return (bytes[offset] ?? 0) * 0x1000000 + (bytes[offset + 1] ?? 0) * 0x10000 +
-    (bytes[offset + 2] ?? 0) * 0x100 + (bytes[offset + 3] ?? 0);
+  return bytes[offset]! * 0x1000000 + bytes[offset + 1]! * 0x10000 +
+    bytes[offset + 2]! * 0x100 + bytes[offset + 3]!;
 }
 
 function uint32Le(bytes: Uint8Array, offset: number): number {
-  return (bytes[offset] ?? 0) + (bytes[offset + 1] ?? 0) * 0x100 +
-    (bytes[offset + 2] ?? 0) * 0x10000 + (bytes[offset + 3] ?? 0) * 0x1000000;
+  return bytes[offset]! + bytes[offset + 1]! * 0x100 +
+    bytes[offset + 2]! * 0x10000 + bytes[offset + 3]! * 0x1000000;
 }
 
 function skipGifSubBlocks(bytes: Uint8Array, offset: number): number | undefined {
   while (offset < bytes.length) {
-    const length = bytes[offset] ?? 0;
+    const length = bytes[offset]!;
     offset += 1;
     if (length === 0) return offset;
     if (offset + length > bytes.length) return undefined;
@@ -118,17 +118,19 @@ export function detectAttachmentMimeTypePreflight(bytes: Uint8Array): Attachment
     while (offset < bytes.length - 2) {
       if (bytes[offset] !== 0xff) return undefined;
       while (bytes[offset] === 0xff) offset += 1;
-      const marker = bytes[offset] ?? 0;
+      const marker = bytes[offset]!;
       offset += 1;
       if (marker === 0xd9) return undefined;
       if (marker === 0xda) {
-        const length = (bytes[offset] ?? 0) * 0x100 + (bytes[offset + 1] ?? 0);
+        if (offset + 2 > bytes.length - 2) return undefined;
+        const length = bytes[offset]! * 0x100 + bytes[offset + 1]!;
         if (length < 2 || offset + length > bytes.length - 2) return undefined;
         sawScan = true;
         break;
       }
       if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
-      const length = (bytes[offset] ?? 0) * 0x100 + (bytes[offset + 1] ?? 0);
+      if (offset + 2 > bytes.length - 2) return undefined;
+      const length = bytes[offset]! * 0x100 + bytes[offset + 1]!;
       if (length < 2 || offset + length > bytes.length - 2) return undefined;
       if ((marker >= 0xc0 && marker <= 0xcf) && ![0xc4, 0xc8, 0xcc].includes(marker)) sawFrame = true;
       offset += length;
@@ -140,10 +142,10 @@ export function detectAttachmentMimeTypePreflight(bytes: Uint8Array): Attachment
   if (gifHeader) {
     if (bytes.length < 14) return undefined;
     let offset = 13;
-    if (((bytes[10] ?? 0) & 0x80) !== 0) offset += 3 * 2 ** (((bytes[10] ?? 0) & 7) + 1);
+    if ((bytes[10]! & 0x80) !== 0) offset += 3 * 2 ** ((bytes[10]! & 7) + 1);
     let sawImage = false;
     while (offset < bytes.length) {
-      const marker = bytes[offset] ?? 0;
+      const marker = bytes[offset]!;
       offset += 1;
       if (marker === 0x3b) return sawImage && offset === bytes.length ? 'image/gif' : undefined;
       if (marker === 0x21) {
@@ -153,7 +155,7 @@ export function detectAttachmentMimeTypePreflight(bytes: Uint8Array): Attachment
         offset = after;
       } else if (marker === 0x2c) {
         if (offset + 9 > bytes.length) return undefined;
-        const packed = bytes[offset + 8] ?? 0;
+        const packed = bytes[offset + 8]!;
         offset += 9;
         if ((packed & 0x80) !== 0) offset += 3 * 2 ** ((packed & 7) + 1);
         if (offset >= bytes.length) return undefined;

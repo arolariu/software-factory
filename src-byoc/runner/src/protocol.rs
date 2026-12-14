@@ -847,6 +847,12 @@ pub struct SessionEventItem {
     pub kind: String,
     pub payload: Value,
     pub occurred_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdk_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_event_id: Option<String>,
 }
 
 /// Parameters for the runner-initiated `session.events` JSON-RPC request.

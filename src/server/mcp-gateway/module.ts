@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { trace } from '@opentelemetry/api';
 import type { ToolCallOutcome, ToolCallResult } from '../byoc/protocol.js';
 import type { HttpTransport } from '../capabilities/mcp-listing.js';
 import type { McpServerStore } from '../capabilities/mcp-store.js';
 import { createGuardedTransport } from '../capabilities/network-guard.js';
 import type { BlobChunk, RunLoadoutRole, RunLoadoutStore } from '../capabilities/run-loadouts.js';
 import { ApiFailure } from '../http/problems.js';
+import { domainOperation } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 import {
   recordToolAudit,
   toAuditOutcome,
@@ -149,6 +152,21 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
     responseBytes: number,
   ): McpToolCallResult {
     const occurredAt = now();
+    const span = trace.getActiveSpan();
+    if (span) {
+      span.setAttribute('mcp.outcome', result.outcome);
+      if (result.code) span.setAttribute('reason.code', result.code);
+    }
+    if (result.outcome === 'refused') {
+      logEvent('warn', 'BYOC_MCP_TOOL_REFUSED', {
+        'run.id': ctx.runId,
+        'session.row_id': ctx.sessionRowId,
+        'session.role': ctx.role,
+        ...(serverId !== 'unknown' ? { 'mcp.id': serverId } : {}),
+        'mcp.outcome': result.outcome,
+        ...(result.code ? { 'reason.code': result.code } : {}),
+      });
+    }
     const entry = recordToolAudit(auditSink, {
       id: newId(),
       runId: ctx.runId,
@@ -219,8 +237,7 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
     entry.client.close();
   }
 
-  return {
-    async callTool(ctx: McpToolCallContext): Promise<McpToolCallResult> {
+  async function executeToolCall(ctx: McpToolCallContext): Promise<McpToolCallResult> {
       const startedAt = now();
       const requestBytes = Buffer.byteLength(JSON.stringify(ctx.arguments), 'utf8');
 
@@ -398,6 +415,14 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
             } catch {
               // Listing persistence failure must not bypass the TOOL_CHANGED refusal.
             }
+            logEvent('warn', 'BYOC_MCP_TOOL_CHANGED', {
+              'run.id': ctx.runId,
+              'session.row_id': ctx.sessionRowId,
+              'session.role': ctx.role,
+              'mcp.id': pinned.serverId,
+              'mcp.outcome': 'refused',
+              'reason.code': 'TOOL_CHANGED',
+            });
             onToolChanged?.(ctx.runId, server.serverName, diff);
           }
           return finish(ctx, startedAt, requestBytes, pinned.serverId, {
@@ -458,6 +483,21 @@ export function createMcpGateway(deps: McpGatewayDeps): McpGateway {
         if (remaining <= 0) inFlightBySession.delete(ctx.sessionRowId);
         else inFlightBySession.set(ctx.sessionRowId, remaining);
       }
+  }
+
+  return {
+    callTool(ctx: McpToolCallContext): Promise<McpToolCallResult> {
+      return domainOperation(
+        'byoc.mcp_call',
+        {
+          'run.id': ctx.runId,
+          'session.row_id': ctx.sessionRowId,
+          'session.role': ctx.role,
+        },
+        () => executeToolCall(ctx),
+        (res) => res.outcome === 'failed',
+        false,
+      );
     },
 
     readResultBlobChunk(leaseId: string, sha256: string, offset: number, length: number): BlobChunk | null {

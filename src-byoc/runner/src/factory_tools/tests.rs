@@ -90,6 +90,15 @@ fn roles_get_the_design_tools() {
         names(Role::Reviewer),
         ["get_run_context", "ask_owner", "report_finding"]
     );
+    assert_eq!(
+        names(Role::Merger),
+        [
+            "get_run_context",
+            "report_progress",
+            "ask_owner",
+            "report_finding"
+        ]
+    );
     for tool in FactoryTool::ALL {
         assert_eq!(FactoryTool::from_name(tool.name()), Some(tool));
     }

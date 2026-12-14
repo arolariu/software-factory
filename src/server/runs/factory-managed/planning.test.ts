@@ -1071,13 +1071,15 @@ describe('factoryPlanning', () => {
     const { existsSync, mkdirSync, mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
-    const { createConsoleEventBus } = await import('./console-bus.js');
+    const { createActivityEventBus } = await import('../activity/bus.js');
+    const { createActivityIngest } = await import('../activity/ingest.js');
 
     const tempRoot = mkdtempSync(join(tmpdir(), 'factory-plan-dir-'));
     try {
-      const bus = createConsoleEventBus();
+      const bus = createActivityEventBus();
       const published: unknown[] = [];
       const f = fixture();
+      const activityIngest = createActivityIngest({ store: f.store, bus, now: () => f.clock.now });
       bus.subscribe(f.run.id, (msg) => published.push(msg));
       const realWsPath = join(tempRoot, f.run.id);
       mkdirSync(realWsPath, { recursive: true });
@@ -1091,15 +1093,18 @@ describe('factoryPlanning', () => {
 
       const baseCtx = f.ctx();
       const realWsPort = (await import('./workspace.js')).createGitWorkspacePort({ workspacesRoot: tempRoot });
-      const ctxWithRealRoot = (): LocalPhaseContext => ({
-        ...f.ctx(),
-        workspace: {
-          ...f.mockWs.workspace,
-          ...(realWsPort.ensureDirectory ? { ensureDirectory: realWsPort.ensureDirectory } : {}),
-        },
-        workspacesRoot: tempRoot,
-        consoleBus: bus,
-      });
+      const ctxWithRealRoot = (): LocalPhaseContext => {
+        const next = f.ctx();
+        return {
+          ...next,
+          workspace: {
+            ...f.mockWs.workspace,
+            ...(realWsPort.ensureDirectory ? { ensureDirectory: realWsPort.ensureDirectory } : {}),
+          },
+          workspacesRoot: tempRoot,
+          phaseCtx: { ...next.phaseCtx, activityIngest },
+        };
+      };
       expect(baseCtx).toBeDefined();
 
       // Tick 1: planner_initial pre-creates docs/plans/issue-42/, passes workspacePath & promptSummary & prepareRetry
@@ -1148,7 +1153,8 @@ describe('factoryPlanning', () => {
         failureCategory: 'validation',
         errorCode: 'PLAN_INVALID',
       });
-      expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+      expect(f.store.activityEvents(f.run.id, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
+      expect(f.store.localSessionEvents(f.run.id)).toEqual([]);
       expect(published.length).toBeGreaterThan(0);
 
       // Thread 9 regression: WORKSPACE_ESCAPE from ensureDirectory holds WORKSPACE_ERROR and retains workspace
@@ -1171,5 +1177,54 @@ describe('factoryPlanning', () => {
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('wires factory-planner agent, bundledScripts, toolContext, and surfaces AGENT_QUESTION errorNote in needs_attention', async () => {
+    const f = fixture();
+    await f.tick();
+
+    const launch = f.mockSup.launched[0]!;
+    expect(launch.agent?.packageName).toBe('factory-planner');
+    expect(launch.agent?.agentName).toBe('planner');
+    expect(launch.toolContext).toMatchObject({
+      issueNumber: 42,
+      repository: 'org/repo',
+    });
+    expect(launch.prompt).toContain('Bundled verification scripts');
+    expect(launch.prompt).toContain('validate-plan.mjs');
+
+    const plannerSession = f.planner()!;
+    const turn = f.store.localTurn(plannerSession.id)!;
+    expect(turn.agentPackage).toBe('factory-planner');
+    expect(turn.agentName).toBe('planner');
+    expect(turn.agentScripts).toContain('validate-plan.mjs');
+
+    // AGENT_QUESTION escalation transitions to needs_attention surfacing formatted question
+    f.mockSup.liveIds.delete(plannerSession.id);
+    f.store.updateLocalTurn(plannerSession.id, {
+      status: 'failed',
+      errorCode: 'AGENT_QUESTION',
+      errorNote: 'Which auth provider?\nChoices:\n1. OAuth\n2. PAT',
+      endedAt: f.clock.now,
+    });
+    await f.tick();
+
+    expect(f.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLANNING_FAILED',
+      attentionNote: 'Which auth provider?\nChoices:\n1. OAuth\n2. PAT',
+    });
+
+    // Retry planning with owner answer persisted in pendingFeedback -> replacement planner_initial turn includes fenced answer
+    f.store.transition(f.run.id, ['needs_attention'], 'planning', {
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: 'Use OAuth (option 1).',
+    });
+    await f.tick();
+    const retryLaunch = f.mockSup.launched.at(-1)!;
+    expect(retryLaunch.passKind).toBe('planner_initial');
+    expect(retryLaunch.prompt).toContain('<untrusted-data source="requester-guidance">');
+    expect(retryLaunch.prompt).toContain('Use OAuth (option 1).');
   });
 });

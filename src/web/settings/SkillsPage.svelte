@@ -1,9 +1,11 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../shared/api/capability-schemas.js';
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
     type PickedFile,
@@ -80,10 +82,10 @@
     }
   }
 
-  async function load(cursor?: string) {
+  async function load(cursor?: string, traceContext?: Context) {
     const query = new URLSearchParams({ archived: String(archived) });
     if (cursor) query.set('cursor', cursor);
-    const result = await readStore<SkillPage>(`/api/settings/skills?${query}`, lifetime.signal);
+    const result = await readStore<SkillPage>(`/api/settings/skills?${query}`, lifetime.signal, traceContext);
     skills = cursor ? [...skills, ...result.items] : result.items;
     nextCursor = result.nextCursor;
     loaded = true;
@@ -94,11 +96,11 @@
     return () => lifetime.abort();
   });
 
-  async function finish({ detail, version, created }: SkillSaved) {
+  async function finish({ detail, version, created }: SkillSaved, traceContext?: Context) {
     creating = false;
     status = created ? `Saved ${detail.skill.name} v${version}.`
       : `Nothing changed: ${detail.skill.name} v${version} already has these files.`;
-    await load();
+    await load(undefined, traceContext);
   }
 
   // A taken name can take the files as its next version, but only when the instance owner's own skill holds it. A built-in is
@@ -115,7 +117,9 @@
     conflict = undefined;
     let saved: SkillSaved;
     try {
-      saved = (await sendStore<SkillSaved>('/api/settings/skills', 'POST', { files, ...noted(note) }, lifetime.signal))!;
+      saved = (await trackAction('ui.action.capability.skill_create', {
+        'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'create',
+      }, () => sendStore<SkillSaved>('/api/settings/skills', 'POST', { files, ...noted(note) }, lifetime.signal)))!;
     } catch (error) {
       if (problemCode(error) !== 'SKILL_NAME_TAKEN') throw error;
       return offerVersion((error as PortalReadError).existingId, files, note);
@@ -125,12 +129,14 @@
 
   function addVersion({ skill, files, note }: Conflict) {
     conflict = undefined;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.skill_edit', {
+      'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': skill.id,
+    }, async (ctx) => {
       sent = files;
       const body = { baseVersion: skill.latestVersion, files, ...noted(note) };
       await finish((await sendStore<SkillSaved>(`/api/settings/skills/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
-        lifetime.signal))!);
-    });
+        lifetime.signal, ctx))!, ctx);
+    }));
   }
 
   // A selection over the skill limits is refused as the server would refuse it, before any file is read.

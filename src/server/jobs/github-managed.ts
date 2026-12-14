@@ -12,6 +12,7 @@ import { createGitHubPort } from '../runs/github/github-port.js';
 import { createGitHubRest, lookup } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import type { AgentTask, AgentTaskState, PullInfo } from '../runs/types.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { HydratedJobRecord, JobStore } from './store.js';
 
 export interface GitHubManagedRepoAccess {
@@ -296,6 +297,12 @@ export function createGitHubManagedJobExecutor(
 
     async launch(input) {
       const { requester, connectionId, job, runKey, instructions, startedAt } = input;
+      logEvent('info', 'GITHUB_JOB_LAUNCH_STARTED', {
+        'connection.id': connectionId,
+        'job.id': job.jobId,
+        'execution.id': runKey,
+        'job.runtime': 'github_managed',
+      });
       const { repo, copilotToken } = await resolvePreconditions(
         requester,
         connectionId,

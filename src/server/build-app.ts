@@ -9,7 +9,12 @@ import type { PortalOptions } from './http/portal-modules.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
 import { registerManagementRoutes, type ManagementRoutes } from './http/management-routes.js';
 import { registerPortalRoutes } from './http/routes.js';
+import { registerTelemetryRoutes } from './http/telemetry-routes.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
+import { isTelemetryExcludedPath, registerFastifyTelemetry } from './telemetry/fastify.js';
+import { recordSafeFailure } from './telemetry/errors.js';
+import { logEvent } from './telemetry/logger.js';
+import { startBackendTelemetry, type BackendTelemetry } from './telemetry/sdk.js';
 
 export interface BuildMetadata {
   revision: string | null;
@@ -26,20 +31,49 @@ export interface BuildAppOptions {
   portal?: PortalOptions;
   management?: ManagementRoutes;
   allowRequest?: (request: FastifyRequest) => boolean;
+  telemetry?: BackendTelemetry;
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
+  const telemetry = options.telemetry ?? startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' });
   const staticRoot = resolve(options.staticRoot);
   const assetsRoot = join(staticRoot, 'assets');
   if (!statSync(join(staticRoot, 'index.html')).isFile() || !statSync(assetsRoot).isDirectory()) {
     throw new Error('The compiled portal assets are missing.');
   }
   const app = Fastify({
-    logger: options.logger ?? false,
+    logger: false,
     logController: new LogController({ disableRequestLogging: true }),
     requestIdHeader: false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
     frameworkErrors: sendProblem,
+  });
+  app.setErrorHandler((error, request, reply) => {
+    const status = typeof error === 'object' && error !== null && 'statusCode' in error
+      ? error.statusCode : undefined;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      if (!isTelemetryExcludedPath(request.url)) {
+        logEvent('warn', 'HTTP_CLIENT_PROBLEM', {
+          'http.response.status_code': status,
+          'error.code': 'INVALID_REQUEST',
+          'reason.code': 'INVALID_REQUEST',
+        });
+      }
+      return reply.send(error);
+    }
+    if (!isTelemetryExcludedPath(request.url)) {
+      recordSafeFailure(error, 'error', { 'error.code': 'UNHANDLED_HTTP_ERROR' });
+    }
+    return reply.send(Object.assign(new Error('Internal Server Error'), {
+      statusCode: typeof status === 'number' && status >= 500 && status <= 599 ? status : 500,
+    }));
+  });
+  registerFastifyTelemetry(app);
+  app.addHook('preClose', async () => {
+    telemetry.sink.closeAllStreams();
+  });
+  app.addHook('onClose', async () => {
+    telemetry.sink.closeAllStreams();
   });
   if (options.allowRequest) {
     const allowRequest = options.allowRequest;
@@ -67,6 +101,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   registerPortalRoutes(app, options.portal, options.portal ? undefined : options.management?.setup.preSession);
   if (options.management) registerManagementRoutes(app, options.management, options.portal?.modules.identity);
+  registerTelemetryRoutes(app, { telemetry, db: options.db, portal: options.portal, management: options.management });
   app.setNotFoundHandler((request, reply) => {
     if (isPageNavigation(request)) {
       return reply.header('Cache-Control', 'no-cache').sendFile('index.html', staticRoot, { cacheControl: false });

@@ -1,5 +1,6 @@
 import type { Tokens } from '../identity/credentials.js';
 import type { ActiveRunnerGrant, RunnerCopilotGrantStore } from '../identity/runner-grants.js';
+import { domainOperation } from '../telemetry/domain.js';
 import type { TokenGetResult, TokenKind, TokenPurpose } from './protocol.js';
 
 export const COPILOT_REFRESH_THRESHOLD_MS = 70 * 60_000;
@@ -353,10 +354,25 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
 
   return {
     async issueToken(input: IssueTokenInput): Promise<TokenGetResult> {
-      if (input.kind === 'copilot') {
-        return issueCopilotToken(input.runnerId, input.purpose);
-      }
-      return issueRepositoryToken(input);
+      return domainOperation(
+        'byoc.token',
+        {
+          'runner.id': input.runnerId,
+          'run.id': input.lease.runId,
+          'byoc.event': input.kind,
+          'byoc.state': input.purpose ?? 'default',
+          'byoc.token_kind': input.kind,
+          'byoc.token_purpose': input.purpose ?? 'default',
+        },
+        async () => {
+          if (input.kind === 'copilot') {
+            return issueCopilotToken(input.runnerId, input.purpose);
+          }
+          return issueRepositoryToken(input);
+        },
+        () => false,
+        false,
+      );
     },
 
     async rotateIfLent(runnerId: string, reason: RotateReason): Promise<void> {
@@ -370,7 +386,21 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
       }
 
       if (!getCopilotTokenLent(runnerId)) return;
-      await startRotation(runnerId, reason);
+      await domainOperation(
+        'byoc.token',
+        {
+          'runner.id': runnerId,
+          'byoc.event': 'rotate',
+          'reason.code': reason,
+          'byoc.token_kind': 'copilot',
+          'byoc.token_purpose': 'rotate',
+        },
+        async () => {
+          await startRotation(runnerId, reason);
+        },
+        () => false,
+        false,
+      );
     },
   };
 }

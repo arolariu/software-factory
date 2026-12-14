@@ -181,4 +181,42 @@ it('computes attribution splits, period deltas, sparkline paths, outcome tones, 
     'credits', false, 500, 240, { left: 100, right: 100, top: 10, bottom: 10 },
   );
   expect(sessLayout?.basis).toBe('sessions');
+
+  // Additional edge cases: null credits, NaN inputs, negative non-lowerIsBetter delta, unknown stages, runs/zero sankey
+  expect(formatMetricCompact('credits', { credits: null, sessions: 1, runs: 1, unmeasuredSessions: 0 })).toBe('Not measured');
+  expect(periodDelta(80, 100, false)).toEqual({ label: '-20% vs prev', tone: 'flat' });
+  expect(measurementBreakdown(Number.NaN, Number.NaN, Number.NaN)).toEqual({ fullyMeasured: 0, partlyMeasured: 0, notMeasured: 0 });
+  expect(linearTrendValues([Number.NaN, 10])).toEqual([0, 10]);
+
+  const customStageSummary: InsightsSummary = {
+    ...summary,
+    models: [
+      { model: 'Unknown', ...aggregate, credits: 1.5 },
+      { model: 'model-a', ...aggregate, credits: null, measuredRuns: 0 },
+    ],
+    stages: [
+      { stage: 'custom_stage' as never, ...aggregate, credits: null, measuredRuns: 0 },
+    ],
+    modelStages: [
+      { model: 'Unknown', stage: 'custom_stage' as never, ...aggregate, credits: 1.5 },
+      { model: 'model-a', stage: 'custom_stage' as never, ...aggregate, credits: null, measuredRuns: 0 },
+    ],
+  };
+  expect(attributionSplit(customStageSummary).unknownCredits).toBe(1.5);
+  expect(contributionRows(customStageSummary, 'stages', false)[0]?.label).toBe('custom_stage');
+  const excludedStages = contributionRows(customStageSummary, 'stages', true);
+  expect(excludedStages[0]?.label).toBe('custom_stage');
+  expect(excludedStages[0]?.averageCreditsPerRun).toBeNull();
+
+  const runsOnlyLayout = buildSankeyLayout(
+    { ...customStageSummary, modelStages: [{ ...customStageSummary.modelStages[1]!, sessions: 0, runs: 1 }] },
+    'credits', false, 500, 240, { left: 100, right: 100, top: 10, bottom: 10 },
+  );
+  expect(runsOnlyLayout?.basis).toBe('runs');
+  expect(buildSankeyLayout(
+    { ...customStageSummary, modelStages: [{ ...customStageSummary.modelStages[1]!, sessions: 0, runs: 0 }] },
+    'runs', false, 500, 240, { left: 100, right: 100, top: 10, bottom: 10 },
+  )).toBeNull();
+  const sessMetricLayout = buildSankeyLayout(summary, 'sessions', false, 500, 240, { left: 100, right: 100, top: 10, bottom: 10 });
+  expect(sessMetricLayout?.basis).toBe('sessions');
 });

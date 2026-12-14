@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ChildProcessLike } from '../byoc/gateway-supervisor.js';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -131,7 +133,8 @@ it('skips overlapping authorization polls and logs worker errors when polling fa
     publicOrigin: 'https://factory.example',
     githubClientId: 'client-1',
   }, fetcher);
-  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   try {
     const { sessionId } = runtime.setup.preSession();
     const { code } = runtime.setup.issueCode();
@@ -150,17 +153,21 @@ it('skips overlapping authorization polls and logs worker errors when polling fa
     await Promise.resolve();
     await Promise.resolve();
 
-    // Close DB so next pollNext rejects -> triggers `.catch(() => console.error(...))`
+    // Close DB so next pollNext rejects and the worker failure logger runs.
     db.close();
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(errorLog).toHaveBeenCalledWith('Authorization worker failed.');
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'ERROR',
+      body: 'OPERATION_FAILED',
+      attributes: expect.objectContaining({ 'error.code': 'AUTHORIZATION_WORKER_FAILED' }),
+    }));
   } finally {
-    errorLog.mockRestore();
+    logs.disable();
     await runtime.close();
   }
 });
 
-it('wires production onLog callback into BYOC module', async () => {
+it('routes BYOC gateway diagnostics through structured OTel logEvent without console output', async () => {
   const { root, db } = workspace();
   const emitter = new EventEmitter();
   const stdin = new PassThrough();
@@ -187,7 +194,9 @@ it('wires production onLog callback into BYOC module', async () => {
     }
   });
 
-  const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const runtime = openManagementRuntime(db, root, {
     publicOrigin: 'https://factory.example',
     githubClientId: 'client-1',
@@ -197,11 +206,17 @@ it('wires production onLog callback into BYOC module', async () => {
   try {
     runtime.start();
     stdout.write('{malformed-json\n');
-    expect(warnLog).toHaveBeenCalledWith('[byoc] Gateway emitted malformed JSON on stdout');
+    expect(consoleWarn).not.toHaveBeenCalled();
+    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
+      severityText: 'WARN',
+      body: 'BYOC_GATEWAY_MALFORMED_STDOUT',
+      attributes: expect.objectContaining({ 'byoc.event': 'malformed_json' }),
+    }));
     expect(runtime.portal?.modules.runs?.answerQuestion).toBeDefined();
     expect(runtime.stores?.runLoadouts).toBeDefined();
   } finally {
-    warnLog.mockRestore();
+    consoleWarn.mockRestore();
+    logs.disable();
     await runtime.close();
   }
 });

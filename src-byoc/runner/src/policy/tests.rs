@@ -1,23 +1,42 @@
 use super::{
     Decision, Permission, READ_TOOLS, Role, SHARED_TOOLS, SHELL_TOOLS, WRITE_TOOLS, WriteScope,
-    builtin_tools, decide, decide_scoped,
+    builtin_tools, decide, decide_scoped, is_within_loadout,
 };
 use crate::gate::{ObservedTool, PinnedTool, ToolGate};
 
 #[test]
+fn role_metadata_and_serde_cover_all_four_roles() {
+    for (role, expected_name, expected_plugin_dir) in [
+        (Role::Planner, "planner", "/loadout/plugins/factory-planner"),
+        (
+            Role::Implementer,
+            "implementer",
+            "/loadout/plugins/factory-implementer",
+        ),
+        (
+            Role::Reviewer,
+            "reviewer",
+            "/loadout/plugins/factory-reviewer",
+        ),
+        (Role::Merger, "merger", "/loadout/plugins/factory-merger"),
+    ] {
+        assert_eq!(role.default_agent_name(), expected_name);
+        assert_eq!(role.default_plugin_directory(), expected_plugin_dir);
+        let serialized = serde_json::to_string(&role).unwrap();
+        assert_eq!(serialized, format!("\"{expected_name}\""));
+        let deserialized: Role = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized, role);
+    }
+}
+
+#[test]
 fn role_tool_lists() {
-    assert_eq!(
-        builtin_tools(Role::Planner),
-        [READ_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat()
-    );
-    assert_eq!(
-        builtin_tools(Role::Reviewer),
-        [READ_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat()
-    );
-    assert_eq!(
-        builtin_tools(Role::Implementer),
-        [READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat()
-    );
+    let scoped = [READ_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat();
+    let full = [READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat();
+    assert_eq!(builtin_tools(Role::Planner), scoped);
+    assert_eq!(builtin_tools(Role::Reviewer), scoped);
+    assert_eq!(builtin_tools(Role::Implementer), full);
+    assert_eq!(builtin_tools(Role::Merger), full);
 }
 
 /// A gate for `role` with the client tool `get_run_context` and the declared MCP tool
@@ -61,6 +80,7 @@ fn role_decisions() {
         (Role::Planner, Permission::Shell, false),
         (Role::Reviewer, Permission::Shell, false),
         (Role::Implementer, Permission::Shell, true),
+        (Role::Merger, Permission::Shell, true),
         (Role::Implementer, write("/workspace/src/a.rs"), true),
         (Role::Implementer, write("/workspace"), true),
         (
@@ -68,10 +88,15 @@ fn role_decisions() {
             write("/workspace/./src//b/../a.rs"),
             true,
         ),
+        (Role::Merger, write("/workspace/src/a.rs"), true),
+        (Role::Merger, write("/workspace"), true),
+        (Role::Merger, write("/workspace/./src//b/../a.rs"), true),
         (Role::Reviewer, write("/workspace/a"), false),
         (Role::Planner, write("/workspace/a"), false),
         (Role::Implementer, write("/workspace/.git/config"), false),
         (Role::Implementer, write("/workspace/.git"), false),
+        (Role::Merger, write("/workspace/.git/config"), false),
+        (Role::Merger, write("/workspace/.git"), false),
         (
             Role::Implementer,
             write("/workspace/sub/.git/hooks/pre-commit"),
@@ -88,6 +113,11 @@ fn role_decisions() {
             false,
         ),
         (
+            Role::Merger,
+            write("/workspace/.github/workflows/ci.yml"),
+            false,
+        ),
+        (
             Role::Implementer,
             write("/workspace/docs/../../workspace/.git/HEAD"),
             false,
@@ -97,8 +127,18 @@ fn role_decisions() {
         (Role::Implementer, write("/x/../workspace/a"), false),
         (Role::Implementer, write("/workspacex/a"), false),
         (Role::Implementer, write("/loadout/a"), false),
+        (
+            Role::Merger,
+            write("/loadout/plugins/factory-merger/plugin.json"),
+            false,
+        ),
         (Role::Implementer, write("src/a.rs"), false),
         (Role::Planner, read("/loadout/skills/x/SKILL.md"), true),
+        (
+            Role::Merger,
+            read("/loadout/plugins/factory-merger/com.github.copilot/agents/merger.agent.md"),
+            true,
+        ),
         (Role::Planner, read("/workspace/README.md"), true),
         (
             Role::Planner,
@@ -112,6 +152,8 @@ fn role_decisions() {
         (Role::Reviewer, mcp("planted-x"), false),
         (Role::Implementer, Permission::Url, false),
         (Role::Implementer, Permission::Other, false),
+        (Role::Merger, Permission::Url, false),
+        (Role::Merger, Permission::Other, false),
     ] {
         let decision = decide(role, &permission, &gate(role));
         if allowed {
@@ -226,5 +268,35 @@ fn planner_and_reviewer_can_write_only_inside_allowed_prefixes() {
             ),
             "unsafe prefix must not allow {path}"
         );
+    }
+}
+
+#[test]
+fn is_within_loadout_enforces_loadout_containment() {
+    for valid in [
+        "/loadout",
+        "/loadout/",
+        "/loadout/plugins/factory-planner",
+        "/loadout/plugins/a/../factory-planner",
+    ] {
+        assert!(is_within_loadout(valid), "expected valid: {valid:?}");
+    }
+    for invalid in [
+        "",
+        ".",
+        "plugins/foo",
+        "loadout/plugins/foo",
+        "/workspace/.copilot/plugin",
+        "/copilot-home/.copilot/plugin",
+        "/loadoutx/plugin",
+        "/loadout/../workspace/plugin",
+        "/loadout/plugins/../../workspace/plugin",
+        "/loadout/..",
+        "/loadout/plugins/foo\0bar",
+        "/loadout\\..\\workspace\\plugin",
+        "/loadout/plugins\\..\\..\\workspace",
+        "//loadout/plugins/factory-planner",
+    ] {
+        assert!(!is_within_loadout(invalid), "expected invalid: {invalid:?}");
     }
 }

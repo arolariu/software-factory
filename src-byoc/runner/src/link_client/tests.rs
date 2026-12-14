@@ -2334,15 +2334,15 @@ async fn worker_multiplexes_lease_offer_without_blocking_and_reports_held_sessio
         let emit_after_drop = Arc::clone(&emit_after_drop_hook);
         let got_answer = Arc::clone(&got_answer_hook);
         async move {
-            let _ = req.events.send(RawSessionEvent {
-                kind: "status".to_owned(),
-                payload: json!({"step": "online-1"}),
-            });
+            let _ = req.events.send(RawSessionEvent::simple(
+                "status",
+                json!({"step": "online-1"}),
+            ));
             emit_after_drop.notified().await;
-            let _ = req.events.send(RawSessionEvent {
-                kind: "status".to_owned(),
-                payload: json!({"step": "buffered-while-offline"}),
-            });
+            let _ = req.events.send(RawSessionEvent::simple(
+                "status",
+                json!({"step": "buffered-while-offline"}),
+            ));
             let ans = req
                 .questions
                 .ask(Question {

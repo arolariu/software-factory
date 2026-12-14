@@ -606,10 +606,10 @@ async fn full_lease_lifecycle_materializes_loadout_runs_turn_forwards_tools_and_
             saw_tool_ok.store(tool_res.outcome == ToolCallOutcome::Ok, Ordering::SeqCst);
 
             // Emit a console event.
-            let _ = req.events.send(RawSessionEvent {
-                kind: "assistant_message".to_owned(),
-                payload: json!({"text": "Working on implementation"}),
-            });
+            let _ = req.events.send(RawSessionEvent::simple(
+                "assistant_message",
+                json!({"text": "Working on implementation"}),
+            ));
 
             // Ask owner a question and await answer.
             let answer = req
@@ -984,28 +984,28 @@ async fn disconnect_buffers_redacted_outbox_and_readopts_on_reconnect_with_late_
         let got_answer = Arc::clone(&got_answer_hook);
         async move {
             // Event 1 while connected.
-            let _ = req.events.send(RawSessionEvent {
-                kind: "status".to_owned(),
-                payload: json!({"message": "online-before-drop"}),
-            });
+            let _ = req.events.send(RawSessionEvent::simple(
+                "status",
+                json!({"message": "online-before-drop"}),
+            ));
             turn_started.notify_waiters();
 
             // Wait until test disconnects link.
             emit_offline_gate.notified().await;
 
             // Event 2 & 3 while disconnected: one with secrets, one > 4 KB!
-            let _ = req.events.send(RawSessionEvent {
-                kind: "assistant_message".to_owned(),
-                payload: json!({
+            let _ = req.events.send(RawSessionEvent::simple(
+                "assistant_message",
+                json!({
                     "text": "Leaked ghu_SECRETTOKEN12345 and Bearer topsecretbearer999 and ghr_REFRESHSECRET"
                 }),
-            });
-            let _ = req.events.send(RawSessionEvent {
-                kind: "tool_result".to_owned(),
-                payload: json!({
+            ));
+            let _ = req.events.send(RawSessionEvent::simple(
+                "tool_result",
+                json!({
                     "output": "X".repeat(10_000)
                 }),
-            });
+            ));
 
             // Ask question while disconnected; must survive disconnect & receive late answer!
             let answer = req
@@ -1802,10 +1802,10 @@ async fn lease_not_current_self_revokes_even_after_epoch_bumped_by_question_answ
             // Now configure Factory to return `-32010 LEASE_NOT_CURRENT` on `session.events` and
             // emit an event to trigger a flush.
             *peer.events_error.lock().unwrap() = Some(ERR_LEASE_NOT_CURRENT);
-            let _ = req.events.send(RawSessionEvent {
-                kind: "status".to_owned(),
-                payload: json!({"step": "trigger-not-current"}),
-            });
+            let _ = req.events.send(RawSessionEvent::simple(
+                "status",
+                json!({"step": "trigger-not-current"}),
+            ));
 
             // Wait for flusher_task to self-revoke this lease despite epoch having been bumped!
             let _ = req.cancel.changed().await;
@@ -1875,7 +1875,7 @@ async fn outbox_flush_breaks_without_spinning_when_acked_seq_does_not_advance() 
         session_root,
     );
     outbox
-        .enqueue("status".to_owned(), json!({"msg": "hello"}))
+        .enqueue(RawSessionEvent::simple("status", json!({"msg": "hello"})))
         .await;
 
     let lease_gone = tokio::time::timeout(Duration::from_secs(2), outbox.flush(&link))
@@ -2105,10 +2105,10 @@ async fn apply_readopted_sessions_bumps_epoch_persists_lease_json_and_prevents_e
             proceed.notified().await;
 
             // Emit an event (flushed by flusher_task) and execute tool.call after reconnect.
-            let _ = req.events.send(RawSessionEvent {
-                kind: "status".to_owned(),
-                payload: json!({ "step": "post-readopt" }),
-            });
+            let _ = req.events.send(RawSessionEvent::simple(
+                "status",
+                json!({ "step": "post-readopt" }),
+            ));
             let res = req
                 .forwarder
                 .call_tool(
@@ -2512,4 +2512,109 @@ fn map_backend_error_emits_only_canonical_factory_error_categories() {
             failure.category
         );
     }
+}
+
+#[tokio::test]
+async fn map_sdk_event_forwards_full_sdk_metadata_and_drops_streaming_deltas() {
+    use copilot_sdk::SessionEvent;
+
+    assert_eq!(
+        super::parse_role("merger"),
+        Some(crate::policy::Role::Merger)
+    );
+
+    let make_event = |id: &str, parent_id: Option<&str>, event_type: &str, data: Value| {
+        let mut raw = json!({
+            "id": id,
+            "timestamp": "2026-12-14T20:00:00Z",
+            "parentId": parent_id,
+            "type": event_type,
+            "data": data,
+        });
+        if parent_id.is_none() {
+            raw.as_object_mut().unwrap().remove("parentId");
+        }
+        serde_json::from_value::<SessionEvent>(raw).expect("valid SessionEvent")
+    };
+
+    // Per-token streaming deltas are dropped before outbox ingestion.
+    for delta in [
+        "assistant.message_delta",
+        "assistant.reasoning_delta",
+        "assistant.tool_call_delta",
+        "assistant.streaming_delta",
+    ] {
+        let ev = make_event("ev-delta", None, delta, json!({"deltaContent": "hi"}));
+        assert!(
+            super::map_sdk_event(&ev).is_none(),
+            "{delta} must be dropped"
+        );
+    }
+
+    // All non-delta SDK events preserve raw sdk_type, event_id, parent_event_id, and backward-compatible kind.
+    for (sdk_type, expected_kind) in [
+        ("assistant.message", "assistant_message"),
+        ("tool.execution_start", "tool_start"),
+        ("tool.execution_complete", "tool_result"),
+        ("permission.requested", "permission"),
+        ("assistant.usage", "usage"),
+        ("session.error", "error"),
+        ("subagent.started", "status"),
+        ("skill.invoked", "status"),
+        ("assistant.reasoning", "status"),
+    ] {
+        let ev = make_event(
+            "ev-42",
+            Some("ev-41"),
+            sdk_type,
+            json!({"detail": "ghu_SECRET_TOKEN_123"}),
+        );
+        let mapped = super::map_sdk_event(&ev).expect("non-delta event forwarded");
+        assert_eq!(mapped.kind, expected_kind, "{sdk_type}");
+        assert_eq!(mapped.sdk_type.as_deref(), Some(sdk_type));
+        assert_eq!(mapped.event_id.as_deref(), Some("ev-42"));
+        assert_eq!(mapped.parent_event_id.as_deref(), Some("ev-41"));
+    }
+
+    // Verify SessionOutbox preserves sdkType/eventId/parentEventId while redacting payload secrets.
+    let dir = tempfile::tempdir().unwrap();
+    let (loadout, blobs) = valid_loadout_fixture();
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+
+    let backend = FakeBackend::new(true);
+    let manager = Arc::new(SessionManager::new(dir.path().to_path_buf(), backend));
+    let session_root = dir.path().join("sessions/sess-sdk-ev");
+    fs::create_dir_all(&session_root).unwrap();
+    let outbox = SessionOutbox::new(
+        session_root.join("outbox.jsonl"),
+        "lease-sdk-ev".to_owned(),
+        "sess-sdk-ev".to_owned(),
+        1,
+        Zeroizing::new("tok".to_owned()),
+        manager,
+        session_root,
+    );
+
+    let ev = make_event(
+        "ev-sub-1",
+        Some("ev-root-0"),
+        "subagent.started",
+        json!({"agentName": "explore", "note": "leaked ghu_TOPSECRET999"}),
+    );
+    outbox
+        .enqueue(super::map_sdk_event(&ev).expect("mapped"))
+        .await;
+    assert!(!outbox.flush(&link).await);
+
+    let received = peer.received_events.lock().unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].kind, "status");
+    assert_eq!(received[0].sdk_type.as_deref(), Some("subagent.started"));
+    assert_eq!(received[0].event_id.as_deref(), Some("ev-sub-1"));
+    assert_eq!(received[0].parent_event_id.as_deref(), Some("ev-root-0"));
+    let payload_str = received[0].payload.to_string();
+    assert!(!payload_str.contains("ghu_TOPSECRET999"));
+    assert!(payload_str.contains("explore"));
 }

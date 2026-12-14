@@ -5,6 +5,7 @@
   import { PortalReadError, problemCode, requestVersion } from '../portal-read.js';
   import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import { trackAction } from '../telemetry/actions.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
@@ -107,23 +108,40 @@
   }
 
   function decide(revision: number, decision: 'approve' | 'reject') {
-    void send(() => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision }, lifetime), decided[decision]);
+    void send(
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunView', 'run.id': runId, 'operation.name': decision,
+      }, () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision }, lifetime)),
+      decided[decision],
+    );
   }
 
   function requestChanges(event: SubmitEvent, revision: number) {
     event.preventDefault();
     const input = { requestId: crypto.randomUUID(), revision, decision: 'request_changes', feedback: feedback.trim() } as const;
-    void send(() => decidePlan(runId, input, lifetime), decided.request_changes);
+    void send(
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunView', 'run.id': runId, 'operation.name': 'request_changes',
+      }, () => decidePlan(runId, input, lifetime)),
+      decided.request_changes,
+    );
   }
 
   function act(action: 'retry_planning' | 'recheck' | 'retry_visual_evidence') {
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, lifetime), acted[action]);
+    void send(
+      () => trackAction('ui.action.run.action', {
+        'ui.component': 'RunView', 'run.id': runId, 'operation.name': action,
+      }, () => runAction(runId, { requestId: crypto.randomUUID(), action }, lifetime)),
+      acted[action],
+    );
   }
 
   function retryConflicts(guidance: string, accepted: () => void) {
     const request = conflictRetryPending ?? { requestId: crypto.randomUUID(), guidance, uncertain: false };
     conflictRetryPending = request;
-    void send(async () => {
+    void send(() => trackAction('ui.action.run.conflict_recovery', {
+      'ui.component': 'RunView', 'run.id': runId,
+    }, async () => {
       try {
         return await runAction(runId, {
           requestId: request.requestId, action: 'retry_conflicts', ...(request.guidance ? { guidance: request.guidance } : {}),
@@ -136,7 +154,7 @@
         }
         throw error;
       }
-    }, 'Re-launching conflict resolution.', () => {
+    }), 'Re-launching conflict resolution.', () => {
       conflictRetryPending = null;
       conflictRetrySnapshot = detail;
       accepted();
@@ -145,11 +163,19 @@
 
   function actOnPiece(action: 'retry_piece' | 'retry_review', piece: Piece) {
     const changed = action === 'retry_piece' ? `Retrying piece ${pieceName(piece)}.` : `Retrying review of ${pieceName(piece)}.`;
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, lifetime), changed);
+    void send(
+      () => trackAction('ui.action.run.action', {
+        'ui.component': 'RunView', 'run.id': runId, 'piece.id': piece.id, 'operation.name': action,
+      }, () => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, lifetime)),
+      changed,
+    );
   }
 
   function stop() {
-    void send(() => stopRun(runId, lifetime), 'Stopping the run.');
+    void send(
+      () => trackAction('ui.action.run.stop', { 'ui.component': 'RunView', 'run.id': runId }, () => stopRun(runId, lifetime)),
+      'Stopping the run.',
+    );
   }
 
   async function focus(name: string) {

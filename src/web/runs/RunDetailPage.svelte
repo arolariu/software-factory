@@ -8,6 +8,7 @@
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import { trackAction } from '../telemetry/actions.js';
   import { plural } from '../work/scope-sync.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
   import {
@@ -16,7 +17,7 @@
   import {
     failureCategoryText, formatDurationMs, mergeReasonText, passKindText, pullStatus, reasonText, workModeText,
   } from './labels.js';
-  import SessionConsole from './SessionConsole.svelte';
+  import RunActivityTab from './RunActivityTab.svelte';
   import { createPageLoader } from './page-loader.svelte.js';
   import { answerRunQuestion, decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
   import TakeoverDialog from './TakeoverDialog.svelte';
@@ -28,7 +29,7 @@
 
   const { runId }: { runId: string } = $props();
 
-  type TabId = 'pieces' | 'plan' | 'sessions' | 'console' | 'activity' | 'cost';
+  type TabId = 'pieces' | 'plan' | 'sessions' | 'activity' | 'cost';
   type MergeMethod = 'squash' | 'merge' | 'rebase';
 
   const shell = useShell();
@@ -41,9 +42,7 @@
   let tabChosen = $state(false);
   let expandedPieceId = $state<string | null>(null);
   let expandedSessionId = $state<string | null>(null);
-  let consoleSessionId = $state<string | null>(null);
-  let activityPieceFilter = $state<string>('');
-  let activityKindFilter = $state<string>('');
+  let activitySessionId = $state<string | null>(null);
   let livePull = $state<LivePull | null>(null);
   let pullError = $state('');
   let activeDoc = $state<'plan' | 'adr'>('plan');
@@ -57,6 +56,9 @@
   let requestingChanges = $state(false);
   let feedback = $state('');
   let retryGuidanceByPiece = $state<Record<string, string>>({});
+  let retryReviewGuidanceByPiece = $state<Record<string, string>>({});
+  let retryPlanningGuidance = $state('');
+  let retryVisualGuidance = $state('');
   let questionAnswers = $state<Record<string, string>>({});
   let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
@@ -126,13 +128,21 @@
   }
 
   function approvePlan(revision: number) {
-    void send(() => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'approve' }, loader.signal),
-      'Plan approved. Software Factory will start piece 1.');
+    void send(
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'approve',
+      }, () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'approve' }, loader.signal)),
+      'Plan approved. Software Factory will start piece 1.',
+    );
   }
 
   function rejectPlan(revision: number) {
-    void send(() => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'reject' }, loader.signal),
-      'Plan rejected. The pull request was left untouched.');
+    void send(
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'reject',
+      }, () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'reject' }, loader.signal)),
+      'Plan rejected. The pull request was left untouched.',
+    );
   }
 
   function submitChanges(event: SubmitEvent, revision: number) {
@@ -140,7 +150,9 @@
     const trimmed = feedback.trim();
     if (!trimmed) return;
     void send(
-      () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'request_changes', feedback: trimmed }, loader.signal),
+      () => trackAction('ui.action.run.plan_decision', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'request_changes',
+      }, () => decidePlan(runId, { requestId: crypto.randomUUID(), revision, decision: 'request_changes', feedback: trimmed }, loader.signal)),
       'Changes requested. Copilot will revise the plan in the pull request.',
     );
   }
@@ -151,14 +163,37 @@
     retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
   } as const;
 
-  function runCommand(action: keyof typeof runCommandNotice) {
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal), runCommandNotice[action]);
+  function runCommand(action: keyof typeof runCommandNotice, rawGuidance?: string) {
+    const attrs = { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action };
+    if (action === 'retry_planning' || action === 'retry_visual_evidence') {
+      const fallback = action === 'retry_planning' ? retryPlanningGuidance : retryVisualGuidance;
+      const guidance = (rawGuidance ?? fallback).trim();
+      const body = guidance
+        ? { requestId: crypto.randomUUID(), action, guidance }
+        : { requestId: crypto.randomUUID(), action };
+      void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
+        if (action === 'retry_planning') retryPlanningGuidance = '';
+        else retryVisualGuidance = '';
+        return guidance
+          ? (action === 'retry_planning'
+            ? 'Retrying planning with your guidance.'
+            : 'Requesting Copilot to add visual evidence with your guidance.')
+          : runCommandNotice[action];
+      });
+      return;
+    }
+    void send(
+      () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal)),
+      runCommandNotice[action],
+    );
   }
 
   function retryConflicts(guidance: string, accepted: () => void) {
     const request = conflictRetryPending ?? { requestId: crypto.randomUUID(), guidance, uncertain: false };
     conflictRetryPending = request;
-    void send(async () => {
+    void send(() => trackAction('ui.action.run.conflict_recovery', {
+      'ui.component': 'RunDetailPage', 'run.id': runId,
+    }, async () => {
       try {
         return await runAction(runId, {
           requestId: request.requestId, action: 'retry_conflicts', ...(request.guidance ? { guidance: request.guidance } : {}),
@@ -171,7 +206,7 @@
         }
         throw error;
       }
-    }, () => {
+    }), () => {
       conflictRetryPending = null;
       conflictRetrySnapshot = loader.data;
       accepted();
@@ -180,12 +215,13 @@
   }
 
   function pieceCommand(action: 'retry_piece' | 'retry_review' | 'skip_piece', piece: Piece, rawGuidance?: string) {
+    const attrs = { 'ui.component': 'RunDetailPage', 'run.id': runId, 'piece.id': piece.id, 'operation.name': action };
     if (action === 'retry_piece') {
       const guidance = (rawGuidance ?? retryGuidanceByPiece[piece.id] ?? '').trim();
       const body = guidance
         ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
         : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
-      void send(() => runAction(runId, body, loader.signal), () => {
+      void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
         retryGuidanceByPiece = { ...retryGuidanceByPiece, [piece.id]: '' };
         return guidance
           ? `Retrying piece ${piece.ordinal} with your guidance.`
@@ -194,23 +230,38 @@
       return;
     }
     if (action === 'skip_piece') {
-      void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal),
-        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`);
+      void send(
+        () => trackAction('ui.action.run.action', attrs, () => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal)),
+        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`,
+      );
       return;
     }
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, loader.signal),
-      `Retrying review of piece ${piece.ordinal}.`);
+    const guidance = (rawGuidance ?? retryReviewGuidanceByPiece[piece.id] ?? '').trim();
+    const body = guidance
+      ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
+      : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
+    void send(() => trackAction('ui.action.run.action', attrs, () => runAction(runId, body, loader.signal)), () => {
+      retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [piece.id]: '' };
+      return guidance
+        ? `Retrying review of piece ${piece.ordinal} with your guidance.`
+        : `Retrying review of piece ${piece.ordinal}.`;
+    });
   }
 
   function confirmStop() {
-    void send(() => stopRun(runId, loader.signal), 'Stopping the run.');
+    void send(
+      () => trackAction('ui.action.run.stop', { 'ui.component': 'RunDetailPage', 'run.id': runId }, () => stopRun(runId, loader.signal)),
+      'Stopping the run.',
+    );
   }
 
   function submitQuestionAnswer(questionId: string, rawAnswer: string) {
     const trimmed = rawAnswer.trim();
     if (!trimmed) return;
     void send(
-      () => answerRunQuestion(runId, questionId, trimmed, loader.signal),
+      () => trackAction('ui.action.run.answer_question', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'question.id': questionId,
+      }, (ctx) => answerRunQuestion(runId, questionId, trimmed, loader.signal, ctx)),
       () => {
         questionAnswers = { ...questionAnswers, [questionId]: '' };
         return 'Answer sent to BYOC runner.';
@@ -219,11 +270,17 @@
   }
 
   function stopCollisionLocal(localRunId: string) {
-    void send(() => stopRun(localRunId, loader.signal), 'Stopping local run.');
+    void send(
+      () => trackAction('ui.action.run.stop', { 'ui.component': 'RunDetailPage', 'run.id': localRunId, 'operation.name': 'stop_local' }, () => stopRun(localRunId, loader.signal)),
+      'Stopping local run.',
+    );
   }
 
   function stopCollisionRemote(remoteRunId: string) {
-    void send(() => stopRemoteRun(remoteRunId, loader.signal), 'Stopping remote run.');
+    void send(
+      () => trackAction('ui.action.run.stop', { 'ui.component': 'RunDetailPage', 'run.id': remoteRunId, 'operation.name': 'stop_remote' }, () => stopRemoteRun(remoteRunId, loader.signal)),
+      'Stopping remote run.',
+    );
   }
 
   function handleTakenOver() {
@@ -234,7 +291,10 @@
   }
 
   function checkGitHubNow() {
-    void send(() => refreshRun(runId, loader.signal), 'Checked GitHub status.');
+    void send(
+      () => trackAction('ui.action.run.refresh', { 'ui.component': 'RunDetailPage', 'run.id': runId }, () => refreshRun(runId, loader.signal)),
+      'Checked GitHub status.',
+    );
   }
 
   function openMergeConfirm(headSha: string) {
@@ -245,7 +305,9 @@
   function confirmMerge() {
     const expectedHeadSha = confirmMergeSha;
     void send(
-      () => mergeRun(runId, { requestId: crypto.randomUUID(), method: mergeMethod, expectedHeadSha }, loader.signal),
+      () => trackAction('ui.action.run.merge', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': mergeMethod,
+      }, () => mergeRun(runId, { requestId: crypto.randomUUID(), method: mergeMethod, expectedHeadSha }, loader.signal)),
       (detail) => detail.run.state === 'completed'
         ? 'Pull request merged.'
         : 'Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.',
@@ -264,9 +326,9 @@
     activeTab = tab;
   }
 
-  function openSessionConsole(sessionRowId: string) {
-    consoleSessionId = sessionRowId;
-    selectTab('console');
+  function inspectSessionActivity(sessionRowId: string) {
+    activitySessionId = sessionRowId;
+    selectTab('activity');
   }
 
   onMount(() => {
@@ -308,9 +370,6 @@
     {@const roleCosts = roleCostBreakdown(detail.sessions, detail.costs, detail.costTotals)}
     {@const sortedSessions = sortSessionsForRun(detail.sessions)}
     {@const activePieceSummary = activePieceProgress(detail.pieces)}
-    {@const filteredActivity = detail.activity.filter((entry) =>
-      (!activityPieceFilter || entry.pieceId === activityPieceFilter)
-      && (!activityKindFilter || entry.kind === activityKindFilter))}
     <nav class="breadcrumb" aria-label="Breadcrumb">
       <a href="/runs">Runs</a>
       <span aria-hidden="true">/</span>
@@ -675,16 +734,80 @@
                     <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                   </a>
                 {:else if !mirrored && item.type === 'retry_planning' && detail.actions.retryPlanning.available}
-                  <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
+                  {#if detail.run.workMode === 'factory_managed'}
+                    <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_planning'); }}>
+                      <label class="guidance-label" for={`${uid}-planning-guidance`}>
+                        Answer or additional context for Copilot <span class="muted">(optional)</span>
+                      </label>
+                      <textarea
+                        id={`${uid}-planning-guidance`}
+                        rows="2"
+                        maxlength="4000"
+                        bind:value={retryPlanningGuidance}
+                        placeholder="Answer the planner's question or add guidance for this retry…"
+                        disabled={busy}
+                      ></textarea>
+                      <div class="inline-actions">
+                        <button type="submit" disabled={busy}>Retry planning</button>
+                      </div>
+                    </form>
+                  {:else}
+                    <button type="button" onclick={() => runCommand('retry_planning', '')} disabled={busy}>Retry planning</button>
+                  {/if}
                 {:else if !mirrored && item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
                   {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
-                    <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence')} disabled={busy}>Retry with Copilot</button>
+                    {#if detail.run.workMode === 'factory_managed'}
+                      <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); runCommand('retry_visual_evidence'); }}>
+                        <label class="guidance-label" for={`${uid}-visual-guidance`}>
+                          Answer or additional context for Copilot <span class="muted">(optional)</span>
+                        </label>
+                        <textarea
+                          id={`${uid}-visual-guidance`}
+                          rows="2"
+                          maxlength="4000"
+                          bind:value={retryVisualGuidance}
+                          placeholder="Answer Copilot's question or describe how to capture the screenshots…"
+                          disabled={busy}
+                        ></textarea>
+                        <div class="inline-actions">
+                          <button type="submit" class="primary" disabled={busy}>Retry with Copilot</button>
+                          <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                        </div>
+                      </form>
+                    {:else}
+                      <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence', '')} disabled={busy}>Retry with Copilot</button>
+                      <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
+                    {/if}
+                  {:else}
+                    <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                   {/if}
-                  <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                 {:else if !mirrored && item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
                   {#if targetPiece?.actions.retryReview.available}
-                    <button type="button" onclick={() => pieceCommand('retry_review', targetPiece)} disabled={busy}>Retry review</button>
+                    {#if detail.run.workMode === 'factory_managed'}
+                      <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); pieceCommand('retry_review', targetPiece); }}>
+                        {#if targetPiece.blockerNote}
+                          <p class="recovery-reason">{targetPiece.blockerNote}</p>
+                        {/if}
+                        <label class="guidance-label" for={`${uid}-review-guidance-${targetPiece.id}`}>
+                          Answer or additional context for Copilot <span class="muted">(optional)</span>
+                        </label>
+                        <textarea
+                          id={`${uid}-review-guidance-${targetPiece.id}`}
+                          rows="2"
+                          maxlength="4000"
+                          value={retryReviewGuidanceByPiece[targetPiece.id] ?? ''}
+                          oninput={(e) => { retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [targetPiece.id]: e.currentTarget.value }; }}
+                          placeholder="Answer the reviewer's question or add guidance for this retry…"
+                          disabled={busy}
+                        ></textarea>
+                        <div class="inline-actions">
+                          <button type="submit" disabled={busy}>Retry review</button>
+                        </div>
+                      </form>
+                    {:else}
+                      <button type="button" onclick={() => pieceCommand('retry_review', targetPiece, '')} disabled={busy}>Retry review</button>
+                    {/if}
                   {/if}
                 {:else if item.type === 'runs_disabled'}
                   <a class="control-link" href="/settings/factory">Open Settings</a>
@@ -718,11 +841,8 @@
       <button type="button" role="tab" aria-selected={activeTab === 'sessions'} onclick={() => selectTab('sessions')}>
         Sessions <span class="tab-count" data-numeric>{detail.sessions.length}</span>
       </button>
-      <button type="button" role="tab" aria-selected={activeTab === 'console'} onclick={() => selectTab('console')}>
-        Console
-      </button>
       <button type="button" role="tab" aria-selected={activeTab === 'activity'} onclick={() => selectTab('activity')}>
-        Activity <span class="tab-count" data-numeric>{detail.activity.length}</span>
+        Activity
       </button>
       <button type="button" role="tab" aria-selected={activeTab === 'cost'} onclick={() => selectTab('cost')}>
         Cost
@@ -1023,10 +1143,15 @@
                       {@const local = s.local}
                       {@const isExpanded = expandedSessionId === s.id}
                       <tr id={`session-${s.id}`}>
-                        <td class="cap">
-                          <span>{s.role}</span>
+                        <td>
+                          <span class="cap">{s.role}</span>
                           {#if local}
-                            <div class="muted session-sub">{passKindText(local.passKind)}</div>
+                            <div class="muted session-sub session-sub-row">
+                              <span>{passKindText(local.passKind)}</span>
+                              {#if local.agentName}
+                                <span class="chip mono">{local.agentName}</span>
+                              {/if}
+                            </div>
                           {/if}
                         </td>
                         <td class="mono">{s.pieceId ?? '—'}</td>
@@ -1046,7 +1171,16 @@
                         <td>{s.usage?.aiCredits !== undefined && s.usage.aiCredits !== null ? fmt.format(s.usage.aiCredits) : '—'}</td>
                         <td>
                           {#if s.url}
-                            <a href={s.url} target="_blank" rel="noreferrer">Open task</a>
+                            <div class="session-actions">
+                              <a href={s.url} target="_blank" rel="noreferrer">Open task</a>
+                              <button
+                                type="button"
+                                class="text-btn"
+                                onclick={() => inspectSessionActivity(s.id)}
+                              >
+                                Inspect activity
+                              </button>
+                            </div>
                           {:else if local}
                             <div class="session-actions">
                               <button
@@ -1060,17 +1194,41 @@
                               <button
                                 type="button"
                                 class="text-btn"
-                                onclick={() => openSessionConsole(s.id)}
+                                onclick={() => inspectSessionActivity(s.id)}
                               >
-                                View in Console →
+                                Inspect activity
                               </button>
                             </div>
                           {:else if run.workMode === 'factory_managed'}
-                            <span class="chip">Local SDK</span>
+                            <div class="session-actions">
+                              <span class="chip">Local SDK</span>
+                              <button
+                                type="button"
+                                class="text-btn"
+                                onclick={() => inspectSessionActivity(s.id)}
+                              >
+                                Inspect activity
+                              </button>
+                            </div>
                           {:else if run.workMode === 'byoc'}
-                            <span class="chip">BYOC runner</span>
+                            <div class="session-actions">
+                              <span class="chip">BYOC runner</span>
+                              <button
+                                type="button"
+                                class="text-btn"
+                                onclick={() => inspectSessionActivity(s.id)}
+                              >
+                                Inspect activity
+                              </button>
+                            </div>
                           {:else}
-                            <span class="muted">—</span>
+                            <button
+                              type="button"
+                              class="text-btn"
+                              onclick={() => inspectSessionActivity(s.id)}
+                            >
+                              Inspect activity
+                            </button>
                           {/if}
                         </td>
                       </tr>
@@ -1080,6 +1238,24 @@
                             <div class="session-detail-card">
                               <dl class="session-kv">
                                 <div><dt>Pass</dt><dd>{passKindText(local.passKind)}</dd></div>
+                                {#if local.agentName}
+                                  <div>
+                                    <dt>Agent</dt>
+                                    <dd class="mono">{local.agentPackage ? `${local.agentName} (${local.agentPackage})` : local.agentName}</dd>
+                                  </div>
+                                {/if}
+                                {#if local.agentSkills.length > 0}
+                                  <div>
+                                    <dt>Skills</dt>
+                                    <dd class="mono">{local.agentSkills.join(', ')}</dd>
+                                  </div>
+                                {/if}
+                                {#if local.agentScripts.length > 0}
+                                  <div>
+                                    <dt>Scripts</dt>
+                                    <dd class="mono">{local.agentScripts.join(', ')}</dd>
+                                  </div>
+                                {/if}
                                 <div><dt>Duration</dt><dd class="mono">{formatDurationMs(local.durationMs)}</dd></div>
                                 <div>
                                   <dt>Tools</dt>
@@ -1132,50 +1308,17 @@
               </div>
             {/if}
           </section>
-        {:else if activeTab === 'console'}
-          <SessionConsole
+        {:else if activeTab === 'activity'}
+          <RunActivityTab
             {runId}
             runState={run.state}
             workMode={run.workMode}
+            mirrored={mirroredActive}
+            pieces={detail.pieces}
             sessions={sortedSessions}
-            selectedSessionId={consoleSessionId}
-            onSelectSession={(id) => { consoleSessionId = id; }}
+            selectedSessionId={activitySessionId}
+            onSelectSession={(id) => { activitySessionId = id; }}
           />
-        {:else if activeTab === 'activity'}
-          <section class="sheet" aria-label="Run activity">
-            <div class="card-head">
-              <h2>Activity</h2>
-              <div class="activity-filters">
-                <select aria-label="Filter activity by piece" bind:value={activityPieceFilter}>
-                  <option value="">All pieces</option>
-                  {#each detail.pieces as piece (piece.id)}
-                    <option value={piece.id}>{`Piece ${piece.ordinal}: ${piece.title}`}</option>
-                  {/each}
-                </select>
-                <select aria-label="Filter activity by kind" bind:value={activityKindFilter}>
-                  <option value="">All kinds</option>
-                  <option value="state">State</option>
-                  <option value="effect">Effect</option>
-                  <option value="note">Note</option>
-                  <option value="turn_started">Turn started</option>
-                  <option value="turn_ended">Turn ended</option>
-                </select>
-              </div>
-            </div>
-            {#if filteredActivity.length === 0}
-              <div class="state-panel"><p class="muted">No activity entries match this filter.</p></div>
-            {:else}
-              <ul class="activity-list" data-numeric>
-                {#each filteredActivity as entry, idx (`${entry.at}:${idx}`)}
-                  <li id={`event-${idx}`}>
-                    <span class="mono time-col"><When at={entry.at} /></span>
-                    <span class="kind-col muted">{entry.pieceId ? `${entry.kind} · ${entry.pieceId}` : entry.kind}</span>
-                    <span>{entry.label}</span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
         {:else}
           <section class="sheet" aria-label="Run cost breakdown">
             <div class="card-head">
@@ -1334,7 +1477,7 @@
   .pending-card[data-kind='action'] { border-color: var(--stroke); }
   .recovery-card { background: color-mix(in srgb, var(--red-fill) 32%, var(--surface)); border-color: color-mix(in srgb, var(--red-ink) 45%, var(--line)); }
   .recovery-title { color: var(--ink); font-weight: 650; }
-  .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; }
+  .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; white-space: pre-line; }
   .guidance-label { font-size: var(--text-label); font-weight: 650; color: var(--ink); }
   .check-repeat { margin-inline-start: 6px; font-weight: 500; font-size: var(--text-label); }
   .pending-card.roomy { display: grid; justify-content: stretch; }
@@ -1419,7 +1562,6 @@
   .md-preview :global(pre) { padding: var(--space-3); border-radius: var(--radius); background: var(--quiet); overflow-x: auto; font-size: var(--text-label); }
   .pr-files { display: grid; gap: var(--space-1); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
 
-  .activity-filters { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .activity-list { margin: 0; padding: 0; list-style: none; }
   .activity-list li {
     display: grid;
@@ -1434,6 +1576,7 @@
   .kind-col { font-size: var(--text-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .session-sub { font-size: var(--text-label); margin-block-start: 2px; }
+  .session-sub-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
   .session-fail-tag { font-size: var(--text-label); color: var(--red-ink); font-weight: 600; margin-block-start: 2px; }
   .session-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
   .text-btn { padding: 2px 6px; font-size: var(--text-label); border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); cursor: pointer; }

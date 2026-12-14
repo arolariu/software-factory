@@ -1,4 +1,9 @@
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { expect, it, vi } from 'vitest';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import { createGitHubRest } from './rest.js';
 
 function setup(token: string, responses: Response[] = [], clock = { now: 0 }) {
@@ -275,4 +280,81 @@ it('maps GraphQL errors sent with an exhausted quota to RATE_LIMITED', async () 
   ], limitedAt);
   await expect(rest.graphql('query { viewer { login } }', {})).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 42 });
   expect(await rest.graphql('query { viewer { login } }', {})).toEqual({ viewer: { login: 'requester' } });
+});
+
+it('attributes HTTP-200 GraphQL rate limits to provider.github.request without mutating outer spans', async () => {
+  const spans = new InMemorySpanExporter();
+  const logExporter = new InMemoryLogRecordExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const { rest } = setup('ghu_graphql_otel_canary', [
+    Response.json(
+      { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] },
+      { headers: { 'retry-after': '30', 'x-ratelimit-remaining': '4000' } },
+    ),
+  ], limitedAt);
+
+  try {
+    await trace.getTracer('test').startActiveSpan(
+      'run.phase',
+      { attributes: { 'provider.operation': 'outer_op' } },
+      async (outer) => {
+        try {
+          await expect(rest.graphql('query { viewer { login } }', {}))
+            .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 30 });
+        } finally {
+          outer.end();
+        }
+      },
+    );
+
+    const exported = spans.getFinishedSpans();
+    const requestSpan = exported.find((span) => span.name === 'provider.github.request');
+    const outerSpan = exported.find((span) => span.name === 'run.phase');
+    expect(requestSpan).toBeDefined();
+    expect(outerSpan).toBeDefined();
+    expect(requestSpan?.parentSpanContext?.spanId).toBe(outerSpan?.spanContext().spanId);
+    expect(requestSpan?.status.code).toBe(SpanStatusCode.ERROR);
+    expect(requestSpan?.attributes).toMatchObject({
+      'provider.name': 'github',
+      'provider.operation': 'graphql',
+      'http.response.status_code': 200,
+      'provider.rate_limited': true,
+      'provider.retry_after_s': 30,
+      'operation.outcome': 'failure',
+    });
+    expect(outerSpan?.attributes['provider.operation']).toBe('outer_op');
+    expect(outerSpan?.attributes['provider.rate_limited']).toBeUndefined();
+
+    const rateLimitLog = logExporter.getFinishedLogRecords().find((entry) => entry.body === 'PROVIDER_RATE_LIMITED');
+    expect(rateLimitLog?.attributes).toMatchObject({
+      'provider.name': 'github',
+      'provider.operation': 'graphql',
+      'provider.rate_limited': true,
+      'provider.retry_after_s': 30,
+      span_id: requestSpan?.spanContext().spanId,
+    });
+
+    const collected = JSON.stringify(await reader.collect());
+    expect(collected).toContain('factory.provider.request.rate_limited');
+    expect(collected).toContain('factory.provider.request.count');
+    expect(JSON.stringify([exported, logExporter.getFinishedLogRecords()])).not.toContain('ghu_graphql_otel_canary');
+  } finally {
+    errorSpy.mockRestore();
+    await telemetry.shutdown();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
 });

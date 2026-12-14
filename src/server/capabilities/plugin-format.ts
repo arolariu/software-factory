@@ -52,7 +52,8 @@ export class PluginInvalid extends Error {
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 const withoutBom = (text: string) => text.replace(/^\uFEFF/, '');
-const base64Pattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const base64Chars = /^[A-Za-z0-9+/]*={0,2}$/;
+const isValidBase64 = (value: string): boolean => value.length % 4 === 0 && base64Chars.test(value);
 
 function isValidPath(path: string): boolean {
   if (path.startsWith('/') || path.includes('\\') || /^[A-Za-z]:/.test(path) || /[\u0000-\u001F\u007F]/.test(path)) {
@@ -144,7 +145,7 @@ function decodeInputFile(
     return { path, mode, encoding: 'text', bytes, text: clean };
   }
   const compact = file.base64.replace(/\s+/g, '');
-  if (!base64Pattern.test(compact)) {
+  if (!isValidBase64(compact)) {
     report(`files[${index}].base64`, 'INVALID_BASE64');
     return null;
   }

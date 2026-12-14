@@ -432,7 +432,7 @@ fn installed_hooks(handlers: &Handlers) -> [Arc<dyn SessionHooks>; 2] {
         model: None,
         reasoning_effort: None,
         instructions: String::new(),
-        loadout: LoadoutSpec { shim_tools: vec![] },
+        loadout: LoadoutSpec::default(),
     })
     .expect("valid plan");
     [
@@ -512,6 +512,7 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
                 shim_spec("docs__search", "Searches docs."),
                 shim_spec("tracker__lookup", "Looks up an issue."),
             ],
+            ..LoadoutSpec::default()
         },
     })
     .expect("valid plan");
@@ -571,6 +572,8 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
 
             assert_eq!(options.model, plan.model);
             assert_eq!(options.inference.reasoning_effort, plan.reasoning_effort);
+            assert_eq!(options.agents.selected, None);
+            assert_eq!(options.agents.local_discovery_only, None);
         }};
     }
 
@@ -589,6 +592,7 @@ fn create_and_resume_options_refuse_tampered_shim_schema_hash() {
         instructions: String::new(),
         loadout: LoadoutSpec {
             shim_tools: vec![shim_spec("docs__search", "Searches docs.")],
+            ..LoadoutSpec::default()
         },
     })
     .expect("valid plan");
@@ -696,6 +700,7 @@ async fn shim_tool_handler_forwards_calls_and_maps_all_outcomes() {
         instructions: String::new(),
         loadout: LoadoutSpec {
             shim_tools: vec![shim_spec("docs__search", "Searches docs.")],
+            ..LoadoutSpec::default()
         },
     })
     .expect("valid plan");
@@ -847,6 +852,7 @@ async fn shim_tool_normalizes_null_arguments_to_empty_object() {
         instructions: String::new(),
         loadout: LoadoutSpec {
             shim_tools: vec![zero_arg_spec],
+            ..LoadoutSpec::default()
         },
     })
     .expect("valid plan");
@@ -990,6 +996,111 @@ async fn built_in_client_tools_route_ask_owner_to_question_sink_and_others_to_fo
     let forwarded = forwarder.calls.lock().unwrap();
     assert_eq!(forwarded.len(), 1);
     assert_eq!(forwarded[0].2, "get_run_context");
+}
+
+#[test]
+fn create_and_resume_options_wire_open_plugins_and_selected_agent() {
+    let plan = plan_session(&SessionSpec {
+        session_id: "session-merger-1".to_owned(),
+        role: Role::Merger,
+        model: None,
+        reasoning_effort: None,
+        instructions: "Resolve merge conflicts.".to_owned(),
+        loadout: LoadoutSpec {
+            plugin_directories: vec![
+                Role::Merger.default_plugin_directory().to_owned(),
+                "/loadout/plugins/owner-extra".to_owned(),
+            ],
+            selected_agent: Some(Role::Merger.default_agent_name().to_owned()),
+            ..LoadoutSpec::default()
+        },
+    })
+    .expect("valid plan");
+    let handlers = handlers(None);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
+
+    let expected_plugins = Some(vec![
+        PathBuf::from("/loadout/plugins/factory-merger"),
+        PathBuf::from("/loadout/plugins/owner-extra"),
+    ]);
+    assert_eq!(create.plugins.directories, expected_plugins);
+    assert_eq!(resume.plugins.directories, expected_plugins);
+    assert_eq!(create.agents.selected.as_deref(), Some("merger"));
+    assert_eq!(resume.agents.selected.as_deref(), Some("merger"));
+    assert_eq!(create.agents.local_discovery_only, Some(true));
+    assert_eq!(resume.agents.local_discovery_only, Some(true));
+}
+
+#[test]
+fn create_and_resume_options_ignore_blank_plugin_and_agent_values() {
+    let mut plan = plan_session(&SessionSpec {
+        session_id: "session-blank-1".to_owned(),
+        role: Role::Planner,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec::default(),
+    })
+    .expect("valid plan");
+    plan.plugin_directories = vec!["".to_owned(), "   ".to_owned()];
+    plan.selected_agent = Some(" \t ".to_owned());
+
+    let handlers = handlers(None);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
+
+    assert_eq!(create.plugins.directories, None);
+    assert_eq!(resume.plugins.directories, None);
+    assert_eq!(create.agents.selected, None);
+    assert_eq!(resume.agents.selected, None);
+    assert_eq!(create.agents.local_discovery_only, None);
+    assert_eq!(resume.agents.local_discovery_only, None);
+}
+
+#[test]
+fn create_and_resume_options_reject_plugin_directories_outside_loadout() {
+    let mut plan = plan_session(&SessionSpec {
+        session_id: "session-containment-1".to_owned(),
+        role: Role::Planner,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec::default(),
+    })
+    .expect("valid plan");
+    // Populate `plan.plugin_directories` directly to verify `configure!` enforces `/loadout`
+    // containment on both create and resume options even if `plan_session` was bypassed.
+    plan.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+        "/loadout/plugins/foo\0bar".to_owned(),
+        "/loadout\\..\\workspace\\plugin".to_owned(),
+        "/loadout/plugins/factory-planner".to_owned(),
+    ];
+
+    let handlers = handlers(None);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
+    let expected = Some(vec![PathBuf::from("/loadout/plugins/factory-planner")]);
+    assert_eq!(create.plugins.directories, expected);
+    assert_eq!(resume.plugins.directories, expected);
+
+    // When every entry is rejected, `options.plugins.directories` stays `None`.
+    plan.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+    ];
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
+    assert_eq!(create.plugins.directories, None);
+    assert_eq!(resume.plugins.directories, None);
 }
 
 fn missing(tool: &str) -> Blocked {

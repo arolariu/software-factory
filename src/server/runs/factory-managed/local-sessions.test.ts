@@ -1,17 +1,24 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { context, logs, metrics, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunStore, type NewRun, type RunStore } from '../../persistence/run-store.js';
-import { createConsoleEventBus, type ConsoleStreamMessage } from './console-bus.js';
+import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
+import { createActivityIngest } from '../activity/ingest.js';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
+import { resolvePhaseAgent } from './agent-binding.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
   defaultLocalTurnTimeoutMs,
   defaultMaxConcurrentLocalSessions,
+  fitConsolePayload,
+  sanitizeConsoleExtra,
   type LocalClientFactory,
   type LocalSdkClient,
   type LocalSdkClientOptions,
@@ -327,14 +334,25 @@ describe('createLocalSessionSupervisor', () => {
       expect(handle.sessionConfig.workingDirectory).toBe(workspace);
       expect(handle.sessionConfig.customAgentsLocalOnly).toBe(true);
       expect(handle.sessionConfig.mcpServers).toEqual({});
+      const plannerTools = [
+        'custom:get_run_context',
+        'custom:submit_plan',
+        'custom:ask_requester',
+        'custom:report_finding',
+      ];
       if (process.platform === 'win32') {
-        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', 'custom:powershell']);
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', ...plannerTools, 'custom:powershell']);
         expect(handle.sessionConfig.excludedTools).toContain('builtin:write_powershell');
-        expect(handle.sessionConfig.tools?.[0]?.name).toBe('powershell');
-        expect(handle.sessionConfig.tools?.[0]?.overridesBuiltInTool).toBe(true);
+        const psTool = handle.sessionConfig.tools?.find((t) => t.name === 'powershell');
+        expect(psTool?.overridesBuiltInTool).toBe(true);
       } else {
-        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
-        expect(handle.sessionConfig.tools).toBeUndefined();
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', ...plannerTools]);
+        expect(handle.sessionConfig.tools?.map((t) => t.name)).toEqual([
+          'get_run_context',
+          'submit_plan',
+          'ask_requester',
+          'report_finding',
+        ]);
       }
       expect('onUserInputRequest' in handle.sessionConfig).toBe(false);
       // Permission guard wired to workspacePath
@@ -1270,13 +1288,14 @@ describe('createLocalSessionSupervisor', () => {
 
   it('separates guard-rejected calls from runtime tool errors and trips tool_error / permission_denied circuit breakers (Review Focus #1)', async () => {
     const { store, clock } = createTestStore();
-    const bus = createConsoleEventBus();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
     const { factory, handles } = createFakeClientFactory();
     const logs: unknown[] = [];
     const supervisor = createLocalSessionSupervisor({
       store,
       createClient: factory,
-      consoleBus: bus,
+      activityIngest,
       maxConsecutiveToolFailures: 5,
       maxConsecutivePermissionDenials: 5,
       log: (entry) => logs.push(entry),
@@ -1285,7 +1304,7 @@ describe('createLocalSessionSupervisor', () => {
 
     // 1. A single guard-rejected git push does NOT increment runtime tool failures; session succeeds
     const turn1 = seedTurn(store, 940);
-    const busEvents1: ConsoleStreamMessage[] = [];
+    const busEvents1: ActivityStreamMessage[] = [];
     bus.subscribe(turn1.runId, (m) => busEvents1.push(m));
     supervisor.enqueue({ ...turn1, promptSummary: 'Plan issue #940' });
     await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
@@ -1311,8 +1330,8 @@ describe('createLocalSessionSupervisor', () => {
     expect(t1.toolCallCount).toBe(6);
     expect(t1.failedToolCount).toBe(4);
     expect(t1.lastOutputExcerpt).toContain('All done!');
-    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'permission')).toBe(true);
-    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'assistant_message')).toBe(true);
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.category === 'permission')).toBe(true);
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.category === 'message')).toBe(true);
 
     // 2. One native permission-orchestrator internal error trips tool_error immediately without retry
     const turn2 = seedTurn(store, 941);
@@ -1750,10 +1769,988 @@ describe('createLocalSessionSupervisor', () => {
     const tLinux = seedTurn(store, 989);
     supLinux.enqueue(tLinux);
     await waitFor(() => hLinux.length === 1 && hLinux[0]!.sendPrompt !== null);
-    expect(hLinux[0]!.sessionConfig.availableTools).toEqual(['builtin:*']);
-    expect(hLinux[0]!.sessionConfig.tools).toBeUndefined();
+    expect(hLinux[0]!.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_plan',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    expect(hLinux[0]!.sessionConfig.tools?.map((t) => t.name)).toEqual([
+      'get_run_context',
+      'submit_plan',
+      'ask_requester',
+      'report_finding',
+    ]);
     expect(hLinux[0]!.sessionConfig.excludedTools).toBeUndefined();
     hLinux[0]!.finish();
     await waitFor(() => !supLinux.isLive(tLinux.sessionRowId));
+  });
+
+  it('ingests full Copilot SDK events, sub-agent nesting, permissions, skills without raw content, retries, and flushed shell chunks via activityIngest', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createActivityEventBus();
+    const published: ActivityStreamMessage[] = [];
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory({
+      metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 3_000_000_000, totalPremiumRequestCost: 2 },
+    });
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+      now: () => (clock.now += 10),
+    });
+
+    const turn = seedTurn(store, 990, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    const unsub = bus.subscribe(turn.runId, (msg) => published.push(msg));
+    supervisor.enqueue({ ...turn, promptSummary: 'Implement piece p1' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    // Permission guard approve + reject
+    expect(h.sessionConfig.onPermissionRequest({ kind: 'read', path: 'src/a.ts', toolCallId: 'perm-ok' })).toEqual({ kind: 'approve-once' });
+    expect(h.sessionConfig.onPermissionRequest({ kind: 'url', url: 'https://evil.example', toolCallId: 'perm-deny' })).toMatchObject({ kind: 'reject' });
+
+    // Full SDK event breadth
+    h.emit({ type: 'assistant.turn_start', id: 'ev-turn-1', data: { turnId: 't1' } });
+    h.emit({ type: 'assistant.intent', id: 'ev-intent-1', data: { intent: 'Explore codebase' } });
+    h.emit({
+      type: 'subagent.started',
+      id: 'ev-sub-start',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'sub-tc-1', agentName: 'explore', agentDisplayName: 'Explore codebase' },
+    });
+    h.emit({
+      type: 'tool.execution_start',
+      id: 'ev-nested-start',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'nested-tc-1', parentToolCallId: 'sub-tc-1', toolName: 'grep', arguments: { pattern: 'foo' } },
+    });
+    h.emit({
+      type: 'tool.execution_complete',
+      id: 'ev-nested-done',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'nested-tc-1', parentToolCallId: 'sub-tc-1', toolName: 'grep', success: true, result: 'src/a.ts:1' },
+    });
+    h.emit({
+      type: 'subagent.completed',
+      id: 'ev-sub-done',
+      agentId: 'sub-agent-1',
+      data: { toolCallId: 'sub-tc-1', agentName: 'explore', durationMs: 120, totalToolCalls: 1 },
+    });
+    h.emit({
+      type: 'skill.invoked',
+      id: 'ev-skill-1',
+      data: { name: 'test-runner', path: '.copilot/skills/test-runner/SKILL.md', content: 'SECRET_RAW_SKILL_CONTENT_NEVER_STORE' },
+    });
+    h.emit({
+      type: 'assistant.reasoning',
+      id: 'ev-reason-1',
+      data: { reasoningId: 'r1', content: 'Checking test assertions', encryptedContent: 'OPAQUE_ENC', reasoningOpaque: 'OPAQUE_RAW' },
+    });
+    h.emit({ type: 'session.compaction_start', id: 'ev-comp-1', data: { compactionAttemptId: 'cmp-1', trigger: 'auto' } });
+    h.emit({ type: 'session.compaction_complete', id: 'ev-comp-2', data: { compactionAttemptId: 'cmp-1', success: true, tokensRemoved: 1200 } });
+    h.emit({ type: 'session.warning', id: 'ev-warn-1', data: { warningType: 'context_near_limit', message: 'Approaching context limit' } });
+    h.emit({ type: 'hook.start', id: 'ev-hook-1', data: { hookInvocationId: 'hk-1', hookType: 'pre_tool' } });
+    h.emit({ type: 'hook.end', id: 'ev-hook-2', data: { hookInvocationId: 'hk-1', hookType: 'pre_tool', success: true } });
+    h.emit({ type: 'session.usage_info', id: 'ev-usage-1', data: { currentTokens: 4200, tokenLimit: 128000 } });
+    // Buffered shell output chunk that must flush on turn completion
+    h.emit({ type: 'tool.shell_output', id: 'ev-sh-1', data: { toolCallId: 'sh-tc-1', stream: 'stdout', text: 'vitest passing...' } });
+    // Dropped streaming delta must not persist
+    h.emit({ type: 'assistant.message_delta', id: 'ev-delta-1', data: { deltaContent: 'partial' } });
+    h.emit({ type: 'assistant.message', id: 'ev-msg-1', data: { content: 'Implemented piece p1.' } });
+
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+    unsub();
+
+    // Legacy console events stay empty when activityIngest is wired (Pre-flight Ruling 2)
+    expect(store.localSessionEvents(turn.runId)).toEqual([]);
+
+    // Coarse run_activity entries are still maintained
+    const coarse = store.activity(turn.runId, 20).map((a) => a.kind);
+    expect(coarse).toContain('turn_started');
+    expect(coarse).toContain('tool');
+    expect(coarse).toContain('turn_ended');
+
+    // Unified run_activity_events contains all normalized SDK + supervisor events
+    const events = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 200 });
+    expect(events.some((e) => e.sdkType === 'subagent.started' && e.eventId === 'subagent:sub-tc-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.execution_start' && e.parentEventId === 'subagent:sub-tc-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.execution_complete' && e.parentEventId === 'subagent:sub-tc-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'subagent.completed' && e.eventId === 'subagent:sub-tc-1')).toBe(true);
+
+    const skillEv = events.find((e) => e.sdkType === 'skill.invoked');
+    expect(skillEv).toBeDefined();
+    expect(skillEv!.category).toBe('skill');
+    expect(JSON.stringify(skillEv!.payload)).not.toContain('SECRET_RAW_SKILL_CONTENT_NEVER_STORE');
+    expect(skillEv!.payload['contentChars']).toBe('SECRET_RAW_SKILL_CONTENT_NEVER_STORE'.length);
+
+    const reasonEv = events.find((e) => e.sdkType === 'assistant.reasoning');
+    expect(reasonEv).toMatchObject({ category: 'reasoning', level: 4 });
+    expect(JSON.stringify(reasonEv!.payload)).not.toContain('OPAQUE_ENC');
+    expect(JSON.stringify(reasonEv!.payload)).not.toContain('OPAQUE_RAW');
+
+    expect(events.some((e) => e.sdkType === 'assistant.intent' && e.category === 'message')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.compaction_start' && e.eventId === 'compaction:cmp-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.compaction_complete' && e.eventId === 'compaction:cmp-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.warning' && e.level === 2)).toBe(true);
+    expect(events.some((e) => e.sdkType === 'hook.start' && e.eventId === 'hook:hk-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'hook.end' && e.eventId === 'hook:hk-1')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'session.usage_info' && e.category === 'usage')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.shell_output' && e.level === 5 && JSON.stringify(e.payload).includes('vitest passing...'))).toBe(true);
+    expect(events.some((e) => e.sdkType === 'assistant.message_delta')).toBe(false);
+
+    // Permission approve (info) & reject (error/denied)
+    expect(events.some((e) => e.category === 'permission' && e.level === 3 && e.status === 'succeeded')).toBe(true);
+    expect(events.some((e) => e.category === 'permission' && e.level === 1 && e.status === 'denied')).toBe(true);
+
+    // Supervisor prompt, usage, and completed status
+    expect(events.some((e) => e.sdkType === 'supervisor.prompt' && e.category === 'message')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'supervisor.usage' && e.category === 'usage' && e.level === 4)).toBe(true);
+    expect(events.some((e) => e.sdkType === 'supervisor.status' && e.status === 'succeeded')).toBe(true);
+
+    // Bus received live publications matching persisted events
+    expect(published.filter((m) => m.type === 'event').length).toBe(events.length);
+  });
+
+  it('flushes buffered shell output before marking turn completed and flushes late SDK events emitted during teardown unsubscribe', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+
+    let shellPresentWhenTurnCompleted = false;
+    const origUpdateLocalTurn = store.updateLocalTurn.bind(store);
+    const wrappedStore: RunStore = {
+      ...store,
+      updateLocalTurn(sessionRowId, patch) {
+        if (patch.status === 'completed') {
+          const rows = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+          shellPresentWhenTurnCompleted = rows.some(
+            (e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('before-complete'),
+          );
+        }
+        return origUpdateLocalTurn(sessionRowId, patch);
+      },
+    };
+
+    const lateClientFactory: LocalClientFactory = async (opts) => {
+      const client = await factory(opts);
+      return {
+        ...client,
+        async createSession(cfg) {
+          const session = await client.createSession(cfg);
+          return {
+            ...session,
+            on(listener) {
+              const realUnsub = session.on(listener);
+              return () => {
+                // Simulate a late buffered SDK chunk arriving right as unsubscribe runs inside teardownAttempt().
+                listener({
+                  type: 'tool.shell_output',
+                  id: 'ev-late-unsub',
+                  data: { toolCallId: 'sh-late', stream: 'stdout', text: 'late-during-teardown' },
+                });
+                realUnsub();
+              };
+            },
+          };
+        },
+      };
+    };
+
+    const supervisor = createLocalSessionSupervisor({
+      store: wrappedStore,
+      createClient: lateClientFactory,
+      activityIngest,
+      now: () => (clock.now += 10),
+    });
+
+    const turn = seedTurn(store, 991, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    supervisor.enqueue({ ...turn, promptSummary: 'Flush ordering check' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    h.emit({
+      type: 'tool.shell_output',
+      id: 'ev-before-complete',
+      data: { toolCallId: 'sh-order', stream: 'stdout', text: 'before-complete' },
+    });
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+
+    expect(shellPresentWhenTurnCompleted).toBe(true);
+    const finalEvents = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+    expect(
+      finalEvents.some(
+        (e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('late-during-teardown'),
+      ),
+    ).toBe(true);
+  });
+
+  it('deduplicates repeated SDK callbacks by delivery sourceVersion and flushes a single short shell line after 500ms while still running', async () => {
+    const { store } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus });
+    const { factory, handles } = createFakeClientFactory();
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+    });
+
+    const turn = seedTurn(store, 992, { role: 'implementer', pieceId: 'p1', passKind: 'implement_piece' });
+    supervisor.enqueue({ ...turn, promptSummary: 'Timed flush & dedup check' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h = handles[0]!;
+    // Repeated delivery of the same raw SDK event id produces only one persisted row
+    const dupEvent = {
+      id: 'sdk-dup-1',
+      type: 'tool.execution_start',
+      data: { toolCallId: 'tc-dup', toolName: 'powershell' },
+    };
+    h.emit(dupEvent);
+    h.emit(dupEvent);
+
+    // Emit one short shell line and do NOT finish the command yet
+    h.emit({
+      id: 'sdk-sh-single',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'tc-dup', stream: 'stdout', text: 'single-line-output\n' },
+    });
+
+    await waitFor(
+      () =>
+        store
+          .activityEvents(turn.runId, { minLevel: 'trace', limit: 100 })
+          .some((e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('single-line-output')),
+      2_000,
+    );
+
+    const midEvents = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 100 });
+    expect(midEvents.filter((e) => e.sdkType === 'tool.execution_start' && e.eventId === 'tool:tc-dup')).toHaveLength(1);
+    expect(supervisor.isLive(turn.sessionRowId)).toBe(true);
+
+    h.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+  });
+
+  it('records warn supervisor.retry and circuit-breaker error events through activityIngest while preserving retry and watchdog behavior', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    let attempts = 0;
+    const { factory: baseFactory, handles } = createFakeClientFactory();
+    const flakyFactory: LocalClientFactory = async (opts) => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('connect ECONNRESET'), { code: 'ECONNRESET' });
+      return baseFactory(opts);
+    };
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: flakyFactory,
+      activityIngest,
+      maxTransientRetries: 2,
+      retryBackoffMs: [1, 1],
+      maxConsecutiveToolFailures: 2,
+      now: () => (clock.now += 10),
+    });
+
+    const turn = seedTurn(store, 991);
+    supervisor.enqueue(turn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const h = handles[0]!;
+    h.emit({ type: 'tool.shell_output', data: { toolCallId: 'sh-fail', stream: 'stderr', text: 'boom before fail' } });
+    for (let i = 0; i < 2; i += 1) {
+      h.emit({ type: 'tool.execution_start', data: { toolCallId: `bf-${i}`, toolName: 'powershell' } });
+      h.emit({ type: 'tool.execution_complete', data: { toolCallId: `bf-${i}`, toolName: 'powershell', success: false, error: 'cmd failed' } });
+    }
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+
+    expect(store.localTurn(turn.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'tool_error',
+      errorCode: 'LOCAL_TOOL_ERROR_LOOP',
+      retryCount: 1,
+    });
+    const events = store.activityEvents(turn.runId, { minLevel: 'trace', limit: 200 });
+    expect(events.some((e) => e.sdkType === 'supervisor.retry' && e.level === 2 && e.category === 'lifecycle')).toBe(true);
+    expect(events.some((e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('boom before fail'))).toBe(true);
+    expect(events.some((e) => e.sdkType === 'supervisor.error' && e.level === 1 && e.category === 'error')).toBe(true);
+
+    // Queued abort and recoverInterrupted emit supervisor events into activityIngest without touching legacy table
+    const { factory: fQ, handles: hQ } = createFakeClientFactory();
+    const supQ = createLocalSessionSupervisor({
+      store,
+      createClient: fQ,
+      activityIngest,
+      maxConcurrent: 1,
+      now: () => (clock.now += 10),
+    });
+    const tRun = seedTurn(store, 992);
+    const tQueued = seedTurn(store, 993);
+    supQ.enqueue(tRun);
+    supQ.enqueue(tQueued);
+    await waitFor(() => hQ.length === 1 && hQ[0]!.sendPrompt !== null);
+    await supQ.abortForRun(tQueued.runId);
+    expect(store.activityEvents(tQueued.runId, { minLevel: 'info' }).some((e) => e.sdkType === 'supervisor.status' && e.status === 'cancelled')).toBe(true);
+    expect(store.localSessionEvents(tQueued.runId)).toEqual([]);
+    await supQ.abortForRun(tRun.runId);
+
+    const tOrphan = seedTurn(store, 994);
+    store.updateLocalTurn(tOrphan.sessionRowId, { status: 'running', startedAt: clock.now, heartbeatAt: clock.now });
+    expect(supQ.recoverInterrupted()).toBe(1);
+    expect(store.activityEvents(tOrphan.runId, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.error' && e.payload['errorCode'] === 'LOCAL_SESSION_INTERRUPTED')).toBe(true);
+    expect(store.localSessionEvents(tOrphan.runId)).toEqual([]);
+  });
+
+  it('restores each queued turn enqueue-time parent trace context when pump() starts the next turn', async () => {
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+
+    const spanExporter = new InMemorySpanExporter();
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+      instrumentations: [],
+    });
+
+    try {
+      const { store, clock } = createTestStore();
+      const { factory, handles } = createFakeClientFactory();
+      const sup = createLocalSessionSupervisor({
+        store,
+        createClient: factory,
+        maxConcurrent: 1,
+        now: () => (clock.now += 10),
+      });
+
+      const turnA = seedTurn(store, 991);
+      const turnB = seedTurn(store, 992);
+
+      const tracer = trace.getTracer('local-sessions-test');
+      const spanA = tracer.startSpan('test.enqueue_run_a', {}, ROOT_CONTEXT);
+      const spanB = tracer.startSpan('test.enqueue_run_b', {}, ROOT_CONTEXT);
+
+      context.with(trace.setSpan(ROOT_CONTEXT, spanA), () => {
+        sup.enqueue(turnA);
+      });
+      await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+      context.with(trace.setSpan(ROOT_CONTEXT, spanB), () => {
+        sup.enqueue(turnB);
+      });
+      // Turn B is queued while concurrency=1 slot is held by Turn A
+      expect(handles).toHaveLength(1);
+
+      handles[0]!.finish();
+      await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+      handles[1]!.finish();
+      await waitFor(() => !sup.isLive(turnA.sessionRowId) && !sup.isLive(turnB.sessionRowId));
+
+      spanA.end();
+      spanB.end();
+
+      const sessionSpans = spanExporter.getFinishedSpans().filter((s) => s.name === 'run.session');
+      const sessionSpanA = sessionSpans.find((s) => s.attributes['run.id'] === turnA.runId);
+      const sessionSpanB = sessionSpans.find((s) => s.attributes['run.id'] === turnB.runId);
+      expect(sessionSpanA).toBeDefined();
+      expect(sessionSpanB).toBeDefined();
+
+      expect(sessionSpanA!.spanContext().traceId).toBe(spanA.spanContext().traceId);
+      expect(sessionSpanA!.parentSpanContext?.spanId).toBe(spanA.spanContext().spanId);
+
+      expect(sessionSpanB!.spanContext().traceId).toBe(spanB.spanContext().traceId);
+      expect(sessionSpanB!.spanContext().traceId).not.toBe(spanA.spanContext().traceId);
+      expect(sessionSpanB!.parentSpanContext?.spanId).toBe(spanB.spanContext().spanId);
+      expect(sessionSpanB!.parentSpanContext?.spanId).not.toBe(sessionSpanA!.spanContext().spanId);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
+  });
+
+  it('wires Open Plugin config, read-only plugin permission root, role-scoped factory tools, turn provenance, Loaded agent status event, and non-retryable AGENT_QUESTION escalation', async () => {
+    const { store, clock } = createTestStore();
+    const activityBus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+      platform: 'linux',
+      maxTransientRetries: 2,
+      retryBackoffMs: [1, 1],
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Planner turn wires factory-planner Open Plugin, read-only pluginDir, planner tools, DB provenance, and activity status event
+    const phaseAgent = resolvePhaseAgent('planner_initial');
+    const workspace = makeTempDir('factory-local-plugin-');
+    const launch = seedTurn(store, 990, {
+      workspacePath: workspace,
+      passKind: 'planner_initial',
+      role: 'planner',
+    });
+    const streamMessages: ActivityStreamMessage[] = [];
+    const unsub = activityBus.subscribe(launch.runId, (msg) => streamMessages.push(msg));
+
+    supervisor.enqueue({
+      ...launch,
+      agent: phaseAgent,
+      toolContext: {
+        issueNumber: 990,
+        issueTitle: 'Wire Open Plugins',
+        repository: 'org/repo',
+        planSummary: null,
+      },
+    });
+
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const hPlanner = handles[0]!;
+
+    expect(hPlanner.sessionConfig.enableConfigDiscovery).toBe(false);
+    expect(hPlanner.sessionConfig.enableSkills).toBe(true);
+    expect(hPlanner.sessionConfig.pluginDirectories).toEqual([phaseAgent.pluginDir]);
+    expect(hPlanner.sessionConfig.skillDirectories).toEqual([phaseAgent.skillDir]);
+    expect(hPlanner.sessionConfig.agent).toBe(phaseAgent.sdkAgentId);
+    expect(hPlanner.sessionConfig.customAgents).toEqual([phaseAgent.customAgent]);
+    expect(hPlanner.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_plan',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    expect(hPlanner.sessionConfig.tools?.map((t) => t.name)).toEqual([
+      'get_run_context',
+      'submit_plan',
+      'ask_requester',
+      'report_finding',
+    ]);
+
+    // Permission guard allows read inside pluginDir, rejects write inside pluginDir
+    const pluginFile = join(phaseAgent.pluginDir, 'plugin.json');
+    expect(hPlanner.sessionConfig.onPermissionRequest({ kind: 'read', path: pluginFile })).toEqual({
+      kind: 'approve-once',
+    });
+    expect(hPlanner.sessionConfig.onPermissionRequest({ kind: 'write', path: pluginFile })).toMatchObject({
+      kind: 'reject',
+    });
+
+    // Verify run_local_turns persists agent provenance with script basenames only (no host paths)
+    const turnRow = store.localTurn(launch.sessionRowId)!;
+    const expectedScriptNames = phaseAgent.scripts.map((s) => s.name);
+    expect(turnRow.agentPackage).toBe(phaseAgent.packageName);
+    expect(turnRow.agentName).toBe(phaseAgent.agentName);
+    expect(turnRow.agentSkills).toEqual([...phaseAgent.skills]);
+    expect(turnRow.agentScripts).toEqual(expectedScriptNames);
+    for (const name of turnRow.agentScripts) {
+      expect(name).not.toContain('/');
+      expect(name).not.toContain('\\');
+    }
+
+    // Verify Loaded agent status event in unified activity stream has exact summary, detail, and basename-only payload
+    const loadedEvent = store
+      .activityEvents(launch.runId)
+      .find((e) => e.sdkType === 'supervisor.status' && e.payload['agentName'] === phaseAgent.agentName);
+    expect(loadedEvent).toBeDefined();
+    expect(loadedEvent!.payload['summary']).toBe(
+      `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
+    );
+    expect(loadedEvent!.payload['detail']).toBe(
+      `skills: ${phaseAgent.skills.join(', ')} · scripts: ${expectedScriptNames.join(', ')}`,
+    );
+    expect(loadedEvent!.payload['agentPackage']).toBe(phaseAgent.packageName);
+    expect(loadedEvent!.payload['agentSkills']).toEqual([...phaseAgent.skills]);
+    expect(loadedEvent!.payload['agentScripts']).toEqual(expectedScriptNames);
+    expect(JSON.stringify(loadedEvent!.payload)).not.toContain(phaseAgent.pluginDir);
+    expect(streamMessages.some((m) => m.type === 'event' && m.event.seq === loadedEvent!.seq)).toBe(true);
+
+    // Verify get_run_context tool returns provided context
+    const ctxTool = hPlanner.sessionConfig.tools!.find((t) => t.name === 'get_run_context')!;
+    const ctxResult = await ctxTool.handler({});
+    expect(ctxResult.resultType).toBe('success');
+    expect(ctxResult.textResultForLlm).toContain('Wire Open Plugins');
+
+    hPlanner.finish();
+    await waitFor(() => !supervisor.isLive(launch.sessionRowId));
+    unsub();
+
+    // 2. Role-scoped tool sets for reviewer (submit_review) and implementer/merger (report_progress)
+    const tReview = seedTurn(store, 991, {
+      passKind: 'review_piece',
+      role: 'reviewer',
+      pieceId: 'p1',
+    });
+    supervisor.enqueue(tReview);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    expect(handles[1]!.sessionConfig.agent).toBe('reviewer');
+    expect(handles[1]!.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:submit_review',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+    handles[1]!.finish();
+    await waitFor(() => !supervisor.isLive(tReview.sessionRowId));
+
+    // 3. Invoking ask_requester aborts turn cleanly with errorCode: 'AGENT_QUESTION', formatted question in errorNote, and retryCount === 0 (never calls prepareRetry)
+    const prepareRetry = vi.fn(async () => {});
+    const tAsk = seedTurn(store, 992, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+    });
+    store.appendRevision(tAsk.runId, {
+      summary: 'Approved summary for fallback toolContext',
+      pieces: [
+        { id: 'p1', title: 'Piece', scope: 'scope', acceptanceChecks: ['passes'], dependsOn: [] },
+      ],
+    });
+    store.decideRevision(tAsk.runId, 1, 'approve', null);
+    supervisor.enqueue({ ...tAsk, prepareRetry });
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    const hAsk = handles[2]!;
+    expect(hAsk.sessionConfig.agent).toBe('implementer');
+    expect(hAsk.sessionConfig.availableTools).toEqual([
+      'builtin:*',
+      'custom:get_run_context',
+      'custom:report_progress',
+      'custom:ask_requester',
+      'custom:report_finding',
+    ]);
+
+    const progressTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'report_progress')!;
+    const progressRes = await progressTool.handler({ status: 'Running parser unit tests' });
+    expect(progressRes.resultType).toBe('success');
+    expect(store.activity(tAsk.runId, 20).map((a) => a.label)).toContain('Running parser unit tests');
+
+    const askTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: 'Should we keep the legacy endpoint?',
+      choices: ['Keep with deprecation header', 'Remove immediately'],
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tAsk.sessionRowId));
+
+    expect(prepareRetry).not.toHaveBeenCalled();
+    expect(handles).toHaveLength(3);
+    expect(hAsk.aborted).toBe(true);
+    const askTurn = store.localTurn(tAsk.sessionRowId)!;
+    expect(askTurn.status).toBe('failed');
+    expect(askTurn.errorCode).toBe('AGENT_QUESTION');
+    expect(askTurn.retryCount).toBe(0);
+    expect(askTurn.errorNote).toContain('Should we keep the legacy endpoint?');
+    expect(askTurn.errorNote).toContain('1. Keep with deprecation header');
+    expect(askTurn.errorNote).toContain('2. Remove immediately');
+  });
+
+  it('redacts active copilotToken from factory-tools activity events, activity summary, and error_note while preserving report_finding envelope summary', async () => {
+    const { store, clock } = createTestStore();
+    const activityBus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      activityIngest,
+      platform: 'linux',
+      maxTransientRetries: 0,
+      now: () => (clock.now += 10),
+    });
+
+    // Use an opaque token (no ghu_/ghp_ prefix) so static regex redaction cannot catch it;
+    // only knownSecrets redaction in local-sessions.ts can strip it.
+    const opaqueCopilotToken = 'tid=live-copilot-secret-999888777;sig=deadbeef123456';
+
+    // 1. report_finding: redacts copilotToken from payload_json, activityBus, and run_activity,
+    //    AND preserves formatted envelope payload.summary ('Out-of-scope finding in ...', <= 240 chars)
+    const tFinding = seedTurn(store, 993, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+      copilotToken: async () => opaqueCopilotToken,
+    });
+    const findingBusMessages: ActivityStreamMessage[] = [];
+    const unsubFinding = activityBus.subscribe(tFinding.runId, (msg) => findingBusMessages.push(msg));
+    supervisor.enqueue(tFinding);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const hFinding = handles[0]!;
+
+    const findingTool = hFinding.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    const longFindingSummary = `Leaked token ${opaqueCopilotToken} in legacy auth helper ${'details '.repeat(35)}`.trim();
+    const findingRes = await findingTool.handler({
+      path: 'src/legacy/auth.ts',
+      summary: longFindingSummary,
+      suggestion: `Strip ${opaqueCopilotToken} from headers before logging.`,
+    });
+    expect(findingRes.resultType).toBe('success');
+
+    // Also test an opaque token straddling the 200-char activity cutoff AND 240-char MAX_SUMMARY_CHARS boundary:
+    // redaction MUST happen before truncation so no token prefix ever leaks into run_activity or activity events.
+    const prefixPad = 'x'.repeat(150);
+    const cutoffStraddlingSummary = `${prefixPad} ${opaqueCopilotToken} tail`;
+    const straddleRes = await findingTool.handler({
+      path: 'src/legacy/auth.ts',
+      summary: cutoffStraddlingSummary,
+      suggestion: 'Remove token from error context.',
+    });
+    expect(straddleRes.resultType).toBe('success');
+
+    hFinding.finish();
+    await waitFor(() => !supervisor.isLive(tFinding.sessionRowId));
+    unsubFinding();
+
+    const findingEvents = store.activityEvents(tFinding.runId);
+    const activityJson = JSON.stringify(store.activity(tFinding.runId, 20));
+    expect(JSON.stringify(findingEvents)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(findingEvents)).not.toContain('live-copilot-secret');
+    expect(JSON.stringify(findingBusMessages)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(findingBusMessages)).not.toContain('live-copilot-secret');
+    expect(activityJson).not.toContain(opaqueCopilotToken);
+    expect(activityJson).not.toContain('live-copilot-secret');
+
+    const findingEvent = findingEvents.find(
+      (e) => e.sdkType === 'supervisor.status' && e.payload['toolName'] === 'report_finding',
+    );
+    expect(findingEvent).toBeDefined();
+    const envelopeSummary = String(findingEvent!.payload['summary']);
+    expect(envelopeSummary).toMatch(/^Out-of-scope finding in src\/legacy\/auth\.ts: /);
+    expect(envelopeSummary.length).toBeLessThanOrEqual(240);
+    expect(envelopeSummary).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['findingSummary'])).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['findingSummary'])).not.toContain(opaqueCopilotToken);
+    expect(String(findingEvent!.payload['suggestion'])).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['suggestion'])).not.toContain(opaqueCopilotToken);
+
+    // 2. ask_requester: redacts copilotToken from question & choices in run_activity_events,
+    //    activityBus, and run_local_turns.error_note / error_detail
+    const tAsk = seedTurn(store, 994, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+      copilotToken: async () => opaqueCopilotToken,
+    });
+    const askBusMessages: ActivityStreamMessage[] = [];
+    const unsubAsk = activityBus.subscribe(tAsk.runId, (msg) => askBusMessages.push(msg));
+    supervisor.enqueue(tAsk);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const hAsk = handles[1]!;
+
+    const askTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: `Should we rotate ${opaqueCopilotToken} now?`,
+      choices: [`Rotate ${opaqueCopilotToken} immediately`, 'Defer rotation'],
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tAsk.sessionRowId));
+    unsubAsk();
+
+    const askEvents = store.activityEvents(tAsk.runId);
+    expect(JSON.stringify(askEvents)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(askBusMessages)).not.toContain(opaqueCopilotToken);
+
+    const askStatusEvent = askEvents.find(
+      (e) => e.sdkType === 'supervisor.status' && e.payload['toolName'] === 'ask_requester',
+    );
+    expect(askStatusEvent).toBeDefined();
+    expect(String(askStatusEvent!.payload['summary'])).toContain('[REDACTED]');
+    expect(String(askStatusEvent!.payload['question'])).toContain('[REDACTED]');
+    expect(askStatusEvent!.payload['choices']).toEqual([
+      'Rotate [REDACTED] immediately',
+      'Defer rotation',
+    ]);
+
+    const askTurn = store.localTurn(tAsk.sessionRowId)!;
+    expect(askTurn.status).toBe('failed');
+    expect(askTurn.errorCode).toBe('AGENT_QUESTION');
+    expect(askTurn.errorNote).toContain('[REDACTED]');
+    expect(askTurn.errorNote).not.toContain(opaqueCopilotToken);
+    expect(askTurn.errorDetail).not.toContain(opaqueCopilotToken);
+  });
+
+  it('bounds oversized or control-char-heavy factory-tools extras in fitConsolePayload while preserving envelope summary, and guards sanitizeConsoleExtra against unsafe keys and circular references', async () => {
+    const { db, store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      platform: 'linux',
+      maxTransientRetries: 0,
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Direct factory-tools payloads (ask_requester & report_finding) whose control-char-heavy extra
+    //    exceeds 16KB in JSON still persist to run_local_session_events <= 16_000 bytes with summary intact and truncated: true
+    const tPersist = seedTurn(store, 995, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+    });
+
+    const askSummary = 'Asked requester: Should we keep the legacy endpoint?';
+    const rawAskPayload: Record<string, unknown> = {
+      ...sanitizeConsoleExtra(
+        {
+          tool: 'ask_requester',
+          question: `Q${'\u0000'.repeat(2_000)}`,
+          choices: Array.from({ length: 4 }, (_, i) => `C${i}${'\u0000'.repeat(1_000)}`),
+          escalated: true,
+        },
+        (text) => text,
+      ),
+      summary: askSummary,
+      toolName: 'ask_requester',
+    };
+    expect(Buffer.byteLength(JSON.stringify(rawAskPayload), 'utf8')).toBeGreaterThan(16_384);
+
+    const boundedAsk = fitConsolePayload(rawAskPayload);
+    const persistedAsk = store.appendLocalSessionEvent({
+      runId: tPersist.runId,
+      sessionRowId: tPersist.sessionRowId,
+      kind: 'status',
+      payload: boundedAsk,
+      occurredAt: (clock.now += 10),
+    });
+    const askRow = db
+      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
+      .get(persistedAsk.seq) as { payload_json: string };
+    expect(Buffer.byteLength(askRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    expect(persistedAsk.payload['summary']).toBe(askSummary);
+    expect(persistedAsk.payload['toolName']).toBe('ask_requester');
+    expect(persistedAsk.payload['truncated']).toBe(true);
+    expect(persistedAsk.payload['question']).toBeUndefined();
+    expect(persistedAsk.payload['choices']).toBeUndefined();
+
+    const findingSummary = 'Out-of-scope finding in src/legacy/auth.ts: Legacy header parser issue';
+    const rawFindingPayload: Record<string, unknown> = {
+      ...sanitizeConsoleExtra(
+        {
+          tool: 'report_finding',
+          path: 'src/legacy/auth.ts',
+          findingSummary: `F${'\u0000'.repeat(2_000)}`,
+          suggestion: `S${'\u0000'.repeat(2_000)}`,
+          count: 1,
+          limit: 20,
+        },
+        (text) => text,
+      ),
+      summary: findingSummary,
+      toolName: 'report_finding',
+    };
+    expect(Buffer.byteLength(JSON.stringify(rawFindingPayload), 'utf8')).toBeGreaterThan(16_384);
+
+    const boundedFinding = fitConsolePayload(rawFindingPayload);
+    const persistedFinding = store.appendLocalSessionEvent({
+      runId: tPersist.runId,
+      sessionRowId: tPersist.sessionRowId,
+      kind: 'status',
+      payload: boundedFinding,
+      occurredAt: (clock.now += 10),
+    });
+    const findingRow = db
+      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
+      .get(persistedFinding.seq) as { payload_json: string };
+    expect(Buffer.byteLength(findingRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    expect(persistedFinding.payload['summary']).toBe(findingSummary);
+    expect(persistedFinding.payload['toolName']).toBe('report_finding');
+    expect(persistedFinding.payload['truncated']).toBe(true);
+    expect(persistedFinding.payload['findingSummary']).toBeUndefined();
+    expect(persistedFinding.payload['suggestion']).toBeUndefined();
+
+    // Fallback: if summary itself exceeds 16_000 chars even after dropping extras, fitConsolePayload still bounds it
+    const hugeSummary = fitConsolePayload({ summary: '\u0000'.repeat(4_000) });
+    expect(JSON.stringify(hugeSummary).length).toBeLessThanOrEqual(16_000);
+    expect(hugeSummary['truncated']).toBe(true);
+
+    // 2. End-to-end supervisor flow: oversized control-char extra on Loaded agent + max-size control-char ask_requester
+    const baseAgent = resolvePhaseAgent('implement_piece');
+    const oversizedAgent = {
+      ...baseAgent,
+      skills: Array.from({ length: 6 }, (_, i) => `skill-${i}-${'\u0000'.repeat(600)}`),
+    };
+    supervisor.enqueue({ ...tPersist, agent: oversizedAgent });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const h = handles[0]!;
+
+    const askTool = h.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: `Need decision:${'\u0000'.repeat(980)}`,
+      choices: Array.from({ length: 6 }, (_, i) => `Opt ${i}:${'\u0000'.repeat(190)}`),
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tPersist.sessionRowId));
+
+    const storedRows = db
+      .prepare('SELECT seq, kind, payload_json FROM run_local_session_events WHERE run_id = ? ORDER BY seq ASC')
+      .all(tPersist.runId) as Array<{ seq: number; kind: string; payload_json: string }>;
+    for (const row of storedRows) {
+      expect(Buffer.byteLength(row.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    }
+
+    const events = store.localSessionEvents(tPersist.runId);
+    const loadedEvent = events.find(
+      (e) =>
+        e.kind === 'status' &&
+        String(e.payload['summary']).startsWith(`Loaded agent ${baseAgent.agentName}`),
+    );
+    expect(loadedEvent).toBeDefined();
+    expect(loadedEvent!.payload['summary']).toBe(
+      `Loaded agent ${baseAgent.agentName} (${baseAgent.packageName})`,
+    );
+    expect(loadedEvent!.payload['truncated']).toBe(true);
+    expect(loadedEvent!.payload['agentSkills']).toBeUndefined();
+
+    const liveAskEvent = events.find(
+      (e) =>
+        e.kind === 'status' &&
+        e.payload['toolName'] === 'ask_requester' &&
+        String(e.payload['summary']).startsWith('Asked requester: Need decision:'),
+    );
+    expect(liveAskEvent).toBeDefined();
+
+    // 3. sanitizeConsoleExtra strips prototype-polluting keys and breaks circular references while keeping shared DAGs
+    const sharedLeaf = { note: 'keep-me' };
+    const circular: Record<string, unknown> = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"nested":{"__proto__":{"deepPolluted":true},"constructor":"skip","prototype":"skip","safe":"ok"}}',
+    ) as Record<string, unknown>;
+    circular['summary'] = 'must-not-overwrite-envelope';
+    circular['first'] = sharedLeaf;
+    circular['second'] = sharedLeaf;
+    circular['self'] = circular;
+
+    const sanitized = sanitizeConsoleExtra(circular, (text) => text);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(({} as Record<string, unknown>)['deepPolluted']).toBeUndefined();
+    expect(Object.hasOwn(sanitized, '__proto__')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'constructor')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'prototype')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'summary')).toBe(false);
+    expect(sanitized['nested']).toEqual({ safe: 'ok' });
+    expect(sanitized['first']).toEqual({ note: 'keep-me' });
+    expect(sanitized['second']).toEqual({ note: 'keep-me' });
+    expect(sanitized['self']).toBe('[Circular]');
+    expect(() => JSON.stringify(sanitized)).not.toThrow();
+  });
+
+  it('enforces the 20-finding cap atomically at run scope across phases, turns, and transient retries', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      platform: 'linux',
+      maxTransientRetries: 1,
+      retryBackoffMs: [1],
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Planner turn records 12 findings
+    const tPlan = seedTurn(store, 996, {
+      passKind: 'planner_initial',
+      role: 'planner',
+    });
+    supervisor.enqueue(tPlan);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const planFindingTool = handles[0]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 1; i <= 12; i += 1) {
+      const res = await planFindingTool.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Planner finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+    handles[0]!.finish();
+    await waitFor(() => !supervisor.isLive(tPlan.sessionRowId));
+    expect(store.countRunFindings(tPlan.runId)).toBe(12);
+
+    // 2. Implementer turn on the SAME run records 5 findings, hits a transient retry, then records 3 more -> 20 total;
+    //    the 21st finding is capped atomically at run scope!
+    store.createPieces(tPlan.runId, {
+      summary: 'Test plan',
+      pieces: [{ id: 'p1', title: 'P1', scope: 'scope', acceptanceChecks: ['ok'], dependsOn: [] }],
+    });
+    const implSession = store.addSession({
+      runId: tPlan.runId,
+      pieceId: 'p1',
+      role: 'implementer',
+      workMode: 'factory_managed',
+      model: 'gpt-5',
+      reasoningEffort: null,
+      sessionId: null,
+      headSha: 'a'.repeat(40),
+      pendingTurnId: 'implement_piece',
+    });
+    store.addLocalTurn({
+      sessionRowId: implSession.id,
+      runId: tPlan.runId,
+      passKind: 'implement_piece',
+      baseSha: 'a'.repeat(40),
+    });
+    supervisor.enqueue({
+      ...tPlan,
+      sessionRowId: implSession.id,
+      pieceId: 'p1',
+      passKind: 'implement_piece',
+      agent: resolvePhaseAgent('implement_piece'),
+      prepareRetry: async () => {},
+    });
+
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const implFindingTool1 = handles[1]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 13; i <= 17; i += 1) {
+      const res = await implFindingTool1.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Impl attempt 1 finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+
+    // Trigger transient retry so a brand-new factory-tools instance is constructed on the same turn
+    handles[1]!.fail(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    const implFindingTool2 = handles[2]!.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    for (let i = 18; i <= 20; i += 1) {
+      const res = await implFindingTool2.handler({
+        path: `src/f-${i}.ts`,
+        summary: `Impl retry finding ${i}`,
+        suggestion: 'Fix later',
+      });
+      expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
+    }
+
+    // 21st finding must be capped!
+    const capped = await implFindingTool2.handler({
+      path: 'src/f-21.ts',
+      summary: 'Over-cap finding 21',
+      suggestion: 'Should not persist',
+    });
+    expect(JSON.parse(capped.textResultForLlm)).toEqual({
+      recorded: false,
+      capped: true,
+      count: 20,
+      limit: 20,
+    });
+    expect(store.countRunFindings(tPlan.runId)).toBe(20);
+
+    handles[2]!.finish();
+    await waitFor(() => !supervisor.isLive(implSession.id));
   });
 });

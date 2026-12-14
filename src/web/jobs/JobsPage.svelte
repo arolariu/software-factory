@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { lineDiff } from '../../shared/line-diff.js';
   import { safeMarkdown } from '../markdown.js';
@@ -7,6 +8,7 @@
   import { icons } from '../shell/icons.js';
   import { pageTitles } from '../shell/routes.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import { trackAction } from '../telemetry/actions.js';
   import {
     acknowledgeBranchDrift,
     createJob,
@@ -371,8 +373,8 @@
     jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   }
 
-  async function refreshJobs(signal?: AbortSignal) {
-    const data = await listJobs(signal);
+  async function refreshJobs(signal?: AbortSignal, traceContext?: Context) {
+    const data = await listJobs(signal, traceContext);
     if (signal?.aborted) return;
     applySnapshot(data.items, data.repositories);
   }
@@ -402,7 +404,7 @@
     syncing = true;
     errorNotice = '';
     try {
-      const result = await syncJobs();
+      const result = await trackAction('ui.action.job.sync', { 'ui.component': 'JobsPage' }, () => syncJobs());
       applySnapshot(result.items, result.repositories);
       statusNotice = result.syncedCount === 1
         ? 'Synced 1 repository from GitHub.'
@@ -415,21 +417,28 @@
   }
 
   function saveContract(job: ScheduledJob, contract: JobContract) {
-    return runAction(`Could not save execution contract for ${job.name}.`, async () => {
-      const payloadContract: JobContract = {
-        ...contract,
-        targetBranch: contract.targetBranch.trim() || 'main',
-        skills: contract.runtime === 'byoc' ? [...contract.skills] : [],
-        mcpServers: contract.runtime === 'byoc' ? [...contract.mcpServers] : [],
-      };
-      const updated = await updateJobContract(job.connectionId, job.id, {
-        expectedUpdatedAt: job.updatedAt,
-        contract: payloadContract,
-      });
-      syncContractFromJob(updated);
-      replaceJob(updated);
-      statusNotice = `Saved execution contract for ${updated.name}.`;
-    });
+    return runAction(`Could not save execution contract for ${job.name}.`, () =>
+      trackAction('ui.action.job.edit', {
+        'ui.component': 'JobsPage',
+        'connection.id': job.connectionId,
+        'job.id': job.id,
+        'job.runtime': contract.runtime,
+      }, async () => {
+        const payloadContract: JobContract = {
+          ...contract,
+          targetBranch: contract.targetBranch.trim() || 'main',
+          skills: contract.runtime === 'byoc' ? [...contract.skills] : [],
+          mcpServers: contract.runtime === 'byoc' ? [...contract.mcpServers] : [],
+        };
+        const updated = await updateJobContract(job.connectionId, job.id, {
+          expectedUpdatedAt: job.updatedAt,
+          contract: payloadContract,
+        });
+        syncContractFromJob(updated);
+        replaceJob(updated);
+        statusNotice = `Saved execution contract for ${updated.name}.`;
+      }),
+    );
   }
 
   function revertContract(job: ScheduledJob) {
@@ -453,88 +462,129 @@
   }
 
   function saveNewVersion(job: ScheduledJob, latestVersion: number) {
-    return runAction(`Could not save new instruction version for ${job.name}.`, async () => {
-      const nextNum = latestVersion + 1;
-      const note = changeNote.trim() || `Updated instructions (v${nextNum})`;
-      const updated = await saveJobVersion(job.connectionId, job.id, {
-        expectedVersion: latestVersion,
-        note,
-        instructions: draftInstructions,
-      });
-      syncInstructionsFromJob(updated);
-      diffBaseVersion = latestVersion;
-      replaceJob(updated);
-      statusNotice = `Saved ${updated.name} instructions as v${updated.currentVersion}.`;
-    });
+    return runAction(`Could not save new instruction version for ${job.name}.`, () =>
+      trackAction('ui.action.job.edit_instructions', {
+        'ui.component': 'JobsPage',
+        'connection.id': job.connectionId,
+        'job.id': job.id,
+      }, async () => {
+        const nextNum = latestVersion + 1;
+        const note = changeNote.trim() || `Updated instructions (v${nextNum})`;
+        const updated = await saveJobVersion(job.connectionId, job.id, {
+          expectedVersion: latestVersion,
+          note,
+          instructions: draftInstructions,
+        });
+        syncInstructionsFromJob(updated);
+        diffBaseVersion = latestVersion;
+        replaceJob(updated);
+        statusNotice = `Saved ${updated.name} instructions as v${updated.currentVersion}.`;
+      }),
+    );
   }
 
   function togglePause(job: ScheduledJob) {
-    return runAction(`Could not update status for ${job.name}.`, async () => {
-      const nextStatus = job.status === 'active' ? 'paused' : 'active';
-      const updated = await setJobStatus(job.connectionId, job.id, {
-        expectedUpdatedAt: job.updatedAt,
-        status: nextStatus,
-      });
-      replaceJob(updated);
-      statusNotice = nextStatus === 'paused' ? `Paused ${updated.name}.` : `Resumed ${updated.name}.`;
-    });
+    const nextStatus = job.status === 'active' ? 'paused' : 'active';
+    return runAction(`Could not update status for ${job.name}.`, () =>
+      trackAction('ui.action.job.toggle', {
+        'ui.component': 'JobsPage',
+        'connection.id': job.connectionId,
+        'job.id': job.id,
+        'operation.name': nextStatus,
+      }, async () => {
+        const updated = await setJobStatus(job.connectionId, job.id, {
+          expectedUpdatedAt: job.updatedAt,
+          status: nextStatus,
+        });
+        replaceJob(updated);
+        statusNotice = nextStatus === 'paused' ? `Paused ${updated.name}.` : `Resumed ${updated.name}.`;
+      }),
+    );
   }
 
   function handleRunNow(job: ScheduledJob) {
-    return runAction(`Could not trigger a run for ${job.name}.`, async () => {
-      const execution = await triggerJobRun(job.connectionId, job.id);
-      const updated: ScheduledJob = {
-        ...job,
-        executions: [
-          ...job.executions.filter((run) => run.runKey !== execution.runKey),
-          execution,
-        ],
-      };
-      replaceJob(updated);
-      selectedRunNumber = execution.number;
-      statusNotice = `Started run #${execution.number} for ${job.name}.`;
-    });
+    return runAction(`Could not trigger a run for ${job.name}.`, () =>
+      trackAction('ui.action.job.run_now', {
+        'ui.component': 'JobsPage',
+        'connection.id': job.connectionId,
+        'job.id': job.id,
+        'job.runtime': job.contract.runtime,
+      }, async () => {
+        const execution = await triggerJobRun(job.connectionId, job.id);
+        const updated: ScheduledJob = {
+          ...job,
+          executions: [
+            ...job.executions.filter((run) => run.runKey !== execution.runKey),
+            execution,
+          ],
+        };
+        replaceJob(updated);
+        selectedRunNumber = execution.number;
+        statusNotice = `Started run #${execution.number} for ${job.name}.`;
+      }),
+    );
   }
 
   function resolveDraft(job: ScheduledJob, run: JobExecution, draftId: string, resolution: 'published' | 'discarded') {
-    return runAction('Could not resolve draft.', async () => {
-      const updated = resolution === 'published'
-        ? await publishJobDraft(job.connectionId, job.id, run.runKey, draftId)
-        : await discardJobDraft(job.connectionId, job.id, run.runKey, draftId);
-      replaceJob(updated);
-      statusNotice = resolution === 'published' ? 'Draft published to target repository.' : 'Draft discarded.';
-    });
+    const actionName = resolution === 'published' ? 'ui.action.job.draft_publish' : 'ui.action.job.draft_discard';
+    return runAction('Could not resolve draft.', () =>
+      trackAction(actionName, {
+        'ui.component': 'JobsPage',
+        'connection.id': job.connectionId,
+        'job.id': job.id,
+        'draft.id': draftId,
+      }, async () => {
+        const updated = resolution === 'published'
+          ? await publishJobDraft(job.connectionId, job.id, run.runKey, draftId)
+          : await discardJobDraft(job.connectionId, job.id, run.runKey, draftId);
+        replaceJob(updated);
+        statusNotice = resolution === 'published' ? 'Draft published to target repository.' : 'Draft discarded.';
+      }),
+    );
   }
 
   function deleteSelectedJob(job: ScheduledJob) {
-    return runAction(`Could not delete job ${job.name}.`, async () => {
-      await deleteJob(job.connectionId, job.id, { expectedUpdatedAt: job.updatedAt });
-      const deletedKey = jobKey(job);
-      const remaining = jobs.filter((item) => jobKey(item) !== deletedKey);
-      jobs = remaining;
-      selectedJobKey = remaining[0] ? jobKey(remaining[0]) : null;
-      confirmingDelete = false;
-      statusNotice = `Deleted job ${job.name}.`;
-    });
+    return runAction(`Could not delete job ${job.name}.`, () =>
+      trackAction('ui.action.job.delete', {
+        'ui.component': 'JobsPage',
+        'connection.id': job.connectionId,
+        'job.id': job.id,
+      }, async () => {
+        await deleteJob(job.connectionId, job.id, { expectedUpdatedAt: job.updatedAt });
+        const deletedKey = jobKey(job);
+        const remaining = jobs.filter((item) => jobKey(item) !== deletedKey);
+        jobs = remaining;
+        selectedJobKey = remaining[0] ? jobKey(remaining[0]) : null;
+        confirmingDelete = false;
+        statusNotice = `Deleted job ${job.name}.`;
+      }),
+    );
   }
 
   function cloneTemplate(
     template: JobTemplate,
     target: { connectionId: string; targetBranch: string } = { connectionId: templateConnectionId, targetBranch: 'main' },
   ) {
-    return runAction(`Could not create job from ${template.name}.`, async () => {
-      const sameRepoNames = jobs
-        .filter((job) => job.connectionId === target.connectionId)
-        .map((job) => job.name);
-      const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', target.targetBranch);
-      const created = await createJob(target.connectionId, input);
-      jobs = [created, ...jobs];
-      railMode = 'jobs';
-      creating = false;
-      selectedJobKey = jobKey(created);
-      studioTab = 'instructions';
-      statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
-    });
+    return runAction(`Could not create job from ${template.name}.`, () =>
+      trackAction('ui.action.job.create', {
+        'ui.component': 'JobsPage',
+        'connection.id': target.connectionId,
+        'job.runtime': template.runtime,
+        'operation.name': 'clone_template',
+      }, async () => {
+        const sameRepoNames = jobs
+          .filter((job) => job.connectionId === target.connectionId)
+          .map((job) => job.name);
+        const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', target.targetBranch);
+        const created = await createJob(target.connectionId, input);
+        jobs = [created, ...jobs];
+        railMode = 'jobs';
+        creating = false;
+        selectedJobKey = jobKey(created);
+        studioTab = 'instructions';
+        statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
+      }),
+    );
   }
 
   function openNewJobForm() {
@@ -566,7 +616,11 @@
     busy = true;
     createError = '';
     try {
-      const created = await createJob(newConnectionId, {
+      const created = await trackAction('ui.action.job.create', {
+        'ui.component': 'JobsPage',
+        'connection.id': newConnectionId,
+        'job.runtime': newRuntime,
+      }, () => createJob(newConnectionId, {
         name: slug,
         description: newDescription.trim() || 'Scheduled Copilot session.',
         contract: {
@@ -582,7 +636,7 @@
         },
         instructions: newInstructions.trim() || '# Instructions\n',
         versionNote: 'Initial version',
-      });
+      }));
       jobs = [created, ...jobs];
       creating = false;
       selectedJobKey = jobKey(created);
@@ -596,36 +650,51 @@
   }
 
   function handleInitializeBranch(repo: JobRepositoryStatus) {
-    return runAction(`Could not initialize artifact branch for ${repo.name}.`, async () => {
-      const branch = await initializeBranch(repo.connectionId);
-      if (branch.state === 'ready') {
-        const result = await syncJobs(repo.connectionId);
-        applySnapshot(result.items, result.repositories);
-      } else {
-        await refreshJobs();
-      }
-      statusNotice = `Initialized artifact branch for ${repo.name}.`;
-    });
+    return runAction(`Could not initialize artifact branch for ${repo.name}.`, () =>
+      trackAction('ui.action.artifact_branch.initialize', {
+        'ui.component': 'JobsPage',
+        'connection.id': repo.connectionId,
+      }, async (ctx) => {
+        const branch = await initializeBranch(repo.connectionId);
+        if (branch.state === 'ready') {
+          const result = await syncJobs(repo.connectionId, undefined, ctx);
+          applySnapshot(result.items, result.repositories);
+        } else {
+          await refreshJobs(undefined, ctx);
+        }
+        statusNotice = `Initialized artifact branch for ${repo.name}.`;
+      }),
+    );
   }
 
   function handleRecheckBranch(repo: JobRepositoryStatus) {
-    return runAction(`Could not recheck artifact branch for ${repo.name}.`, async () => {
-      const branch = await recheckBranch(repo.connectionId);
-      if (branch.state === 'ready') {
-        const result = await syncJobs(repo.connectionId);
-        applySnapshot(result.items, result.repositories);
-      } else {
-        await refreshJobs();
-      }
-      statusNotice = `Rechecked artifact branch for ${repo.name}.`;
-    });
+    return runAction(`Could not recheck artifact branch for ${repo.name}.`, () =>
+      trackAction('ui.action.artifact_branch.recheck', {
+        'ui.component': 'JobsPage',
+        'connection.id': repo.connectionId,
+      }, async (ctx) => {
+        const branch = await recheckBranch(repo.connectionId);
+        if (branch.state === 'ready') {
+          const result = await syncJobs(repo.connectionId, undefined, ctx);
+          applySnapshot(result.items, result.repositories);
+        } else {
+          await refreshJobs(undefined, ctx);
+        }
+        statusNotice = `Rechecked artifact branch for ${repo.name}.`;
+      }),
+    );
   }
 
   function handleOpenDriftReview(repo: JobRepositoryStatus) {
-    return runAction(`Could not load drift details for ${repo.name}.`, async () => {
-      const drift = await getBranchDrift(repo.connectionId);
-      driftReview = { connectionId: repo.connectionId, repoName: repo.name, drift };
-    });
+    return runAction(`Could not load drift details for ${repo.name}.`, () =>
+      trackAction('ui.action.artifact_branch.review_drift', {
+        'ui.component': 'JobsPage',
+        'connection.id': repo.connectionId,
+      }, async () => {
+        const drift = await getBranchDrift(repo.connectionId);
+        driftReview = { connectionId: repo.connectionId, repoName: repo.name, drift };
+      }),
+    );
   }
 
   function handleLoadMoreDrift(review: DriftReviewState) {
@@ -642,13 +711,18 @@
   }
 
   function handleAcknowledgeDrift(review: DriftReviewState) {
-    return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
-      await acknowledgeBranchDrift(review.connectionId);
-      driftReview = null;
-      const result = await syncJobs(review.connectionId);
-      applySnapshot(result.items, result.repositories);
-      statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
-    });
+    return runAction(`Could not acknowledge drift for ${review.repoName}.`, () =>
+      trackAction('ui.action.artifact_branch.acknowledge_drift', {
+        'ui.component': 'JobsPage',
+        'connection.id': review.connectionId,
+      }, async (ctx) => {
+        await acknowledgeBranchDrift(review.connectionId);
+        driftReview = null;
+        const result = await syncJobs(review.connectionId, undefined, ctx);
+        applySnapshot(result.items, result.repositories);
+        statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
+      }),
+    );
   }
 
   function patchLineKind(line: string): 'added' | 'removed' | 'same' {

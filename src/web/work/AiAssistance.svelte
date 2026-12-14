@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { trackAction } from '../telemetry/actions.js';
 
   interface Props {
     mode: 'whole' | 'field';
@@ -32,12 +33,21 @@
   let controller: AbortController | undefined;
   let generation = 0;
 
-  function cancel() {
+  function abortGeneration() {
     generation++;
     controller?.abort();
     controller = undefined;
     localBusy = false;
     onBusyChange?.(false);
+  }
+
+  function cancel() {
+    void trackAction('ui.action.draft.abort', {
+      'ui.component': 'AiAssistance',
+      'operation.name': field || mode,
+    }, () => {
+      abortGeneration();
+    });
   }
 
   async function generate() {
@@ -80,7 +90,7 @@
     }
   }
 
-  onMount(() => () => { if (controller) cancel(); });
+  onMount(() => () => { if (controller) abortGeneration(); });
 </script>
 
 {#if mode === 'whole'}

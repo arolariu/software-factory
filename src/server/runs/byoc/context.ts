@@ -3,7 +3,6 @@ import type { ByocModule } from '../../byoc/module.js';
 import type { RunLoadoutRole } from '../../capabilities/run-loadouts.js';
 import type { RunStore } from '../../persistence/run-store.js';
 import type { EffectsRunner } from '../effects-runner.js';
-import type { ConsoleEventBus } from '../factory-managed/console-bus.js';
 import type { LocalAuthor } from '../factory-managed/context.js';
 import { redactAndTruncate } from '../factory-managed/redact.js';
 import type { PhaseContext } from '../phase.js';
@@ -26,7 +25,6 @@ export interface ByocPhaseContext {
   github: GitHubPort;
   byoc: ByocRuntimePort;
   loadoutDigest: (runId: string, role: RunLoadoutRole) => string;
-  consoleBus?: ConsoleEventBus | undefined;
   store: RunStore;
   effects: EffectsRunner;
   phaseCtx: PhaseContext;
@@ -100,8 +98,9 @@ export function recordByocValidationFailure(
 ): void {
   const at = ctx.now();
   const safeSummary = redactAndTruncate(input.summary, { maxChars: 500 }).text;
+  const safeShortSummary = redactAndTruncate(input.summary, { maxChars: 240 }).text;
   const safeDetail = input.detail ? redactAndTruncate(input.detail).text : null;
-  const event = ctx.store.atomic(() => {
+  ctx.store.atomic(() => {
     ctx.store.updateLocalTurn(sessionRowId, {
       failureCategory: 'validation',
       errorCode: input.code,
@@ -109,20 +108,42 @@ export function recordByocValidationFailure(
       errorDetail: safeDetail,
       heartbeatAt: at,
     });
-    return ctx.store.appendLocalSessionEvent({
-      runId: ctx.run.id,
-      sessionRowId,
-      kind: 'error',
-      payload: {
-        failureCategory: 'validation',
-        errorCode: input.code,
-        summary: redactAndTruncate(input.summary, { maxChars: 240 }).text,
-        ...(safeDetail !== null ? { detail: safeDetail } : {}),
-      },
-      occurredAt: at,
-    });
+    if (ctx.phaseCtx.activityIngest) {
+      const sessionRow = ctx.store.sessions(ctx.run.id).find((s) => s.id === sessionRowId);
+      ctx.phaseCtx.activityIngest.record({
+        runId: ctx.run.id,
+        pieceId: sessionRow?.pieceId ?? null,
+        sessionRowId,
+        runtimeSource: 'byoc',
+        eventId: `validation:${sessionRowId}:${input.code}:${at}`,
+        sdkType: 'supervisor.validation_error',
+        category: 'error',
+        level: 1,
+        status: 'failed',
+        title: safeShortSummary,
+        payload: {
+          failureCategory: 'validation',
+          errorCode: input.code,
+          summary: safeShortSummary,
+          ...(safeDetail !== null ? { detail: safeDetail } : {}),
+        },
+        occurredAt: at,
+      });
+    } else {
+      ctx.store.appendLocalSessionEvent({
+        runId: ctx.run.id,
+        sessionRowId,
+        kind: 'error',
+        payload: {
+          failureCategory: 'validation',
+          errorCode: input.code,
+          summary: safeShortSummary,
+          ...(safeDetail !== null ? { detail: safeDetail } : {}),
+        },
+        occurredAt: at,
+      });
+    }
   });
-  ctx.consoleBus?.publish(event);
 }
 
 export function appendByocToolGuidance(

@@ -75,6 +75,7 @@ CREATE TABLE runs_next (
   remote_blob_sha TEXT CHECK (remote_blob_sha IS NULL OR
     (length(remote_blob_sha) BETWEEN 40 AND 64 AND remote_blob_sha NOT GLOB '*[^0-9a-f]*')),
   merger_effort TEXT CHECK (merger_effort IS NULL OR length(merger_effort) BETWEEN 1 AND 32),
+  activity_finalized_at INTEGER,
   runner_id TEXT REFERENCES runners(id),
   CHECK ((pull_number IS NULL) = (pull_url IS NULL) AND (pull_number IS NULL) = (pull_head_sha IS NULL)),
   CHECK (work_mode <> 'byoc' OR runner_id IS NOT NULL)
@@ -89,7 +90,7 @@ INSERT INTO runs_next (
   pending_feedback, plan_correction_used, pull_number, pull_url, pull_head_sha, next_poll_at,
   created_at, updated_at, pull_draft, custom_instructions, merger_model, sync_mode, owner_device_id,
   owner_device_name, ownership_epoch, snapshot_version, synced_snapshot_version,
-  legacy_free_text_redacted, remote_blob_sha, merger_effort, runner_id
+  legacy_free_text_redacted, remote_blob_sha, merger_effort, activity_finalized_at, runner_id
 )
 SELECT
   id, requester_id, connection_id, repo_id, identity_id, connection_generation, copilot_account_id,
@@ -100,7 +101,7 @@ SELECT
   pending_feedback, plan_correction_used, pull_number, pull_url, pull_head_sha, next_poll_at,
   created_at, updated_at, pull_draft, custom_instructions, merger_model, sync_mode, owner_device_id,
   owner_device_name, ownership_epoch, snapshot_version, synced_snapshot_version,
-  legacy_free_text_redacted, remote_blob_sha, merger_effort, NULL
+  legacy_free_text_redacted, remote_blob_sha, merger_effort, activity_finalized_at, NULL
 FROM runs;
 
 DROP TABLE runs;
@@ -112,6 +113,10 @@ CREATE INDEX runs_due ON runs(next_poll_at)
   WHERE sync_mode = 'owned' AND state NOT IN ('completed', 'rejected', 'stopped', 'failed');
 CREATE INDEX runs_by_connection ON runs(connection_id, created_at DESC, id);
 CREATE INDEX runs_insights_scope ON runs(requester_id, connection_id, repo_id, id);
+CREATE INDEX runs_pending_activity_finalization
+  ON runs(updated_at)
+  WHERE activity_finalized_at IS NULL
+    AND state IN ('completed', 'rejected', 'stopped', 'failed');
 
 CREATE TABLE run_sessions_next (
   id TEXT NOT NULL PRIMARY KEY,

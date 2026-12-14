@@ -375,4 +375,28 @@ it('updates an existing plugin from .zip, handles idempotent zip re-upload, and 
     .toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
   expect(() => stores.plugins.importZip(owner, { zipBase64: 'not*valid*base64', dryRun: true }))
     .toThrowError(expect.objectContaining({ code: 'INVALID_PLUGIN' }));
+
+  // Empty zipBase64, invalid zip bytes, duplicate name on non-dryRun importZip, missing plugin get, binary readVersion, and acceptedListing tools
+  expect(() => stores.plugins.importZip(owner, { zipBase64: '', dryRun: true }))
+    .toThrowError(expect.objectContaining({ code: 'INVALID_PLUGIN' }));
+  expect(() => stores.plugins.importZip(owner, { zipBase64: Buffer.from('not-a-zip').toString('base64'), dryRun: true }))
+    .toThrowError(expect.objectContaining({ code: 'INVALID_PLUGIN' }));
+  expect(() => stores.plugins.importZip(owner, { zipBase64: Buffer.from(baseZip).toString('base64'), dryRun: false }))
+    .toThrowError(expect.objectContaining({ code: 'PLUGIN_NAME_TAKEN' }));
+  expect(() => stores.plugins.detail(owner, 'missing-plugin-id'))
+    .toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
+  expect(() => stores.plugins.create(owner, { name: 'Bad Name', files: [{ path: 'docs/a.md', text: 'x' }] }))
+    .toThrowError(expect.objectContaining({ code: 'INVALID_PLUGIN' }));
+
+  const withBin = stores.plugins.create(owner, {
+    name: 'bin-store-kit',
+    files: [
+      { path: 'assets/raw.bin', base64: Buffer.from([0, 1, 2, 255]).toString('base64') },
+      { path: 'mcp.json', text: JSON.stringify({ mcpServers: { 'bin-store-kit-srv': { type: 'http', url: 'https://bin.example/mcp' } } }) },
+    ],
+  });
+  const binRead = stores.plugins.readVersion(owner, withBin.detail.plugin.id, 1);
+  expect(binRead.files.find((f) => f.path === 'assets/raw.bin')?.base64).toBeTruthy();
+  const archivedPage = stores.plugins.list(owner, { archived: true });
+  expect(archivedPage.items).toEqual([]);
 });

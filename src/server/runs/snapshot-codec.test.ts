@@ -74,6 +74,7 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
     syncedSnapshotVersion: 6,
     legacyFreeTextRedacted: false,
     remoteBlobSha: '0123456789abcdef0123456789abcdef01234567',
+    activityFinalizedAt: null,
     ...overrides,
   };
 }
@@ -622,6 +623,85 @@ describe('serializeRunSnapshot', () => {
     expect(compacted.snapshot.sessions).toHaveLength(1);
     expect(compacted.snapshot.costCheckpoints).toHaveLength(1);
     expect(compacted.snapshot.effects.map((e) => e.id)).toEqual(['eff-confirmed', 'eff-uncertain']);
+
+    // Exercises compactPlan when optional plan/piece fields are absent and when multiple revisions are moderately sized (keeps optionals while clipping acceptanceChecks)
+    const mediumRevisions: RevisionRecord[] = [1, 2].map((rev) =>
+      makeRevision({
+        revision: rev,
+        decision: rev === 1 ? 'approve' : null,
+        plan: {
+          schemaVersion: 2,
+          summary: `Medium-${rev}-${'S'.repeat(30_000)}`,
+          goal: 'Short goal',
+          nonGoals: ['NG'],
+          constraints: ['C1'],
+          risks: [{ risk: 'R1', mitigation: 'M1' }],
+          pieces: Array.from({ length: 12 }, (_, i) => ({
+            id: `m${i + 1}`,
+            title: `Piece ${i + 1}`,
+            scope: 'X'.repeat(3_500),
+            targetPaths: [`src/m${i + 1}.ts`],
+            acceptanceChecks: ['K'.repeat(1_800), 'L'.repeat(1_800)],
+            verification: ['npm test'],
+            dependsOn: [],
+          })),
+        },
+      }),
+    );
+    const medium = serializeRunSnapshot({
+      run,
+      revisions: mediumRevisions,
+      pieces,
+      sessions,
+      rounds: [
+        makeRound({ pieceId: 'p1', attempt: 1, verdict: null }),
+        makeRound({ pieceId: 'p1', attempt: 2, verdict: null }),
+      ],
+      costCheckpoints,
+      conflictStage: null,
+      conflictAttempts: [],
+      effects,
+      activity: Array.from({ length: 100 }, (_, i) => ({
+        id: i + 1, runId: run.id, pieceId: null, kind: 'note' as const, label: 'Z'.repeat(300), occurredAt: 1_700_000_000_000 + i,
+      })),
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(medium.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+
+    // Compacting a huge plan without optional fields exercises the undefined optional-field branches
+    const bareOversizedRevisions: RevisionRecord[] = [1, 2, 3].map((rev) =>
+      makeRevision({
+        revision: rev,
+        decision: rev === 2 ? 'approve' : null,
+        plan: {
+          schemaVersion: 2,
+          summary: 'B'.repeat(39_000),
+          pieces: Array.from({ length: 18 }, (_, i) => ({
+            id: `b${i + 1}`,
+            title: `Bare ${i + 1}`,
+            scope: 'S'.repeat(3_900),
+            acceptanceChecks: Array.from({ length: 8 }, () => 'C'.repeat(1_800)),
+            dependsOn: [],
+          })),
+        },
+      }),
+    );
+    const bareCompacted = serializeRunSnapshot({
+      run,
+      revisions: bareOversizedRevisions,
+      pieces,
+      sessions,
+      rounds: [],
+      costCheckpoints,
+      conflictStage: null,
+      conflictAttempts: [],
+      effects,
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(bareCompacted.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
     expect(compacted.snapshot.reviewRounds.some((r) => r.pieceId === 'p1' && r.attempt === 2 && r.verdict?.verdict === 'approve')).toBe(true);
   });
 

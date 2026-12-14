@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import { trackAction } from '../telemetry/actions.js';
 
   const { me, copilot, onSignOut }: {
     me: ApiDto<'me'> | null;
@@ -86,7 +87,7 @@
     </div>
   </div>
 {:else}
-  <a class="control-link sign-in" href="/settings">Sign in</a>
+  <a class="control-link sign-in" href="/settings" onclick={() => void trackAction('ui.action.auth.sign_in', { 'ui.component': 'AccountMenu' }, () => {})}>Sign in</a>
 {/if}
 
 <style>

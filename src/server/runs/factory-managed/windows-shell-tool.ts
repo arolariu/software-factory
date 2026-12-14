@@ -48,7 +48,7 @@ export interface LocalSdkTool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  overridesBuiltInTool: true;
+  overridesBuiltInTool?: boolean;
   skipPermission: true;
   defer: 'never';
   handler: (args: Record<string, unknown>, invocation?: HeadlessToolInvocation) => Promise<HeadlessToolResult>;

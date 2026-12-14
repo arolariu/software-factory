@@ -2,7 +2,20 @@ import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { context, trace, type Context } from '@opentelemetry/api';
 import { ApiFailure } from '../../http/problems.js';
+import {
+  domainOperation,
+  observeLocalSessions,
+  recordCircuitBreak,
+  recordLocalRetry,
+  recordLocalToolCall,
+  recordPermissionDecision,
+  recordSessionFinished,
+  recordSessionStarted,
+} from '../../telemetry/domain.js';
+import { logEvent, type LogLevel } from '../../telemetry/logger.js';
+import { sanitizeAttributes } from '../../telemetry/sanitize.js';
 import type { RunStore } from '../../persistence/run-store.js';
 import { readCopilotUsage } from '../../persistence/task-usage.js';
 import { captureCost, costObservationMarker } from '../costs.js';
@@ -11,11 +24,23 @@ import type {
   LocalFailureCategory,
   LocalPassKind,
   LocalSessionEventKind,
-  LocalSessionEventRecord,
   LocalTurnStatusTransition,
   SessionUsage,
 } from '../types.js';
-import type { ConsoleEventBus } from './console-bus.js';
+import { createSdkEventNormalizer, type SdkEventNormalizer } from '../activity/normalize.js';
+import type { ActivityEventInput, ActivityIngestPort } from '../activity/types.js';
+import {
+  buildPhaseSessionAgentConfig,
+  resolvePhaseAgent,
+  type PhaseCustomAgent,
+  type ResolvedPhaseAgent,
+} from './agent-binding.js';
+import {
+  createLocalFactoryTools,
+  factoryToolRoleForPass,
+  type AgentQuestionEscalation,
+  type LocalToolContextInput,
+} from './factory-tools.js';
 import {
   createPermissionGuard,
   type GuardPermissionRequest,
@@ -44,6 +69,7 @@ const HEARTBEAT_THROTTLE_MS = 5_000;
 const NANO_UNITS_PER_CREDIT = 1e9;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_DETAIL_CHARS = maxConsoleInlineChars;
+const MAX_ERROR_NOTE_CHARS = 2_000;
 const MAX_EXCERPT_CHARS = 512;
 const ALLOWED_CHILD_ENV_KEYS = [
   'PATH',
@@ -95,9 +121,12 @@ const TOOL_LABELS: readonly (readonly [RegExp, string])[] = [
 ];
 
 export interface LocalSdkEvent {
+  id?: string;
+  parentId?: string | null;
   type: string;
   agentId?: string;
   timestamp?: string;
+  ephemeral?: boolean;
   data?: {
     parentToolCallId?: string;
     toolCallId?: string;
@@ -144,6 +173,12 @@ export interface LocalSdkSessionConfig {
   onPermissionRequest: (request: GuardPermissionRequest) => GuardPermissionResult;
   customAgentsLocalOnly: true;
   mcpServers: Record<string, never>;
+  enableConfigDiscovery: false;
+  enableSkills: true;
+  pluginDirectories: readonly string[];
+  skillDirectories: readonly string[];
+  agent: string;
+  customAgents: readonly PhaseCustomAgent[];
   availableTools: readonly string[];
   excludedTools?: readonly string[];
   tools?: readonly LocalSdkTool[];
@@ -167,6 +202,8 @@ export interface LocalTurnLaunch {
   reasoningEffort: string | null;
   prompt: string;
   promptSummary?: string;
+  agent?: ResolvedPhaseAgent;
+  toolContext?: LocalToolContextInput;
   prepareRetry?: (signal: AbortSignal) => Promise<void>;
   copilotToken: () => Promise<string>;
 }
@@ -239,9 +276,27 @@ function shrinkFieldToFit(
   payload[key] = lo === 0 ? PAYLOAD_TRUNCATION_SUFFIX : `${value.slice(0, lo)}${PAYLOAD_TRUNCATION_SUFFIX}`;
 }
 
+const RESERVED_CONSOLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+  'summary',
+  'detail',
+  'toolName',
+  'toolCallId',
+  'exitCode',
+  'exitSignal',
+  'retryAttempt',
+  'truncated',
+  'originalChars',
+]);
+
+const UNSAFE_CONSOLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
 // Guarantees serialized payload_json always satisfies migration v37's length(payload_json) <= 16384 CHECK
-// even when detail/summary contains control/NUL characters that expand 6x under JSON escaping.
-function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
+// even when detail/summary/extra contains control/NUL characters that expand 6x under JSON escaping.
+export function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
   if (JSON.stringify(payload).length <= MAX_PAYLOAD_JSON_CHARS) return payload;
   const bounded: Record<string, unknown> = { ...payload, truncated: true };
   if (typeof bounded['detail'] === 'string') {
@@ -252,9 +307,54 @@ function fitConsolePayload(payload: Record<string, unknown>): Record<string, unk
   }
   if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
     delete bounded['detail'];
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
+    for (const key of Object.keys(bounded)) {
+      if (!RESERVED_CONSOLE_ENVELOPE_KEYS.has(key)) {
+        delete bounded[key];
+      }
+    }
+    bounded['truncated'] = true;
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
     shrinkFieldToFit(bounded, 'summary', MAX_PAYLOAD_JSON_CHARS);
   }
   return bounded;
+}
+
+function sanitizeConsoleValue(
+  value: unknown,
+  redactText: (text: string) => string,
+  omitKeys?: ReadonlySet<string>,
+  seen: WeakSet<object> = new WeakSet<object>(),
+): unknown {
+  if (typeof value === 'string') return redactText(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeConsoleValue(item, redactText, undefined, seen));
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, entryValue] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_CONSOLE_OBJECT_KEYS.has(key) || omitKeys?.has(key)) continue;
+      sanitized[key] = sanitizeConsoleValue(entryValue, redactText, undefined, seen);
+    }
+    return sanitized;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function sanitizeConsoleExtra(
+  extra: Record<string, unknown>,
+  redactText: (text: string) => string,
+): Record<string, unknown> {
+  return sanitizeConsoleValue(extra, redactText, RESERVED_CONSOLE_ENVELOPE_KEYS) as Record<
+    string,
+    unknown
+  >;
 }
 
 function buildStrippedEnv(ephemeralHome: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
@@ -328,6 +428,13 @@ function isTransientTransportError(error: unknown): boolean {
   return TRANSIENT_TRANSPORT_ERROR.test(text);
 }
 
+function roleForPass(passKind: LocalPassKind): 'planner' | 'implementer' | 'reviewer' | 'resolver' {
+  if (passKind.startsWith('planner_')) return 'planner';
+  if (passKind === 'review_piece') return 'reviewer';
+  if (passKind === 'resolve_conflicts' || passKind === 'fix_visual_evidence') return 'resolver';
+  return 'implementer';
+}
+
 function isTimeoutError(error: unknown): boolean {
   if (isTransientTransportError(error)) return false;
   return error instanceof Error && (error.name === 'TimeoutError' || /timed?\s*out/i.test(error.message));
@@ -382,9 +489,30 @@ function classifyAttemptFailure(
     stalled: boolean;
     turnStarted: boolean;
     circuitBreak: CircuitBreakFailure | null;
+    questionEscalation: AgentQuestionEscalation | null;
     knownSecrets: readonly string[];
   },
 ): ClassifiedFailure {
+  if (context.questionEscalation) {
+    const note = redactAndTruncate(context.questionEscalation.formatted, {
+      maxChars: MAX_ERROR_NOTE_CHARS,
+      knownSecrets: context.knownSecrets,
+    }).text;
+    const detail = redactAndTruncate(context.questionEscalation.formatted, {
+      maxChars: MAX_DETAIL_CHARS,
+      knownSecrets: context.knownSecrets,
+    }).text;
+    return {
+      category: 'unknown',
+      code: 'AGENT_QUESTION',
+      note,
+      detail,
+      retryable: false,
+      exitCode: null,
+      exitSignal: null,
+    };
+  }
+
   if (context.circuitBreak) {
     return {
       category: context.circuitBreak.category,
@@ -616,10 +744,33 @@ async function boundedIgnore(work: () => Promise<void>, timeoutMs: number): Prom
   await boundedConfirm(work, timeoutMs);
 }
 
-export function createLocalSessionSupervisor(deps: {
+function buildFallbackToolContext(store: RunStore, input: LocalTurnLaunch): LocalToolContextInput {
+  const run = store.run(input.runId)!;
+  const piece = input.pieceId
+    ? store.pieces(input.runId).find((candidate) => candidate.pieceId === input.pieceId)
+    : undefined;
+  const approvedPlan = store.revisions(input.runId).find(({ decision }) => decision === 'approve')?.plan;
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary: approvedPlan?.summary ?? null,
+    piece: piece
+      ? {
+          id: piece.pieceId,
+          title: piece.title,
+          scope: piece.scope,
+          acceptanceChecks: piece.acceptanceChecks,
+          dependsOn: piece.dependsOn,
+        }
+      : null,
+  };
+}
+
+export interface LocalSessionSupervisorOptions {
   store: RunStore;
   createClient?: LocalClientFactory;
-  consoleBus?: ConsoleEventBus;
+  activityIngest?: ActivityIngestPort;
   maxConcurrent?: number | (() => number);
   turnTimeoutMs?: number;
   stallTimeoutMs?: number;
@@ -632,11 +783,13 @@ export function createLocalSessionSupervisor(deps: {
   platform?: NodeJS.Platform;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;
-}): LocalSessionSupervisor {
+}
+
+export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions): LocalSessionSupervisor {
   const {
     store,
     createClient = createDefaultLocalClient,
-    consoleBus,
+    activityIngest,
     maxConcurrent = defaultMaxConcurrentLocalSessions,
     turnTimeoutMs = defaultLocalTurnTimeoutMs,
     stallTimeoutMs = defaultLocalStallTimeoutMs,
@@ -660,12 +813,46 @@ export function createLocalSessionSupervisor(deps: {
   const maxPermissionDenials = Math.max(1, maxConsecutivePermissionDenials);
   const maxEventsLimit = Math.max(1, maxEventsPerTurn);
 
+  type QueuedTurnLaunch = LocalTurnLaunch & { agent: ResolvedPhaseAgent };
   const running = new Map<string, RunningTurn>();
   const runningByRun = new Map<string, string>();
-  const queue: LocalTurnLaunch[] = [];
+  const queue: Array<{ input: QueuedTurnLaunch; parentContext: Context }> = [];
   const queuedIds = new Set<string>();
+  let stopObservingSessions: (() => void) | null = null;
+
+  function syncSessionObserver(): void {
+    const active = queue.length > 0 || running.size > 0;
+    if (active && !stopObservingSessions) {
+      stopObservingSessions = observeLocalSessions(() => ({
+        queued: queue.length,
+        active: running.size,
+      }));
+    } else if (!active && stopObservingSessions) {
+      stopObservingSessions();
+      stopObservingSessions = null;
+    }
+  }
 
   function emitLog(entry: Record<string, unknown>): void {
+    const rawEvent = typeof entry['event'] === 'string' ? entry['event'] : 'local_session.event';
+    const eventCode = rawEvent.replaceAll('.', '_').toUpperCase();
+    const level: LogLevel =
+      rawEvent === 'local_session.failed'
+        ? 'error'
+        : rawEvent === 'local_session.retrying'
+          ? 'warn'
+          : 'info';
+    logEvent(level, eventCode, {
+      ...(typeof entry['runId'] === 'string' ? { 'run.id': entry['runId'] } : {}),
+      ...(typeof entry['sessionRowId'] === 'string' ? { 'session.row_id': entry['sessionRowId'] } : {}),
+      ...(typeof entry['passKind'] === 'string' ? { 'run.pass_kind': entry['passKind'] } : {}),
+      ...(typeof entry['model'] === 'string' ? { 'session.model': entry['model'] } : {}),
+      ...(typeof entry['attempt'] === 'number' ? { 'session.attempt': entry['attempt'] } : {}),
+      ...(typeof entry['retryCount'] === 'number' ? { 'session.retry_count': entry['retryCount'] } : {}),
+      ...(typeof entry['failureCategory'] === 'string' ? { 'session.failure_category': entry['failureCategory'] } : {}),
+      ...(typeof entry['errorCode'] === 'string' ? { 'error.code': entry['errorCode'] } : {}),
+      ...(typeof entry['durationMs'] === 'number' ? { duration_ms: entry['durationMs'] } : {}),
+    });
     if (!log) return;
     try {
       log(entry);
@@ -689,9 +876,26 @@ export function createLocalSessionSupervisor(deps: {
     return [...existing, next];
   }
 
+  function safeRecordActivity(event: ActivityEventInput): void {
+    if (!activityIngest) return;
+    try {
+      activityIngest.record(event);
+    } catch {
+      // Never let activity event persistence crash the SDK session emitter.
+    }
+  }
+
+  function safeRecordActivityMany(events: readonly ActivityEventInput[]): void {
+    if (!activityIngest || events.length === 0) return;
+    try {
+      activityIngest.recordMany(events);
+    } catch {
+      // Never let activity event persistence crash the SDK session emitter.
+    }
+  }
+
   function markQueuedAborted(item: LocalTurnLaunch): void {
     const at = now();
-    let event: LocalSessionEventRecord | null = null;
     store.atomic(() => {
       if (!store.run(item.runId) || !store.localTurn(item.sessionRowId)) return;
       const history = appendStatusHistory(item.sessionRowId, 'aborted', at, 'Aborted while queued');
@@ -707,15 +911,31 @@ export function createLocalSessionSupervisor(deps: {
         observedAt: at,
         turnEndedAt: at,
       });
-      event = store.appendLocalSessionEvent({
-        runId: item.runId,
-        sessionRowId: item.sessionRowId,
-        kind: 'status',
-        payload: { status: 'aborted', summary: 'Session aborted while queued.' },
-        occurredAt: at,
-      });
+      if (activityIngest) {
+        safeRecordActivity({
+          runId: item.runId,
+          pieceId: item.pieceId,
+          sessionRowId: item.sessionRowId,
+          runtimeSource: 'factory_managed',
+          eventId: `supervisor:status:${item.sessionRowId}:queued-aborted`,
+          sdkType: 'supervisor.status',
+          category: 'lifecycle',
+          level: 3,
+          status: 'cancelled',
+          title: 'Session aborted while queued.',
+          payload: { status: 'aborted', summary: 'Session aborted while queued.' },
+          occurredAt: at,
+        });
+      } else {
+        store.appendLocalSessionEvent({
+          runId: item.runId,
+          sessionRowId: item.sessionRowId,
+          kind: 'status',
+          payload: { status: 'aborted', summary: 'Session aborted while queued.' },
+          occurredAt: at,
+        });
+      }
     });
-    if (event) consoleBus?.publish(event);
   }
 
   function recordSdkUsage(
@@ -736,7 +956,7 @@ export function createLocalSessionSupervisor(deps: {
     );
   }
 
-  function startTurn(input: LocalTurnLaunch): void {
+  function startTurn(input: QueuedTurnLaunch, parentContext: Context): void {
     const outerController = new AbortController();
     const entry: RunningTurn = {
       runId: input.runId,
@@ -751,8 +971,24 @@ export function createLocalSessionSupervisor(deps: {
 
     running.set(input.sessionRowId, entry);
     runningByRun.set(input.runId, input.sessionRowId);
+    syncSessionObserver();
 
-    entry.done = (async () => {
+    const role = roleForPass(input.passKind);
+    entry.done = context.with(parentContext, () => {
+      recordSessionStarted(role, 'factory_managed');
+      return domainOperation('run.session', {
+        'run.id': input.runId,
+        'session.row_id': input.sessionRowId,
+        'session.role': role,
+        'run.mode': 'factory_managed',
+        'run.pass_kind': input.passKind,
+        'session.model': input.model,
+      }, async () => {
+      const sessionSpan = trace.getActiveSpan();
+      const addSessionEvent = (name: string, attrs: Record<string, unknown> = {}): void => {
+        sessionSpan?.addEvent(name, sanitizeAttributes(attrs));
+      };
+      let failed = false;
       const turnStartedAt = now();
       let retryCount = 0;
       let totalToolCalls = 0;
@@ -765,6 +1001,39 @@ export function createLocalSessionSupervisor(deps: {
       const safeRedact = (text: string, maxChars: number): string =>
         redactAndTruncate(text, { maxChars, knownSecrets }).text;
 
+      let supervisorEventSeq = 0;
+      const buildConsolePayload = (
+        summary: string,
+        opts?: {
+          toolName?: string | null;
+          toolCallId?: string | null;
+          detail?: string | null;
+          extra?: Record<string, unknown>;
+        },
+      ): Record<string, unknown> => {
+        const sanitizedExtra = opts?.extra
+          ? sanitizeConsoleExtra(opts.extra, (text) => safeRedact(text, MAX_DETAIL_CHARS))
+          : {};
+        const payload: Record<string, unknown> = {
+          ...sanitizedExtra,
+          summary: safeRedact(summary, MAX_SUMMARY_CHARS),
+          ...(opts?.toolName ? { toolName: opts.toolName } : {}),
+          ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
+        };
+        if (opts?.detail) {
+          const detailRes = redactAndTruncate(opts.detail, {
+            maxChars: MAX_DETAIL_CHARS,
+            knownSecrets,
+          });
+          payload['detail'] = detailRes.text;
+          if (detailRes.truncated) {
+            payload['truncated'] = true;
+            payload['originalChars'] = detailRes.originalChars;
+          }
+        }
+        return fitConsolePayload(payload);
+      };
+
       const recordConsoleEvent = (
         kind: LocalSessionEventKind,
         summary: string,
@@ -776,12 +1045,123 @@ export function createLocalSessionSupervisor(deps: {
           at?: number;
         },
       ): void => {
+        if (activityIngest) {
+          supervisorEventSeq += 1;
+          const at = opts?.at ?? now();
+          const payload = buildConsolePayload(summary, opts);
+          const redactedSummary =
+            typeof payload['summary'] === 'string' ? payload['summary'] : safeRedact(summary, MAX_SUMMARY_CHARS);
+          const eventIdBase = `supervisor:${input.sessionRowId}:${kind}:${supervisorEventSeq}`;
+          if (kind === 'prompt') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.prompt',
+              category: 'message',
+              level: 3,
+              status: 'info',
+              title: redactedSummary.slice(0, 300) || 'Prompt submitted',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'permission') {
+            const decision = opts?.extra?.['decision'];
+            const rejected = decision === 'reject';
+            const deferred = decision === 'no-result';
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: opts?.toolCallId ? `perm:guard:${opts.toolCallId}` : eventIdBase,
+              sdkType: 'permission.guard',
+              category: 'permission',
+              level: rejected ? 1 : 3,
+              status: rejected ? 'denied' : deferred ? 'info' : 'succeeded',
+              title: redactedSummary.slice(0, 300) || 'Permission decision',
+              payload: { ...payload, decisionSource: 'local_guard' },
+              occurredAt: at,
+            });
+          } else if (kind === 'retry') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.retry',
+              category: 'lifecycle',
+              level: 2,
+              status: 'running',
+              title: redactedSummary.slice(0, 300) || 'Retrying local session',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'usage') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.usage',
+              category: 'usage',
+              level: 4,
+              status: 'info',
+              title: redactedSummary.slice(0, 300) || 'Recorded SDK usage metrics.',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'error') {
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.error',
+              category: 'error',
+              level: 1,
+              status: 'failed',
+              title: redactedSummary.slice(0, 300) || 'Local session error',
+              payload,
+              occurredAt: at,
+            });
+          } else if (kind === 'status') {
+            const lower = summary.toLowerCase();
+            const status = lower.includes('completed')
+              ? 'succeeded'
+              : lower.includes('aborted')
+                ? 'cancelled'
+                : lower.includes('starting')
+                  ? 'running'
+                  : 'info';
+            safeRecordActivity({
+              runId: input.runId,
+              pieceId: input.pieceId,
+              sessionRowId: input.sessionRowId,
+              runtimeSource: 'factory_managed',
+              eventId: eventIdBase,
+              sdkType: 'supervisor.status',
+              category: 'lifecycle',
+              level: 3,
+              status,
+              title: redactedSummary.slice(0, 300) || 'Session status',
+              payload,
+              occurredAt: at,
+            });
+          }
+          return;
+        }
         try {
           const isLifecycle = BOUNDED_LIFECYCLE_EVENT_KINDS.has(kind);
           if (!isLifecycle && eventCount >= maxEventsLimit) {
             if (!truncatedEmitted) {
               truncatedEmitted = true;
-              const marker = store.appendLocalSessionEvent({
+              store.appendLocalSessionEvent({
                 runId: input.runId,
                 sessionRowId: input.sessionRowId,
                 kind: 'truncated',
@@ -791,40 +1171,24 @@ export function createLocalSessionSupervisor(deps: {
                 },
                 occurredAt: opts?.at ?? now(),
               });
-              consoleBus?.publish(marker);
             }
             return;
           }
           if (!isLifecycle) eventCount += 1;
-          const payload: Record<string, unknown> = {
-            summary: safeRedact(summary, MAX_SUMMARY_CHARS),
-            ...(opts?.toolName ? { toolName: opts.toolName } : {}),
-            ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-            ...(opts?.extra ?? {}),
-          };
-          if (opts?.detail) {
-            const detailRes = redactAndTruncate(opts.detail, {
-              maxChars: MAX_DETAIL_CHARS,
-              knownSecrets,
-            });
-            payload['detail'] = detailRes.text;
-            if (detailRes.truncated) {
-              payload['truncated'] = true;
-              payload['originalChars'] = detailRes.originalChars;
-            }
-          }
-          const recorded = store.appendLocalSessionEvent({
+          store.appendLocalSessionEvent({
             runId: input.runId,
             sessionRowId: input.sessionRowId,
             kind,
-            payload: fitConsolePayload(payload),
+            payload: buildConsolePayload(summary, opts),
             occurredAt: opts?.at ?? now(),
           });
-          consoleBus?.publish(recorded);
         } catch {
           // Never let console event persistence crash the SDK session emitter.
         }
       };
+
+      const phaseAgent = input.agent;
+      const agentScriptNames = phaseAgent.scripts.map((script) => script.name);
 
       const initialPromptSummary = input.promptSummary
         ? safeRedact(input.promptSummary, MAX_EXCERPT_CHARS)
@@ -836,6 +1200,10 @@ export function createLocalSessionSupervisor(deps: {
           status: 'running',
           startedAt: turnStartedAt,
           heartbeatAt: turnStartedAt,
+          agentPackage: phaseAgent.packageName,
+          agentName: phaseAgent.agentName,
+          agentSkills: [...phaseAgent.skills],
+          agentScripts: agentScriptNames,
           ...(initialPromptSummary !== undefined && { promptSummary: initialPromptSummary }),
           statusHistory: history,
         });
@@ -901,6 +1269,7 @@ export function createLocalSessionSupervisor(deps: {
             recordSdkUsage(input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
           }
         });
+        failed = true;
         recordConsoleEvent('error', classified.note, {
           detail: classified.detail,
           at: endedAt,
@@ -979,15 +1348,63 @@ export function createLocalSessionSupervisor(deps: {
           let metricsAttempted = false;
           let capturedUsage: SessionUsage | null = null;
           let circuitBreak: CircuitBreakFailure | null = null;
+          let questionEscalation: AgentQuestionEscalation | null = null;
           let consecutiveToolFailures = 0;
           let consecutivePermissionDenials = 0;
           const guardRejectedToolCallIds = new Set<string>();
           let lastHeartbeatAt = now();
+          const normalizer: SdkEventNormalizer | null = activityIngest
+            ? createSdkEventNormalizer({
+                runId: input.runId,
+                sessionRowId: input.sessionRowId,
+                pieceId: input.pieceId,
+                runtimeSource: 'factory_managed',
+                knownSecrets: () => knownSecrets,
+                now,
+              })
+            : null;
+          let shellFlushTimer: ReturnType<typeof setTimeout> | undefined;
+          const clearShellFlushTimer = (): void => {
+            if (shellFlushTimer !== undefined) {
+              clearTimeout(shellFlushTimer);
+              shellFlushTimer = undefined;
+            }
+          };
+          const scheduleShellFlush = (): void => {
+            if (!normalizer) return;
+            const delay = normalizer.nextFlushDelayMs();
+            if (delay === null) {
+              clearShellFlushTimer();
+              return;
+            }
+            if (shellFlushTimer !== undefined) return;
+            shellFlushTimer = setTimeout(() => {
+              shellFlushTimer = undefined;
+              if (!normalizer) return;
+              try {
+                safeRecordActivityMany(normalizer.flushExpired());
+              } catch {
+                // Never let timed flush errors disrupt the session.
+              }
+              scheduleShellFlush();
+            }, delay);
+          };
+          const flushNormalizer = (): void => {
+            clearShellFlushTimer();
+            if (!normalizer) return;
+            try {
+              safeRecordActivityMany(normalizer.flush());
+            } catch {
+              // Never let flush errors disrupt teardown.
+            }
+          };
 
           const teardownAttempt = async (confirmForRetry = false): Promise<boolean> => {
             let clientStopped = true;
+            clearShellFlushTimer();
             unsubscribe?.();
             unsubscribe = null;
+            flushNormalizer();
             if (entry.session) {
               await boundedIgnore(() => entry.session!.disconnect(), CLEANUP_TIMEOUT_MS);
               entry.session = null;
@@ -1043,10 +1460,16 @@ export function createLocalSessionSupervisor(deps: {
             if (!turnStarted || attemptController.signal.aborted) return;
             stallTimer = setTimeout(() => {
               stalled = true;
+              addSessionEvent('stall.detected', { 'session.attempt': attemptNumber });
               attemptController.abort(new DOMException('Local Copilot session stalled.', 'StallError'));
             }, stallLimitMs);
           };
 
+          addSessionEvent('attempt.start', {
+            'session.attempt': attemptNumber,
+            'session.model': input.model,
+            'run.pass_kind': input.passKind,
+          });
           recordConsoleEvent(
             'status',
             attemptNumber === 1
@@ -1091,6 +1514,11 @@ export function createLocalSessionSupervisor(deps: {
 
             const onPermissionDecision = (decisionEvent: PermissionDecisionEvent): void => {
               resetStallTimer();
+              addSessionEvent('permission.decision', {
+                'session.permission_kind': decisionEvent.kind,
+                'session.permission_decision': decisionEvent.decision,
+              });
+              recordPermissionDecision(decisionEvent.kind, decisionEvent.decision);
               const redactedTarget = decisionEvent.target
                 ? redactAndTruncate(decisionEvent.target, { maxChars: 200, knownSecrets }).text
                 : decisionEvent.kind;
@@ -1129,6 +1557,11 @@ export function createLocalSessionSupervisor(deps: {
                     note: 'Local Copilot session exceeded consecutive permission denials.',
                     detail: safeRedact(reason, MAX_DETAIL_CHARS),
                   };
+                  addSessionEvent('circuit_break', {
+                    'session.failure_category': circuitBreak.category,
+                    'error.code': circuitBreak.code,
+                  });
+                  recordCircuitBreak(circuitBreak.category, circuitBreak.code);
                   attemptController.abort(new Error(circuitBreak.note));
                 }
               } else {
@@ -1138,6 +1571,7 @@ export function createLocalSessionSupervisor(deps: {
 
             const permissionGuard = createPermissionGuard(input.workspacePath, {
               onDecision: onPermissionDecision,
+              allowedReadRoots: [phaseAgent.pluginDir],
             });
             const isWindows = platform === 'win32';
             const windowsHeadlessShell = isWindows
@@ -1149,8 +1583,124 @@ export function createLocalSessionSupervisor(deps: {
               })
               : null;
 
+            const toolContext = input.toolContext ?? buildFallbackToolContext(store, input);
+            const factoryTools = createLocalFactoryTools({
+              role: factoryToolRoleForPass(input.passKind),
+              workspacePath: input.workspacePath,
+              toolContext,
+              recordActivity: (label) => {
+                try {
+                  const at = now();
+                  store.atomic(() => {
+                    store.addActivity(
+                      input.runId,
+                      'note',
+                      safeRedact(label, MAX_SUMMARY_CHARS),
+                      input.pieceId,
+                    );
+                    store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
+                    store.updateSession(input.sessionRowId, { observedAt: at });
+                  });
+                } catch {
+                  // Never let tool activity persistence crash a tool handler.
+                }
+              },
+              recordConsoleEvent: (kind, summary, data) => {
+                const extra =
+                  data !== undefined &&
+                  Object.hasOwn(data, 'summary') &&
+                  !Object.hasOwn(data, 'findingSummary')
+                    ? { ...data, findingSummary: data['summary'] }
+                    : data;
+                recordConsoleEvent(kind, summary, {
+                  toolName: typeof data?.['tool'] === 'string' ? data['tool'] : null,
+                  ...(extra !== undefined ? { extra } : {}),
+                });
+              },
+              recordFinding: (finding) => {
+                return store.atomic(() => {
+                  const existing = store.countRunFindings(input.runId);
+                  if (existing >= finding.limit) {
+                    return { recorded: false as const, count: existing };
+                  }
+                  const nextCount = existing + 1;
+                  const at = now();
+                  store.addActivity(
+                    input.runId,
+                    'note',
+                    safeRedact(`Reported finding in ${finding.path}: ${finding.summary}`, MAX_SUMMARY_CHARS),
+                    input.pieceId,
+                  );
+                  store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
+                  store.updateSession(input.sessionRowId, { observedAt: at });
+                  const findingSummaryText = `Out-of-scope finding in ${finding.path}: ${finding.summary}`;
+                  const findingPayload = buildConsolePayload(findingSummaryText, {
+                    toolName: 'report_finding',
+                    extra: {
+                      tool: 'report_finding',
+                      path: finding.path,
+                      findingSummary: finding.summary,
+                      suggestion: finding.suggestion,
+                      count: nextCount,
+                      limit: finding.limit,
+                    },
+                  });
+                  if (activityIngest) {
+                    supervisorEventSeq += 1;
+                    const title =
+                      typeof findingPayload['summary'] === 'string'
+                        ? findingPayload['summary'].slice(0, 300)
+                        : 'Out-of-scope finding reported';
+                    safeRecordActivity({
+                      runId: input.runId,
+                      pieceId: input.pieceId,
+                      sessionRowId: input.sessionRowId,
+                      runtimeSource: 'factory_managed',
+                      eventId: `supervisor:${input.sessionRowId}:status:${supervisorEventSeq}`,
+                      sdkType: 'supervisor.status',
+                      category: 'lifecycle',
+                      level: 3,
+                      status: 'info',
+                      title,
+                      payload: findingPayload,
+                      occurredAt: at,
+                    });
+                  } else {
+                    store.appendLocalSessionEvent({
+                      runId: input.runId,
+                      sessionRowId: input.sessionRowId,
+                      kind: 'status',
+                      payload: findingPayload,
+                      occurredAt: at,
+                    });
+                  }
+                  return { recorded: true as const, count: nextCount };
+                });
+              },
+              onAskRequester: (escalation) => {
+                questionEscalation = {
+                  question: safeRedact(escalation.question, MAX_DETAIL_CHARS),
+                  choices: escalation.choices.map((choice) => safeRedact(choice, MAX_DETAIL_CHARS)),
+                  formatted: safeRedact(escalation.formatted, MAX_ERROR_NOTE_CHARS),
+                };
+                attemptController.abort(new Error('Agent escalated a question to the requester.'));
+              },
+              now,
+            });
+
+            const allTools: LocalSdkTool[] = [
+              ...factoryTools,
+              ...(windowsHeadlessShell ? [windowsHeadlessShell] : []),
+            ];
+            const availableTools: string[] = [
+              'builtin:*',
+              ...factoryTools.map((tool) => `custom:${tool.name}`),
+              ...(windowsHeadlessShell ? ['custom:powershell'] : []),
+            ];
+
             // SDK 1.0.34 in mode:'empty' requires availableTools to be explicitly specified;
-            // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) while blocking MCP/custom tools.
+            // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) alongside
+            // role-scoped Software Factory client tools while blocking MCP servers.
             // On Windows, override built-in `powershell` (which uses portable-pty/ConPTY and flashes visible console windows)
             // with our headless `windowsHide: true` PowerShell runner backed by the same permission guard.
             const sessionConfig: LocalSdkSessionConfig = {
@@ -1160,20 +1710,41 @@ export function createLocalSessionSupervisor(deps: {
               onPermissionRequest: permissionGuard,
               customAgentsLocalOnly: true,
               mcpServers: {},
-              availableTools: windowsHeadlessShell ? ['builtin:*', 'custom:powershell'] : ['builtin:*'],
+              ...buildPhaseSessionAgentConfig(phaseAgent),
+              availableTools,
               ...(windowsHeadlessShell && {
                 excludedTools: [...WINDOWS_EXCLUDED_SHELL_TOOLS],
-                tools: [windowsHeadlessShell],
               }),
+              tools: allTools,
             };
 
             const session = await raceWithSignal(client.createSession(sessionConfig), attemptController.signal);
             entry.session = session;
+            if (session.sessionId) {
+              const safeSessionAttrs = sanitizeAttributes({ 'session.id': session.sessionId });
+              if (typeof safeSessionAttrs['session.id'] === 'string') {
+                sessionSpan?.setAttribute('session.id', safeSessionAttrs['session.id']);
+              }
+            }
 
             store.updateSession(input.sessionRowId, {
               sessionId: session.sessionId,
               observedAt: now(),
             });
+
+            recordConsoleEvent(
+              'status',
+              `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
+              {
+                detail: `skills: ${phaseAgent.skills.join(', ')} · scripts: ${agentScriptNames.join(', ')}`,
+                extra: {
+                  agentName: phaseAgent.agentName,
+                  agentPackage: phaseAgent.packageName,
+                  agentSkills: [...phaseAgent.skills],
+                  agentScripts: agentScriptNames,
+                },
+              },
+            );
 
             let lastActivityKey: string | null = null;
             let turnStartedRecorded = false;
@@ -1182,48 +1753,76 @@ export function createLocalSessionSupervisor(deps: {
             unsubscribe = session.on((event) => {
               try {
                 resetStallTimer();
-                if (isDeltaEvent(event.type)) return;
 
                 const data = event.data ?? {};
                 const toolName = typeof data.toolName === 'string' ? data.toolName : null;
                 const toolCallId = typeof data.toolCallId === 'string' ? data.toolCallId : null;
 
+                let guardRejectedForEvent = false;
+                if (event.type === 'tool.execution_complete' && data.success !== true) {
+                  const errInfo = extractToolErrorInfo(data.error);
+                  guardRejectedForEvent =
+                    (toolCallId !== null && guardRejectedToolCallIds.has(toolCallId)) ||
+                    errInfo.code === 'denied';
+                }
+
+                if (normalizer) {
+                  const eventForNormalizer =
+                    guardRejectedForEvent && data['guardRejected'] === undefined
+                      ? { ...event, data: { ...data, guardRejected: true } }
+                      : event;
+                  safeRecordActivityMany(normalizer.ingest(eventForNormalizer));
+                  scheduleShellFlush();
+                }
+
+                if (isDeltaEvent(event.type)) return;
+
                 let nextActivity: { kind: ActivityKind; label: string } | null = null;
                 if (event.type === 'tool.execution_start' && toolName !== null) {
                   totalToolCalls += 1;
+                  addSessionEvent('tool.start', { 'session.tool_name': toolName });
                   nextActivity = { kind: 'tool', label: mapToolLabel(toolName) };
-                  recordConsoleEvent('tool_start', `Tool ${toolName} started`, {
-                    toolName,
-                    toolCallId,
-                    detail: extractToolStartDetail(data),
-                  });
+                  if (!activityIngest) {
+                    recordConsoleEvent('tool_start', `Tool ${toolName} started`, {
+                      toolName,
+                      toolCallId,
+                      detail: extractToolStartDetail(data),
+                    });
+                  }
                 } else if (event.type === 'tool.execution_complete') {
                   const succeeded = data.success === true;
                   const errInfo = extractToolErrorInfo(data.error);
                   const label = toolName ?? 'tool';
-                  const guardRejected =
-                    (toolCallId !== null && guardRejectedToolCallIds.has(toolCallId)) ||
-                    errInfo.code === 'denied';
+                  addSessionEvent('tool.complete', {
+                    'session.tool_name': label,
+                    'session.tool_success': succeeded,
+                  });
+                  recordLocalToolCall(label, succeeded);
+                  const guardRejected = guardRejectedForEvent;
                   if (succeeded) {
                     consecutiveToolFailures = 0;
-                    const resultText = stringifyCompact(data.result);
-                    recordConsoleEvent('tool_result', `Tool ${label} succeeded`, {
-                      toolName,
-                      toolCallId,
-                      detail: resultText || null,
-                      extra: { success: true },
-                    });
-                  } else {
-                    recordConsoleEvent(
-                      'tool_result',
-                      guardRejected ? `Tool ${label} blocked by guard` : `Tool ${label} failed`,
-                      {
+                    if (!activityIngest) {
+                      const resultText = stringifyCompact(data.result);
+                      recordConsoleEvent('tool_result', `Tool ${label} succeeded`, {
                         toolName,
                         toolCallId,
-                        detail: errInfo.message || null,
-                        extra: { success: false, guardRejected },
-                      },
-                    );
+                        detail: resultText || null,
+                        extra: { success: true },
+                      });
+                    }
+                  } else {
+                    if (!activityIngest) {
+                      recordConsoleEvent(
+                        'tool_result',
+                        guardRejected ? `Tool ${label} blocked by guard` : `Tool ${label} failed`,
+                        {
+                          toolName,
+                          toolCallId,
+                          detail: errInfo.message || null,
+                          extra: { success: false, guardRejected },
+                        },
+                      );
+                    }
                     if (!guardRejected) {
                       totalFailedTools += 1;
                       consecutiveToolFailures += 1;
@@ -1246,20 +1845,27 @@ export function createLocalSessionSupervisor(deps: {
                             ? safeRedact(errInfo.message, MAX_DETAIL_CHARS)
                             : null,
                         };
+                        addSessionEvent('circuit_break', {
+                          'session.failure_category': circuitBreak.category,
+                          'error.code': circuitBreak.code,
+                        });
+                        recordCircuitBreak(circuitBreak.category, circuitBreak.code);
                         attemptController.abort(new Error(circuitBreak.note));
                       }
                     }
                   }
                 } else if (event.type === 'session.error') {
-                  const errInfo = extractToolErrorInfo(data.error ?? data);
-                  const errText =
-                    errInfo.message ||
-                    stringifyCompact(data['message'] ?? data) ||
-                    'Copilot SDK session reported an error.';
-                  recordConsoleEvent('error', errText, {
-                    detail: errText,
-                    extra: { ...(errInfo.code ? { errorCode: errInfo.code } : {}) },
-                  });
+                  if (!activityIngest) {
+                    const errInfo = extractToolErrorInfo(data.error ?? data);
+                    const errText =
+                      errInfo.message ||
+                      stringifyCompact(data['message'] ?? data) ||
+                      'Copilot SDK session reported an error.';
+                    recordConsoleEvent('error', errText, {
+                      detail: errText,
+                      extra: { ...(errInfo.code ? { errorCode: errInfo.code } : {}) },
+                    });
+                  }
                 } else if (isRootEvent(event)) {
                   if (event.type === 'assistant.turn_start' && !turnStartedRecorded) {
                     turnStartedRecorded = true;
@@ -1268,9 +1874,11 @@ export function createLocalSessionSupervisor(deps: {
                     const content = typeof data.content === 'string' ? data.content.trim() : '';
                     if (content.length > 0) {
                       lastOutputExcerpt = safeRedact(content, MAX_EXCERPT_CHARS);
-                      recordConsoleEvent('assistant_message', content, {
-                        detail: content,
-                      });
+                      if (!activityIngest) {
+                        recordConsoleEvent('assistant_message', content, {
+                          detail: content,
+                        });
+                      }
                     }
                     if (!turnEndedRecorded && isConcludingAssistantMessage(event)) {
                       turnEndedRecorded = true;
@@ -1334,6 +1942,7 @@ export function createLocalSessionSupervisor(deps: {
             attemptController.signal.throwIfAborted();
 
             const completedAt = now();
+            flushNormalizer();
             store.atomic(() => {
               if (!turnEndedRecorded) {
                 turnEndedRecorded = true;
@@ -1371,6 +1980,7 @@ export function createLocalSessionSupervisor(deps: {
               });
             });
             if (capturedUsage !== null) {
+              addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
               recordConsoleEvent('usage', 'Recorded SDK usage metrics.', {
                 extra: {
                   aiCredits: capturedUsage.aiCredits,
@@ -1391,15 +2001,21 @@ export function createLocalSessionSupervisor(deps: {
               failedToolCount: totalFailedTools,
               durationMs: Math.max(0, completedAt - turnStartedAt),
             });
-            return;
+            break;
           } catch (error) {
             clearStallTimer();
+            flushNormalizer();
             const isTransportFailure = isTransientTransportError(error);
             const isTimedOut =
               !entry.aborted &&
+              questionEscalation === null &&
               (entry.timedOut || (!stalled && !isTransportFailure && isTimeoutError(error)));
             const shouldAbortSession =
-              entry.aborted || isTimedOut || stalled || circuitBreak !== null;
+              entry.aborted ||
+              isTimedOut ||
+              stalled ||
+              circuitBreak !== null ||
+              questionEscalation !== null;
             if (shouldAbortSession && entry.session) {
               await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
             }
@@ -1412,7 +2028,7 @@ export function createLocalSessionSupervisor(deps: {
 
             if (entry.aborted) {
               recordAborted(now(), usage, 'Session aborted.', attemptNumber);
-              return;
+              break;
             }
 
             const classified = classifyAttemptFailure(error, {
@@ -1420,6 +2036,7 @@ export function createLocalSessionSupervisor(deps: {
               stalled,
               turnStarted,
               circuitBreak,
+              questionEscalation,
               knownSecrets,
             });
 
@@ -1443,6 +2060,7 @@ export function createLocalSessionSupervisor(deps: {
                   });
                   recordSdkUsage(input.sessionRowId, input.runId, failedSessionId, usage, usageAt);
                 });
+                addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
                 recordConsoleEvent('usage', 'Recorded SDK usage metrics from failed attempt.', {
                   extra: {
                     aiCredits: usage.aiCredits,
@@ -1468,7 +2086,7 @@ export function createLocalSessionSupervisor(deps: {
                   null,
                   attemptNumber,
                 );
-                return;
+                break;
               }
 
               const backoffIndex = Math.min(retryCount, Math.max(0, retryBackoffMs.length - 1));
@@ -1492,6 +2110,13 @@ export function createLocalSessionSupervisor(deps: {
                   statusHistory: history,
                 });
               });
+              addSessionEvent('retry.scheduled', {
+                'session.retry_count': retryCount,
+                'session.failure_category': classified.category,
+                'error.code': classified.code,
+                duration_ms: delayMs,
+              });
+              recordLocalRetry(classified.category);
               recordConsoleEvent(
                 'retry',
                 `Retrying after ${classified.category} (retry ${retryCount} of ${maxRetries}).`,
@@ -1524,25 +2149,27 @@ export function createLocalSessionSupervisor(deps: {
                 const endedAt = now();
                 if (entry.aborted) {
                   recordAborted(endedAt, null, 'Session aborted during retry backoff.', attemptNumber);
-                  return;
+                  break;
                 }
                 const prepFailure = classifyAttemptFailure(retryError, {
                   timedOut: entry.timedOut,
                   stalled: false,
                   turnStarted: false,
                   circuitBreak: null,
+                  questionEscalation: null,
                   knownSecrets,
                 });
                 recordTerminalFailure(prepFailure, endedAt, null, attemptNumber);
-                return;
+                break;
               }
               continue;
             }
 
             recordTerminalFailure(classified, now(), usage, attemptNumber);
-            return;
+            break;
           } finally {
             clearStallTimer();
+            flushNormalizer();
             outerAbortLink[Symbol.dispose]();
             await teardownAttempt();
           }
@@ -1552,39 +2179,57 @@ export function createLocalSessionSupervisor(deps: {
         running.delete(input.sessionRowId);
         runningByRun.delete(input.runId);
         pump();
+        syncSessionObserver();
         store.schedule(input.runId, now());
+        recordSessionFinished(role, entry.aborted ? 'cancelled' : failed ? 'failure' : 'success', 'factory_managed');
       }
-    })();
+      return failed;
+    }, (failed) => failed).then(() => undefined);
+    });
   }
 
   function pump(): void {
     while (running.size < currentConcurrencyLimit()) {
-      const nextIndex = queue.findIndex((item) => !runningByRun.has(item.runId));
+      const nextIndex = queue.findIndex((item) => !runningByRun.has(item.input.runId));
       if (nextIndex < 0) break;
       const [next] = queue.splice(nextIndex, 1);
-      queuedIds.delete(next!.sessionRowId);
-      startTurn(next!);
+      queuedIds.delete(next!.input.sessionRowId);
+      startTurn(next!.input, next!.parentContext);
     }
+    syncSessionObserver();
   }
 
   function enqueue(input: LocalTurnLaunch): void {
     if (isLive(input.sessionRowId)) return;
-    store.updateSession(input.sessionRowId, {
-      providerState: 'queued',
-      observedAt: now(),
+    const parentContext = context.active();
+    const phaseAgent = input.agent ?? resolvePhaseAgent(input.passKind);
+    const agentScriptNames = phaseAgent.scripts.map((script) => script.name);
+    store.atomic(() => {
+      store.updateSession(input.sessionRowId, {
+        providerState: 'queued',
+        observedAt: now(),
+      });
+      store.updateLocalTurn(input.sessionRowId, {
+        agentPackage: phaseAgent.packageName,
+        agentName: phaseAgent.agentName,
+        agentSkills: [...phaseAgent.skills],
+        agentScripts: agentScriptNames,
+      });
     });
-    queue.push(input);
+    queue.push({ input: { ...input, agent: phaseAgent }, parentContext });
     queuedIds.add(input.sessionRowId);
+    syncSessionObserver();
     pump();
   }
 
   async function abortForRun(runId: string): Promise<void> {
     for (let i = queue.length - 1; i >= 0; i -= 1) {
-      if (queue[i]!.runId !== runId) continue;
+      if (queue[i]!.input.runId !== runId) continue;
       const [removed] = queue.splice(i, 1);
-      queuedIds.delete(removed!.sessionRowId);
-      markQueuedAborted(removed!);
+      queuedIds.delete(removed!.input.sessionRowId);
+      markQueuedAborted(removed!.input);
     }
+    syncSessionObserver();
 
     const activeId = runningByRun.get(runId);
     const entry = activeId ? running.get(activeId) : undefined;
@@ -1592,13 +2237,14 @@ export function createLocalSessionSupervisor(deps: {
     entry.aborted = true;
     entry.controller.abort(new DOMException('Local Copilot session aborted.', 'AbortError'));
     await entry.done;
+    syncSessionObserver();
   }
 
   async function abortAll(): Promise<void> {
     const removed = queue.splice(0, queue.length);
     queuedIds.clear();
     for (const item of removed) {
-      markQueuedAborted(item);
+      markQueuedAborted(item.input);
     }
 
     const entries = [...running.values()];
@@ -1607,11 +2253,11 @@ export function createLocalSessionSupervisor(deps: {
       entry.controller.abort(new DOMException('Local Copilot session aborted.', 'AbortError'));
     }
     await Promise.allSettled(entries.map((entry) => entry.done));
+    syncSessionObserver();
   }
 
   function recoverInterrupted(): number {
-    const published: LocalSessionEventRecord[] = [];
-    const recovered = store.atomic(() => {
+    return store.atomic(() => {
       const at = now();
       let count = 0;
       for (const turn of store.activeLocalTurns()) {
@@ -1638,7 +2284,28 @@ export function createLocalSessionSupervisor(deps: {
           observedAt: at,
           turnEndedAt: at,
         });
-        published.push(
+        if (activityIngest) {
+          const sessRow = store.sessions(turn.runId).find((s) => s.id === turn.sessionRowId);
+          safeRecordActivity({
+            runId: turn.runId,
+            pieceId: sessRow?.pieceId ?? null,
+            sessionRowId: turn.sessionRowId,
+            runtimeSource: 'factory_managed',
+            eventId: `supervisor:interrupted:${turn.sessionRowId}`,
+            sourceVersion: `supervisor:interrupted:${turn.sessionRowId}`,
+            sdkType: 'supervisor.error',
+            category: 'error',
+            level: 1,
+            status: 'failed',
+            title: 'Local session was interrupted by a server restart.',
+            payload: {
+              failureCategory: 'interrupted',
+              errorCode: 'LOCAL_SESSION_INTERRUPTED',
+              summary: 'Local session was interrupted by a server restart.',
+            },
+            occurredAt: at,
+          });
+        } else {
           store.appendLocalSessionEvent({
             runId: turn.runId,
             sessionRowId: turn.sessionRowId,
@@ -1649,16 +2316,12 @@ export function createLocalSessionSupervisor(deps: {
               summary: 'Local session was interrupted by a server restart.',
             },
             occurredAt: at,
-          }),
-        );
+          });
+        }
         count += 1;
       }
       return count;
     });
-    for (const event of published) {
-      consoleBus?.publish(event);
-    }
-    return recovered;
   }
 
   return {

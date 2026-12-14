@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -408,27 +410,34 @@ it('seeds the software-factory server with role-scoped declared tools and keeps 
 });
 
 it('adds a built-in version only when a release changes its declared tools, and never takes an owner\'s server', () => {
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const store = createMcpServerStore(db, vault, { clock: () => 5, newId: ids() });
-  const columns = `server_id, version, transport, settings_json, timeout_ms, target, declared_tools_json, author, source_release,
-    created_at`;
-  db.exec(`INSERT INTO mcp_servers (id, name, origin, created_at) VALUES ('factory', 'software-factory', 'builtin', 1);
-    INSERT INTO mcp_server_versions (${columns}) VALUES ('factory', 1, 'builtin', '{}', 60000, 'builtin:software-factory',
-      '[{"name":"get_run_context"}]', 'release', 'rev-0', 1);`);
-  store.seedBuiltIn('rev-1');
-  store.seedBuiltIn('rev-1');
-  expect(store.detail(owner, 'factory').versions).toMatchObject([
-    { version: 2, sourceRelease: 'rev-1', declaredTools: builtInServer.declaredTools }, { version: 1, sourceRelease: 'rev-0' },
-  ]);
-  db.exec(`DELETE FROM mcp_servers;
-    INSERT INTO mcp_servers (id, name, origin, created_at) VALUES ('mine', 'software-factory', 'owner', 1);
-    INSERT INTO mcp_server_versions (${columns}) VALUES ('mine', 1, 'local', '{"command":"x","args":[],"env":{}}', 60000, '["x"]',
-      '[]', 'owner', NULL, 1);`);
-  store.seedBuiltIn('rev-2');
-  expect(warn).toHaveBeenCalledExactlyOnceWith('Built-in server software-factory was not installed: the name is in use.');
-  expect(store.detail(owner, 'mine').server).toMatchObject({ origin: 'owner', latestVersion: 1, transport: 'local' });
-  expect(audit().map(({ action, object_id, object_version }) => [action, object_id, object_version]))
-    .toEqual([['BUILT_IN_SEEDED', 'factory', 2]]);
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    const store = createMcpServerStore(db, vault, { clock: () => 5, newId: ids() });
+    const columns = `server_id, version, transport, settings_json, timeout_ms, target, declared_tools_json, author, source_release,
+      created_at`;
+    db.exec(`INSERT INTO mcp_servers (id, name, origin, created_at) VALUES ('factory', 'software-factory', 'builtin', 1);
+      INSERT INTO mcp_server_versions (${columns}) VALUES ('factory', 1, 'builtin', '{}', 60000, 'builtin:software-factory',
+        '[{"name":"get_run_context"}]', 'release', 'rev-0', 1);`);
+    store.seedBuiltIn('rev-1');
+    store.seedBuiltIn('rev-1');
+    expect(store.detail(owner, 'factory').versions).toMatchObject([
+      { version: 2, sourceRelease: 'rev-1', declaredTools: builtInServer.declaredTools }, { version: 1, sourceRelease: 'rev-0' },
+    ]);
+    db.exec(`DELETE FROM mcp_servers;
+      INSERT INTO mcp_servers (id, name, origin, created_at) VALUES ('mine', 'software-factory', 'owner', 1);
+      INSERT INTO mcp_server_versions (${columns}) VALUES ('mine', 1, 'local', '{"command":"x","args":[],"env":{}}', 60000, '["x"]',
+        '[]', 'owner', NULL, 1);`);
+    store.seedBuiltIn('rev-2');
+    const warns = exporter.getFinishedLogRecords().filter((r) => r.body === 'BUILT_IN_SERVER_NAME_IN_USE');
+    expect(warns).toHaveLength(1);
+    expect(warns[0]?.severityText).toBe('WARN');
+    expect(store.detail(owner, 'mine').server).toMatchObject({ origin: 'owner', latestVersion: 1, transport: 'local' });
+    expect(audit().map(({ action, object_id, object_version }) => [action, object_id, object_version]))
+      .toEqual([['BUILT_IN_SEEDED', 'factory', 2]]);
+  } finally {
+    logs.disable();
+  }
 });
 
 it('refuses to delete a server a default loadout uses, and denies non-owners', () => {

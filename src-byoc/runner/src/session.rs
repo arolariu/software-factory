@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::{
     canonical::tool_definition_hash,
     factory_tools::{FactoryTool, tools_for},
-    policy::{Role, builtin_tools},
+    policy::{Role, builtin_tools, is_within_loadout},
     protocol::LoadoutMcpToolEntry,
 };
 
@@ -53,11 +53,14 @@ pub struct SessionSpec {
     pub loadout: LoadoutSpec,
 }
 
-/// The pinned MCP shim tools that a session's loadout chose. No MCP server runs in the container
-/// and no MCP secret ever leaves the factory vault (ADR 0017).
+/// The pinned MCP shim tools, Open Plugin directories, and active agent that a session's loadout
+/// chose. No MCP server runs in the container and no MCP secret ever leaves the factory vault
+/// (ADR 0017).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoadoutSpec {
     pub shim_tools: Vec<ShimToolSpec>,
+    pub plugin_directories: Vec<String>,
+    pub selected_agent: Option<String>,
 }
 
 /// A pinned remote MCP tool registered as an SDK client tool backed by [`ToolForwarder`].
@@ -110,14 +113,15 @@ impl From<LoadoutMcpToolEntry> for ShimToolSpec {
     }
 }
 
-/// What a session gets: its tools, skills, generated plugin directory, shim tools and settings.
-/// Container MCP servers are never configured (ADR 0017).
+/// What a session gets: its tools, skills, plugin directories, active agent, shim tools and
+/// settings. Container MCP servers are never configured (ADR 0017).
 #[derive(Debug, Clone)]
 pub struct SessionPlan {
     pub session_id: String,
     pub working_directory: &'static str,
     pub skill_directories: Vec<&'static str>,
-    pub plugin_directories: Vec<&'static str>,
+    pub plugin_directories: Vec<String>,
+    pub selected_agent: Option<String>,
     /// The tools the runtime may offer: the role's built-in tools, then its built-in factory
     /// client tools, then each pinned MCP shim tool by name.
     pub available_tools: Vec<String>,
@@ -199,12 +203,31 @@ pub fn plan_session(spec: &SessionSpec) -> Result<SessionPlan, SessionPlanError>
 
     let factory_tools = client_tools.iter().map(|tool| tool.name().to_owned());
     let shim_names = spec.loadout.shim_tools.iter().map(|tool| tool.name.clone());
+    let plugin_directories = if spec.loadout.plugin_directories.is_empty() {
+        vec![PLUGIN_DIRECTORY.to_owned()]
+    } else {
+        spec.loadout
+            .plugin_directories
+            .iter()
+            .map(|dir| dir.trim())
+            .filter(|dir| is_within_loadout(dir))
+            .map(str::to_owned)
+            .collect()
+    };
+    let selected_agent = spec
+        .loadout
+        .selected_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
 
     Ok(SessionPlan {
         session_id: spec.session_id.clone(),
         working_directory: WORKING_DIRECTORY,
         skill_directories: vec![SKILLS_DIRECTORY],
-        plugin_directories: vec![PLUGIN_DIRECTORY],
+        plugin_directories,
+        selected_agent,
         available_tools: builtins
             .into_iter()
             .chain(factory_tools)

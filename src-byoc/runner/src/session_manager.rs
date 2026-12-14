@@ -149,6 +149,22 @@ pub struct PreparedWorkspace {
 pub struct RawSessionEvent {
     pub kind: String,
     pub payload: Value,
+    pub sdk_type: Option<String>,
+    pub event_id: Option<String>,
+    pub parent_event_id: Option<String>,
+}
+
+impl RawSessionEvent {
+    /// Constructs a runner-synthesized event without raw Copilot SDK metadata.
+    pub fn simple(kind: impl Into<String>, payload: Value) -> Self {
+        Self {
+            kind: kind.into(),
+            payload,
+            sdk_type: None,
+            event_id: None,
+            parent_event_id: None,
+        }
+    }
 }
 
 /// Inputs passed to [`SessionBackend::run_session`].
@@ -675,14 +691,19 @@ async fn run_container_session(
                                 .and_then(Value::as_str)
                                 .unwrap_or("Copilot session reported an error")
                                 .to_owned();
-                            let _ = req.events.send(RawSessionEvent {
-                                kind: "error".to_owned(),
-                                payload: json!({ "message": msg }),
-                            });
+                            if let Some(mut raw) = map_sdk_event(&event) {
+                                if raw.payload.get("message").and_then(Value::as_str).is_none() {
+                                    raw.payload = json!({ "message": msg });
+                                }
+                                let _ = req.events.send(raw);
+                            }
                             turn_error = Some(BackendError::Runtime(msg));
                             break;
                         }
                         "session.idle" if seen_turn_start => {
+                            if let Some(raw) = map_sdk_event(&event) {
+                                let _ = req.events.send(raw);
+                            }
                             break;
                         }
                         _ => {}
@@ -1455,7 +1476,7 @@ impl SessionManager {
         let outbox_ingest = Arc::clone(&outbox);
         let ingest_task = tokio::spawn(async move {
             while let Some(ev) = event_rx.recv().await {
-                outbox_ingest.enqueue(ev.kind, ev.payload).await;
+                outbox_ingest.enqueue(ev).await;
             }
         });
 
@@ -1668,10 +1689,10 @@ impl SessionManager {
         let image = self
             .backend
             .ensure_image(Box::new(move |step| {
-                let _ = progress_tx.send(RawSessionEvent {
-                    kind: "status".to_owned(),
-                    payload: json!({ "message": step }),
-                });
+                let _ = progress_tx.send(RawSessionEvent::simple(
+                    "status",
+                    json!({ "message": step }),
+                ));
             }))
             .await
             .map_err(|err| LeaseFailure::new("IMAGE_UNAVAILABLE", "startup", err.to_string()))?;
@@ -1693,7 +1714,10 @@ impl SessionManager {
             reasoning_effort: (!offer.reasoning_effort.trim().is_empty())
                 .then(|| offer.reasoning_effort.clone()),
             instructions: offer.instructions.clone(),
-            loadout: LoadoutSpec { shim_tools },
+            loadout: LoadoutSpec {
+                shim_tools,
+                ..LoadoutSpec::default()
+            },
         })
         .map_err(|err| LeaseFailure::new("LOADOUT_INVALID", "validation", err.to_string()))?;
 
@@ -2528,16 +2552,19 @@ impl SessionOutbox {
         self.notify.notified().await;
     }
 
-    async fn enqueue(&self, kind: String, payload: Value) {
-        let redacted = redact_and_bound_payload(payload, Some(&self.conn_token));
+    async fn enqueue(&self, event: RawSessionEvent) {
+        let redacted = redact_and_bound_payload(event.payload, Some(&self.conn_token));
         let mut guard = self.inner.lock().await;
         let seq = guard.next_seq;
         guard.next_seq = guard.next_seq.saturating_add(1);
         guard.queue.push_back(SessionEventItem {
             seq,
-            kind,
+            kind: event.kind,
             payload: redacted,
             occurred_at: now_rfc3339(),
+            sdk_type: event.sdk_type,
+            event_id: event.event_id,
+            parent_event_id: event.parent_event_id,
         });
         while guard.queue.len() > MAX_OUTBOX_EVENTS {
             guard.queue.pop_front();
@@ -3131,19 +3158,30 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
 }
 
 fn map_sdk_event(event: &SessionEvent) -> Option<RawSessionEvent> {
+    if event.event_type.ends_with("_delta") {
+        return None;
+    }
     let kind = match event.event_type.as_str() {
         "assistant.message" => "assistant_message",
-        "tool.execution_start" | "external_tool.requested" => "tool_start",
+        "tool.execution_start" | "external_tool.requested" | "tool.user_requested" => "tool_start",
         "tool.execution_complete" | "external_tool.completed" => "tool_result",
         "permission.requested" | "permission.completed" => "permission",
         "assistant.usage" | "session.usage_checkpoint" => "usage",
-        "session.error" => "error",
-        "session.idle" | "assistant.turn_start" | "assistant.turn_end" => "status",
-        _ => return None,
+        "session.error" | "model.call_failure" | "abort" => "error",
+        _ => "status",
     };
+    let event_id = (!event.id.is_empty()).then(|| event.id.clone());
+    let parent_event_id = event
+        .parent_id
+        .as_ref()
+        .filter(|id| !id.is_empty())
+        .cloned();
     Some(RawSessionEvent {
         kind: kind.to_owned(),
         payload: event.data.clone(),
+        sdk_type: Some(event.event_type.clone()),
+        event_id,
+        parent_event_id,
     })
 }
 
@@ -3152,6 +3190,7 @@ fn parse_role(raw: &str) -> Option<Role> {
         "planner" => Some(Role::Planner),
         "implementer" | "resolver" => Some(Role::Implementer),
         "reviewer" => Some(Role::Reviewer),
+        "merger" => Some(Role::Merger),
         _ => None,
     }
 }

@@ -523,6 +523,221 @@ it('preserves unsaved IDE drafts across historical version inspection & MCP secr
   await expect.element(page.getByText(/will add as next version/i)).not.toBeInTheDocument();
   await userEvent.click(page.getByRole('button', { name: 'Re-preview' }));
   await userEvent.click(page.getByRole('button', { name: 'Install acme-copy v1' }));
+  await expect.element(page.getByText(/Installed acme-kit v1 from archive/i)).toBeVisible();
   expect(lastImportBody?.['pluginId']).toBeUndefined();
   expect(lastImportBody?.['name']).toBe('acme-copy');
+});
+
+it('covers empty catalog intake cancel/back, upload target switch, conflict commit, no-op saves, and field errors', async () => {
+  // Empty catalog: test empty-state + New plugin (Back + Cancel) and Upload .zip (Back)
+  serve({ 'GET /api/settings/plugins?archived=false': () => json({ items: [], nextCursor: null }) });
+  mountPlugins();
+  await expect.element(page.getByText('No plugin selected.')).toBeVisible();
+  await userEvent.click(page.getByRole('button', { name: '+ New plugin' }).last());
+  await userEvent.click(page.getByRole('button', { name: '← Back to plugins' }));
+  await userEvent.click(page.getByRole('button', { name: '+ New plugin' }).last());
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }).last());
+  await userEvent.click(page.getByRole('button', { name: '← Back to plugins' }));
+  await cleanup?.();
+  cleanup = undefined;
+
+  const p1Detail = makeDetail('set');
+  p1Detail.references.defaultLoadouts = 1;
+  p1Detail.plugin.parts = { agents: 2, skills: 2, mcpServers: 1, docs: 1, scripts: 0, unsupported: 0 };
+  p1Detail.mcpServers[0]!.acceptedListing = {
+    id: 'acc-1',
+    listedAt: at,
+    acceptedAt: at,
+    target: 'https://tracker.acme.example',
+    source: 'listed',
+    tools: [{ name: 'list_milestones', description: 'List milestones', inputSchema: {}, readOnly: true, definitionHash: hash1, hiddenCharacters: 0 }],
+    changes: { added: [], removed: [], changed: [] },
+  };
+  const p2Row = makePluginRow({
+    id: 'p2',
+    name: 'solo-kit',
+    description: 'Standalone rules and hooks bundle',
+    treeHash: hash2,
+    latestVersion: 1,
+    needsSecret: false,
+    secrets: { total: 0, ready: 0 },
+    parts: { agents: 0, skills: 0, mcpServers: 0, docs: 1, scripts: 0, unsupported: 1 },
+  });
+  const p2Detail: PluginDetail = {
+    plugin: p2Row,
+    versions: [{
+      version: 1,
+      treeHash: hash2,
+      sourceKind: 'authored',
+      sourceArchiveSha256: null,
+      description: p2Row.description,
+      author: 'owner',
+      note: null,
+      createdAt: at,
+      hiddenCharacters: 0,
+      parts: p2Row.parts,
+      files: [
+        { path: 'com.github.copilot/rules/style.md', mode: '100644', encoding: 'text', bytes: 8, partKind: 'doc' },
+        { path: 'hooks/pre.sh', mode: '100755', encoding: 'text', bytes: 10, partKind: 'unsupported' },
+      ],
+    }],
+    mcpServers: [],
+    loadoutPreview: {
+      manifestVersion: 1,
+      plugin: p2Row.name,
+      version: 1,
+      treeHash: hash2,
+      targets: ['byoc', 'factory-managed'],
+      deliveredFiles: [],
+      excludedFiles: [{ sourcePath: 'hooks/pre.sh', reason: 'Hooks are excluded from BYOC delivery.' }],
+      gatewayTools: [],
+    },
+    references: { defaultLoadouts: 0 },
+  };
+  const p2Files: PluginVersionFiles = {
+    version: 1,
+    treeHash: hash2,
+    description: p2Row.description,
+    files: [
+      { path: 'com.github.copilot/rules/style.md', mode: '100644', partKind: 'doc', text: '# Style\n' },
+      { path: 'hooks/pre.sh', mode: '100755', partKind: 'unsupported', text: '#!/bin/sh\n' },
+    ],
+  };
+  const p1V1WithBin: PluginVersionFiles = {
+    version: 1,
+    treeHash: hash1,
+    description: 'v1',
+    files: [
+      { path: 'com.github.copilot/agents/planner.md', mode: '100644', partKind: 'agent', text: '# Old Planner\n' },
+      { path: 'assets/logo.bin', mode: '100644', partKind: 'doc', base64: 'AAAA' },
+      { path: 'docs/old.md', mode: '100644', partKind: 'doc', text: 'old\n' },
+    ],
+  };
+  const p1V2WithBin: PluginVersionFiles = {
+    version: 2,
+    treeHash: hash2,
+    description: 'v2',
+    files: [
+      { path: 'com.github.copilot/agents/planner.md', mode: '100644', partKind: 'agent', text: '# New Planner\n' },
+      { path: 'assets/logo.bin', mode: '100644', partKind: 'doc', base64: 'BBBB' },
+      { path: 'docs/new.md', mode: '100644', partKind: 'doc', text: 'new\n' },
+    ],
+  };
+
+  let createCalls = 0;
+  let importCommits = 0;
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [p1Detail.plugin, p2Row], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(p1Detail),
+    'GET /api/settings/plugins/p1/versions/2': () => json(p1V2WithBin),
+    'GET /api/settings/plugins/p1/versions/1': () => json(p1V1WithBin),
+    'GET /api/settings/plugins/p2': () => json(p2Detail),
+    'GET /api/settings/plugins/p2/versions/1': () => json(p2Files),
+    'POST /api/settings/plugins': () => {
+      createCalls += 1;
+      return createCalls === 1
+        ? problem(422, 'INVALID_PLUGIN', { fields: [{ field: 'name', code: 'INVALID' }] })
+        : json({ detail: p2Detail, version: 1, created: true, strippedSecrets: [] } satisfies PluginSaved, 201);
+    },
+    'POST /api/settings/plugins/p1/versions': () => json({ detail: p1Detail, version: 2, created: false, strippedSecrets: [] } satisfies PluginSaved, 200),
+    'POST /api/settings/plugins/import-zip': (body) => {
+      const req = body as Record<string, unknown>;
+      if (req['dryRun']) {
+        const preview: PluginZipPreview = {
+          name: 'acme-kit',
+          description: 'Zip update',
+          isUpdate: Boolean(req['pluginId']),
+          targetPluginId: 'p1',
+          nextVersion: 3,
+          treeHash: hash2,
+          archiveSha256: hash1,
+          hiddenCharacters: 0,
+          parts: { agents: 1, skills: 0, mcpServers: 1, docs: 0, scripts: 0, unsupported: 0 },
+          files: [{ path: 'mcp.json', mode: '100644', encoding: 'text', bytes: 20, partKind: 'mcp_server' }],
+          strippedSecrets: [
+            { server: 'api', kind: 'header', key: 'A', secretName: 'A_SEC' },
+            { server: 'api', kind: 'header', key: 'B', secretName: 'B_SEC' },
+          ],
+          conflict: true,
+        };
+        return json(preview);
+      }
+      importCommits += 1;
+      return json({
+        detail: p1Detail,
+        version: 2,
+        created: false,
+        strippedSecrets: [],
+      }, 200);
+    },
+  });
+
+  const root = mountPlugins();
+  await expect.element(page.getByRole('heading', { name: 'acme-kit' })).toBeVisible();
+
+  // Blueprint filter pills (Skills, Docs), direct MCP/Loadout tab clicks, acceptedListing tool chip, and tree click returning to Edit
+  await userEvent.click(page.getByRole('tab', { name: /MCP/i }));
+  await expect.element(page.getByText('acme-kit-tracker__list_milestones')).toBeVisible();
+  await userEvent.click(page.getByRole('button', { name: /^Skills/i }));
+  await userEvent.click(page.getByRole('button', { name: /^Docs & Scripts/i }));
+  await userEvent.click(page.getByRole('button', { name: /^Docs & Scripts/i })); // toggle off
+  await userEvent.click(page.getByRole('tab', { name: 'Loadout' }));
+  await userEvent.click(page.getByRole('button', { name: /planner\.md/i }));
+  // Diff tab with Added, Removed, Modified, and Binary changes
+  await userEvent.click(page.getByRole('tab', { name: 'Diff' }));
+  await expect.element(page.getByText(/Binary file changed/i)).toBeVisible();
+
+  // + File template buttons (+ Agent, + Skill, Cancel) + textarea scroll + no-op save ("Nothing changed")
+  await userEvent.click(page.getByRole('tab', { name: 'Edit' }));
+  await userEvent.click(page.getByRole('button', { name: '+ File' }));
+  await userEvent.click(page.getByRole('button', { name: '+ Agent' }));
+  await userEvent.click(page.getByRole('button', { name: '+ Skill' }));
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  const textarea = root.querySelector<HTMLTextAreaElement>('textarea')!;
+  textarea.scrollTop = 20;
+  textarea.dispatchEvent(new Event('scroll'));
+  await userEvent.fill(textarea, '# Edited once\n');
+  await userEvent.click(page.getByRole('button', { name: 'Save as v3' }));
+  await expect.element(page.getByText(/Nothing changed:/i)).toBeVisible();
+
+  // Search by description and treeHash, then switch to p2 in register (rules/hooks, no MCP servers, no previous version diff)
+  await userEvent.fill(page.getByLabelText('Filter plugins'), 'Standalone rules');
+  await expect.element(page.getByText('solo-kit')).toBeVisible();
+  await userEvent.clear(page.getByLabelText('Filter plugins'));
+  await userEvent.fill(page.getByLabelText('Filter plugins'), hash2.slice(0, 8));
+  await userEvent.click(page.getByRole('button', { name: /solo-kit/i }));
+  await expect.element(page.getByRole('heading', { name: 'solo-kit' })).toBeVisible();
+  await userEvent.click(page.getByRole('tab', { name: 'Diff' }));
+  await expect.element(page.getByText(/Only one version exists so far/i)).toBeVisible();
+  await userEvent.click(page.getByRole('tab', { name: /MCP/i }));
+  await expect.element(page.getByText(/This plugin has no MCP servers declared/i)).toBeVisible();
+  await userEvent.click(page.getByRole('tab', { name: 'Loadout' }));
+  await expect.element(page.getByText(/Hooks are excluded from BYOC delivery/i)).toBeVisible();
+  await userEvent.click(page.getByRole('button', { name: /hooks\/pre\.sh/i }));
+  expect(root.querySelector('.norm-path')?.getAttribute('title')).toContain('Hooks are excluded');
+
+  // New plugin validation error with fields, then create without description
+  await userEvent.click(page.getByRole('button', { name: '+ New plugin' }));
+  await userEvent.fill(page.getByLabelText(/^Plugin name/i), 'bad-plugin');
+  await userEvent.click(page.getByRole('button', { name: 'Create & open in IDE' }));
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  await userEvent.click(page.getByRole('button', { name: 'Create & open in IDE' }));
+  await expect.element(page.getByRole('heading', { name: 'solo-kit' })).toBeVisible();
+
+  // Upload .zip: change target select (clears preview), plural stripped secrets, Cancel, then conflict commit returning created: false
+  await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }));
+  const zipFile = new File([new Uint8Array([80, 75, 5, 6])], 'acme-kit.zip', { type: 'application/zip' });
+  await userEvent.upload(page.getByLabelText(/Choose \.zip file/i), zipFile);
+  await expect.element(page.getByText(/2 literal secrets moved to vault/i)).toBeVisible();
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }));
+  await userEvent.upload(page.getByLabelText(/Choose \.zip file/i), zipFile);
+  await expect.element(page.getByText(/2 literal secrets moved to vault/i)).toBeVisible();
+  await userEvent.selectOptions(page.getByRole('combobox', { name: /Or update existing plugin/i }), 'p1');
+  await userEvent.click(page.getByRole('button', { name: 'Re-preview' }));
+  await expect.element(page.getByRole('button', { name: 'Install acme-kit v3' })).toBeVisible();
+  await userEvent.click(page.getByRole('button', { name: 'Install acme-kit v3' }));
+  await expect.element(page.getByText(/Nothing changed:/i)).toBeVisible();
+  expect(importCommits).toBe(1);
 });

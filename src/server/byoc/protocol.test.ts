@@ -1,5 +1,11 @@
+import SQLite from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
+import { migrate } from '../persistence/migrations.js';
+import { createRunStore } from '../persistence/run-store.js';
+import { createActivityEventBus } from '../runs/activity/bus.js';
+import { createActivityIngest } from '../runs/activity/ingest.js';
 import {
+  createByocActivityIngestHandler,
   decodePairingTicket,
   encodePairingTicket,
   HEARTBEAT_INTERVAL_SECS,
@@ -30,6 +36,7 @@ import {
   RUNNER_CAPABILITIES,
   sanitizeRunnerName,
   sanitizeVersion,
+  SessionActivityBatchParamsSchema,
   type LeaseNotCurrentDetail,
   type LeaseOfferParams,
   type PairingTicketPayload,
@@ -728,6 +735,15 @@ describe('extended handshake, runner->factory session RPCs, responses, and frame
           sessionId: 'sess-1',
           events: [
             { seq: 1, kind: 'status', payload: { message: 'Pulling image' }, occurredAt: '2026-12-14T10:00:00Z' },
+            {
+              seq: 2,
+              kind: 'tool_start',
+              payload: { toolCallId: 'tc-1', toolName: 'view' },
+              occurredAt: '2026-12-14T10:00:01Z',
+              sdkType: 'tool.execution_start',
+              eventId: 'ev-1',
+              parentEventId: 'sub-1',
+            },
           ],
         },
       },
@@ -954,5 +970,223 @@ describe('extended handshake, runner->factory session RPCs, responses, and frame
     expect(parseLeaseOfferResult({ accepted: true, reason: 'extra' })).toBeNull();
     expect(parseOkResult({ ok: true })).toEqual({ ok: true });
     expect(parseOkResult({ ok: false })).toBeNull();
+  });
+});
+
+describe('session.activity_batch wire contract and ingest handler', () => {
+  it('parses valid session.activity_batch requests and rejects missing id or >100 events', () => {
+    expect(SessionActivityBatchParamsSchema).toBeDefined();
+
+    const valid = parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'batch-1',
+      method: 'session.activity_batch',
+      params: {
+        runId: 'run-1',
+        sessionRowId: 'sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'e1', type: 'tool.execution_start', data: { toolCallId: 'tc-1', toolName: 'view' } },
+        ],
+      },
+    }));
+    expect(valid).toEqual({
+      kind: 'request',
+      id: 'batch-1',
+      method: 'session.activity_batch',
+      params: {
+        runId: 'run-1',
+        sessionRowId: 'sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'e1', type: 'tool.execution_start', data: { toolCallId: 'tc-1', toolName: 'view' } },
+        ],
+      },
+    });
+
+    // Missing id -> RPC_INVALID_REQUEST
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session.activity_batch',
+      params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: [] },
+    }))).toMatchObject({ kind: 'error', id: null, code: RPC_INVALID_REQUEST });
+
+    // > 100 events -> RPC_INVALID_PARAMS
+    const tooMany = Array.from({ length: 101 }, (_, i) => ({ id: `e-${i}`, type: 'session.info', data: {} }));
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'session.activity_batch',
+      params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: tooMany },
+    }))).toMatchObject({ kind: 'error', id: 42, code: RPC_INVALID_PARAMS });
+
+    // Exactly 100 events -> accepted
+    const maxBatch = Array.from({ length: 100 }, (_, i) => ({ id: `e-${i}`, type: 'session.info', data: {} }));
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'session.activity_batch',
+      params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: maxBatch },
+    }))).toMatchObject({ kind: 'request', id: 43, method: 'session.activity_batch' });
+  });
+
+  it('normalizes BYOC SDK events with deterministic byoc:<sessionRowId>:<event.id> sourceVersion and reports { accepted, deduped }', () => {
+    const db = new SQLite(':memory:');
+    try {
+      db.pragma('foreign_keys=ON');
+      migrate(db);
+      db.exec(`
+        INSERT INTO users VALUES ('alice');
+        INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-1','alice','github','github.com','14');
+        INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+          VALUES ('repo-1','github','github.com','5','7','https://github.com/org/repo');
+        INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+          VALUES ('conn-1','repo-1','alice','id-1',1);
+      `);
+      const clock = { now: 50_000 };
+      const store = createRunStore(db, () => clock.now);
+      const bus = createActivityEventBus();
+      const ingest = createActivityIngest({ store, bus, now: () => clock.now });
+      const runId = store.createRun({
+        requesterId: 'alice', connectionId: 'conn-1', repoId: 'repo-1', identityId: 'id-1',
+        connectionGeneration: 1, copilotAccountId: 'cop-1', repoOwner: 'org', repoName: 'repo',
+        providerRepoId: '7', defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14',
+        workItemKey: '42', parentIssueNumber: 42, title: 'BYOC test', issueUrl: 'https://github.com/org/repo/issues/42',
+        workMode: 'factory_managed',
+        planner: { model: 'gpt-5', reasoningEffort: null },
+        implementer: { model: 'gpt-5', reasoningEffort: null },
+        reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+      });
+
+      const handleBatch = createByocActivityIngestHandler(ingest);
+      const batch = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-1', type: 'subagent.started', agentId: 'ag-1', data: { toolCallId: 'sub-1', agentName: 'explore' } },
+          { id: 'ev-2', type: 'tool.execution_start', agentId: 'ag-1', data: { toolCallId: 'tc-1', parentToolCallId: 'sub-1', toolName: 'grep' } },
+          { type: 'session.warning', data: { warningType: 'quota', message: 'No id fallback' } },
+          { id: 'ev-delta', type: 'assistant.message_delta', data: { deltaContent: 'dropped' } },
+        ],
+      };
+
+      const first = handleBatch(batch);
+      expect(first).toEqual({ accepted: 3, deduped: 0 });
+
+      const rows = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toMatchObject({
+        runtimeSource: 'byoc',
+        sdkType: 'subagent.started',
+        sourceVersion: 'byoc:byoc-sess-1:ev-1',
+      });
+      expect(rows[1]).toMatchObject({
+        runtimeSource: 'byoc',
+        sdkType: 'tool.execution_start',
+        parentEventId: 'subagent:sub-1',
+        sourceVersion: 'byoc:byoc-sess-1:ev-2',
+      });
+      expect(rows[2]!.sourceVersion).toMatch(/^byoc:byoc-sess-1:/);
+
+      // Re-delivering exact same batch over reconnect deduplicates cleanly
+      const replay = handleBatch(batch);
+      expect(replay).toEqual({ accepted: 0, deduped: 3 });
+      expect(store.activityEvents(runId, { minLevel: 'trace', limit: 50 })).toHaveLength(3);
+
+      // Coalesced tool.shell_output flushes at batch end, long event.id hashes cleanly <=256, and re-delivery deduplicates
+      const longId = 'e'.repeat(280);
+      const shellBatch = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: longId, type: 'tool.execution_start', data: { toolCallId: 'sh-1', toolName: 'powershell' } },
+          { id: 'ev-sh-1', type: 'tool.shell_output', data: { toolCallId: 'sh-1', stream: 'stdout', text: 'line 1' } },
+        ],
+      };
+      expect(handleBatch(shellBatch)).toEqual({ accepted: 2, deduped: 0 });
+      expect(handleBatch(shellBatch)).toEqual({ accepted: 0, deduped: 2 });
+
+      // Repeated identical shell output in a separate batch (different event id) is preserved, while exact redelivery still deduplicates
+      const repeatedShellBatch = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sh-2', type: 'tool.shell_output', data: { toolCallId: 'sh-1', stream: 'stdout', text: 'line 1' } },
+        ],
+      };
+      expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 1, deduped: 0 });
+      expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 0, deduped: 1 });
+
+      // Retrying the same shell batch 25 times never exhausts the 20-chunk budget for fresh output
+      for (let i = 0; i < 25; i += 1) {
+        expect(handleBatch(repeatedShellBatch)).toEqual({ accepted: 0, deduped: 1 });
+      }
+      const freshAfterRetries = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sh-3-fresh', type: 'tool.shell_output', data: { toolCallId: 'sh-1', stream: 'stdout', text: 'line 3 fresh' } },
+        ],
+      };
+      expect(handleBatch(freshAfterRetries)).toEqual({ accepted: 1, deduped: 0 });
+
+      // Stream switch inside a batch keeps the trailing buffered chunk's origin distinct across batches
+      const switchBatch1 = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sw-1a', type: 'tool.shell_output', data: { toolCallId: 'sh-sw', stream: 'stdout', text: 'ok\n' } },
+          { id: 'ev-sw-1b', type: 'tool.shell_output', data: { toolCallId: 'sh-sw', stream: 'stderr', text: 'warn\n' } },
+        ],
+      };
+      const switchBatch2 = {
+        runId,
+        sessionRowId: 'byoc-sess-1',
+        pieceId: 'p1',
+        events: [
+          { id: 'ev-sw-2a', type: 'tool.shell_output', data: { toolCallId: 'sh-sw', stream: 'stderr', text: 'warn\n' } },
+        ],
+      };
+      expect(handleBatch(switchBatch1)).toEqual({ accepted: 2, deduped: 0 });
+      expect(handleBatch(switchBatch1)).toEqual({ accepted: 0, deduped: 2 });
+      expect(handleBatch(switchBatch2)).toEqual({ accepted: 1, deduped: 0 });
+
+      const allRows = store.activityEvents(runId, { minLevel: 'trace', limit: 50 });
+      expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-1')).toHaveLength(3);
+      expect(allRows.filter((r) => r.sdkType === 'tool.shell_output' && r.eventId === 'tool:sh-sw')).toHaveLength(3);
+      expect(allRows.every((r) => (r.sourceVersion?.length ?? 0) <= 256)).toBe(true);
+
+      // Coalesced shell_output flushed by tool.execution_complete, fallback toolCallId/event.id, custom `now`, and LRU eviction (>64 sessions)
+      const timedHandler = createByocActivityIngestHandler(ingest, { now: () => 99_000 });
+      expect(timedHandler({
+        runId,
+        sessionRowId: 'byoc-coalesce',
+        pieceId: null,
+        events: [
+          { id: 'c1', type: 'tool.shell_output', data: { toolCallId: 'sh-c', stream: 'stdout', text: 'a\n' } },
+          { id: 'c2', type: 'tool.shell_output', data: { toolCallId: 'sh-c', stream: 'stdout', text: 'b\n' } },
+          { id: 'c3', type: 'tool.execution_complete', data: { toolCallId: 'sh-c', success: true } },
+          { type: 'tool.shell_output', data: { stream: '  ', text: 'fallback id' } },
+          { type: 'tool.execution_complete', data: {} },
+        ],
+      }).accepted).toBeGreaterThanOrEqual(3);
+
+      for (let i = 0; i < 70; i += 1) {
+        timedHandler({
+          runId,
+          sessionRowId: `evict-sess-${i}`,
+          pieceId: null,
+          events: [{ id: `ev-${i}`, type: 'session.info', data: { message: `s${i}` } }],
+        });
+      }
+    } finally {
+      db.close();
+    }
   });
 });

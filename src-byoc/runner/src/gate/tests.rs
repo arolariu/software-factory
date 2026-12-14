@@ -94,20 +94,29 @@ fn allows_role_builtins_and_client_tools() {
         assert_eq!(gate.check(name), Ok(()), "{name}");
     }
 
-    // Planners and reviewers can write (scoped by policy) but do not get shell tools or web_fetch.
+    // Planners and reviewers can write (scoped by policy) but do not get shell tools or web tools.
     gate.observe(&[
         builtin("view"),
         builtin("edit"),
         builtin("bash"),
         builtin("web_fetch"),
+        builtin("web_search"),
     ]);
     assert_eq!(gate.check("view"), Ok(()));
     assert_eq!(gate.check("edit"), Ok(()));
-    for name in ["bash", "web_fetch"] {
+    for name in ["bash", "web_fetch", "web_search"] {
         assert_eq!(
             gate.check(name),
             Err(Blocked::NotInLoadout(name.to_owned()))
         );
+    }
+
+    let merger_gate = ToolGate::new(Role::Merger, vec!["report_progress".to_owned()], vec![]);
+    for name in builtin_tools(Role::Merger)
+        .into_iter()
+        .chain(["report_progress"])
+    {
+        assert_eq!(merger_gate.check(name), Ok(()), "{name}");
     }
 }
 

@@ -20,7 +20,16 @@ import { createSetupStore, type SetupStore } from '../management/setup.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import type { ChildProcessLike, GatewaySpawnFn } from './gateway-supervisor.js';
-import { decodePairingTicket, RPC_INVALID_PAIRING, RPC_INVALID_REQUEST, RPC_LEASE_NOT_CURRENT, RPC_RUNNER_MISMATCH, RPC_UNSUPPORTED_PROTOCOL, RUNNER_CAPABILITIES } from './protocol.js';
+import {
+  decodePairingTicket,
+  RPC_INVALID_PAIRING,
+  RPC_INVALID_REQUEST,
+  RPC_LEASE_NOT_CURRENT,
+  RPC_METHOD_NOT_FOUND,
+  RPC_RUNNER_MISMATCH,
+  RPC_UNSUPPORTED_PROTOCOL,
+  RUNNER_CAPABILITIES,
+} from './protocol.js';
 import { createByocModule, type ByocModule, type ByocRunPorts } from './module.js';
 import type { ByocLeaseOfferPayload } from './leases.js';
 import type { WorkerArtifactPublisher } from './worker-artifacts.js';
@@ -993,6 +1002,43 @@ describe('createByocModule', () => {
       expect(sendCommandsFor(child, 'u-unpair')[0]).toMatchObject({ error: { code: RPC_INVALID_REQUEST } });
       expect(closeCommandsFor(child, 'u-unpair')).toEqual([{ type: 'close', connId: 'u-unpair', refused: false }]);
 
+      // session.activity_batch: unauthenticated gets RPC_INVALID_REQUEST + graceful close; authenticated gets RPC_METHOD_NOT_FOUND without closing
+      child.emitStdout({ type: 'conn_opened', connId: 'u-act', remoteKey: '2'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'u-act',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'act-unauth',
+          method: 'session.activity_batch',
+          params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: [] },
+        }),
+      });
+      expect(sendCommandsFor(child, 'u-act')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 'act-unauth',
+        error: { code: RPC_INVALID_REQUEST, message: 'Authentication required' },
+      });
+      expect(closeCommandsFor(child, 'u-act')).toEqual([{ type: 'close', connId: 'u-act', refused: false }]);
+
+      child.emitStdout({ type: 'conn_opened', connId: 'a-act', remoteKey: '3'.repeat(64), path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'a-act',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'act-auth',
+          method: 'session.activity_batch',
+          params: { runId: 'run-1', sessionRowId: 'sess-1', pieceId: null, events: [] },
+        }),
+      });
+      expect(sendCommandsFor(child, 'a-act')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 'act-auth',
+        error: { code: RPC_METHOD_NOT_FOUND, message: 'Method not found' },
+      });
+      expect(closeCommandsFor(child, 'a-act')).toEqual([]);
+
       // Authenticated unknown key on hello & runner.unpair -> RPC_RUNNER_MISMATCH + refused: false
       child.emitStdout({ type: 'conn_opened', connId: 'unk-h', remoteKey: '3'.repeat(64), path: 'direct', authenticated: true });
       child.emitStdout({
@@ -1249,10 +1295,10 @@ describe('createByocModule', () => {
       expect(mod.list(owner).runners[0]!.online).toBe(false);
 
       // Pending close cleared by stop() / close() and overlapping poll timer skipped + awaited on close()
-      child.emitStdout({ type: 'conn_opened', connId: 'pending-at-stop', remoteKey: '7'.repeat(64), path: 'direct', authenticated: false });
-      child.emitStdout({ type: 'frame', connId: 'pending-at-stop', line: '{bad' });
       await mod.startCopilotGrant(owner, 'sess-def', runnerId);
       await wait(35); // triggers pollNext (blocked on pollGate) AND a second timer tick that skips while pollPending
+      child.emitStdout({ type: 'conn_opened', connId: 'pending-at-stop', remoteKey: '7'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({ type: 'frame', connId: 'pending-at-stop', line: '{bad' });
       const closing = mod.close();
       releasePoll();
       await closing;
@@ -2517,7 +2563,15 @@ describe('createByocModule', () => {
             leaseId: lease.id, epoch: 1, sessionId: 'sess-1',
             events: [
               { seq: 1, kind: 'assistant_message', payload: { text: `Secret ghu_123456789012345678901234567890 ${'z'.repeat(5000)}` }, occurredAt: '2026-12-14T00:00:01Z' },
-              { seq: 2, kind: 'status', payload: { text: 'Running' }, occurredAt: '2026-12-14T00:00:02Z' },
+              {
+                seq: 2,
+                kind: 'status',
+                payload: { text: 'Running' },
+                occurredAt: '2026-12-14T00:00:02Z',
+                sdkType: 'tool.execution_start',
+                eventId: 'ev-2',
+                parentEventId: 'sub-1',
+              },
             ],
           },
         }),
@@ -2526,6 +2580,11 @@ describe('createByocModule', () => {
       expect(appendedEvents).toHaveLength(2);
       expect(JSON.stringify(appendedEvents[0]!.payload)).not.toContain('ghu_123456789012345678901234567890');
       expect(Buffer.byteLength(JSON.stringify(appendedEvents[0]!.payload), 'utf8')).toBeLessThanOrEqual(4096);
+      expect(appendedEvents[1]).toMatchObject({
+        sdkType: 'tool.execution_start',
+        eventId: 'ev-2',
+        parentEventId: 'sub-1',
+      });
 
       // Replaying seq <= 2 is a no-op returning { ackedSeq: 2 }
       child.emitStdout({

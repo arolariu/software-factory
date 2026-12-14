@@ -30,12 +30,20 @@ const toolKey = ({ serverId, name }: ChosenTool) => JSON.stringify([serverId, na
 const isFactory = (server: ServerSnapshot) => server.origin === 'builtin' && server.name === builtInServer.name;
 const refused = (field: string, code: string | undefined): FieldError[] => code === undefined ? [] : [{ field, code }];
 
-// A requester starts with each role's built-in skill, which is named after the role, and the software-factory tools that serve
+const defaultRoleSkills: Record<Role, readonly string[]> = {
+  planner: ['factory-planner'],
+  implementer: ['factory-implementer', 'factory-visual-evidence'],
+  reviewer: ['factory-reviewer'],
+};
+
+// A requester starts with each role's built-in skills, in skill name order, and the software-factory tools that serve
 // the role, in tool name order.
 function initialRoles(skills: SkillVersions, servers: readonly ServerSnapshot[]): Roles {
   const factory = servers.find(isFactory);
   return perRole((role) => ({
-    skills: [...skills.values()].filter((skill) => skill.origin === 'builtin' && skill.name === `factory-${role}`)
+    skills: [...skills.values()]
+      .filter((skill) => skill.origin === 'builtin' && defaultRoleSkills[role].includes(skill.name))
+      .sort(byName)
       .map((skill) => skill.id),
     plugins: [],
     tools: factory === undefined ? [] : factory.declaredTools.filter((tool) => tool.roles?.includes(role)).sort(byName)

@@ -14,6 +14,7 @@ import {
   type ArtifactGitHubService,
 } from '../repositories/artifact-github.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
+import { domainOperation } from '../telemetry/domain.js';
 import { toJobDto, type JobTargetRepository } from './crud.js';
 import {
   jobDraftPublishFingerprint,
@@ -359,6 +360,13 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
 
   return {
     async publishDraft(requester, connectionId, jobId, runKey, draftId, requestId) {
+      return domainOperation('job.draft_publish', {
+        'connection.id': connectionId,
+        'job.id': jobId,
+        'execution.id': runKey,
+        'draft.id': draftId,
+        'request.id': requestId,
+      }, async () => {
       const connection = await resolveGitHubConnection(requester, connectionId);
       const target: JobTargetRepository = {
         repositoryId: connection.repoId,
@@ -591,6 +599,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
             },
           };
         },
+      });
       });
     },
 

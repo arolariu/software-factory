@@ -1,6 +1,13 @@
+import { createHash } from 'node:crypto';
 import Type from 'typebox';
 import Value from 'typebox/value';
 import { LinkPath, RunnerArch, RunnerPlatform } from '../../shared/api/byoc-schemas.js';
+import {
+  createSdkEventNormalizer,
+  type RawSdkEvent,
+  type SdkEventNormalizer,
+} from '../runs/activity/normalize.js';
+import type { ActivityIngestPort } from '../runs/activity/types.js';
 
 export const PAIRING_TICKET_PREFIX = 'sf-pair-1.';
 export const PAIRING_TICKET_MAX_BYTES = 4096;
@@ -11,6 +18,7 @@ export const ONLINE_WINDOW_MS = 180_000;
 export const MAX_FRAME_BYTES = 1024 * 1024;
 export const MAX_BLOB_CHUNK_BYTES = 256 * 1024;
 export const RUNNER_CAPABILITIES = ['sessions.v1', 'mcp.shim.v1'] as const;
+export const MAX_BYOC_ACTIVITY_BATCH_EVENTS = 100;
 
 export const RPC_PARSE_ERROR = -32700;
 export const RPC_INVALID_REQUEST = -32600;
@@ -245,6 +253,9 @@ export interface SessionEventItem {
   kind: string;
   payload: unknown;
   occurredAt: string;
+  sdkType?: string;
+  eventId?: string;
+  parentEventId?: string;
 }
 
 export interface SessionEventsParams {
@@ -321,6 +332,20 @@ export interface OkResult {
   ok: true;
 }
 
+export interface SessionActivityBatchParams {
+  runId: string;
+  sessionRowId: string;
+  pieceId: string | null;
+  events: RawSdkEvent[];
+}
+
+export interface ByocActivityIngestResult {
+  accepted: number;
+  deduped: number;
+}
+
+export type ByocActivityIngestHandler = (params: SessionActivityBatchParams) => ByocActivityIngestResult;
+
 export type ParsedRpc =
   | { kind: 'request'; id: RpcId; method: 'pair.claim'; params: PairClaimParams }
   | { kind: 'request'; id: RpcId; method: 'hello'; params: HelloParams }
@@ -335,6 +360,7 @@ export type ParsedRpc =
   | { kind: 'request'; id: RpcId; method: 'tool.call'; params: ToolCallParams }
   | { kind: 'request'; id: RpcId; method: 'question.ask'; params: QuestionAskParams }
   | { kind: 'request'; id: RpcId; method: 'git.pushed'; params: GitPushedParams }
+  | { kind: 'request'; id: RpcId; method: 'session.activity_batch'; params: SessionActivityBatchParams }
   | { kind: 'response'; id: RpcId; result: unknown }
   | { kind: 'error_response'; id: RpcId | null; error: JsonRpcErrorObject }
   | { kind: 'error'; id: RpcId | null; code: number; message: string };
@@ -452,6 +478,9 @@ const SessionEventItemSchema = Type.Object({
   kind: Type.String({ minLength: 1, maxLength: 64 }),
   payload: Type.Unknown(),
   occurredAt: Type.String({ minLength: 1, maxLength: 64 }),
+  sdkType: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  eventId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  parentEventId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
 }, { additionalProperties: false });
 
 const SessionEventsParamsSchema = Type.Object({
@@ -524,6 +553,26 @@ export const OkResultSchema = Type.Object({
 const ALLOWED_REQUEST_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'method', 'params']);
 const ALLOWED_RESULT_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'result']);
 const ALLOWED_ERROR_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'error']);
+
+const SessionActivityBatchEventSchema = Type.Object({
+  id: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  parentId: Type.Optional(Type.Union([Type.String({ maxLength: 256 }), Type.Null()])),
+  timestamp: Type.Optional(Type.String({ maxLength: 64 })),
+  agentId: Type.Optional(Type.String({ maxLength: 256 })),
+  ephemeral: Type.Optional(Type.Boolean()),
+  type: Type.String({ minLength: 1, maxLength: 128 }),
+  data: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+}, { additionalProperties: true });
+
+export const SessionActivityBatchParamsSchema = Type.Object({
+  runId: Type.String({ minLength: 1, maxLength: 128 }),
+  sessionRowId: Type.String({ minLength: 1, maxLength: 128 }),
+  pieceId: Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()]),
+  events: Type.Array(SessionActivityBatchEventSchema, {
+    minItems: 0,
+    maxItems: MAX_BYOC_ACTIVITY_BATCH_EVENTS,
+  }),
+}, { additionalProperties: false });
 
 function assertValidTicketPayload(value: unknown): asserts value is PairingTicketPayload {
   if (!Value.Check(PairingTicketPayloadSchema, value)) {
@@ -790,6 +839,16 @@ export function parseJsonRpcMessage(line: string): ParsedRpc {
       }
       return { kind: 'request', id, method, params };
     }
+    case 'session.activity_batch': {
+      if (
+        !Value.Check(SessionActivityBatchParamsSchema, params)
+        || params.runId.trim().length === 0
+        || params.sessionRowId.trim().length === 0
+      ) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params: params as SessionActivityBatchParams };
+    }
     default:
       return rpcError(id, RPC_METHOD_NOT_FOUND, 'Method not found');
   }
@@ -849,4 +908,140 @@ export function jsonRpcNotification(
   params: { state: 'needs_copilot' | 'paired' } | { runnerId: string } | TokenRotatedParams | GatewayRelayUpdatedParams,
 ): string {
   return JSON.stringify({ jsonrpc: '2.0', method, params });
+}
+
+const MAX_BYOC_NORMALIZERS = 256;
+
+function boundedSourceVersion(raw: string): string {
+  if (raw.length <= 256) return raw;
+  const hash = createHash('sha256').update(raw).digest('hex').slice(0, 24);
+  return `${raw.slice(0, 231)}:${hash}`;
+}
+
+function coalescedBufferKey(rawEvent: SessionActivityBatchParams['events'][number]): string | null {
+  const rawType = typeof rawEvent.type === 'string' ? rawEvent.type.trim() : '';
+  if (rawType !== 'tool.shell_output' && rawType !== 'tool.execution_partial_result') return null;
+  const rawData = rawEvent.data;
+  const data =
+    rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData)
+      ? (rawData as Record<string, unknown>)
+      : null;
+  const rawToolCallId = data && typeof data['toolCallId'] === 'string' ? data['toolCallId'].trim() : '';
+  const rawEventId = typeof rawEvent.id === 'string' ? rawEvent.id.trim() : '';
+  const toolCallId = rawToolCallId || rawEventId || 'unknown';
+  return `tool:${toolCallId}`.slice(0, 256);
+}
+
+export function createByocActivityIngestHandler(
+  ingest: ActivityIngestPort,
+  options?: { now?: () => number },
+): ByocActivityIngestHandler {
+  const normalizers = new Map<string, SdkEventNormalizer>();
+
+  function getNormalizer(params: SessionActivityBatchParams): SdkEventNormalizer {
+    const key = `${params.runId}:${params.sessionRowId}:${params.pieceId ?? ''}`;
+    const existing = normalizers.get(key);
+    if (existing !== undefined) {
+      normalizers.delete(key);
+      normalizers.set(key, existing);
+      return existing;
+    }
+    const created = createSdkEventNormalizer({
+      runId: params.runId,
+      sessionRowId: params.sessionRowId,
+      pieceId: params.pieceId,
+      runtimeSource: 'byoc',
+      ...(options?.now !== undefined && { now: options.now }),
+    });
+    normalizers.set(key, created);
+    if (normalizers.size > MAX_BYOC_NORMALIZERS) {
+      const oldest = normalizers.keys().next().value as string;
+      normalizers.delete(oldest);
+    }
+    return created;
+  }
+
+  return (params: SessionActivityBatchParams): ByocActivityIngestResult => {
+    const normalizer = getNormalizer(params);
+    let accepted = 0;
+    let deduped = 0;
+    const bufferedOrigins = new Map<string, string[]>();
+
+    for (let idx = 0; idx < params.events.length; idx += 1) {
+      const rawEvent = params.events[idx]!;
+      const baseVersion =
+        typeof rawEvent.id === 'string' && rawEvent.id.length > 0
+          ? `byoc:${params.sessionRowId}:${rawEvent.id}`
+          : `byoc:${params.sessionRowId}:idx:${idx}:${createHash('sha256')
+              .update(JSON.stringify([params.runId, params.sessionRowId, idx, rawEvent]))
+              .digest('hex')
+              .slice(0, 24)}`;
+
+      const bufferKey = coalescedBufferKey(rawEvent);
+      if (bufferKey !== null && normalizer.isDuplicateCoalesced(rawEvent)) {
+        deduped += 1;
+        continue;
+      }
+      const normalized = normalizer.ingest(rawEvent);
+      if (bufferKey !== null) {
+        if (normalized.length === 0) {
+          const origins = bufferedOrigins.get(bufferKey);
+          if (origins) origins.push(baseVersion);
+          else bufferedOrigins.set(bufferKey, [baseVersion]);
+        } else {
+          const last = normalized[normalized.length - 1]!;
+          const rawType = rawEvent.type.trim();
+          const rawData = rawEvent.data;
+          const rawStream =
+            rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData) &&
+            typeof (rawData as Record<string, unknown>)['stream'] === 'string'
+              ? ((rawData as Record<string, unknown>)['stream'] as string).trim() || undefined
+              : undefined;
+          if (last.sdkType === rawType && last.payload['stream'] === rawStream) {
+            bufferedOrigins.delete(bufferKey);
+          } else {
+            bufferedOrigins.set(bufferKey, [baseVersion]);
+          }
+        }
+      } else if (typeof rawEvent.type === 'string' && rawEvent.type.trim() === 'tool.execution_complete') {
+        const rawData = rawEvent.data;
+        if (
+          rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData) &&
+          typeof (rawData as Record<string, unknown>)['toolCallId'] === 'string'
+        ) {
+          const tcId = ((rawData as Record<string, unknown>)['toolCallId'] as string).trim();
+          if (tcId) bufferedOrigins.delete(`tool:${tcId}`.slice(0, 256));
+        }
+      }
+
+      for (let subIdx = 0; subIdx < normalized.length; subIdx += 1) {
+        const item = normalized[subIdx]!;
+        const isPrimary = subIdx === normalized.length - 1;
+        const sourceVersion = boundedSourceVersion(
+          normalized.length === 1 || isPrimary ? baseVersion : `${baseVersion}:flush:${subIdx}`,
+        );
+        const saved = ingest.record({ ...item, sourceVersion });
+        if (saved !== null) accepted += 1;
+        else deduped += 1;
+      }
+    }
+
+    const flushed = normalizer.flush();
+    for (let flushIdx = 0; flushIdx < flushed.length; flushIdx += 1) {
+      const item = flushed[flushIdx]!;
+      const origins = bufferedOrigins.get(item.eventId) ?? [];
+      const digest = createHash('sha256')
+        .update(JSON.stringify([item.eventId, item.sdkType, origins, item.payload]))
+        .digest('hex')
+        .slice(0, 24);
+      const sourceVersion = boundedSourceVersion(
+        `byoc:${params.sessionRowId}:flush:${item.eventId}:${digest}`,
+      );
+      const saved = ingest.record({ ...item, sourceVersion });
+      if (saved !== null) accepted += 1;
+      else deduped += 1;
+    }
+
+    return { accepted, deduped };
+  };
 }

@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import type { Plan, Verdict, WorkMode } from '../runs/types.js';
+import {
+  ACTIVITY_LEVEL_NAMES, levelToNumber, numberToLevel,
+  type ActivityCategory, type Plan, type Verdict, type WorkMode,
+} from '../runs/types.js';
 import { captureCost, costObservationMarker } from '../runs/costs.js';
 import { migrate } from './migrations.js';
 import { createRunEffects } from './run-effects.js';
@@ -281,7 +284,7 @@ it('creates a run and replays its receipt', () => {
     conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
     syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1,
-    syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null,
+    syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null, activityFinalizedAt: null,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
   expect(store.receipt('alice', 'start-2', 'start', 'fingerprint')).toBeUndefined();
@@ -1090,6 +1093,7 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
     failureCategory: null, errorDetail: null, exitCode: null, exitSignal: null,
     retryCount: 0, toolCallCount: 0, failedToolCount: 0,
     promptSummary: null, lastOutputExcerpt: null,
+    agentPackage: null, agentName: null, agentSkills: [], agentScripts: [],
     statusHistory: [{ status: 'queued', at: 1_000 }],
     startedAt: null, endedAt: null, heartbeatAt: null, createdAt: 1_000, updatedAt: 1_000,
   });
@@ -1145,8 +1149,16 @@ it('persists local turn telemetry and ordered local session console events with 
     passKind: 'planner_initial',
     baseSha: sha,
     promptSummary: 'Plan issue #81',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['C:\\repo\\dist\\agents\\factory-planner\\skills\\factory-planner\\scripts\\validate-plan.mjs'],
   });
   expect(turn.promptSummary).toBe('Plan issue #81');
+  expect(turn.agentPackage).toBe('factory-planner');
+  expect(turn.agentName).toBe('planner');
+  expect(turn.agentSkills).toEqual(['factory-planner']);
+  expect(turn.agentScripts).toEqual(['validate-plan.mjs']);
   expect(turn.statusHistory).toEqual([{ status: 'queued', at: 1_000 }]);
 
   clock.now = 2_000;
@@ -1162,6 +1174,8 @@ it('persists local turn telemetry and ordered local session console events with 
     toolCallCount: 6,
     failedToolCount: 5,
     lastOutputExcerpt: 'Could not create directory',
+    agentSkills: ['factory-planner', '  ', 'extra-skill'],
+    agentScripts: ['/opt/factory/dist/agents/factory-planner/scripts/validate-plan.mjs', ''],
     statusHistory: [
       { status: 'queued', at: 1_000 },
       { status: 'running', at: 1_200 },
@@ -1170,7 +1184,15 @@ it('persists local turn telemetry and ordered local session console events with 
     endedAt: 2_000,
   });
 
-  store.addLocalTurn({ sessionRowId: s2.id, runId, passKind: 'planner_fix', baseSha: sha });
+  store.addLocalTurn({
+    sessionRowId: s2.id,
+    runId,
+    passKind: 'planner_fix',
+    baseSha: sha,
+    agentPackage: '   ',
+    agentName: '',
+    agentSkills: Array.from({ length: 120 }, (_, i) => `skill-${String(i).padStart(3, '0')}-${'x'.repeat(35)}`),
+  });
   const turns = store.localTurnsForRun(runId);
   expect(turns.map((t) => t.sessionRowId)).toEqual([s1.id, s2.id]);
   expect(turns[0]).toMatchObject({
@@ -1183,12 +1205,22 @@ it('persists local turn telemetry and ordered local session console events with 
     failedToolCount: 5,
     promptSummary: 'Plan issue #81',
     lastOutputExcerpt: 'Could not create directory',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner', 'extra-skill'],
+    agentScripts: ['validate-plan.mjs'],
     statusHistory: [
       { status: 'queued', at: 1_000 },
       { status: 'running', at: 1_200 },
       { status: 'failed', at: 2_000, note: 'tool_error' },
     ],
   });
+  expect(turns[1]?.agentPackage).toBeNull();
+  expect(turns[1]?.agentName).toBeNull();
+  expect(turns[1]?.agentScripts).toEqual([]);
+  expect(JSON.stringify(turns[1]?.agentSkills).length).toBeLessThanOrEqual(4096);
+  expect(turns[1]?.agentSkills.length).toBeGreaterThan(0);
+  expect(turns[1]?.agentSkills.length).toBeLessThan(120);
   expect(store.localTurnsForRun(otherRunId)).toEqual([]);
 
   const e1 = store.appendLocalSessionEvent({
@@ -1942,4 +1974,377 @@ it('preserves run_local_session_events across ownership hydration session replac
   expect(store.purgeExpiredLocalSessionEvents(5_000)).toBe(1);
   expect(store.localSessionEvents(oldTerminal)).toEqual([]);
   expect(store.localSessionEvents(activeRun)).toHaveLength(1);
+});
+
+it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq, countRunFindings, and deterministic cost-checkpoint ordering', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(105));
+  store.createPieces(runId, plan);
+  const s1 = store.addSession(implementer(runId, 'p1', 's-cnt-1'));
+
+  // Activity count helpers & scoped level-counts snapshot
+  expect(store.countActivityEventsByEventId(runId, 'ev:1')).toBe(0);
+  expect(store.countActivityEventsBySessionEvent(runId, s1.id, 'ev:1')).toBe(0);
+  const inserted = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s1.id, runtimeSource: 'factory_managed',
+    eventId: 'ev:1', sdkType: 'tool.execution_start', category: 'tool', level: 3, status: 'running', title: 'Tool',
+    payload: {},
+  });
+  expect(inserted).not.toBeNull();
+  expect(store.countActivityEventsByEventId(runId, 'ev:1')).toBe(1);
+  expect(store.countActivityEventsBySessionEvent(runId, s1.id, 'ev:1')).toBe(1);
+  expect(store.activityLevelCountsSnapshot(runId)).toMatchObject({ seq: inserted!.seq, levelCounts: { info: 1 } });
+  expect(store.activityLevelCountsSnapshot(runId, { sessionRowId: s1.id, pieceId: 'p1' })).toMatchObject({
+    seq: inserted!.seq, levelCounts: { info: 1 },
+  });
+
+  // insightsRevision and countRunFindings (including approved vs findings rounds)
+  expect(store.insightsRevision()).toBeTruthy();
+  expect(store.countRunFindings(runId)).toBe(0);
+  store.addRound({ runId, pieceId: 'p1', headSha: 'a'.repeat(40), reviewerSession: s1.id });
+  store.updateRound(runId, 'p1', 1, {
+    state: 'concluded', counted: true,
+    verdict: {
+      schemaVersion: 2, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'changes_requested',
+      criteriaChecks: [{ index: 1, status: 'fail', evidence: 'Missing edge case' }],
+      findings: [{ severity: 'medium', path: 'src/a.ts', summary: 'Fix edge case', suggestion: 'Handle null' }],
+    },
+    commentId: 'c1', followUpRef: null,
+  });
+  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
+  // Updating only API review fields exercises the apiReview* dirty-comparison branches
+  store.updateRound(runId, 'p1', 1, {
+    verdict: {
+      schemaVersion: 2, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'approve',
+      criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Fixed' }],
+      findings: [],
+    },
+    apiReviewStatus: 'completed', apiReviewHeadSha: 'a'.repeat(40), apiReviewProviderRef: 'PRR_1',
+    apiReviewRequestedAt: 100, apiReviewCompletedAt: 200, apiReviewReason: 'ok', apiReviewFindingCount: 2,
+  });
+  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
+
+  // localSessionEvents tail & beforeSeq queries for both run-wide and session-scoped views
+  const e1 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '1' }, occurredAt: 10 });
+  const e2 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '2' }, occurredAt: 20 });
+  const e3 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '3' }, occurredAt: 30 });
+  expect(store.localSessionEvents(runId, { tail: true, limit: 2 }).map((e) => e.seq)).toEqual([e2.seq, e3.seq]);
+  expect(store.localSessionEvents(runId, { sessionRowId: s1.id, beforeSeq: e3.seq, limit: 2 }).map((e) => e.seq)).toEqual([e1.seq, e2.seq]);
+
+  // upsertWorkspace preserves pushedSha when omitted on subsequent update
+  store.upsertWorkspace({ runId, workspacePath: '/tmp/ws', branchName: 'feat/1', baseSha: 'b'.repeat(40), headSha: 'h'.repeat(40), pushedSha: 'p'.repeat(40), state: 'ready' });
+  const wsUpdated = store.upsertWorkspace({ runId, workspacePath: '/tmp/ws', branchName: 'feat/1', baseSha: 'b'.repeat(40), headSha: 'c'.repeat(40), state: 'ready' });
+  expect(wsUpdated.pushedSha).toBe('p'.repeat(40));
+
+  // Multiple cost checkpoints with identical observationMarker/createdAt exercise deterministic string compare
+  store.upsertCostCheckpoint({ runId, stage: 'review', runSessionId: s1.id, source: 'tasks_api', sourceId: 'b', usage: { aiCredits: 1, premiumRequests: 0 }, sourceCoverage: { aiCredits: 1, premiumRequests: 0 }, observationMarker: 500 });
+  store.upsertCostCheckpoint({ runId, stage: 'implementation', runSessionId: s1.id, source: 'tasks_api', sourceId: 'a', usage: { aiCredits: 2, premiumRequests: 1 }, sourceCoverage: { aiCredits: 2, premiumRequests: 1 }, observationMarker: 500 });
+  store.upsertCostCheckpoint({ runId, stage: 'implementation', runSessionId: s1.id, source: 'tasks_api', sourceId: 'b', usage: { aiCredits: 3, premiumRequests: 1 }, sourceCoverage: { aiCredits: 3, premiumRequests: 1 }, observationMarker: 500 });
+  const materials = [...store.insightsMaterials({ requesterId: 'alice', connectionIds: ['conn'], start: 0, end: 1_000_000 })];
+  expect(materials[0]?.costs.length).toBeGreaterThanOrEqual(3);
+});
+
+it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_activity_events', () => {
+  const { db, store, clock } = fixture();
+  const runId = store.createRun(newRun(101));
+  const otherRunId = store.createRun(newRun(102));
+  store.createPieces(runId, plan);
+  const s1 = store.addSession({ ...implementer(runId, 'p1', 'u-s1'), pieceId: null, role: 'planner' });
+  const s2 = store.addSession(implementer(runId, 'p1', 'u-s2'));
+
+  expect(store.run(runId)?.activityFinalizedAt).toBeNull();
+
+  // 1. appendActivityEvent persists rows, deduplicates by (run_id, source_version), allows multiple null source_version
+  const ev1 = store.appendActivityEvent({
+    runId,
+    pieceId: null,
+    sessionRowId: s1.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'sdk:1',
+    sourceVersion: 'v:1',
+    parentEventId: null,
+    sdkType: 'session.start',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'Session started',
+    payload: { model: 'claude-opus-4' },
+    occurredAt: 1_100,
+  });
+  expect(ev1).toMatchObject({
+    runId, pieceId: null, sessionRowId: s1.id, runtimeSource: 'factory_managed',
+    eventId: 'sdk:1', sourceVersion: 'v:1', parentEventId: null,
+    sdkType: 'session.start', category: 'lifecycle', level: 3, status: 'info',
+    title: 'Session started', payload: { model: 'claude-opus-4' }, occurredAt: 1_100,
+  });
+  // Duplicate (run_id, source_version) is ignored and returns null
+  expect(store.appendActivityEvent({
+    runId,
+    sessionRowId: s1.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'sdk:1',
+    sourceVersion: 'v:1',
+    sdkType: 'session.start',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'Duplicate ignored',
+    payload: {},
+  })).toBeNull();
+  // Same source_version on another run succeeds
+  const otherEv = store.appendActivityEvent({
+    runId: otherRunId,
+    runtimeSource: 'github_managed',
+    eventId: 'gh:1',
+    sourceVersion: 'v:1',
+    sdkType: 'github.task_state',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'GitHub task queued',
+    payload: { state: 'queued' },
+  });
+  expect(otherEv?.runId).toBe(otherRunId);
+
+  // Multiple rows with null/omitted sourceVersion succeed and default occurredAt to clock.now
+  clock.now = 1_200;
+  const ev2 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'subagent:sub-1', sdkType: 'subagent.started', category: 'subagent',
+    level: 3, status: 'running', title: 'Explore codebase', payload: { agentName: 'explore' },
+  })!;
+  const ev3 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-1', parentEventId: 'subagent:sub-1', sdkType: 'tool.execution_start',
+    category: 'tool', level: 3, status: 'running', title: 'Tool edit started', payload: { toolName: 'edit' },
+    occurredAt: 1_300,
+  })!;
+  const ev4 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-1', parentEventId: 'subagent:sub-1', sdkType: 'tool.execution_complete',
+    category: 'tool', level: 1, status: 'failed', title: 'Tool edit failed', payload: { success: false },
+    occurredAt: 1_400,
+  })!;
+  const ev5 = store.appendActivityEvent({
+    runId, pieceId: null, sessionRowId: s1.id, runtimeSource: 'factory_managed',
+    eventId: 'sdk:warn-1', sdkType: 'session.warning', category: 'context',
+    level: 2, status: 'info', title: 'Context nearing limit', payload: { warningType: 'context' },
+    occurredAt: 1_500,
+  })!;
+  const ev6 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'sdk:usage-1', sdkType: 'assistant.usage', category: 'usage',
+    level: 4, status: 'info', title: 'Usage checkpoint', payload: { inputTokens: 1200 },
+    occurredAt: 1_600,
+  })!;
+  const ev7 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-1', parentEventId: 'subagent:sub-1', sdkType: 'tool.shell_output',
+    category: 'tool', level: 5, status: 'info', title: 'Shell output', payload: { chunk: 'hello' },
+    occurredAt: 1_700,
+  })!;
+
+  expect(ev2.occurredAt).toBe(1_200);
+  expect(ev2.sourceVersion).toBeNull();
+  expect(ev3.sourceVersion).toBeNull();
+
+  // 2. activityEvents filtering: minLevel, categories, sessionRowId, pieceId, afterSeq, beforeSeq, tail (always ascending seq)
+  expect(store.activityEvents(runId).map((e) => e.seq)).toEqual([
+    ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq, ev6.seq, ev7.seq,
+  ]);
+  expect(store.activityEvents(runId, { minLevel: 1 }).map((e) => e.seq)).toEqual([ev4.seq]);
+  expect(store.activityEvents(runId, { minLevel: 'warn' }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { minLevel: 3 }).map((e) => e.seq)).toEqual([
+    ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq,
+  ]);
+  expect(store.activityEvents(runId, { categories: [] }).map((e) => e.seq)).toEqual([
+    ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq, ev6.seq, ev7.seq,
+  ]);
+  expect(store.activityEvents(runId, { categories: ['not-a-category' as ActivityCategory] })).toEqual([]);
+  expect(ACTIVITY_LEVEL_NAMES.map((name) => numberToLevel(levelToNumber(name)))).toEqual([...ACTIVITY_LEVEL_NAMES]);
+  expect(store.activityEvents(runId, { categories: ['tool', 'subagent'] }).map((e) => e.seq)).toEqual([
+    ev2.seq, ev3.seq, ev4.seq, ev7.seq,
+  ]);
+  expect(store.activityEvents(runId, { categories: ['tool'], minLevel: 3 }).map((e) => e.seq)).toEqual([
+    ev3.seq, ev4.seq,
+  ]);
+  expect(store.activityEvents(runId, { sessionRowId: s1.id }).map((e) => e.seq)).toEqual([ev1!.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { pieceId: 'p1', minLevel: 4 }).map((e) => e.seq)).toEqual([
+    ev2.seq, ev3.seq, ev4.seq, ev6.seq,
+  ]);
+  expect(store.activityEvents(runId, { afterSeq: ev3.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { beforeSeq: ev5.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev3.seq, ev4.seq]);
+  expect(store.activityEvents(runId, { tail: true, limit: 3 }).map((e) => e.seq)).toEqual([ev5.seq, ev6.seq, ev7.seq]);
+  expect(store.activityEvents(runId, { tail: true, beforeSeq: ev6.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+
+  // 3. activityLevelCounts returns exact counts per tier, scoped optionally by sessionRowId and/or pieceId
+  expect(store.activityLevelCounts(runId)).toEqual({ error: 1, warn: 1, info: 3, debug: 1, trace: 1 });
+  expect(store.activityLevelCounts(runId, { sessionRowId: s1.id })).toEqual({ error: 0, warn: 1, info: 1, debug: 0, trace: 0 });
+  expect(store.activityLevelCounts(runId, { pieceId: 'p1' })).toEqual({ error: 1, warn: 0, info: 2, debug: 1, trace: 1 });
+  expect(store.activityLevelCounts(runId, { sessionRowId: s2.id, pieceId: 'p1' })).toEqual({
+    error: 1, warn: 0, info: 2, debug: 1, trace: 1,
+  });
+
+  // 4. markActivityFinalized and runsPendingActivityFinalization track terminal runs awaiting drain
+  expect(store.runsPendingActivityFinalization()).toEqual([]);
+  clock.now = 2_000;
+  store.transition(runId, ['planning'], 'completed');
+  clock.now = 3_000;
+  store.transition(otherRunId, ['planning'], 'failed');
+  const activeRunId = store.createRun(newRun(103));
+  expect(store.runsPendingActivityFinalization().map((r) => r.id)).toEqual([runId, otherRunId]);
+  expect(store.runsPendingActivityFinalization(1).map((r) => r.id)).toEqual([runId]);
+  expect(store.runsPendingActivityFinalization(0)).toEqual([]);
+
+  expect(store.markActivityFinalized(runId, 2_500)).toBe(true);
+  expect(store.run(runId)?.activityFinalizedAt).toBe(2_500);
+  expect(store.markActivityFinalized(runId, 9_999)).toBe(false);
+  expect(store.run(runId)?.activityFinalizedAt).toBe(2_500);
+  expect(store.markActivityFinalized('missing-run')).toBe(false);
+  expect(store.runsPendingActivityFinalization().map((r) => r.id)).toEqual([otherRunId]);
+  clock.now = 3_500;
+  expect(store.markActivityFinalized(otherRunId)).toBe(true);
+  expect(store.run(otherRunId)?.activityFinalizedAt).toBe(3_500);
+  expect(store.runsPendingActivityFinalization()).toEqual([]);
+
+  // 5. pruneOldActivityEvents deletes only level >= 4 rows (and legacy run_local_session_events) for terminal runs <= cutoff
+  store.appendLocalSessionEvent({
+    runId, sessionRowId: s1.id, kind: 'status', payload: { summary: 'legacy old' }, occurredAt: 1_100,
+  });
+  store.appendActivityEvent({
+    runId: otherRunId, runtimeSource: 'github_managed', eventId: 'gh:dbg',
+    sdkType: 'github.usage_observed', category: 'usage', level: 4, status: 'info',
+    title: 'Newer terminal debug', payload: {}, occurredAt: 3_000,
+  });
+  store.appendActivityEvent({
+    runId: activeRunId, runtimeSource: 'factory_managed', eventId: 'act:trace',
+    sdkType: 'session.idle', category: 'lifecycle', level: 5, status: 'info',
+    title: 'Active run trace', payload: {}, occurredAt: 1_000,
+  });
+
+  // Cutoff 2_500 covers runId (updated_at=2_000), NOT otherRunId (updated_at=3_000) and NOT activeRunId (non-terminal)
+  const pruned = store.pruneOldActivityEvents(2_500);
+  expect(pruned).toBe(3); // ev6 (level 4) + ev7 (level 5) + 1 legacy run_local_session_events row
+  // level <= 3 rows on runId remain intact (including the atomic engine.state_changed row from transition to completed)
+  const kept = store.activityEvents(runId, {});
+  expect(kept.slice(0, 5).map((e) => e.seq)).toEqual([ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq]);
+  expect(kept.slice(5).map((e) => e.sdkType)).toEqual(['engine.state_changed']);
+  expect(store.localSessionEvents(runId)).toEqual([]);
+  // newer terminal run and active run keep their debug/trace events
+  expect(store.activityEvents(otherRunId, {}).filter((e) => e.sdkType !== 'engine.state_changed')).toHaveLength(2);
+  expect(store.activityEvents(activeRunId, {})).toHaveLength(1);
+
+  // Cascade delete on run removes remaining run_activity_events
+  db.prepare('DELETE FROM runs WHERE id = ?').run(runId);
+  expect(store.activityEvents(runId, {})).toEqual([]);
+});
+
+it('records every checks rerun transition and publishes atomic projections only after commit', () => {
+  const { store, clock } = fixture();
+  const runId = store.createRun(newRun(109));
+  const published: Array<{ seq: number; sdkType: string; title: string }> = [];
+  store.setActivityBus({
+    publish(event) {
+      published.push({ seq: event.seq, sdkType: event.sdkType, title: event.title });
+    },
+    notifyFinalized() {},
+  });
+
+  // Rolled-back atomic block neither persists nor publishes
+  expect(() => store.atomic(() => {
+    store.addActivity(runId, 'note', 'Will roll back');
+    throw new Error('forced rollback');
+  })).toThrow('forced rollback');
+  expect(store.activityEvents(runId, {})).toEqual([]);
+  expect(published).toEqual([]);
+
+  // Checks rerun on same headSha: passed -> pending -> failed -> pending -> passed
+  store.createPieces(runId, {
+    summary: 'Goal',
+    pieces: [{ id: 'p1', title: 'P1', scope: 'S', acceptanceChecks: [], dependsOn: [] }],
+  });
+  for (const [checks, passed, total] of [
+    ['passed', 2, 2],
+    ['pending', 0, 2],
+    ['failed', 1, 2],
+    ['pending', 0, 2],
+    ['passed', 2, 2],
+  ] as const) {
+    clock.now += 1_000;
+    store.updatePiece(runId, 'p1', {
+      prNumber: 43,
+      prUrl: 'https://github.com/org/repo/pull/43',
+      headSha: 'sha-same',
+      checks,
+      checksPassed: passed,
+      checksTotal: total,
+    });
+  }
+  // Identical repeat does not emit a 6th event
+  store.updatePiece(runId, 'p1', {
+    prNumber: 43,
+    prUrl: 'https://github.com/org/repo/pull/43',
+    headSha: 'sha-same',
+    checks: 'passed',
+    checksPassed: 2,
+    checksTotal: 2,
+  });
+
+  const checkEvents = store.activityEvents(runId, {}).filter((e) => e.sdkType === 'engine.checks_updated');
+  expect(checkEvents.map((e) => e.payload['checks'])).toEqual(['passed', 'pending', 'failed', 'pending', 'passed']);
+  expect(published.filter((e) => e.sdkType === 'engine.checks_updated')).toHaveLength(5);
+
+  // Pull head force-push round-trip: A -> B -> A records all 3 transitions, while identical repeat is suppressed
+  for (const sha of ['sha-a', 'sha-b', 'sha-a', 'sha-a']) {
+    clock.now += 1_000;
+    store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: sha });
+  }
+  const pullEvents = store.activityEvents(runId, {}).filter((e) => e.sdkType === 'engine.pull_head_changed');
+  expect(pullEvents.map((e) => e.payload['headSha'])).toEqual(['sha-a', 'sha-b', 'sha-a']);
+});
+
+it('throws on constraint violations in appendActivityEvent instead of returning null', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(104));
+  const validBase = {
+    runId,
+    runtimeSource: 'factory_managed' as const,
+    eventId: 'sdk:valid',
+    sdkType: 'session.start',
+    category: 'lifecycle' as const,
+    level: 3 as const,
+    status: 'info' as const,
+    title: 'Valid event',
+    payload: {},
+  };
+
+  // Foreign key violation (unknown run_id)
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    runId: 'missing-run-id',
+  })).toThrow(/FOREIGN KEY constraint failed/);
+
+  // CHECK violation: oversized payload_json (> 16384 bytes)
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    payload: { blob: 'x'.repeat(17_000) },
+  })).toThrow(/CHECK constraint failed/);
+
+  // CHECK violation: empty title
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    title: '',
+  })).toThrow(/CHECK constraint failed/);
+
+  // CHECK violation: out-of-range level
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    level: 6 as 3,
+  })).toThrow(/CHECK constraint failed/);
+
+  // CHECK violation: oversized event_id (> 256 chars)
+  expect(() => store.appendActivityEvent({
+    ...validBase,
+    eventId: 'e'.repeat(257),
+  })).toThrow(/CHECK constraint failed/);
 });

@@ -5,6 +5,14 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RequestKind, RunStore } from '../persistence/run-store.js';
+import {
+  ACTIVITY_CATEGORIES,
+  ACTIVITY_LEVEL_NAMES,
+  numberToLevel,
+  type ActivityCategory,
+  type ActivityEventRecord,
+  type ActivityLevelName,
+} from './activity/types.js';
 import { pieceOfActiveRun } from './capabilities.js';
 import { buildControlRoomRun, resolveTimeRange, runPendingItems, summarizeControlRoom, type RunMaterial } from './control-room.js';
 import { documentPaths, documentUrl } from './github-managed/documents.js';
@@ -13,7 +21,7 @@ import { gateNotes } from './pull-checks.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import {
-  runLimits, type ActivityRecord, type AgentTaskState, type LocalSessionEventRecord, type LocalTurnRecord,
+  runLimits, type ActivityRecord, type AgentTaskState, type LocalTurnRecord,
   type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
 } from './types.js';
@@ -80,14 +88,43 @@ function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['r
 // What the factory noted about why the piece's implementer or reviewer failed, such as the error GitHub reported. A note counts
 // only for the current attempt: recorded since its session was created, since the retry that resumed it or, for an implementer,
 // since the review's follow-up that started its turn. A note about waiting on GitHub never explains a failure.
-function blockerNote(piece: PieceRecord, sessions: readonly SessionRecord[], rounds: readonly RoundRecord[],
-  note: ActivityRecord | undefined): string | null {
+function blockerNote(
+  piece: PieceRecord,
+  sessions: readonly SessionRecord[],
+  rounds: readonly RoundRecord[],
+  note: ActivityRecord | undefined,
+  localTurns?: ReadonlyMap<string, LocalTurnRecord>,
+): string | null {
   const role = piece.blocker === null ? undefined : failedRoles[piece.blocker];
-  if (role === undefined || note === undefined || waitNotes.has(note.label)) return null;
+  if (role === undefined) return null;
   const implementer = role === 'implementer';
   const followedUp = implementer ? rounds.findLast(({ state }) => state === 'followed_up')?.updatedAt ?? 0 : 0;
-  const started = Math.max(implementer ? piece.assignedAt ?? 0 : 0, followedUp,
-    ...sessions.filter((session) => session.role === role && session.pieceId === piece.pieceId).map(({ createdAt }) => createdAt));
+  const matchingSessions = sessions.filter((session) => session.role === role && session.pieceId === piece.pieceId);
+  const started = Math.max(
+    implementer ? piece.assignedAt ?? 0 : 0,
+    followedUp,
+    ...matchingSessions.map(({ createdAt }) => createdAt),
+  );
+  const latestSession = matchingSessions.at(-1);
+  const latestTurn = latestSession ? localTurns?.get(latestSession.id) : undefined;
+  if (
+    latestSession !== undefined &&
+    latestSession.createdAt >= started &&
+    latestTurn?.errorCode === 'AGENT_QUESTION' &&
+    latestTurn.errorNote
+  ) {
+    const turnEndedAt = latestTurn.endedAt ?? latestSession.createdAt;
+    const isActivityFromSameQuestion =
+      note === undefined ||
+      waitNotes.has(note.label) ||
+      note.label === 'Waiting for requester input' ||
+      latestTurn.errorNote.startsWith(note.label.replace(/…$/, '')) ||
+      note.occurredAt <= turnEndedAt;
+    if (isActivityFromSameQuestion) {
+      return latestTurn.errorNote;
+    }
+  }
+  if (note === undefined || waitNotes.has(note.label)) return null;
   return note.occurredAt >= started ? note.label : null;
 }
 
@@ -126,6 +163,10 @@ function localDetailView(turn: LocalTurnRecord): NonNullable<Detail['sessions'][
     failedToolCount: turn.failedToolCount,
     promptSummary: turn.promptSummary,
     lastOutputExcerpt: turn.lastOutputExcerpt,
+    agentPackage: turn.agentPackage,
+    agentName: turn.agentName,
+    agentSkills: turn.agentSkills,
+    agentScripts: turn.agentScripts,
     statusHistory: turn.statusHistory.slice(-64).map(({ status, at, note }) => ({
       status,
       at: iso(at),
@@ -134,11 +175,43 @@ function localDetailView(turn: LocalTurnRecord): NonNullable<Detail['sessions'][
   };
 }
 
-export function toConsoleEventDto(event: LocalSessionEventRecord): ApiDto<'runConsoleEvent'> {
+const allowedActivityLevels = new Set<string>(ACTIVITY_LEVEL_NAMES);
+const allowedActivityCategories = new Set<string>(ACTIVITY_CATEGORIES);
+
+export function parseActivityMinLevel(raw: string | undefined): ActivityLevelName {
+  if (raw === undefined) return 'info';
+  if (!allowedActivityLevels.has(raw)) throw new ApiFailure('INVALID_REQUEST');
+  return raw as ActivityLevelName;
+}
+
+export function parseActivityCategories(raw: string | undefined): ActivityCategory[] | undefined {
+  if (raw === undefined) return undefined;
+  const parts = raw.split(',');
+  const result: ActivityCategory[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!allowedActivityCategories.has(part)) throw new ApiFailure('INVALID_REQUEST');
+    if (!seen.has(part)) {
+      seen.add(part);
+      result.push(part as ActivityCategory);
+    }
+  }
+  return result;
+}
+
+export function toActivityEventDto(event: ActivityEventRecord): ApiDto<'runActivityEvent'> {
   return {
     seq: event.seq,
+    eventId: event.eventId,
+    parentEventId: event.parentEventId,
+    pieceId: event.pieceId,
     sessionRowId: event.sessionRowId,
-    kind: event.kind,
+    runtimeSource: event.runtimeSource,
+    sdkType: event.sdkType,
+    category: event.category,
+    level: numberToLevel(event.level),
+    status: event.status,
+    title: event.title,
     occurredAt: iso(event.occurredAt),
     payload: event.payload,
   };
@@ -237,7 +310,8 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
 }
 
   function pieceView(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[],
-    notes: ReadonlyMap<string, ActivityRecord>, closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>):
+    notes: ReadonlyMap<string, ActivityRecord>, closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>,
+    localTurns: ReadonlyMap<string, LocalTurnRecord>):
     Detail['pieces'][number] {
     const active = (role: SessionRole) =>
       sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
@@ -256,7 +330,7 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
       review: reviewView(rounds),
-      blockerNote: blockerNote(piece, sessions, rounds, latestNote),
+      blockerNote: blockerNote(piece, sessions, rounds, latestNote, localTurns),
       note: latestNote !== undefined && informationalNotes.has(latestNote.label) ? latestNote.label : null,
       previousPrs: closedPrs.get(piece.pieceId) ?? [],
       actions: pieceActions({ run, piece, implementerActive: active('implementer'), reviewerActive: active('reviewer') }),
@@ -340,7 +414,7 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
           createdAt: iso(rev.createdAt),
         })),
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
-        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
+        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs, localTurns)),
         sessions: sessions.map((session) => sessionView(run, session, localTurns.get(session.id))),
         costs: costs.map(({ session, usage, source }) => ({
           sessionId: session.id, role: session.role, pieceId: session.pieceId,
@@ -357,15 +431,20 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),
       };
     },
-    console(requester: Requester, runId: string, query: ApiDto<'runConsoleQuery'> = {}): ApiDto<'runConsole'> {
+    activity(requester: Requester, runId: string, query: ApiDto<'runActivityQuery'> = {}): ApiDto<'runActivity'> {
       const run = store.run(runId);
       if (!visible(requester, run)) throw new ApiFailure('NOT_FOUND');
+      const minLevel = parseActivityMinLevel(query.minLevel);
+      const categories = parseActivityCategories(query.categories);
       const limit = Math.min(500, Math.max(1, Number(query.limit ?? 200)));
       const useTail = query.tail !== undefined || query.beforeSeq !== undefined;
       const beforeSeq = query.beforeSeq !== undefined ? Number(query.beforeSeq) : undefined;
       const afterSeq = Number(query.afterSeq ?? 0);
-      const fetched = store.localSessionEvents(runId, {
+      const fetched = store.activityEvents(runId, {
+        minLevel,
+        ...(categories !== undefined ? { categories } : {}),
         ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+        ...(query.pieceId !== undefined ? { pieceId: query.pieceId } : {}),
         ...(useTail
           ? { tail: true, ...(beforeSeq !== undefined ? { beforeSeq } : {}) }
           : { afterSeq }),
@@ -378,10 +457,14 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       const hasMore = useTail ? false : overflow;
       const sessions = store.sessions(runId);
       const localTurns = new Map(store.localTurnsForRun(runId).map((turn) => [turn.sessionRowId, turn]));
+      const finalized = run.activityFinalizedAt !== null;
+      const mirrored = run.syncMode === 'mirrored';
       return {
         runId,
-        // Console events are host-local only; mirrored runs owned by another device have no live local stream.
-        live: !isTerminal(run.state) && run.syncMode === 'owned',
+        workMode: run.workMode,
+        live: !mirrored && !(isTerminal(run.state) && finalized),
+        finalized,
+        mirrored,
         sessions: sessions.map((session) => {
           const turn = localTurns.get(session.id);
           return {
@@ -391,13 +474,22 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
             pieceId: session.pieceId,
             model: session.model,
             passKind: turn?.passKind ?? null,
+            agentName: turn?.agentName ?? null,
             state: session.providerState,
             failureCategory: turn?.failureCategory ?? null,
-            startedAt: turn?.startedAt != null ? iso(turn.startedAt) : null,
-            endedAt: turn?.endedAt != null ? iso(turn.endedAt) : null,
+            startedAt: turn !== undefined
+              ? (turn.startedAt != null ? iso(turn.startedAt) : null)
+              : iso(session.createdAt),
+            endedAt: turn !== undefined
+              ? (turn.endedAt != null ? iso(turn.endedAt) : null)
+              : (session.turnEndedAt != null ? iso(session.turnEndedAt) : null),
           };
         }),
-        events: page.map(toConsoleEventDto),
+        levelCounts: store.activityLevelCounts(runId, {
+          ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          ...(query.pieceId !== undefined ? { pieceId: query.pieceId } : {}),
+        }),
+        events: page.map(toActivityEventDto),
         firstSeq: page[0]?.seq ?? null,
         nextSeq: page.at(-1)?.seq ?? (afterSeq > 0 ? afterSeq : null),
         hasEarlier,

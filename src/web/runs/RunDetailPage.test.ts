@@ -399,9 +399,51 @@ it('displays the durable premium total without attributing unknown stage costs',
 });
 
 it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
+  class StubEventSource {
+    addEventListener() {}
+    close() {}
+  }
+  vi.stubGlobal('EventSource', StubEventSource);
   const posts: { url: string; body: unknown }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.startsWith('/api/runs/run-43/activity')) {
+      const pieceFiltered = url.includes('pieceId=p1');
+      const categoryFiltered = url.includes('categories=error');
+      return Response.json({
+        runId: 'run-43',
+        workMode: 'github_managed',
+        live: true,
+        finalized: false,
+        mirrored: false,
+        sessions: [],
+        levelCounts: { error: 0, warn: 0, info: 2, debug: 0, trace: 0 },
+        events: categoryFiltered
+          ? []
+          : pieceFiltered
+            ? [{
+                seq: 2, eventId: 'eng:2', parentEventId: null, pieceId: 'p1', sessionRowId: null,
+                runtimeSource: 'engine', sdkType: 'engine.state', category: 'lifecycle', level: 'info',
+                status: 'info', title: 'Working', occurredAt: '2026-12-03T11:55:00.000Z', payload: {},
+              }]
+            : [
+                {
+                  seq: 1, eventId: 'eng:1', parentEventId: null, pieceId: null, sessionRowId: null,
+                  runtimeSource: 'engine', sdkType: 'engine.note', category: 'lifecycle', level: 'info',
+                  status: 'info', title: 'Plan v2 ready', occurredAt: '2026-12-03T11:30:00.000Z', payload: {},
+                },
+                {
+                  seq: 2, eventId: 'eng:2', parentEventId: null, pieceId: 'p1', sessionRowId: null,
+                  runtimeSource: 'engine', sdkType: 'engine.state', category: 'lifecycle', level: 'info',
+                  status: 'info', title: 'Working', occurredAt: '2026-12-03T11:55:00.000Z', payload: {},
+                },
+              ],
+        firstSeq: categoryFiltered ? null : 1,
+        nextSeq: categoryFiltered ? null : 2,
+        hasEarlier: false,
+        hasMore: false,
+      });
+    }
     if (init?.method === 'POST') {
       posts.push({ url, body: JSON.parse(String(init.body)) });
       return Response.json({ operationId: 'op-1' }, { status: 202 });
@@ -414,6 +456,14 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
   await expect.element(page.getByRole('heading', { name: /#43 Retry stalled imports/ })).toBeVisible();
   await expect.element(page.getByText('Resolve conflicts', { exact: true })).toBeVisible();
   await expect.element(page.getByText(/This pull request also changes 1 file outside the plan documents/)).toBeVisible();
+
+  // No Console tab exists; tab bar has exactly 5 tabs: Pieces | Plan | Sessions | Activity | Cost
+  expect(page.getByRole('tab', { name: /Console/ }).query()).toBeNull();
+  expect(page.getByRole('tab').elements()).toHaveLength(5);
+
+  // Pieces tab still renders detail.activity.slice(0, 5) summary
+  await expect.element(page.getByRole('heading', { name: 'Latest activity' })).toBeVisible();
+  await expect.element(page.getByText('Plan v2 ready')).toBeVisible();
 
   // Expand piece 1 in place, then collapse, then expand piece 2 (dependsOn)
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
@@ -462,16 +512,15 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
   await page.getByRole('button', { name: 'Confirm reject' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/plan-decisions' && (p.body as { decision: string }).decision === 'reject')).toBe(true));
 
-  // Retry piece from Pieces tab + Activity filters
+  // Retry piece from Pieces tab + unified Activity tab filters
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Retry piece' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/actions' && (p.body as { action: string }).action === 'retry_piece')).toBe(true));
   await page.getByRole('button', { name: 'All activity →' }).click();
   await page.getByLabelText('Filter activity by piece').selectOptions('p1');
-  await page.getByLabelText('Filter activity by kind').selectOptions('state');
   await expect.element(page.getByText('Working')).toBeVisible();
-  await page.getByLabelText('Filter activity by kind').selectOptions('effect');
-  await expect.element(page.getByText('No activity entries match this filter.')).toBeVisible();
+  await page.getByRole('button', { name: 'Errors', exact: true }).click();
+  await expect.element(page.getByText('No activity events match the active filters.')).toBeVisible();
 });
 
 it('shows read-only notice and hides mutating controls on an active mirrored run', async () => {
@@ -715,6 +764,86 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('exercises Inspect activity across session variants, GitHub-managed retry/recheck actions, and local session exit details', async () => {
+  const ok = { available: true as const };
+  const off = { available: false as const, reasonCode: 'NOT_APPLICABLE' };
+  const commands: unknown[] = [];
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      commands.push(JSON.parse(String(init.body)));
+      return Response.json({ operation: { id: 'op-1', kind: 'run_action', state: 'queued', problemCode: null } }, { status: 202 });
+    }
+    if (url.includes('/activity')) {
+      return Response.json({
+        runId: 'run-43', workMode: 'github_managed', live: false, finalized: true, mirrored: false,
+        sessions: [], levelCounts: { error: 0, warn: 0, info: 0, debug: 0, trace: 0 },
+        events: [], firstSeq: null, nextSeq: 0, hasEarlier: false, hasMore: false,
+      });
+    }
+    return Response.json({
+      ...sampleDetail,
+      run: { ...sampleDetail.run, workMode: 'github_managed', state: 'needs_attention' },
+      plan: null,
+      revisions: [],
+      pieces: [
+        { ...sampleDetail.pieces[0]!, id: 'p1', actions: { retryPiece: off, retryReview: ok } },
+      ],
+      sessions: [
+        {
+          id: 's-url', role: 'planner', pieceId: null, model: 'gpt-5', state: 'completed',
+          observedAt: null, url: 'https://github.com/contoso/catalog-api/tasks/1', usage: null,
+        },
+        {
+          id: 's-plain', role: 'reviewer', pieceId: 'p1', model: 'gpt-5', state: 'completed',
+          observedAt: null, url: null, usage: null,
+        },
+      ],
+      pendingItems: [
+        {
+          id: 'pi-plan', kind: 'decision', type: 'retry_planning', label: 'Planning failed', detail: 'Retry',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Retry planning', externalUrl: null,
+        },
+        {
+          id: 'pi-review', kind: 'decision', type: 'retry_review', label: 'Review failed', detail: 'Retry',
+          pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Retry review', externalUrl: null,
+        },
+        {
+          id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed', detail: 'Recheck',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+        },
+        {
+          id: 'pi-rec', kind: 'action', type: 'recheck', label: 'Needs recovery', detail: 'Recheck',
+          pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+        },
+      ],
+      actions: { approve: off, requestChanges: off, reject: off, retryPlanning: ok, retryVisualEvidence: ok, recheck: ok, stop: ok },
+    });
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Retry planning' })).toBeVisible();
+  await page.getByRole('button', { name: 'Retry planning' }).click();
+  await page.getByRole('button', { name: 'Retry review' }).first().click();
+  for (const btn of page.getByRole('button', { name: 'Recheck', exact: true }).elements()) {
+    (btn as HTMLButtonElement).click();
+  }
+
+  // Open Sessions tab and click Inspect activity on URL session and plain session
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+  await page.getByRole('button', { name: 'Inspect activity' }).first().click();
+  await expect.element(page.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+  await page.getByRole('button', { name: 'Inspect activity' }).last().click();
+  await expect.element(page.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true');
+
+  // Plan tab when plan is null shows awaiting planner message
+  await page.getByRole('tab', { name: /Plan/ }).click();
+  await expect.element(page.getByText(/once Copilot opens the plan documents/)).toBeVisible();
+  expect(commands.length).toBeGreaterThanOrEqual(2);
 });
 
 it('shows signed-out and unavailable states cleanly', async () => {
@@ -1376,7 +1505,7 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
 });
 
-it('renders Console tab, expandable local Sessions diagnostics with View in Console deep link, Factory-managed copy, and keeps Activity tab intact', async () => {
+it('renders unified Activity tab without Console tab, expandable local Sessions diagnostics with Inspect activity deep link, and Factory-managed copy', async () => {
   class StubEventSource {
     addEventListener() {}
     close() {}
@@ -1418,6 +1547,10 @@ it('renders Console tab, expandable local Sessions diagnostics with View in Cons
         failedToolCount: 5,
         promptSummary: 'Create implementation plan for issue #43',
         lastOutputExcerpt: 'Attempted to write docs/plans/issue-43/plan.md',
+        agentPackage: null,
+        agentName: null,
+        agentSkills: [],
+        agentScripts: [],
         statusHistory: [
           { status: 'running', at: '2026-12-12T10:00:00.000Z' },
           { status: 'failed', at: '2026-12-12T10:05:00.000Z', note: 'LOCAL_TOOL_ERROR_LOOP' },
@@ -1427,20 +1560,36 @@ it('renders Console tab, expandable local Sessions diagnostics with View in Cons
     activity: [{ at: '2026-12-12T10:00:00.000Z', kind: 'state', label: 'Planning started', pieceId: null }],
   };
 
+  const activityUrls: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.startsWith('/api/runs/run-43/console')) {
+    if (url.startsWith('/api/runs/run-43/activity')) {
+      activityUrls.push(url);
       return Response.json({
         runId: 'run-43',
+        workMode: 'factory_managed',
         live: true,
+        finalized: false,
+        mirrored: false,
         sessions: [],
+        levelCounts: { error: 1, warn: 0, info: 1, debug: 0, trace: 0 },
         events: [{
           seq: 1,
+          eventId: 'tool:tc-err',
+          parentEventId: null,
+          pieceId: null,
           sessionRowId: 'sess-local-1',
-          kind: 'error',
+          runtimeSource: 'factory_managed',
+          sdkType: 'tool.execution_complete',
+          category: 'tool',
+          level: 'error',
+          status: 'failed',
+          title: 'Tool view failed 5 times',
           occurredAt: '2026-12-12T10:05:00.000Z',
           payload: { summary: 'Tool view failed 5 times' },
         }],
+        firstSeq: 1,
         nextSeq: 1,
+        hasEarlier: false,
         hasMore: false,
       });
     }
@@ -1449,15 +1598,12 @@ it('renders Console tab, expandable local Sessions diagnostics with View in Cons
 
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
 
-  // Factory-managed copy in header (not GitHub-managed wording)
+  // Factory-managed copy in header (not GitHub-managed wording) and no Console tab
   await expect.element(page.getByText('Running local Copilot SDK planner')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Refresh run' })).toBeVisible();
+  expect(page.getByRole('tab', { name: /Console/ }).query()).toBeNull();
 
-  // Activity tab remains completely intact
-  await page.getByRole('tab', { name: /Activity/ }).click();
-  await expect.element(page.getByText('Planning started')).toBeVisible();
-
-  // Sessions tab shows rich expandable local diagnostics + "View in Console →" deep link
+  // Sessions tab shows rich expandable local diagnostics + "Inspect activity" deep link
   await page.getByRole('tab', { name: /Sessions/ }).click();
   await expect.element(page.getByText('Tool error')).toBeVisible();
   await page.getByRole('button', { name: /Details/ }).click();
@@ -1465,14 +1611,294 @@ it('renders Console tab, expandable local Sessions diagnostics with View in Cons
   await expect.element(page.getByText(/Create implementation plan for issue #43/)).toBeVisible();
   await expect.element(page.getByText('code 137 · SIGKILL')).toBeVisible();
   await page.getByRole('button', { name: /Hide details/ }).click();
-  await page.getByRole('button', { name: /View in Console/ }).click();
+  await page.getByRole('button', { name: 'Inspect activity' }).click();
 
-  // Clicking "View in Console →" switches to the Console tab and displays the session's events
-  await expect.element(page.getByRole('tab', { name: 'Console', selected: true })).toBeVisible();
+  // Clicking "Inspect activity" switches to the Activity tab pre-filtered to that session
+  await expect.element(page.getByRole('tab', { name: /Activity/, selected: true })).toBeVisible();
   await expect.element(page.getByText('Tool view failed 5 times')).toBeVisible();
+  await expect.element(page.getByLabelText('Filter activity by session')).toHaveValue('sess-local-1');
+  expect(activityUrls.some((u) => u.includes('sessionId=sess-local-1'))).toBe(true);
 });
 
-it('renders BYOC bound runner badge, live SessionConsole, and interactive byocQuestions answer cards', async () => {
+it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scripts) and omits them cleanly for legacy sessions', async () => {
+  const baseLocal = {
+    status: 'completed' as const,
+    startedAt: '2026-12-13T10:00:00.000Z',
+    endedAt: '2026-12-13T10:02:00.000Z',
+    durationMs: 120_000,
+    failureCategory: null,
+    errorCode: null,
+    errorNote: null,
+    errorDetail: null,
+    exitCode: 0,
+    exitSignal: null,
+    retryCount: 0,
+    toolCallCount: 4,
+    failedToolCount: 0,
+    promptSummary: null,
+    lastOutputExcerpt: null,
+    statusHistory: [{ status: 'completed', at: '2026-12-13T10:02:00.000Z' }],
+  };
+  const attributedDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'working', workMode: 'factory_managed' },
+    pull: null,
+    sessions: [
+      {
+        id: 'sess-attributed',
+        sessionId: 'sdk-1',
+        role: 'planner',
+        pieceId: null,
+        model: 'gpt-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:02:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'planner_initial',
+          agentName: 'planner',
+          agentPackage: 'factory-planner',
+          agentSkills: ['factory-planner'],
+          agentScripts: ['validate-plan.mjs'],
+        },
+      },
+      {
+        id: 'sess-agent-only',
+        sessionId: 'sdk-2',
+        role: 'implementer',
+        pieceId: 'p1',
+        model: 'gpt-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:05:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'implement_piece',
+          agentName: 'implementer',
+          agentPackage: null,
+          agentSkills: [],
+          agentScripts: [],
+        },
+      },
+      {
+        id: 'sess-legacy',
+        sessionId: 'sdk-3',
+        role: 'reviewer',
+        pieceId: 'p1',
+        model: 'claude-sonnet-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:08:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'review_piece',
+          agentName: null,
+          agentPackage: null,
+          agentSkills: [],
+          agentScripts: [],
+        },
+      },
+    ],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(attributedDetail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+
+  // Attributed session shows loaded-agent mono chip and full Agent/Skills/Scripts rows in Details
+  const attributedRow = target.querySelector('#session-sess-attributed')!;
+  expect(attributedRow.querySelector('.chip.mono')?.textContent).toBe('planner');
+  (attributedRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv');
+    expect(kv).not.toBeNull();
+    const pairs = [...kv!.querySelectorAll(':scope > div')].map((div) => [
+      div.querySelector('dt')?.textContent?.trim(),
+      div.querySelector('dd')?.textContent?.trim(),
+    ]);
+    expect(pairs).toContainEqual(['Agent', 'planner (factory-planner)']);
+    expect(pairs).toContainEqual(['Skills', 'factory-planner']);
+    expect(pairs).toContainEqual(['Scripts', 'validate-plan.mjs']);
+  });
+
+  // Session with agentName only (null package, empty skills/scripts) renders Agent without "(null)" and omits Skills/Scripts
+  const agentOnlyRow = target.querySelector('#session-sess-agent-only')!;
+  expect(agentOnlyRow.querySelector('.chip.mono')?.textContent).toBe('implementer');
+  (agentOnlyRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv')!;
+    const pairs = [...kv.querySelectorAll(':scope > div')].map((div) => [
+      div.querySelector('dt')?.textContent?.trim(),
+      div.querySelector('dd')?.textContent?.trim(),
+    ]);
+    expect(pairs).toContainEqual(['Agent', 'implementer']);
+    expect(pairs.map(([k]) => k)).not.toContain('Skills');
+    expect(pairs.map(([k]) => k)).not.toContain('Scripts');
+    expect(kv.textContent).not.toContain('null');
+  });
+
+  // Legacy session with null agentName renders cleanly without agent chip, attribution rows, or "null" text
+  const legacyRow = target.querySelector('#session-sess-legacy')!;
+  expect(legacyRow.querySelector('.chip.mono')).toBeNull();
+  expect(legacyRow.textContent).not.toContain('null');
+  (legacyRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv')!;
+    const labels = [...kv.querySelectorAll('dt')].map((dt) => dt.textContent?.trim());
+    expect(labels).not.toContain('Agent');
+    expect(labels).not.toContain('Skills');
+    expect(labels).not.toContain('Scripts');
+    expect(kv.textContent).not.toContain('null');
+  });
+});
+
+it('submits optional owner guidance on retry_planning, retry_review, and retry_visual_evidence for factory_managed runs and omits those inputs for github_managed runs', async () => {
+  const sentBodies: Array<Record<string, unknown>> = [];
+  const currentDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
+    pull: null,
+    attention: { code: 'PLANNING_FAILED', note: 'Keep SQLite?' },
+    actions: {
+      ...sampleDetail.actions,
+      retryPlanning: { available: true },
+      retryVisualEvidence: { available: true },
+      recheck: { available: true },
+    },
+    pieces: [
+      {
+        ...sampleDetail.pieces[0]!,
+        id: 'p1',
+        state: 'in_review',
+        blocker: 'reviewer_failed',
+        blockerNote: 'Allow empty CSV?',
+        actions: { retryPiece: off, retryReview: { available: true } },
+      },
+    ],
+    pendingItems: [
+      {
+        id: 'planning-retry',
+        kind: 'action',
+        type: 'retry_planning',
+        label: 'Planning',
+        detail: 'Planning needs your answer.',
+        since: '2026-12-13T10:00:00.000Z',
+        pieceId: null,
+        pieceOrdinal: null,
+        externalUrl: null,
+        actionLabel: 'Retry planning',
+      },
+      {
+        id: 'visual-evidence',
+        kind: 'action',
+        type: 'recheck',
+        label: 'Visual evidence',
+        detail: 'Screenshots need attention.',
+        since: '2026-12-13T10:01:00.000Z',
+        pieceId: null,
+        pieceOrdinal: null,
+        externalUrl: null,
+        actionLabel: 'Recheck',
+      },
+      {
+        id: 'review-p1',
+        kind: 'action',
+        type: 'retry_review',
+        label: 'Piece 1 review',
+        detail: 'Review needs your answer.',
+        since: '2026-12-13T10:02:00.000Z',
+        pieceId: 'p1',
+        pieceOrdinal: 1,
+        externalUrl: null,
+        actionLabel: 'Retry review',
+      },
+    ],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/actions') && init?.method === 'POST') {
+      sentBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(currentDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance' }, context: shellContext({}) });
+
+  await vi.waitFor(() => {
+    expect(target.querySelector('#pending-planning-retry textarea')).not.toBeNull();
+  });
+
+  // 1. retry_planning with guidance
+  const planArea = target.querySelector('#pending-planning-retry textarea') as HTMLTextAreaElement;
+  planArea.value = 'Yes, keep SQLite.';
+  planArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-planning-retry button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_planning',
+      guidance: 'Yes, keep SQLite.',
+    }));
+  });
+
+  // 2. retry_visual_evidence with guidance
+  const visualArea = target.querySelector('#pending-visual-evidence textarea') as HTMLTextAreaElement;
+  visualArea.value = 'Capture /settings/agents in light mode.';
+  visualArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-visual-evidence button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_visual_evidence',
+      guidance: 'Capture /settings/agents in light mode.',
+    }));
+  });
+
+  // 3. retry_review with guidance
+  const reviewArea = target.querySelector('#pending-review-p1 textarea') as HTMLTextAreaElement;
+  reviewArea.value = 'Reject empty CSV with 400.';
+  reviewArea.dispatchEvent(new Event('input', { bubbles: true }));
+  (target.querySelector('#pending-review-p1 button[type="submit"]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    expect(sentBodies).toContainEqual(expect.objectContaining({
+      action: 'retry_review',
+      pieceId: 'p1',
+      guidance: 'Reject empty CSV with 400.',
+    }));
+  });
+
+  // GitHub-managed runs must NOT render unsupported guidance textareas for retry_planning/retry_visual_evidence/retry_review
+  await unmount(instance);
+  const ghDetail: RunDetail = {
+    ...currentDetail,
+    run: { ...currentDetail.run, workMode: 'github_managed' },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    return Response.json(ghDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance-gh' }, context: shellContext({}) });
+  await vi.waitFor(() => {
+    expect(target.querySelector('#pending-planning-retry button')).not.toBeNull();
+  });
+  expect(target.querySelector('#pending-planning-retry textarea')).toBeNull();
+  expect(target.querySelector('#pending-visual-evidence textarea')).toBeNull();
+  expect(target.querySelector('#pending-review-p1 textarea')).toBeNull();
+});
+
+it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQuestions answer cards', async () => {
   class StubEventSource {
     addEventListener() {}
     close() {}
@@ -1542,19 +1968,33 @@ it('renders BYOC bound runner badge, live SessionConsole, and interactive byocQu
 
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-byoc' });
-    if (url.startsWith('/api/runs/run-43/console')) {
+    if (url.startsWith('/api/runs/run-43/activity')) {
       return Response.json({
         runId: 'run-43',
+        workMode: 'byoc',
         live: true,
+        finalized: false,
+        mirrored: false,
         sessions: [],
+        levelCounts: { error: 0, warn: 0, info: 1, debug: 0, trace: 0 },
         events: [{
           seq: 1,
+          eventId: 'byoc:1',
+          parentEventId: null,
+          pieceId: null,
           sessionRowId: 'sess-byoc-1',
-          kind: 'assistant_message',
+          runtimeSource: 'byoc',
+          sdkType: 'assistant.message',
+          category: 'message',
+          level: 'info',
+          status: 'info',
+          title: 'Waiting on owner answer from BYOC runner',
           occurredAt: '2026-12-14T10:02:00.000Z',
-          payload: { summary: 'Waiting on owner answer from BYOC runner' },
+          payload: {},
         }],
+        firstSeq: 1,
         nextSeq: 1,
+        hasEarlier: false,
         hasMore: false,
       });
     }
@@ -1608,13 +2048,14 @@ it('renders BYOC bound runner badge, live SessionConsole, and interactive byocQu
   });
   await expect.element(page.getByText('What timeout budget should the retry loop use?')).not.toBeInTheDocument();
 
-  // Console tab streams live BYOC output
-  await page.getByRole('tab', { name: 'Console', exact: true }).click();
+  // Activity tab streams live BYOC output
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
   await expect.element(page.getByText('Waiting on owner answer from BYOC runner')).toBeVisible();
 
-  // Sessions tab displays BYOC runner badge when session has no local detail
+  // Sessions tab displays BYOC runner badge and Inspect activity button when session has no local detail
   await page.getByRole('tab', { name: /Sessions/ }).click();
   await expect.element(page.getByText('BYOC runner', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Inspect activity', exact: true })).toBeVisible();
 
   // Plan tab and Stop confirmation display BYOC-specific copy
   await page.getByRole('tab', { name: /Plan/ }).click();

@@ -197,3 +197,80 @@ it('blocks zip bombs and enforces archive, file count, per-file, and total unpac
   expect(() => readZipArchive(twoFiles, { maxArchiveBytes: 10 }))
     .toThrowError(expect.objectContaining({ code: 'TOO_LARGE' }));
 });
+
+it('handles empty archives, directory entries, overlong paths, and malformed central/local headers', () => {
+  expect(readZipArchive(writeZipArchive([]))).toEqual([]);
+
+  // Directory entries (nested & root '/') are ignored; overlong path is rejected
+  const withDirs = buildCustomZip([
+    { name: 'dir/', data: new Uint8Array(0) },
+    { name: 'dir/file.txt', data: new Uint8Array(0), crcOverride: 0 },
+  ]);
+  expect(readZipArchive(withDirs).map((e) => e.path)).toEqual(['file.txt']);
+
+  const longPathZip = buildCustomZip([{ name: `${'a'.repeat(300)}.txt`, data: enc('x') }]);
+  expect(() => readZipArchive(longPathZip, { maxPathBytes: 64 }))
+    .toThrowError(expect.objectContaining({ code: 'UNSAFE_PATH' }));
+
+  // Corrupt EOCD centralOffset/centralSize past eocdOffset
+  const good = writeZipArchive([{ path: 'a.txt', bytes: enc('hello'), mode: '100644' }]);
+  const badCdBounds = Uint8Array.from(good);
+  new DataView(badCdBounds.buffer).setUint32(badCdBounds.length - 10, 99999, true);
+  expect(() => readZipArchive(badCdBounds)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Bad central directory signature
+  const badCdSig = Uint8Array.from(good);
+  const cdOff = new DataView(badCdSig.buffer).getUint32(badCdSig.length - 6, true);
+  badCdSig[cdOff] = 0x00;
+  expect(() => readZipArchive(badCdSig)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Truncated central entry extra length
+  const badCdExtra = Uint8Array.from(good);
+  new DataView(badCdExtra.buffer).setUint16(cdOff + 30, 999, true);
+  expect(() => readZipArchive(badCdExtra)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Method 0 with mismatched compressedSize !== uncompressedSize
+  const badStoreSizes = Uint8Array.from(good);
+  new DataView(badStoreSizes.buffer).setUint16(cdOff + 10, 0, true);
+  new DataView(badStoreSizes.buffer).setUint32(cdOff + 20, 1, true);
+  new DataView(badStoreSizes.buffer).setUint32(cdOff + 24, 5, true);
+  expect(() => readZipArchive(badStoreSizes)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Bad local header signature
+  const badLocalSig = Uint8Array.from(good);
+  badLocalSig[0] = 0x00;
+  expect(() => readZipArchive(badLocalSig)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Local encrypted flag mismatch
+  const localEncrypted = Uint8Array.from(good);
+  new DataView(localEncrypted.buffer).setUint16(6, 0x0001, true);
+  expect(() => readZipArchive(localEncrypted)).toThrowError(expect.objectContaining({ code: 'ENCRYPTED_NOT_ALLOWED' }));
+
+  // Local method mismatch
+  const localMethod = Uint8Array.from(good);
+  new DataView(localMethod.buffer).setUint16(8, 99, true);
+  expect(() => readZipArchive(localMethod)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Local CRC mismatch without data descriptor
+  const localCrc = Uint8Array.from(good);
+  new DataView(localCrc.buffer).setUint32(14, 0x12345678, true);
+  expect(() => readZipArchive(localCrc)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Local payload extending past centralOffset
+  const localDataPastCd = Uint8Array.from(good);
+  new DataView(localDataPastCd.buffer).setUint16(28, 999, true);
+  expect(() => readZipArchive(localDataPastCd)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+
+  // Stored entry exceeding remainingBudget directly
+  const storedZip = buildCustomZip([{ name: 'big.txt', data: enc('0123456789') }]);
+  expect(() => readZipArchive(storedZip, { maxUnpackedBytes: 4 }))
+    .toThrowError(expect.objectContaining({ code: 'TOO_LARGE' }));
+
+  // Deflated entry with corrupted deflate stream throws ARCHIVE_INVALID
+  const defZip = buildCustomZip([{ name: 'bad.txt', data: enc('hello world hello world'), compress: true }]);
+  const corruptDef = Uint8Array.from(defZip);
+  // Corrupt the compressed data right after local header (30 + 7 = 37)
+  corruptDef[37] = 0xff;
+  corruptDef[38] = 0xff;
+  expect(() => readZipArchive(corruptDef)).toThrowError(expect.objectContaining({ code: 'ARCHIVE_INVALID' }));
+});

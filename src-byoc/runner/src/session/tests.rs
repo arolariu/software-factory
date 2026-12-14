@@ -14,7 +14,10 @@ fn spec(role: Role, shim_tools: Vec<ShimToolSpec>) -> SessionSpec {
         model: None,
         reasoning_effort: None,
         instructions: "Follow the approved plan.".to_owned(),
-        loadout: LoadoutSpec { shim_tools },
+        loadout: LoadoutSpec {
+            shim_tools,
+            ..LoadoutSpec::default()
+        },
     }
 }
 
@@ -38,14 +41,25 @@ fn offers(plan: &SessionPlan, name: &str) -> bool {
 }
 
 #[test]
-fn implementer_plan_has_write_shell_and_factory_tools() {
-    let plan = plan_session(&spec(Role::Implementer, vec![])).expect("valid plan");
-    for name in ["edit", "bash", "report_progress", "ask_owner"] {
-        assert!(offers(&plan, name), "{name} is missing");
+fn implementer_and_merger_plans_have_write_shell_and_factory_tools() {
+    for role in [Role::Implementer, Role::Merger] {
+        let plan = plan_session(&spec(role, vec![])).expect("valid plan");
+        for name in SHELL_TOOLS.iter().chain(WRITE_TOOLS) {
+            assert!(offers(&plan, name), "{role:?} missing {name}");
+        }
+        for name in [
+            "get_run_context",
+            "report_progress",
+            "ask_owner",
+            "report_finding",
+        ] {
+            assert!(offers(&plan, name), "{role:?} missing {name}");
+        }
+        assert!(!offers(&plan, "submit_plan"));
+        assert!(!offers(&plan, "submit_review"));
+        assert!(!offers(&plan, "ask_requester"));
+        assert_eq!(plan.client_tools, tools_for(role), "{role:?}");
     }
-    assert!(!offers(&plan, "submit_plan"));
-    assert!(!offers(&plan, "ask_requester"));
-    assert_eq!(plan.client_tools, tools_for(Role::Implementer));
 }
 
 #[test]
@@ -63,7 +77,78 @@ fn planner_and_reviewer_plans_have_scoped_writes_and_no_shell() {
         assert!(offers(&plan, "report_finding"));
         assert!(!offers(&plan, "submit_plan"));
         assert!(!offers(&plan, "submit_review"));
+        assert!(!offers(&plan, "report_progress"));
     }
+}
+
+#[test]
+fn plan_forwards_plugin_directories_and_selected_agent() {
+    for role in [
+        Role::Planner,
+        Role::Implementer,
+        Role::Reviewer,
+        Role::Merger,
+    ] {
+        let mut session = spec(role, vec![]);
+        session.loadout.plugin_directories = vec![
+            format!("  {}  ", role.default_plugin_directory()),
+            "   ".to_owned(),
+            "/loadout/plugins/owner-custom".to_owned(),
+        ];
+        session.loadout.selected_agent = Some(format!(" {} ", role.default_agent_name()));
+
+        let plan = plan_session(&session).expect("valid plan");
+        assert_eq!(
+            plan.plugin_directories,
+            vec![
+                role.default_plugin_directory().to_owned(),
+                "/loadout/plugins/owner-custom".to_owned(),
+            ]
+        );
+        assert_eq!(
+            plan.selected_agent.as_deref(),
+            Some(role.default_agent_name())
+        );
+    }
+
+    let mut blank = spec(Role::Merger, vec![]);
+    blank.loadout.plugin_directories = vec!["".to_owned(), "  \t ".to_owned()];
+    blank.loadout.selected_agent = Some("   ".to_owned());
+    let plan = plan_session(&blank).expect("valid plan");
+    assert!(plan.plugin_directories.is_empty());
+    assert_eq!(plan.selected_agent, None);
+}
+
+#[test]
+fn plan_rejects_plugin_directories_outside_loadout() {
+    let mut mixed = spec(Role::Planner, vec![]);
+    mixed.loadout.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/copilot-home/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+        "/loadout/plugins/foo\0bar".to_owned(),
+        "/loadout\\..\\workspace\\plugin".to_owned(),
+        "  /loadout/plugins/factory-planner  ".to_owned(),
+    ];
+    let plan = plan_session(&mixed).expect("valid plan");
+    assert_eq!(
+        plan.plugin_directories,
+        vec!["/loadout/plugins/factory-planner".to_owned()]
+    );
+
+    let mut all_rejected = spec(Role::Planner, vec![]);
+    all_rejected.loadout.plugin_directories = vec![
+        "plugins/foo".to_owned(),
+        ".".to_owned(),
+        "/workspace/.copilot/plugin".to_owned(),
+        "/loadoutx/plugin".to_owned(),
+        "/loadout/../workspace/plugin".to_owned(),
+    ];
+    let plan = plan_session(&all_rejected).expect("valid plan");
+    assert!(plan.plugin_directories.is_empty());
 }
 
 #[test]

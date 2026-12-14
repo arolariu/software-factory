@@ -1,9 +1,11 @@
 <script lang="ts">
+  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { SkillDetail, SkillFile, SkillSaved, SkillVersionFiles } from '../../shared/api/capability-schemas.js';
   import { skillNamePattern } from '../../shared/api/skill-name.js';
   import { safeMarkdown } from '../markdown.js';
   import { PortalReadError, problemCode, problemFields } from '../portal-read.js';
+  import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import SkillEditor from './SkillEditor.svelte';
@@ -75,8 +77,8 @@
     }
   }
 
-  async function show(version: number) {
-    shown = await readStore<SkillVersionFiles>(`${path}/versions/${version}`, lifetime.signal);
+  async function show(version: number, traceContext?: Context) {
+    shown = await readStore<SkillVersionFiles>(`${path}/versions/${version}`, lifetime.signal, traceContext);
     comparison = undefined;
     inspectedFile = 'SKILL.md';
   }
@@ -140,16 +142,18 @@
   // saved on top as it is, edited further or discarded.
   function save(baseVersion: number, files: SkillFile[], note: string) {
     conflict = undefined;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.skill_edit', {
+      'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': id,
+    }, async (ctx) => {
       sent = files;
       let saved: SkillSaved;
       try {
         saved = (await sendStore<SkillSaved>(`${path}/versions`, 'POST', { baseVersion, files, ...(note ? { note } : {}) },
-          lifetime.signal))!;
+          lifetime.signal, ctx))!;
       } catch (error) {
         if (problemCode(error) !== 'SKILL_CHANGED') throw error;
-        const { skill } = await readStore<SkillDetail>(path, lifetime.signal);
-        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal);
+        const { skill } = await readStore<SkillDetail>(path, lifetime.signal, ctx);
+        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal, ctx);
         editing = { baseVersion: latest.version, files, note };
         conflict = { latest, files, note };
         alert = `A newer version (v${latest.version}) was saved.`;
@@ -158,10 +162,10 @@
       editing = undefined;
       activeLayer = 'plate';
       detail = saved.detail;
-      await show(saved.version);
+      await show(saved.version, ctx);
       status = saved.created ? `Saved ${saved.detail.skill.name} v${saved.version}.`
         : `Nothing changed: ${saved.detail.skill.name} v${saved.version} already has these files.`;
-    });
+    }));
   }
 
   // Reloads, so that a version saved elsewhere meanwhile shows up and can be compared. Discarding a draft does the same.
@@ -172,17 +176,21 @@
   }
 
   function setArchived(action: 'archive' | 'restore') {
-    void perform(async () => {
+    void perform(() => trackAction(`ui.action.capability.skill_${action}`, {
+      'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': action, 'skill.id': id,
+    }, async () => {
       detail = (await sendStore<SkillDetail>(`${path}/${action}`, 'POST', undefined, lifetime.signal))!;
-    });
+    }));
   }
 
   function remove() {
     confirmingDelete = false;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.skill_delete', {
+      'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': 'delete', 'skill.id': id,
+    }, async () => {
       await sendStore(path, 'DELETE', undefined, lifetime.signal);
       onback();
-    });
+    }));
   }
 
   // Delete stays in place while the confirmation shows, so focus returns to it.
@@ -196,7 +204,9 @@
   function duplicate(event: SubmitEvent) {
     event.preventDefault();
     const name = copyName;
-    void perform(async () => {
+    void perform(() => trackAction('ui.action.capability.skill_duplicate', {
+      'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': 'duplicate', 'skill.id': id,
+    }, async () => {
       const nameInvalid = fieldMessage({ field: 'name', code: 'NAME_INVALID' });
       if (name.length > 64 || !skillName.test(name)) {
         alert = nameInvalid;
@@ -211,7 +221,7 @@
         return;
       }
       onopen(saved.detail.skill.id);
-    });
+    }));
   }
 
   function handleLayerKeydown(event: KeyboardEvent, current: AcetateLayer) {
