@@ -400,6 +400,12 @@ export async function runOnWindowsHiddenDesktop(options: {
   } finally {
     clearTimeout(timer);
     for (const h of abortHandles) h[Symbol.dispose]();
+    // Explicitly terminate the job object before closing handles so any detached background child
+    // processes (e.g. dev servers launched via Start-Process) cannot outlive the command or keep
+    // workspace files locked after normal shell exit.
+    if (hJob && !terminated) {
+      win.TerminateJobObject(hJob, 0);
+    }
     win.CloseHandle(outRead[0]);
     win.CloseHandle(hThread);
     win.CloseHandle(hProcess);

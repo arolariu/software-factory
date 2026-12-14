@@ -298,4 +298,29 @@ describe('runOnWindowsHiddenDesktop (cross-platform FFI unit tests)', () => {
     const aborted = await pending;
     expect(aborted).toMatchObject({ aborted: true, timedOut: false });
   });
+
+  it('terminates the Job Object before closing handles on normal shell exit so detached children cannot linger', async () => {
+    vi.resetModules();
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const fake = makeFakeKoffi({
+      readChunks: [{ ok: true, data: 'done\n' }, { ok: false }],
+      exitCode: 0,
+    });
+    vi.doMock('koffi', () => ({ default: fake.koffi }));
+    const { runOnWindowsHiddenDesktop } = await import('./windows-hidden-desktop.js');
+
+    const result = await runOnWindowsHiddenDesktop({
+      executable: 'powershell.exe',
+      args: ['-Command', 'echo done'],
+      cwd: 'C:\\ws',
+      env: {},
+      timeoutMs: 5_000,
+      maxOutputBytes: 1024,
+    });
+    expect(result).toMatchObject({ exitCode: 0, output: 'done', timedOut: false, aborted: false });
+    const termIdx = fake.calls.indexOf('TerminateJobObject');
+    const lastCloseIdx = fake.calls.lastIndexOf('CloseHandle');
+    expect(termIdx).toBeGreaterThan(-1);
+    expect(termIdx).toBeLessThan(lastCloseIdx);
+  });
 });

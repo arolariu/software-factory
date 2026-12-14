@@ -12,7 +12,8 @@ import { createRunStore, type RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { reconcileDelayMs } from './effects-runner.js';
-import { createRunEngine, pollMs } from './engine.js';
+import { createRunEngine, LOCAL_WORKSPACE_MAX_RETRIES, pollMs } from './engine.js';
+import { GitExecError } from './factory-managed/git-exec.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
 import { captureCost } from './costs.js';
@@ -4024,4 +4025,183 @@ it('persists terminal engine.state_changed before setting activity_finalized_at 
   expect(endStateIdx).toBeGreaterThanOrEqual(0);
   expect(endDoneIdx).toBeGreaterThan(endStateIdx);
 });
+
+it('classifies local git/workspace failures separately from GitHub PROVIDER_ERROR and escalates to WORKSPACE_ERROR after bounded retries', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  migrate(db);
+  const store = createRunStore(db);
+  const effects = createRunEffects(db);
+  const ports = createFakePorts();
+  for (const num of [43, 44, 45]) {
+    ports.state.issues.push({ ...ports.state.issues[0]!, number: num, id: String(num), url: `https://github.com/org/repo/issues/${num}` });
+  }
+  const clock = { now: 1_700_000_000_000 };
+  const now = () => clock.now;
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now });
+
+  const lockedCleanError = new GitExecError('Command failed: git clean -fd', {
+    code: 1,
+    subcommand: 'clean',
+    stdout: '',
+    stderr: [
+      'warning: failed to remove .visual-evidence-after-vite.err.log: Invalid argument',
+      'warning: failed to remove .visual-evidence-after-vite.log: Invalid argument',
+    ].join('\n'),
+  });
+
+  let mode: 'locked' | 'succeed' | 'remote' | 'fs_ebusy' | 'escape' = 'locked';
+  const factoryPiecesPhase = vi.fn(async () => {
+    if (mode === 'locked') throw lockedCleanError;
+    if (mode === 'remote') {
+      throw new GitExecError('fatal: Could not resolve host: github.com', {
+        code: 128,
+        subcommand: 'fetch',
+        stdout: '',
+        stderr: 'fatal: Could not resolve host: github.com',
+      });
+    }
+    if (mode === 'fs_ebusy') {
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    }
+    if (mode === 'escape') {
+      throw new Error('WORKSPACE_ESCAPE: Refusing to traverse symlink');
+    }
+  });
+
+  const localWorkspace = {
+    ensureWorkspace: vi.fn(),
+    resetToHead: vi.fn(),
+    ensureDirectory: vi.fn(),
+    validateChanges: vi.fn(),
+    diffFiles: vi.fn(),
+    readFile: vi.fn(),
+    commitAll: vi.fn(),
+    push: vi.fn(),
+    syncBaseAndTestMerge: vi.fn(),
+    startConflictMerge: vi.fn(),
+    scanConflictMarkers: vi.fn(),
+    cleanup: vi.fn(async () => {}),
+  } as unknown as GitWorkspacePort;
+
+  const supervisor = {
+    abortForRun: vi.fn(async () => {}),
+    isLive: vi.fn(() => false),
+  } as unknown as LocalSessionSupervisor;
+
+  const openLocal = async (): Promise<LocalRunAccessPorts> => ({
+    github: ports.github,
+    host: toPullRequestHostPort(ports.github),
+    remoteUrl: 'https://github.com/org/repo.git',
+    gitAuth: async () => ({ username: 'x-access-token', token: 'tok' }),
+    copilotToken: async () => 'cop',
+    author: { name: 'Factory', email: 'factory@example.com' },
+  });
+
+  const engine = createRunEngine({
+    store,
+    effects,
+    access: { open: async () => ports, openLocal },
+    local: { workspace: localWorkspace, supervisor, workspacesRoot: join(tmpdir(), 'sf-ws-test') },
+    localPhases: { factoryPieces: factoryPiecesPhase },
+    activityIngest,
+    now,
+  });
+
+  // 1. Local git clean lock error retries twice with an accurate local note, resets on success, then escalates on 3rd consecutive failure.
+  const rLocked = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 42 });
+  store.transition(rLocked.id, ['planning'], 'working');
+  store.schedule(rLocked.id, clock.now);
+  store.upsertWorkspace({
+    runId: rLocked.id,
+    branchName: 'factory/issue-42-abcd1234',
+    workspacePath: rLocked.id,
+    baseSha: fakeBaseMainSha,
+    headSha: fakeBaseMainSha,
+    pushedSha: null,
+    state: 'ready',
+    retainUntil: null,
+  });
+
+  await engine.runNext();
+  expect(store.run(rLocked.id)).toMatchObject({ state: 'working', attentionCode: null });
+  const firstNotes = store.activity(rLocked.id, 10).filter(({ kind }) => kind === 'note');
+  expect(firstNotes.map(({ label }) => label)).toEqual([
+    'Local workspace git clean failed because files are locked (.visual-evidence-after-vite.err.log, .visual-evidence-after-vite.log); retrying automatically',
+  ]);
+  expect(firstNotes[0]!.label).not.toContain('GitHub status check failed');
+
+  clock.now += pollMs.waiting;
+  await engine.runNext();
+  expect(store.run(rLocked.id)?.state).toBe('working');
+
+  // A successful tick clears the streak so 2 more failures don't immediately escalate.
+  mode = 'succeed';
+  clock.now += pollMs.waiting;
+  await engine.runNext();
+  expect(store.run(rLocked.id)?.state).toBe('working');
+
+  // Now fail LOCAL_WORKSPACE_MAX_RETRIES consecutive times -> escalates to needs_attention (WORKSPACE_ERROR) and retains workspace.
+  mode = 'locked';
+  for (let i = 0; i < LOCAL_WORKSPACE_MAX_RETRIES; i += 1) {
+    clock.now += pollMs.active;
+    await engine.runNext();
+  }
+  expect(store.run(rLocked.id)).toMatchObject({
+    state: 'needs_attention',
+    resumeState: 'working',
+    attentionCode: 'WORKSPACE_ERROR',
+    attentionNote:
+      'Local workspace git clean failed because files are locked (.visual-evidence-after-vite.err.log, .visual-evidence-after-vite.log). Close any process using the workspace, then recheck or retry.',
+  });
+  expect(store.workspace(rLocked.id)?.state).toBe('retained');
+  expect(store.nextDue(clock.now + 1_000_000)).toBeUndefined();
+  const errorEvents = store.activityEvents(rLocked.id, { minLevel: 'error' });
+  expect(errorEvents.some((e) => e.sdkType === 'engine.workspace_error')).toBe(true);
+  const warnEvents = store.activityEvents(rLocked.id, { minLevel: 'warn' });
+  expect(warnEvents.some((e) => e.sdkType === 'engine.workspace_retry')).toBe(true);
+
+  // 2. Remote git fetch error keeps retrying automatically with an accurate remote-git note (never escalates to WORKSPACE_ERROR).
+  const rRemote = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 43 });
+  store.transition(rRemote.id, ['planning'], 'working');
+  store.schedule(rRemote.id, clock.now);
+  mode = 'remote';
+  for (let i = 0; i < LOCAL_WORKSPACE_MAX_RETRIES + 1; i += 1) {
+    clock.now += pollMs.waiting;
+    await engine.runNext();
+  }
+  expect(store.run(rRemote.id)).toMatchObject({ state: 'working', attentionCode: null });
+  expect(store.activity(rRemote.id, 10).filter(({ kind }) => kind === 'note').map(({ label }) => label)).toEqual([
+    'Git remote fetch failed; retrying automatically',
+  ]);
+
+  // 3. Local filesystem EBUSY and WORKSPACE_ESCAPE errors also escalate to WORKSPACE_ERROR after bounded retries.
+  const rFs = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 44 });
+  store.transition(rFs.id, ['planning'], 'working');
+  mode = 'fs_ebusy';
+  for (let i = 0; i < LOCAL_WORKSPACE_MAX_RETRIES; i += 1) {
+    clock.now += pollMs.waiting;
+    await engine.refreshRun(rFs.id).catch(() => {});
+  }
+  expect(store.run(rFs.id)).toMatchObject({
+    state: 'needs_attention',
+    attentionCode: 'WORKSPACE_ERROR',
+    attentionNote: 'Local workspace filesystem operation failed (EBUSY). Close any process using the workspace, then recheck or retry.',
+  });
+
+  const rEsc = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 45 });
+  store.transition(rEsc.id, ['planning'], 'working');
+  mode = 'escape';
+  for (let i = 0; i < LOCAL_WORKSPACE_MAX_RETRIES; i += 1) {
+    clock.now += pollMs.waiting;
+    await engine.refreshRun(rEsc.id).catch(() => {});
+  }
+  expect(store.run(rEsc.id)).toMatchObject({
+    state: 'needs_attention',
+    attentionCode: 'WORKSPACE_ERROR',
+    attentionNote: 'Local workspace validation failed. Close any process using the workspace, then recheck or retry.',
+  });
+});
+
 

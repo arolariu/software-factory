@@ -276,6 +276,35 @@ export function runPendingItems(
       actionLabel: 'Retry planning',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention' && code === 'WORKSPACE_ERROR' && run.syncMode !== 'mirrored') {
+    const actions = runActions({ run, revisions, pieces });
+    if (actions.retryPlanning.available) {
+      items.push({
+        id: 'workspace-error',
+        kind: 'action',
+        type: 'retry_planning',
+        label: 'Workspace needs attention',
+        detail: run.attentionNote ?? 'The local run workspace could not be prepared. Resolve the workspace issue, then retry planning.',
+        pieceId: null,
+        pieceOrdinal: null,
+        since: iso(run.updatedAt),
+        actionLabel: 'Retry planning',
+        externalUrl: null,
+      });
+    } else {
+      items.push({
+        id: 'workspace-error',
+        kind: 'action',
+        type: 'recheck',
+        label: 'Workspace needs attention',
+        detail: run.attentionNote ?? 'The local run workspace could not be prepared. Resolve the workspace issue, then recheck.',
+        pieceId: null,
+        pieceOrdinal: null,
+        since: iso(run.updatedAt),
+        actionLabel: 'Recheck',
+        externalUrl: null,
+      });
+    }
   } else if (run.state === 'needs_attention' && code === 'LOCAL_SESSION_TRANSFERRED' && run.syncMode !== 'mirrored') {
     const actions = runActions({ run, revisions, pieces });
     if (run.resumeState === 'planning' && actions.retryPlanning.available) {

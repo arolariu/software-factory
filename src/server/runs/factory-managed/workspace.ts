@@ -992,7 +992,7 @@ export function createGitWorkspacePort(options: {
 
     const safeTarget = join(rootCanonical, childName);
     gitConfigHashes.delete(normalizeForCompare(safeTarget));
-    await rm(safeTarget, { recursive: true, force: true });
+    await rm(safeTarget, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 
   async function ensureDirectory(workspacePath: string, relativeDir: string): Promise<void> {

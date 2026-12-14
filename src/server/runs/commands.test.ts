@@ -2386,3 +2386,45 @@ it('immediately finalizes activity and mirrors state event on plan reject', () =
   expect(store.activityEvents(runId, { minLevel: 'info' }).some((e) => e.sdkType === 'engine.state_changed')).toBe(true);
   expect(messages.at(-1)).toEqual({ type: 'done', runId, state: 'rejected', finalized: true });
 });
+
+it('resumes a factory_managed run held on WORKSPACE_ERROR via recheck or retryPlanning', () => {
+  const { db, store, commands } = fixture();
+  const runId = working(store);
+  store.block(runId, 'needs_attention', 'WORKSPACE_ERROR', 'Local workspace git clean failed.');
+  expect(store.run(runId)).toMatchObject({
+    state: 'needs_attention',
+    resumeState: 'working',
+    attentionCode: 'WORKSPACE_ERROR',
+  });
+
+  commands.act(alice, runId, { requestId: 'ws-recheck-1', action: 'recheck' });
+  expect(store.run(runId)).toMatchObject({
+    state: 'working',
+    resumeState: null,
+    attentionCode: null,
+    attentionNote: null,
+  });
+
+  // Fallback when resumeState is null but pieces exist derives working state
+  store.transition(runId, ['working'], 'needs_attention', {
+    attentionCode: 'WORKSPACE_ERROR',
+    attentionNote: 'Locked file',
+  });
+  db.prepare('UPDATE runs SET resume_state = NULL WHERE id = ?').run(runId);
+  commands.act(alice, runId, { requestId: 'ws-recheck-2', action: 'recheck' });
+  expect(store.run(runId)).toMatchObject({ state: 'working', attentionCode: null });
+
+  // Blocked pieces derive PIECES_BLOCKED
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
+  store.transition(runId, ['working'], 'needs_attention', { attentionCode: 'WORKSPACE_ERROR' });
+  db.prepare('UPDATE runs SET resume_state = NULL WHERE id = ?').run(runId);
+  commands.act(alice, runId, { requestId: 'ws-recheck-3', action: 'recheck' });
+  expect(store.run(runId)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
+
+  // Planning-phase WORKSPACE_ERROR resumes via retry_planning
+  const planWsRun = store.createRun(newRun(912, { workMode: 'factory_managed' }));
+  store.block(planWsRun, 'needs_attention', 'WORKSPACE_ERROR', 'Workspace validation failed.');
+  commands.act(alice, planWsRun, { requestId: 'ws-retry-plan-1', action: 'retry_planning' });
+  expect(store.run(planWsRun)).toMatchObject({ state: 'planning', attentionCode: null, attentionNote: null });
+});

@@ -47,7 +47,7 @@ The [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) hold
 ### Effects
 
 12. An effect MUST be reserved before its write, unique per run (or draft, ADR 0014), kind and subject, and confirmed only by the platform's reference. Its states are `reserved`, `in_flight`, `confirmed`, `uncertain`, `failed` and `abandoned`. _[proposed]_
-13. The factory MUST NOT retry a write whose outcome is unknown. An uncertain effect moves the run, or only its piece, to `needs_recovery`; a recheck looks for the factory's marker or the platform's reference, and only evidence settles it. Reads and polls MAY retry by themselves, with backoff. _[proposed]_
+13. The factory MUST NOT retry a write whose outcome is unknown. An uncertain effect moves the run, or only its piece, to `needs_recovery`; a recheck looks for the factory's marker or the platform's reference, and only evidence settles it. Platform reads and polls MAY retry by themselves, with backoff; local host or workspace errors (such as locked files during workspace reset) MUST NOT retry indefinitely as platform provider errors—they retry over a small bounded count and then escalate to `needs_attention` (`WORKSPACE_ERROR`) with a sanitized, actionable note and owner recovery action ([ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) rule 23). _[proposed]_
 14. An effect proven absent MAY be performed again under its subject, up to 3 attempts in all; then it fails with `PROVIDER_ERROR` (PR #22's R78). _[proposed]_
 15. An unsettled effect whose target no longer matters (its piece retried after its pull request closed, R91; its run stopped or failed) MUST become `abandoned`, never `failed`, so the ledger keeps that its outcome is unknown. _[proposed]_
 

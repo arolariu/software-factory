@@ -242,6 +242,19 @@ export function createRunCommands(deps: {
       }
       return;
     }
+    if (run.state === 'needs_attention' && run.attentionCode === 'WORKSPACE_ERROR') {
+      if (run.resumeState !== null) {
+        store.resume(run.id);
+      } else if (pieces.length > 0) {
+        const derived = deriveWorkingState(pieces);
+        store.transition(run.id, ['needs_attention'], derived, {
+          attentionCode: derived === 'needs_attention' ? 'PIECES_BLOCKED' : null,
+          attentionNote: null,
+        });
+      }
+      store.addActivity(run.id, 'state', 'Workspace recheck requested');
+      return;
+    }
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
   }
 
