@@ -12,73 +12,73 @@ flowchart TB
       localUi["Embedded local UI<br/>[Component, new: ADR 0027]<br/>127.0.0.1 HTTP, one-time /auth,<br/>Host/Origin/CSRF guard, CSP"]
       control["Local control channel<br/>[Component, new: ADR 0027]<br/>127.0.0.1 HTTP + control.json<br/>bearer token (reload, status, unpair)"]
       serviceMgr["OS service manager<br/>[Component, new: ADR 0027]<br/>Install, start, stop, status<br/>at per-user scope"]
-      linkClient["Link client<br/>[Component: iroh]<br/>Dials the gateway by key,<br/>JSON-RPC 2.0, reconnects"]
-      leases["Leases and capacity<br/>[Component]<br/>Offers, epochs, heartbeats, room"]
-      supervisor["Session supervisor<br/>[Component]<br/>Starts, parks, resumes, stops sessions"]
-      copilot["Copilot adapter<br/>[Component: Rust SDK 2.0.4]<br/>Creates and resumes sessions,<br/>supplies Copilot tokens"]
-      tools["Built-in tools and questions<br/>[Component]<br/>submit_plan, ask_owner and others"]
-      shim["MCP shim<br/>[Component, new: ADR 0017]<br/>The run's MCP tools as SDK tools"]
-      materializer["Loadout materializer<br/>[Component, changed: ADR 0016]<br/>Writes the loadout plugin"]
+      linkClient["LinkWorker &amp; LinkHandle<br/>[Component: factory-link / iroh 1.5.0]<br/>Duplex JSON-RPC 2.0 (sessions.v1,<br/>mcp.shim.v1), reconnects, relay sync"]
+      leases["Leases &amp; capacity<br/>[Component]<br/>lease.offer/revoke, epochs, heartbeats,<br/>engineAvailable telemetry"]
+      supervisor["SessionManager<br/>[Component]<br/>Admits leases, runs containers,<br/>reconciles heldSessions &amp; orphans"]
+      copilot["Copilot adapter<br/>[Component: Rust copilot-sdk 2.0.4]<br/>Drives session turns, supplies &amp;<br/>rotates Copilot tokens, WriteScope gate"]
+      tools["Built-in tools &amp; questions<br/>[Component]<br/>get_run_context, ask_owner,<br/>report_progress, report_finding"]
+      shim["SDK MCP shim<br/>[Component: ADR 0017]<br/>Registers pinned MCP tools as SDK tools,<br/>forwards &lt;server&gt;__&lt;tool&gt; via tool.call"]
+      materializer["Loadout materializer<br/>[Component: ADR 0016]<br/>Verifies SHA-256 blobs, mounts /loadout"]
       cache[("Loadout cache<br/>[Files by SHA-256]")]
-      git["Workspace and git<br/>[Component: gitoxide, host git]<br/>Clone, bare repository, push"]
-      driver["Container driver<br/>[Component: bollard]<br/>Docker Engine API client"]
-      activity["Activity and usage<br/>[Component]<br/>Normalized events, outbox"]
-      localState[("Local state<br/>[settings.json, pairing.json, SQLite;<br/>key in Credential Manager, Secret Service,<br/>or 0600 file on headless Linux / unsigned macOS]")]
+      git["Workspace &amp; git<br/>[Component: gitoxide + isolated host git]<br/>Clone, checkout, diff validation, push"]
+      driver["Container driver<br/>[Component: bollard]<br/>Docker / Podman / Rancher API client"]
+      activity["Console outbox &amp; usage<br/>[Component]<br/>Redacted &lt;=4 KiB events, outbox.jsonl,<br/>usage.report"]
+      localState[("Local state<br/>[settings.json, pairing.json,<br/>lease.json, outbox.jsonl;<br/>key in Credential Manager, Secret Service,<br/>or 0600 file on headless Linux / unsigned macOS]")]
     end
     osService["Per-user OS service<br/>[Scheduled Task, LaunchAgent,<br/>or systemd --user]"]
     engine["Container engine<br/>[Docker or Podman]"]
-    containers["Session containers<br/>[One per session]<br/>Copilot runtime, /workspace,<br/>/loadout read-only, /copilot-home"]
+    containers["Session containers<br/>[One per session]<br/>copilot-cli 1.0.117, /workspace (rw),<br/>/loadout (ro), /copilot-home"]
   end
 
   gateway["Gateway<br/>[Rust factory-gateway]<br/>On the factory host"]
-  remotes["Git remotes<br/>[GitHub, Azure DevOps]"]
+  remotes["Git remotes<br/>[GitHub; Azure DevOps planned]"]
   copilotapi["GitHub Copilot API"]
 
-  owner -.->|"Runs commands"| cli
-  owner -.->|"Opens in browser on 127.0.0.1"| localUi
-  cli -.->|"Reads and writes state, runner key"| localState
-  localUi -.->|"Reads and writes state, runner key"| localState
-  cli -.->|"Reload, status, unpair"| control
-  localUi -.->|"Reload, status, unpair"| control
-  cli -.->|"Install, start, stop, status"| serviceMgr
-  localUi -.->|"Install, start, stop, status"| serviceMgr
-  serviceMgr -.->|"Registers and controls"| osService
-  osService -.->|"Starts factory-runner run"| control
-  control -.->|"Applies config/pairing reload"| linkClient
-  cli -.->|"Pairs with a pairing ticket, starts"| linkClient
-  localUi -.->|"Pairs with a pairing ticket"| linkClient
-  linkClient -.->|"Runner link: iroh QUIC"| gateway
-  linkClient -.->|"lease.offer, lease.revoke"| leases
-  leases -.->|"Leases and epochs"| localState
-  leases -.->|"Start, park, resume, stop"| supervisor
-  supervisor -.->|"Prepare the checkout"| git
-  supervisor -.->|"Build the loadout"| materializer
-  supervisor -.->|"Create, start, stop by label"| driver
-  supervisor -.->|"Create and resume sessions"| copilot
-  driver -.->|"Docker Engine API"| engine
-  engine -.->|"Runs"| containers
-  git -.->|"Checkout at /workspace"| containers
-  git -.->|"token.get before each clone or push,<br/>git.pushed"| linkClient
-  git -.->|"Clone and push over HTTPS"| remotes
-  materializer -.->|"Loadout plugin at /loadout"| containers
-  materializer -.->|"Blobs by hash"| cache
-  materializer -.->|"loadout.get, blob.get"| linkClient
-  copilot -.->|"SDK connection on 127.0.0.1"| containers
-  copilot -.->|"token.get, token.rotated"| linkClient
-  copilot -.->|"Built-in tool calls"| tools
-  copilot -.->|"MCP tool calls"| shim
-  tools -.->|"question.ask, results"| linkClient
-  shim -.->|"tool.call"| linkClient
-  copilot -.->|"Session events, usage"| activity
-  activity -.->|"Kept until acked"| localState
-  activity -.->|"session.events, session.state,<br/>usage.report"| linkClient
-  containers -.->|"Model calls"| copilotapi
+  owner -->|"Runs commands"| cli
+  owner -->|"Opens in browser on 127.0.0.1"| localUi
+  cli -->|"Reads and writes state, runner key"| localState
+  localUi -->|"Reads and writes state, runner key"| localState
+  cli -->|"Reload, status, unpair"| control
+  localUi -->|"Reload, status, unpair"| control
+  cli -->|"Install, start, stop, status"| serviceMgr
+  localUi -->|"Install, start, stop, status"| serviceMgr
+  serviceMgr -->|"Registers and controls"| osService
+  osService -->|"Starts factory-runner run"| control
+  control -->|"Applies config/pairing reload"| linkClient
+  cli -->|"Pairs with a pairing ticket, starts"| linkClient
+  localUi -->|"Pairs with a pairing ticket"| linkClient
+  linkClient <-->|"Runner link: iroh QUIC"| gateway
+  linkClient -->|"lease.offer, lease.revoke,<br/>question.answer, token.rotated"| leases
+  leases -->|"lease.json (no tokens/prompts)"| localState
+  leases -->|"Start, readopt, abort"| supervisor
+  supervisor -->|"Prepare checkout &amp; push"| git
+  supervisor -->|"Fetch &amp; materialize loadout"| materializer
+  supervisor -->|"Create, start, stop, reap by label"| driver
+  supervisor -->|"Drive SDK session turn"| copilot
+  driver -->|"Docker Engine API"| engine
+  engine -->|"Runs"| containers
+  git -->|"Checkout at /workspace"| containers
+  git -->|"token.get before clone/push,<br/>git.pushed"| linkClient
+  git -->|"Clone and push over HTTPS"| remotes
+  materializer -->|"Loadout plugin at /loadout (ro)"| containers
+  materializer -->|"Blobs by hash"| cache
+  materializer -->|"loadout.get, blob.get"| linkClient
+  copilot <-->|"127.0.0.1 TCP + conn token"| containers
+  copilot -->|"token.get, token.rotated"| linkClient
+  copilot -->|"Built-in tool calls"| tools
+  copilot -->|"MCP tool calls"| shim
+  tools -->|"question.ask, tool.call"| linkClient
+  shim -->|"tool.call"| linkClient
+  copilot -->|"Session events, usage"| activity
+  activity -->|"Redacted outbox.jsonl until acked"| localState
+  activity -->|"session.events, session.state,<br/>usage.report"| linkClient
+  containers -->|"Model calls"| copilotapi
 
   classDef person fill:#08427b,stroke:#052e56,color:#ffffff
-  classDef planned fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-dasharray: 6 4
+  classDef built fill:#1168bd,stroke:#0b4884,color:#ffffff
   classDef external fill:#6b6b6b,stroke:#4d4d4d,color:#ffffff
   class owner person
-  class cli,localUi,control,serviceMgr,linkClient,leases,supervisor,copilot,tools,shim,materializer,cache,git,driver,activity,localState,containers,gateway planned
+  class cli,localUi,control,serviceMgr,linkClient,leases,supervisor,copilot,tools,shim,materializer,cache,git,driver,activity,localState,containers,gateway built
   class osService,engine,remotes,copilotapi external
 ```
 
@@ -87,9 +87,9 @@ flowchart TB
 | Look | Meaning |
 |---|---|
 | Dark blue | Person |
-| Blue, dashed border | Planned part of the Software Factory product: every runner component, the session containers and the gateway |
+| Blue, solid border | Built component in `src-byoc/` (`factory-runner`, `factory-gateway`, `factory-link`, session container recipe) |
 | Grey | Outside system |
-| Dotted arrow | Planned interaction. Nothing here is built yet, so every arrow is dotted |
+| Solid arrow | Implemented runtime interaction |
 
 ## Notes
 

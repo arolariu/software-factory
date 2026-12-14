@@ -7,7 +7,7 @@ flowchart TB
   owner["Owner<br/>[Person]"]
   portal["Portal<br/>[Svelte 5 SPA in the owner's browser]"]
   supervisor["Desktop supervisor<br/>[Rust, Linux/Windows/macOS]"]
-  runners["Runners<br/>[Rust factory-runner, planned]"]
+  runners["Runners<br/>[Rust factory-runner]"]
   gateway["Gateway<br/>[Rust factory-gateway]"]
 
   subgraph server["Factory server: one Node 24 process, Fastify 5"]
@@ -18,30 +18,30 @@ flowchart TB
     mJobs["jobs<br/>[Module]<br/>Scheduled jobs CRUD, ETag sync,<br/>cron CAS scheduler, executors,<br/>draft publisher"]
     mTasks["tasks<br/>[Module]<br/>Single-session tasks"]
     mPersistence["persistence<br/>[Module]<br/>Migrations and stores"]
-    mRuns["runs<br/>[Module, planned]<br/>Run engine, effect ledger,<br/>Needs you, Insights reads"]
+    mRuns["runs<br/>[Module]<br/>Run engine, effect ledger,<br/>Needs you, Insights reads"]
     subgraph mRuntimes["runtimes/*: one adapter per runtime"]
-      rtGithub["runtimes/github-managed<br/>[Adapter, planned]"]
-      rtFactory["runtimes/factory-managed<br/>[Adapter, planned]<br/>Local-session wrapper, git"]
-      rtByoc["runtimes/byoc<br/>[Adapter, planned]"]
+      rtGithub["runs/github-managed<br/>[Adapter]"]
+      rtFactory["runs/factory-managed<br/>[Adapter]<br/>Local-session supervisor, git"]
+      rtByoc["runs/byoc<br/>[Adapter]<br/>Single-PR phases, GitHub API validator"]
     end
     mConnectors["connectors<br/>[Module, planned]<br/>GitHub and Azure DevOps"]
     mDrafts["drafts<br/>[Module, planned]<br/>Drafts, versions, publish"]
-    mCustomizations["customizations<br/>[Module, planned]<br/>Skills, plugins, MCP servers,<br/>loadouts"]
-    mMcpGateway["mcp-gateway<br/>[Module, planned]<br/>Factory MCP gateway"]
-    mByoc["byoc<br/>[Module]<br/>Gateway supervisor, pairing,<br/>registry, runner Copilot flows,<br/>workers/ metadata (leases planned)"]
+    mCustomizations["capabilities<br/>[Module]<br/>Skills, plugins, MCP servers,<br/>pinned run loadouts"]
+    mMcpGateway["mcp-gateway<br/>[Module]<br/>Remote HTTPS MCP gateway,<br/>schema-hash pinning, audit"]
+    mByoc["byoc<br/>[Module]<br/>Gateway supervisor, pairing, registry,<br/>Copilot flows, workers/ metadata,<br/>leases, scheduler, questions, audit"]
     mEvents["events<br/>[Module, planned]<br/>Change notices, pollers"]
     pContract{{"Runtime contract<br/>[Port, planned]"}}
     pRunHost{{"RunHost<br/>[Port, planned]"}}
     pConnector{{"Connector port<br/>[Port, planned]"}}
     pHub{{"Event hub<br/>[Port, planned]"}}
-    pBroker{{"Token broker<br/>[Port, planned]"}}
+    pBroker{{"Token broker<br/>[Port]"}}
     pVault{{"Vault<br/>[Port]"}}
   end
 
   sFactory[("factory.sqlite<br/>[SQLite, WAL]")]
   sVault[("credentials.sqlite<br/>[Encrypted vault]")]
-  sBlobs[("Blob store<br/>[Table in factory.sqlite, planned]")]
-  sWorkspaces[("Task workspaces<br/>[Directories, planned]")]
+  sBlobs[("run_loadout_blobs<br/>[Table in factory.sqlite]")]
+  sWorkspaces[("Task workspaces<br/>[Directories]")]
 
   copilotRuntime["Copilot runtime<br/>[Copilot CLI, child of the Node SDK]"]
   extGithub["GitHub<br/>[External system]"]
@@ -96,30 +96,30 @@ flowchart TB
   rtFactory -.->|"Clone, commit, push"| sWorkspaces
   copilotRuntime -.->|"File tools only"| sWorkspaces
   mDrafts -.->|"Offline sessions"| rtFactory
-  rtByoc -.->|"Leases, session.send"| mByoc
-  mRuns -.->|"Pins loadouts at start"| mCustomizations
+  rtByoc -->|"Leases, questions, console"| mByoc
+  mRuns -->|"Pins loadouts at start"| mCustomizations
   mRuns -.->|"Run events, after commit"| pHub
   pHub -.->|"Implemented by"| mEvents
-  runners -.->|"Runner link, iroh QUIC"| gateway
+  runners -->|"Runner link, iroh QUIC"| gateway
   gateway <-->|"Private stdio NDJSON pipes"| mByoc
   mByoc -->|"Gateway key, runner BYOC grants"| pVault
   mByoc -->|"workers/{runnerId}/meta-{rev}.json"| mRepositories
-  mByoc -.->|"token.get"| pBroker
-  pBroker -.->|"Tokens from grants"| mIdentity
-  mByoc -.->|"tool.call"| mMcpGateway
-  mByoc -.->|"loadout.get, blob.get"| mCustomizations
-  mCustomizations -.->|"Blobs by hash"| sBlobs
-  mMcpGateway -.->|"Pinned allowlist"| mCustomizations
-  mMcpGateway -.->|"A server's secrets"| pVault
-  mMcpGateway -.->|"MCP over HTTPS or stdio"| extMcp
+  mByoc -->|"token.get"| pBroker
+  pBroker -->|"Tokens from grants"| mIdentity
+  mByoc -->|"tool.call"| mMcpGateway
+  mByoc -->|"loadout.get, blob.get"| mCustomizations
+  mCustomizations -->|"Blobs by hash"| sBlobs
+  mMcpGateway -->|"Pinned allowlist"| mCustomizations
+  mMcpGateway -->|"A server's secrets"| pVault
+  mMcpGateway -->|"Guarded HTTPS MCP (stdio returns SANDBOX_UNAVAILABLE)"| extMcp
 
   classDef person fill:#08427b,stroke:#052e56,color:#ffffff
   classDef built fill:#1168bd,stroke:#0b4884,color:#ffffff
   classDef planned fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-dasharray: 6 4
   classDef external fill:#6b6b6b,stroke:#4d4d4d,color:#ffffff
   class owner person
-  class portal,supervisor,gateway,mHttp,mManagement,mIdentity,mRepositories,mJobs,mTasks,mPersistence,mByoc,pVault,sFactory,sVault,copilotRuntime built
-  class runners,mRuns,rtGithub,rtFactory,rtByoc,mConnectors,mDrafts,mCustomizations,mMcpGateway,mEvents,pContract,pRunHost,pConnector,pHub,pBroker,sBlobs,sWorkspaces planned
+  class portal,supervisor,runners,gateway,mHttp,mManagement,mIdentity,mRepositories,mJobs,mTasks,mPersistence,mRuns,rtGithub,rtFactory,rtByoc,mCustomizations,mMcpGateway,mByoc,pBroker,pVault,sFactory,sVault,sBlobs,sWorkspaces,copilotRuntime built
+  class mConnectors,mDrafts,mEvents,pContract,pRunHost,pConnector,pHub planned
   class extGithub,extAzure,extEntra,extMcp external
 ```
 
@@ -150,13 +150,13 @@ flowchart TB
 | `jobs` | Scheduled jobs (`src/server/jobs/`): `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions`; YAML CRUD, incremental ETag sync, cron CAS scheduler, `factory_managed`/`github_managed` executors, and draft publisher | Built; durable state lives under `jobs/<job-id>/` on each repository's artifact branch, coordinated across owner instances via owner-verified fast-forward and Git-CAS slot claims ([ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed; [scheduled jobs design](../../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md)) |
 | `tasks` | Single-session tasks | Built; replaced by runs |
 | `instructions` | Runtime-agnostic instruction blueprint engine, transport profiles, fencing and neutralizer helpers, and v2 plan and review artifact validators (`src/server/instructions/`) | Built; shared across runtimes and future drafting ([spec](../../superpowers/specs/2026-12-07-github-managed-instruction-schemas-design.md); [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md); [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed) |
-| `runs` | The run engine and its state machine, `RunHost`, requests, messages, sessions, the effect ledger, `run_events`, `needs_you_items`, pieces | Planned ([ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md), proposed) |
-| `runtimes/*` | One adapter per runtime behind the [runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md); the factory-managed one holds the local-session wrapper that drafting uses too | Planned ([ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), [ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), ADR 0019, proposed) |
+| `runs` | Run engine and state machine, sessions, pieces, `run_local_session_events`, effect ledger (`run_effects`), `run_cost_checkpoints`, Needs you, Insights reads; `runs/byoc/` single-PR orchestration | Built (`src/server/runs/`; [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) v1 amendment, [ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md), proposed) |
+| `runtimes/*` | `github_managed`, `factory_managed` (`runs/factory-managed/`), and `byoc` (`runs/byoc/`) orchestration behind the run contract | Built (`src/server/runs/{factory-managed,byoc}/`; [ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md), [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md), [ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md), proposed) |
 | `connectors` | The connector port and the GitHub and Azure DevOps connectors: reads, writes as effect performers, git credentials | Planned (ADR 0015, proposed) |
 | `drafts` | `drafts`, `draft_versions`, `draft_messages`; publishing | Planned ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), proposed) |
-| `customizations` | Skills, plugins, MCP servers, their versions and listings, loadouts, the blob store | Planned ([ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md), proposed) |
-| `mcp-gateway` | Tool-call checks, limits and audit; remote clients and local server processes; no tables of its own | Planned ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed) |
-| `byoc` | `factory-gateway` child-process supervisor (private stdio NDJSON pipes), pairing and runner registry (`byoc_settings`, `runners`, `runner_pairings`, `runner_copilot_flows`), isolated per-runner Copilot flows, and async `workers/<runner-id>/meta-<rev>.json` artifact publication; scheduler, leases, token broker, built-in tools and questions | Built (pairing, gateway, registry, isolated Copilot flows, `workers/` metadata); leases and dispatch planned (ADRs 0008, 0009, 0019, 0028, proposed) |
+| `capabilities` (`customizations`) | Skills, plugins, MCP servers, `default_loadout_plugins`, and pinned per-run loadouts (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`) | Built (`src/server/capabilities/`; [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md), proposed) |
+| `mcp-gateway` | 7-step fail-closed tool-call authz, canonical schema-hash drift verification (`TOOL_CHANGED`), rate/concurrency caps, guarded remote HTTPS MCP clients with vault secrets, metadata-only `byoc_tool_audit` sink; refuses local stdio with `SANDBOX_UNAVAILABLE` | Built for remote HTTPS MCP (`src/server/mcp-gateway/`; [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed) |
+| `byoc` | `factory-gateway` child-process supervisor (private stdio NDJSON pipes), pairing and runner registry (`byoc_settings`, `runners`, `runner_pairings`, `runner_copilot_flows`), isolated per-runner Copilot flows, `workers/<runner-id>/meta-<rev>.json` publication, durable `byoc_leases`, oldest-ready-first scheduler, `ByocTokenBroker`, built-in tools & `byoc_questions`, `byoc_tool_audit` | Built (`src/server/byoc/`; ADRs 0008, 0009, 0019, 0028, proposed) |
 | `events` | `change_notices`, `poll_cursors` and the pollers; the hub that announces committed run events and notices | Planned (ADR 0020, proposed) |
 
 - **Workers on `main`.** `src/server/identity/portal.ts` wires every module and runs ADR 0003's durable operation loop: in-process workers on a 500 ms tick, each single-flight, for Sync (PR #5) and for supervised task starts (PR #13). PR #22 adds a third for runs. The planned loops join this tick: the run engine's `advance` (one in flight per run, ADR 0018), the pollers (ADR 0020) and the BYOC scheduler (ADR 0019), all proposed.

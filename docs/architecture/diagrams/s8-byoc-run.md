@@ -1,122 +1,99 @@
 # S8 · BYOC run
 
-**Question it answers:** how do leases, the planner, filing, implementers and reviewer rounds move a BYOC run from Configure run to draft pull requests that wait for the owner's merge?
+**Question it answers:** how do leases, pinned loadouts, planner/implementer/reviewer/conflict passes, `ask_owner` questions, and token rotation move a v1 single-PR BYOC run from Run launch to `ready_for_review`?
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor Owner
   participant Portal
-  participant Engine as Run engine and BYOC adapter
-  participant Byoc as BYOC module<br/>scheduler, leases, token broker
+  participant Engine as Run engine &amp; runs/byoc
+  participant Byoc as BYOC module<br/>leases, scheduler, token broker, MCP gw
   participant Runner as Runner<br/>factory-runner
-  participant Session as Session containers
-  participant Platform as Platform<br/>GitHub or Azure DevOps
+  participant Session as Session container<br/>copilot-cli 1.0.117
+  participant Platform as GitHub API &amp; Git
 
-  Owner->>Portal: Configure run with BYOC, a runner (the default preselected), models and loadouts
-  Portal->>Engine: start, runtime byoc, runnerId
-  Engine->>Byoc: Probe the runner
-  Byoc-->>Engine: available, or busy with a reason
-  Engine-->>Portal: 202, run queued
-  Note over Engine,Byoc: Limits and loadouts pinned. The planner joins the account queue.
-  Byoc->>Byoc: Room on the runner, and under the account limit
-  Byoc->>Runner: lease.offer, planner, epoch 1
-  Runner-->>Byoc: lease.accept
-  Byoc->>Engine: session.started, then run.started (planning)
-  Runner->>Session: Clone the base branch, start a container, create the session
-  Session->>Runner: submit_plan
-  Runner->>Byoc: tool.call submit_plan
-  Byoc->>Engine: Plan revision, validated
-  Engine->>Portal: plan.ready, Needs you for plan approval
-  Runner->>Byoc: session.state parked
-  Note over Runner,Session: The planner parks. No container, no room taken.
-  Owner->>Portal: Approve revision 1
-  Portal->>Engine: decidePlan, approve
-  Engine->>Byoc: Revoke the planner lease
-  Engine->>Platform: Filing effects. A work item per piece, parent links, dependencies, the plan comment
-  Platform-->>Engine: References confirm each effect
-  Engine->>Portal: piece.filed for each piece, run working
-  loop While a piece is ready to start and there is room
-    Engine->>Byoc: Queue the implementer of a piece
-    Byoc->>Runner: lease.offer, implementer, piece, session branch
-    Runner-->>Byoc: lease.accept
-    Runner->>Session: Clone, start a container with the loadout, create the session
-    Session->>Runner: Commits on the session branch
-    Runner->>Byoc: token.get for a push, with the branch and head SHA
-    Byoc->>Engine: Reserve push_branch
-    Byoc-->>Runner: Short-lived repository token
-    Runner->>Platform: Push the session branch, never forced
-    Runner->>Byoc: git.pushed
-    Byoc->>Engine: Branch head matches, confirm push_branch
-    Engine->>Platform: Open the draft PR of the piece, an effect
-    Engine->>Portal: pr.opened
-  end
-  opt A session asks the owner
-    Session->>Runner: ask_owner
-    Runner->>Byoc: question.ask
-    Byoc->>Engine: question.asked
-    Engine->>Portal: Needs you for a question
-    alt The owner answers within 10 minutes
-      Owner->>Portal: Answer
-      Portal->>Engine: answer
-      Engine->>Byoc: Deliver the answer
-      Byoc->>Runner: question.answer
-      Runner->>Session: Tool result, fenced as data
-    else No answer for 10 minutes
-      Runner->>Byoc: session.state parked
-      Note over Byoc: Its room goes to the next ready session
-      Owner->>Portal: Answer
-      Portal->>Engine: answer
-      Engine->>Byoc: Ready again, at the time of the answer
-      Byoc->>Runner: lease.offer, resume, next epoch
-      Runner->>Session: New container, same checkout and Copilot home
-      Byoc->>Runner: question.answer
+  Owner->>Portal: Launch run (workMode: byoc, runnerId defaulted to default online runner)
+  Portal->>Engine: POST /api/runs (runtime byoc, runnerId)
+  Engine->>Byoc: Check runner preconditions &amp; pin run loadouts (run_loadouts)
+  Engine-->>Portal: 202, run planning
+  Byoc->>Byoc: Scheduler checks runner room &amp; account_session_limit (default 3)
+  Byoc->>Runner: lease.offer (planner_initial, epoch 1, allowedWritePrefixes: docs/plans/issue-&lt;N&gt;/)
+  Runner-->>Byoc: { accepted: true }
+  Runner->>Byoc: loadout.get + blob.get (SHA-256 verified) + token.get (copilot &amp; git clone)
+  Runner->>Session: Clone base branch, mount /workspace (rw) &amp; /loadout (ro), start SDK session
+  Session->>Runner: Writes docs/plans/issue-&lt;N&gt;/{adr,plan}.md (WriteScope enforced)
+  Runner->>Byoc: session.events (redacted &lt;=4 KiB console excerpts)
+  Byoc->>Portal: Live SessionConsole stream (run_local_session_events)
+  Runner->>Byoc: token.get (repository push, branch, headSha)
+  Byoc->>Engine: Reserve push_branch effect
+  Byoc-->>Runner: Short-lived repository token
+  Runner->>Platform: Host git push factory/issue-&lt;N&gt;-&lt;runId8&gt; (never forced)
+  Runner->>Byoc: git.pushed + usage.report + session.state (ended)
+  Engine->>Platform: GitHub compare + contents API (verify scoped paths &amp; validatePlanDocuments)
+  Engine->>Platform: Open/update single draft PR via run_effects (create_pull)
+  Engine->>Portal: Run awaiting_approval
+  Owner->>Portal: Approve plan
+  Portal->>Engine: Plan approval -&gt; create run_pieces
+  loop Sequential pieces in dependency order on the run branch
+    Engine->>Byoc: Enqueue implement_piece lease
+    Byoc->>Runner: lease.offer (implement_piece, headMustExist: true)
+    Runner-->>Byoc: { accepted: true }
+    Runner->>Session: Checkout branch, run implementer container with pinned skills/plugins/MCP shim
+    opt Agent asks the owner
+      Session->>Runner: ask_owner
+      Runner->>Byoc: question.ask
+      Byoc->>Portal: Open question card in RunDetailPage
+      alt Owner answers within 10 minutes
+        Owner->>Portal: POST /api/runs/:id/questions/:qid/answer
+        Portal->>Byoc: answerQuestion
+        Byoc->>Runner: question.answer
+        Runner-->>Session: Fenced answer tool result
+      else No answer for 10 minutes
+        Runner->>Byoc: session.state (ended / timed out)
+      end
+    end
+    Runner->>Platform: Push implementer commits via token.get + git.pushed
+    Engine->>Platform: Verify forbidden paths via GitHub compare API
+    loop Up to 2 review rounds per piece
+      Engine->>Byoc: Enqueue review_piece lease (allowedWritePrefixes: docs/plans/issue-&lt;N&gt;/)
+      Byoc->>Runner: lease.offer (review_piece)
+      Runner->>Session: Reviewer writes docs/plans/issue-&lt;N&gt;/reviews/piece-&lt;id&gt;-round-&lt;r&gt;.md
+      Runner->>Platform: Push review doc via token.get + git.pushed
+      Engine->>Platform: GitHub compare API + validateReviewDocument + readChecks
+      alt Changes requested &amp; rounds remaining
+        Engine->>Byoc: Enqueue fix_piece lease (implementer)
+        Byoc->>Runner: lease.offer (fix_piece)
+        Runner->>Platform: Push fix commits
+      else Approved
+        Engine->>Engine: Mark piece ready
+      end
     end
   end
-  loop Each review round, up to the limit
-    Runner->>Byoc: session.state parked, the turn ended with a pushed head
-    Engine->>Byoc: Queue a reviewer at the head of the PR
-    Byoc->>Runner: lease.offer, reviewer, round, head SHA
-    Runner->>Session: Check out the head, create the reviewer session
-    Session->>Runner: report_finding, then submit_review
-    Runner->>Byoc: tool.call submit_review
-    Byoc->>Engine: review.completed, the verdict bound to the head
-    alt Changes requested
-      Engine->>Platform: Findings comment, an effect
-      Engine->>Byoc: Queue the fix, resuming the parked implementer
-      Byoc->>Runner: lease.offer, resume, next epoch
-      Session->>Runner: Fix commits
-      Runner->>Platform: Push through token.get and git.pushed, as above
-    else Approved
-      Engine->>Engine: Piece ready
-    end
+  opt PR has merge conflicts
+    Engine->>Byoc: Enqueue resolve_conflicts lease
+    Byoc->>Runner: lease.offer (resolve_conflicts)
+    Runner->>Platform: Merge defaultBranch, resolve conflicts, push
   end
-  Engine->>Portal: Run ready_for_review, or waiting_for_merge
-  Owner->>Platform: Merge the PR of a piece
-  Engine->>Platform: Read the PR, every 30 or 60 seconds
-  Platform-->>Engine: Merged
-  Engine->>Byoc: Retire the sessions of the piece, queue its dependents
-  Note over Owner,Platform: Every PR merged or closed, then the run is completed
+  Byoc->>Platform: Rotate runner Copilot token when idle or stopped
+  Engine->>Portal: Run ready_for_review (owner explicitly merges in portal or on GitHub)
 ```
 
 ## Legend
 
 | Look | Meaning |
 |---|---|
-| Solid arrow | A call, a link message or a write |
-| Dashed arrow | A reply |
-| `loop`, `opt`, `alt` boxes | Implementers as room allows; a question; review rounds and their verdicts |
+| Solid arrow | JSON-RPC message over iroh QUIC, HTTP API call, or GitHub API/Git operation |
+| Dashed arrow | Reply or tool result |
+| `loop`, `opt`, `alt` boxes | Sequential piece passes, `ask_owner` interaction, review rounds, and conflict resolution |
 
 ## Notes
 
-- Everything drawn is planned: `main` has no runner, leases or pieces. Parking depends on BYOC Proof 4; without it a session ends with its turn, and a fix or an answer starts a new session from the branch head.
-- `Engine` to `Platform` arrows go through the connector. Every write is an effect in the ledger, reserved first, confirmed by the platform's reference and marked; filing effects are run-wide, the push, pull request and findings comment belong to their piece.
-- Room: each `lease.offer` follows a scheduler pass. A ready session waits in one queue for the account, oldest first, until its runner has room and fewer than the account limit (3 by default) run; parked sessions take no room. Waits show as `session.queued` (ADR 0020, proposed).
-- On Azure DevOps, filing creates child work items with dependency links, and each push gets a fresh Entra token ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). On GitHub, each piece is a sub-issue with `blocked_by` dependencies, and its draft PR says `Fixes` and the sub-issue's number.
-- After the last round's fix the piece is ready without another review. A verdict on a head that has moved is discarded and the round restarts.
-- Not drawn: the planner's revisions (the planner resumes like the answer path), steer, retries, a lost runner and moving the run, stop. They are in the [design](../../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md), [S11](s11-stop-and-recovery.md) and [M4](m4-runner-and-lease-states.md); tool calls are in [S9](s9-mcp-tool-call.md).
-- Proposed names: the lease fields piece, round, session branch and `resume`, for the BYOC runner design.
+- **v1 single-PR runtime parity (2026-12-13 proposed amendment to ADR 0019):** Implemented in `src/server/runs/byoc/`, `src/server/byoc/`, and `src-byoc/runner/`. All passes for a run share one branch (`factory/issue-<N>-<8-char-runId>`) and one draft PR, while multiple runs on different issues execute in parallel across runner capacity up to `account_session_limit` (default `3`). Zero repository code or `git` runs on the Factory host: all path and plan/review validations read pushed commits via the GitHub API.
+- **Deferred multi-PR swarm & parking:** Sub-issue filing with `blocked_by`, parallel per-piece draft PRs, `waiting_for_merge`, Azure DevOps connectors, and cross-container session parking (ADR 0019) remain deferred to a follow-up slice; the `sessions.v1` / `mcp.shim.v1` lease/epoch wire protocol already supports them without redesign.
+- **Recovery & stop:** Transient QUIC drops readopt live sessions on `hello.heldSessions` with bumped epochs and replay unacknowledged `outbox.jsonl` events + undelivered `question.answer` replies. Stopping a run invokes `lease.revoke` and rotates the runner's Copilot token.
+- MCP tool calls during any pass are drawn in [S9](s9-mcp-tool-call.md); runner/lease state transitions are in [M4](m4-runner-and-lease-states.md).
 
 ## Sources
 
-[ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [BYOC runs and dispatch design](../../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [S7](s7-pair-a-runner.md) · [L3](l3-issue-to-prs-byoc.md)
+[ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (including 2026-12-13 v1 amendment) · [BYOC runner and Software Factory runtime integration](../../superpowers/specs/2026-12-13-byoc-runtime-integration-design.md) · [BYOC runs and dispatch design](../../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [S7](s7-pair-a-runner.md) · [S9](s9-mcp-tool-call.md)
