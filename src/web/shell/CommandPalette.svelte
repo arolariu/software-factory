@@ -6,7 +6,7 @@
   let { open = $bindable(false), commands, onRun }: {
     open?: boolean;
     commands: readonly Command[];
-    onRun: (command: Command) => void;
+    onRun: (command: Command) => void | Promise<void>;
   } = $props();
 
   const uid = $props.id();
@@ -62,9 +62,7 @@
     void trackAction('ui.action.palette.execute', {
       'ui.component': 'CommandPalette',
       'operation.name': command.action.kind,
-    }, () => {
-      onRun(command);
-    });
+    }, () => onRun(command));
   }
 
   function onInputKey(event: KeyboardEvent) {

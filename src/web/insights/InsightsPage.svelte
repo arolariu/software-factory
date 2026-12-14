@@ -409,7 +409,8 @@
           {#if !drawerOpen}
             <button type="button" class="primary compact" onclick={() => { drawerOpen = true; }}>Open matching runs</button>
           {/if}
-          <button type="button" class="quiet-action" onclick={() => applyFilter({}, drawerOpen)}>Clear all</button>
+          <button type="button" class="quiet-action"
+            onclick={() => void trackAction('ui.action.insights.filter_change', { 'ui.component': 'InsightsPage', 'operation.name': 'clear' }, () => applyFilter({}, drawerOpen))}>Clear all</button>
         </div>
       </div>
     {/if}

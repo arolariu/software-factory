@@ -348,13 +348,11 @@
     }
   }
 
-  async function checkAccess(connectionId: string): Promise<void> {
+  async function performCheckAccess(connectionId: string): Promise<void> {
     checking = new Set([...checking, connectionId]);
     try {
-      await trackAction('ui.action.work.access_check', { 'ui.component': 'AppShell', 'connection.id': connectionId }, async () => {
-        const answer = await requestAccessCheck(connectionId, shellController.signal);
-        if (Array.isArray(answer?.items)) applyConnections(answer.items);
-      });
+      const answer = await requestAccessCheck(connectionId, shellController.signal);
+      if (Array.isArray(answer?.items)) applyConnections(answer.items);
     } catch (error) {
       if (accessProblem(error) === 'AUTH_REQUIRED') stopAccessChecks?.();
     } finally {
@@ -362,6 +360,12 @@
       next.delete(connectionId);
       checking = next;
     }
+  }
+
+  async function checkAccess(connectionId: string): Promise<void> {
+    await trackAction('ui.action.work.access_check', { 'ui.component': 'AppShell', 'connection.id': connectionId }, () =>
+      performCheckAccess(connectionId),
+    );
   }
 
   async function signOut() {
@@ -411,23 +415,27 @@
     else sessionStorage.setItem(scopeStorageKey, repoId);
   }
 
+  function applyScope(repoId: string | null) {
+    unknownRepository = false;
+    remember(repoId);
+    const entry = { scope: repoId };
+    const { view, scoped } = route;
+    const target = view && connections?.find((connection) => connection.repoId === repoId);
+    const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
+    if (view && target) {
+      const same = target.id === route.connectionId;
+      navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: !same, state: entry });
+    } else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
+    // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
+    else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
+  }
+
   function setScope(repoId: string | null) {
     void trackAction('ui.action.scope.change', {
       'ui.component': 'AppShell',
       'ui.scope_kind': repoId === null ? 'all' : 'repository',
     }, () => {
-      unknownRepository = false;
-      remember(repoId);
-      const entry = { scope: repoId };
-      const { view, scoped } = route;
-      const target = view && connections?.find((connection) => connection.repoId === repoId);
-      const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
-      if (view && target) {
-        const same = target.id === route.connectionId;
-        navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: !same, state: entry });
-      } else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
-      // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
-      else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
+      applyScope(repoId);
     });
   }
 
@@ -444,11 +452,11 @@
     navigation.go(`${pathname}${search}${hash}`);
   }
 
-  function runCommand(command: Command) {
+  function runCommand(command: Command): void | Promise<void> {
     switch (command.action.kind) {
       case 'navigate': navigation.go(command.action.href); break;
-      case 'scope': setScope(command.action.repoId); break;
-      case 'check-access': void checkAccess(command.action.connectionId); break;
+      case 'scope': applyScope(command.action.repoId); break;
+      case 'check-access': return performCheckAccess(command.action.connectionId);
       case 'shortcuts': shortcutsOpen = true; break;
     }
   }

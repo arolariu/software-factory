@@ -57,10 +57,7 @@
       controller = new AbortController();
       localBusy = true;
       try {
-        const result = await trackAction('ui.action.draft.assist', {
-          'ui.component': 'AiAssistance',
-          'operation.name': field || 'whole',
-        }, () => onGenerate(controller!.signal, context));
+        const result = await onGenerate(controller.signal, context);
         if (ticket === generation && !controller.signal.aborted && result !== undefined) onResult?.(result);
       } finally {
         if (ticket === generation) {
@@ -77,10 +74,7 @@
     localError = '';
     onBusyChange?.(true);
     try {
-      const result = await trackAction('ui.action.draft.assist', {
-        'ui.component': 'AiAssistance',
-        'operation.name': field || 'field',
-      }, () => onGenerate(controller!.signal, context));
+      const result = await onGenerate(controller.signal, context);
       if (options && (!Array.isArray(result) || result.some((value) => typeof value !== 'string' || !options.includes(value)))) {
         throw new Error('Invalid choice');
       }

@@ -2,7 +2,6 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { workModeLabel } from '../runs/labels.js';
   import { customRunLaunch, readRunOptions, type RunLaunch } from '../runs/run-api.js';
-  import { trackAction } from '../telemetry/actions.js';
 
   type WorkMode = keyof ApiDto<'runOptions'>['workModes'];
 
@@ -97,13 +96,7 @@
     if (!launch || loading) return;
     const confirmed = launch;
     open = false;
-    void trackAction('ui.action.run.launch_custom', {
-      'ui.component': 'CustomRunDialog',
-      'connection.id': connectionId,
-      'run.mode': confirmed.workMode,
-    }, () => {
-      onConfirm(confirmed);
-    });
+    onConfirm(confirmed);
   }
 </script>
 

@@ -43,7 +43,7 @@
     hasPage: boolean;
     highlightRunId: string | null;
     onClose: () => void;
-    onSelectFilter: (next: InsightsFilter) => void;
+    onSelectFilter: (next: InsightsFilter) => void | Promise<void>;
     onLoadMore: () => void;
     onRetry: () => void;
     onRefreshSnapshot: () => void;
@@ -102,9 +102,7 @@
     void trackAction('ui.action.insights.filter_change', {
       'ui.component': 'InsightsRunsDrawer',
       'operation.name': String(dimension),
-    }, () => {
-      onSelectFilter(next);
-    });
+    }, () => onSelectFilter(next));
   }
 
   async function removeDimension(dimension: keyof InsightsFilter | 'time'): Promise<void> {
@@ -119,9 +117,7 @@
     void trackAction('ui.action.insights.filter_change', {
       'ui.component': 'InsightsRunsDrawer',
       'operation.name': `remove_${String(dimension)}`,
-    }, () => {
-      onSelectFilter(next);
-    });
+    }, () => onSelectFilter(next));
     await tick();
     const target = dimension === 'model' ? modelFilter : dimension === 'stage' ? stageFilter : dimension === 'bucket' ? bucketFilter : clearButton;
     target?.focus();
@@ -186,7 +182,8 @@
               onclick={() => void removeDimension('state')}><span>Outcome: {outcomeTone(filter.state).label}</span><span aria-hidden="true">Remove</span></button>
           {/if}
         </div>
-        <button type="button" class="quiet-action" bind:this={clearButton} onclick={() => onSelectFilter({})}>Clear filters</button>
+        <button type="button" class="quiet-action" bind:this={clearButton}
+          onclick={() => void trackAction('ui.action.insights.filter_change', { 'ui.component': 'InsightsRunsDrawer', 'operation.name': 'clear' }, () => onSelectFilter({}))}>Clear filters</button>
       </div>
 
       <div class="filter-rail">
@@ -248,7 +245,7 @@
                         <th scope="row">
                           <button type="button" class="table-action"
                             aria-label={`Show runs for ${row.model}, ${stageLabel(row.stage)}`}
-                            onclick={() => onSelectFilter({ model: row.model, stage: row.stage })}>
+                            onclick={() => void trackAction('ui.action.insights.filter_change', { 'ui.component': 'InsightsRunsDrawer', 'operation.name': 'breakdown' }, () => onSelectFilter({ model: row.model, stage: row.stage }))}>
                             {`${row.model} · ${stageLabel(row.stage)}`}
                           </button>
                         </th>

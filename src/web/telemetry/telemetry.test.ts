@@ -4,18 +4,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../shared/api/telemetry-schemas.js';
+import AppShell from '../AppShell.svelte';
 import { readPortal } from '../portal-read.js';
 import { listJobs } from '../jobs/jobs-client.js';
 import { loadFactoryCatalogs } from '../jobs/jobs-model.js';
 import JobsPage from '../jobs/JobsPage.svelte';
 import { openRunConsoleStream } from '../runs/console-client.js';
 import RunLaunch from '../runs/RunLaunch.svelte';
+import RunView from '../runs/RunView.svelte';
 import { sendStore } from '../settings/capability-client.js';
 import { readRunners, updateByocSettings } from '../settings/runners-client.js';
 import RunnersPage from '../settings/RunnersPage.svelte';
 import { shellContext } from '../shell/context.js';
 import { createNavigation } from '../shell/navigation.svelte.js';
-import ScopePicker from '../shell/ScopePicker.svelte';
 import Workbench from '../Workbench.svelte';
 import InsightsPage from '../insights/InsightsPage.svelte';
 import { trackAction } from './actions.js';
@@ -1067,6 +1068,7 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
       );
       expect(childPost).toBeDefined();
     }
+    expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
     expect(JSON.stringify(records)).not.toContain('Secret internal title should not leak');
   });
 
@@ -1253,9 +1255,10 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
       );
       expect(childPost).toBeDefined();
     }
+    expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
   });
 
-  it('wraps ScopePicker selection and InsightsPage range/drawer actions with safe attributes only', async () => {
+  it('tracks AppShell ScopePicker selection and InsightsRunsDrawer filter reload without double-counting', async () => {
     const agg = {
       runs: 1, measuredRuns: 1, sessions: 1, credits: 2.5, averageCreditsPerRun: 2.5,
       premiumRequests: 1, unmeasuredRuns: 0, unmeasuredSessions: 0,
@@ -1275,6 +1278,28 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
       if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
       if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-ins' });
       if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/build') return Response.json({ revision: null, builtAt: null, runUrl: null });
+      if (url === '/api/me') return Response.json({ user: { login: 'owner', displayName: 'Owner', avatarUrl: null } });
+      if (url === '/api/connections') {
+        return Response.json({
+          items: [{
+            id: 'conn-1', repoId: 'repo-1', name: 'org/private-repo', provider: 'github', host: 'github.com',
+            repositoryUrl: 'https://github.com/org/private-repo', accountLabel: 'me', state: 'connected', access: 'checked',
+          }],
+        });
+      }
+      if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
+      if (url === '/api/runners') {
+        return Response.json({
+          gateway: { state: 'ready', reason: null, endpointId: 'ep-1', directAddresses: [], relayUrl: null },
+          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
+          runners: [],
+        });
+      }
+      if (url.startsWith('/api/runs?')) return Response.json({ items: [], nextCursor: null });
+      if (url.startsWith('/api/settings/') || url === '/api/skills' || url === '/api/mcp-servers') {
+        return Response.json({ items: [] });
+      }
       if (url.startsWith('/api/insights?')) return Response.json(insightsSummary);
       if (url.startsWith('/api/insights/runs?')) return Response.json({ items: [], nextCursor: null });
       return Response.json({});
@@ -1284,56 +1309,186 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
     await activeHandle.ready;
 
-    // 1. ScopePicker selection
-    const onChoose = vi.fn();
-    mountComponent(ScopePicker, {
-      connections: [{
-        id: 'conn-1', repoId: 'repo-1', name: 'private-repo', provider: 'github', host: 'github.com',
-        repositoryUrl: 'https://github.com/org/private-repo', accountLabel: 'me', state: 'connected', access: 'checked',
-      }],
-      scope: null,
-      open: true,
-      onChoose,
-    });
-    await page.getByRole('button', { name: /private-repo/ }).click();
-    expect(onChoose).toHaveBeenCalledWith('repo-1');
+    const originalUrl = location.href;
+    const originalTitle = document.title;
+    try {
+      // 1. ScopePicker selection inside AppShell — single ui.action.scope.change span & metric
+      history.replaceState(null, '', '/insights');
+      sessionStorage.removeItem('factory.scope');
+      const shellMount = mountComponent(AppShell, {});
+      const scopeTrigger = page.getByRole('button', { name: 'All repositories' });
+      await expect.element(scopeTrigger).toBeVisible();
+      await vi.waitFor(() => {
+        expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/connections')).toBe(true);
+      });
+      await scopeTrigger.click();
+      const repoOption = page.getByRole('button', { name: /private-repo/ });
+      await expect.element(repoOption).toBeVisible();
+      await repoOption.click();
 
-    // 2. InsightsPage range change + drawer open
-    mountComponent(InsightsPage, {}, shellContext({ scope: null, scopeName: null }));
-    const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
-    await expect.element(inspectBtn).toBeVisible();
-    await inspectBtn.click();
-    await expect.element(page.getByRole('heading', { name: /Matching runs/ })).toBeVisible();
-    await page.getByLabelText('Date range').selectOptions('30d');
-    await vi.waitFor(() => {
-      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('range=30d'))).toBe(true);
+      // Unmount AppShell before testing standalone InsightsPage drawer & range controls
+      await unmount(shellMount.app);
+      shellMount.target.remove();
+      mounted.pop();
+
+      // 2. InsightsPage drawer open, InsightsRunsDrawer awaited filter change, and range change
+      mountComponent(InsightsPage, {}, shellContext({ scope: null, scopeName: null }));
+      const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
+      await expect.element(inspectBtn).toBeVisible();
+      await inspectBtn.click();
+      await expect.element(page.getByRole('heading', { name: /Matching runs/ })).toBeVisible();
+
+      // Change model filter inside InsightsRunsDrawer — must await /api/insights/runs & emit once
+      await page.getByLabelText('Filter model').selectOptions('gpt-5');
+      await vi.waitFor(() => {
+        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/insights/runs?') && String(u).includes('model=gpt-5'))).toBe(true);
+      });
+
+      await page.getByLabelText('Date range').selectOptions('30d');
+      await vi.waitFor(() => {
+        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('range=30d'))).toBe(true);
+      });
+      await vi.waitFor(() => {
+        expect(page.getByLabelText('Date range').element()).toHaveValue('30d');
+      });
+
+      await activeHandle.flush();
+      const records = allIngestedRecords(fetchMock.mock.calls);
+
+      // Scope click: exactly 1 ui.action.scope.change span, 0 scope.select spans, 1 metric
+      const scopeSpans = records.filter(
+        (r): r is Extract<BrowserIngestRecord, { signal: 'trace' }> =>
+          r.signal === 'trace' && r.name.startsWith('ui.action.scope.'),
+      );
+      expect(scopeSpans).toHaveLength(1);
+      expect(scopeSpans[0]!.name).toBe('ui.action.scope.change');
+      expect(scopeSpans[0]!.attrs['ui.scope_kind']).toBe('repository');
+
+      const scopeMetrics = records.filter(
+        (r) => r.signal === 'metric' && r.name === 'ui.actions.count' && String(r.attrs['ui.action']).startsWith('ui.action.scope.'),
+      );
+      expect(scopeMetrics).toHaveLength(1);
+
+      // Drawer open: child GET /api/insights/runs linked to drawer_open span
+      const drawerSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.drawer_open');
+      expect(drawerSpan).toBeDefined();
+      if (drawerSpan?.signal === 'trace') {
+        const childRunsGet = records.find(
+          (r) =>
+            r.signal === 'trace' &&
+            r.name === 'ui.http.request' &&
+            r.attrs['http.route'] === '/api/insights/runs' &&
+            r.traceId === drawerSpan.traceId &&
+            r.parentSpanId === drawerSpan.spanId,
+        );
+        expect(childRunsGet).toBeDefined();
+      }
+
+      // InsightsRunsDrawer filter change: exactly 1 span & 1 metric, and awaits child GET /api/insights/runs
+      const filterSpans = records.filter((r) => r.signal === 'trace' && r.name === 'ui.action.insights.filter_change');
+      expect(filterSpans).toHaveLength(1);
+      const filterSpan = filterSpans[0]!;
+      if (filterSpan.signal === 'trace') {
+        const childFilteredRunsGet = records.find(
+          (r) =>
+            r.signal === 'trace' &&
+            r.name === 'ui.http.request' &&
+            r.attrs['http.route'] === '/api/insights/runs' &&
+            r.traceId === filterSpan.traceId &&
+            r.parentSpanId === filterSpan.spanId,
+        );
+        expect(childFilteredRunsGet).toBeDefined();
+      }
+      const filterMetrics = records.filter(
+        (r) => r.signal === 'metric' && r.name === 'ui.actions.count' && r.attrs['ui.action'] === 'ui.action.insights.filter_change',
+      );
+      expect(filterMetrics).toHaveLength(1);
+
+      // Range change: 1 span & 1 metric
+      const rangeSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.range_change');
+      expect(rangeSpan).toBeDefined();
+      const totalActionMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
+      expect(totalActionMetrics).toHaveLength(4); // scope.change + drawer_open + filter_change + range_change
+      expect(JSON.stringify(records)).not.toContain('private-repo');
+    } finally {
+      history.replaceState(null, '', originalUrl);
+      document.title = originalTitle;
+      sessionStorage.removeItem('factory.scope');
+    }
+  });
+
+  it('emits exactly one ui.action and ui.actions.count metric for ConflictRecovery submit inside RunView', async () => {
+    const ok = { available: true as const };
+    const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
+    const detail: ApiDto<'runDetail'> = {
+      run: {
+        runId: 'run-99', workItemKey: '42', title: 'Resolve merge conflicts',
+        issueUrl: 'https://github.com/contoso/repo/issues/42',
+        state: 'needs_attention', workMode: 'github_managed', pieceCounts: {},
+        liveSessions: 0, usage: { measured: 1, unmeasuredSessions: 0 },
+        updatedAt: '2026-12-03T12:00:00.000Z',
+      },
+      pull: { number: 84, url: 'https://github.com/contoso/repo/pull/84' },
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'gpt-5', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
+      attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null },
+      plan: null, previousPlan: null, revisionsLeft: 1, pieces: [], sessions: [],
+      actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: ok, retryConflicts: ok },
+      activity: [], observedAt: '2026-12-03T12:00:00.000Z',
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-conflict' });
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      if (url === '/api/runs/run-99') return Response.json(detail);
+      if (url === '/api/runs/run-99/actions' && init?.method === 'POST') {
+        return Response.json({ accepted: true }, { status: 202 });
+      }
+      return Response.json({});
     });
+    vi.stubGlobal('fetch', fetchMock);
+
+    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    await activeHandle.ready;
+
+    mountComponent(RunView, {
+      runId: 'run-99',
+      lifetime: new AbortController().signal,
+      onAccessLost: () => false,
+    });
+
+    const openBtn = page.getByRole('button', { name: 'Re-launch with instructions' });
+    await expect.element(openBtn).toBeVisible();
+    await openBtn.click();
+    await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u, init]) => String(u) === '/api/runs/run-99/actions' && init?.method === 'POST')).toBe(true);
+    });
+    await expect.element(page.getByText('Re-launching conflict resolution.')).toBeVisible();
 
     await activeHandle.flush();
     const records = allIngestedRecords(fetchMock.mock.calls);
 
-    const scopeSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.scope.select');
-    expect(scopeSpan).toBeDefined();
-    if (scopeSpan?.signal === 'trace') {
-      expect(scopeSpan.attrs['ui.scope_kind']).toBe('repository');
-    }
-
-    const drawerSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.drawer_open');
-    expect(drawerSpan).toBeDefined();
-    if (drawerSpan?.signal === 'trace') {
-      const childRunsGet = records.find(
-        (r) =>
-          r.signal === 'trace' &&
-          r.name === 'ui.http.request' &&
-          r.attrs['http.route'] === '/api/insights/runs' &&
-          r.traceId === drawerSpan.traceId &&
-          r.parentSpanId === drawerSpan.spanId,
-      );
-      expect(childRunsGet).toBeDefined();
-    }
-
-    const rangeSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.range_change');
-    expect(rangeSpan).toBeDefined();
-    expect(JSON.stringify(records)).not.toContain('private-repo');
+    const actionSpans = records.filter(
+      (r): r is Extract<BrowserIngestRecord, { signal: 'trace' }> =>
+        r.signal === 'trace' && r.name.startsWith('ui.action.'),
+    );
+    expect(actionSpans).toHaveLength(1);
+    const actionSpan = actionSpans[0]!;
+    expect(actionSpan.name).toBe('ui.action.run.conflict_recovery');
+    const childActionPost = records.find(
+      (r) =>
+        r.signal === 'trace' &&
+        r.name === 'ui.http.request' &&
+        r.attrs['http.request.method'] === 'POST' &&
+        r.attrs['http.route'] === '/api/runs/:id/actions' &&
+        r.traceId === actionSpan.traceId &&
+        r.parentSpanId === actionSpan.spanId,
+    );
+    expect(childActionPost).toBeDefined();
+    const actionMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
+    expect(actionMetrics).toHaveLength(1);
   });
 });

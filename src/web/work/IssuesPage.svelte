@@ -544,43 +544,52 @@
     } : null;
   }
 
-  async function startPendingRun() {
+  async function runPendingStart(): Promise<void> {
     if (runStartBusy || !pendingRun) return;
     runStartBusy = true;
     const pending = pendingRun;
     pendingRun = { ...pending, error: '' };
     let attempted = pending;
     try {
-      await trackAction('ui.action.run.launch', {
-        'ui.component': 'IssuesPage',
-        'connection.id': pending.connection.id,
-        ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
-      }, async () => {
-        const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal);
-        const launch = pending.launch ?? (options && defaultRunLaunch(options));
-        if (!launch) throw new Error('Run options unavailable');
-        attempted = { ...pending, launch };
-        pendingRun = attempted;
-        const receipt = await startRun(pending.connection.id, {
-          startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
-        }, loader.signal);
-        const runId = confirmedRunId(receipt);
-        createdRows = createdRows.map((row) =>
-          row.connection.id === pending.connection.id && row.item.key === pending.issue.key
-            ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } }
-            : row);
-        startedRunId = runId;
-        syncNote = `✨ Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.`;
-        pendingRun = null;
-        shell.refreshSummary?.();
-      });
-    } catch {
+      const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal);
+      const launch = pending.launch ?? (options && defaultRunLaunch(options));
+      if (!launch) throw new Error('Run options unavailable');
+      attempted = { ...pending, launch };
+      pendingRun = attempted;
+      const receipt = await startRun(pending.connection.id, {
+        startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
+      }, loader.signal);
+      const runId = confirmedRunId(receipt);
+      createdRows = createdRows.map((row) =>
+        row.connection.id === pending.connection.id && row.item.key === pending.issue.key
+          ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } }
+          : row);
+      startedRunId = runId;
+      syncNote = `✨ Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.`;
+      pendingRun = null;
+      shell.refreshSummary?.();
+    } catch (error) {
       pendingRun = {
         ...attempted,
         error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
       };
+      throw error;
     } finally {
       runStartBusy = false;
+    }
+  }
+
+  async function startPendingRun() {
+    if (runStartBusy || !pendingRun) return;
+    const pending = pendingRun;
+    try {
+      await trackAction('ui.action.run.launch', {
+        'ui.component': 'IssuesPage',
+        'connection.id': pending.connection.id,
+        ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
+      }, () => runPendingStart());
+    } catch {
+      // pendingRun.error is already set by runPendingStart.
     }
   }
 
@@ -817,58 +826,69 @@
     createBusy = true;
     createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
+    const actionName = launch ? 'ui.action.run.launch_custom' : 'ui.action.work.issue_create';
+    const actionAttrs = {
+      'ui.component': 'IssuesPage',
+      'connection.id': conn.id,
+      ...(launch ? { 'run.mode': launch.workMode } : {}),
+      ...(shouldStart && !launch ? { 'operation.name': 'create_and_start' } : {}),
+    };
     try {
-      const { issue, description } = await trackAction('ui.action.work.issue_create', {
-        'ui.component': 'IssuesPage',
-        'connection.id': conn.id,
-      }, async () => {
-        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
-        const labels = [...newLabels];
-        const payload: ApiDto<'createIssue'> = { title };
-        if (newBody.trim()) payload.body = newBody.trim();
-        if (labels.length > 0) payload.labels = labels;
-        if (referencedReceipts.length) {
-          payload.attachmentBatchId = attachmentBatch;
-          payload.attachmentReceiptIds = referencedReceipts.map((receipt) => receipt.id);
+      await trackAction(actionName, actionAttrs, async () => {
+        let created: ApiDto<'issueCreated'>;
+        try {
+          const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+          const labels = [...newLabels];
+          const payload: ApiDto<'createIssue'> = { title };
+          if (newBody.trim()) payload.body = newBody.trim();
+          if (labels.length > 0) payload.labels = labels;
+          if (referencedReceipts.length) {
+            payload.attachmentBatchId = attachmentBatch;
+            payload.attachmentReceiptIds = referencedReceipts.map((receipt) => receipt.id);
+          }
+          created = await readPortal<ApiDto<'issueCreated'>>(
+            `/api/connections/${encodeURIComponent(conn.id)}/issues`,
+            loader.signal,
+            {
+              method: 'POST',
+              headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            },
+          );
+        } catch (error) {
+          createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
+          throw error;
         }
-        return readPortal<ApiDto<'issueCreated'>>(
-          `/api/connections/${encodeURIComponent(conn.id)}/issues`,
-          loader.signal,
-          {
-            method: 'POST',
-            headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          },
-        );
+        const { issue, description } = created;
+        createdRows = [{ connection: conn, item: issue, description }, ...createdRows];
+        syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
+        aiPrompt = '';
+        newTitle = '';
+        newBody = '';
+        receipts = [];
+        attachmentBatch = crypto.randomUUID();
+        attachmentConnectionId = '';
+        newLabels = [];
+        previousDraft = null;
+        previousFields = {};
+        aiNote = '';
+        bodyPreview = false;
+        creating = false;
+        switchState('open');
+        expandedKey = rowId(conn.id, issue.key);
+        detailReads.next();
+        detailLoading = false;
+        detailError = '';
+        startedRunId = null;
+        detail = createdDetail({ connection: conn, item: issue });
+        if (requestId) {
+          pendingRun = { connection: conn, issue, requestId, launch, error: '' };
+          syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
+          await runPendingStart();
+        } else shell.refreshSummary?.();
       });
-      createdRows = [{ connection: conn, item: issue, description }, ...createdRows];
-      syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
-      aiPrompt = '';
-      newTitle = '';
-      newBody = '';
-      receipts = [];
-      attachmentBatch = crypto.randomUUID();
-      attachmentConnectionId = '';
-      newLabels = [];
-      previousDraft = null;
-      previousFields = {};
-      aiNote = '';
-      bodyPreview = false;
-      creating = false;
-      switchState('open');
-      expandedKey = rowId(conn.id, issue.key);
-      detailReads.next();
-      detailLoading = false;
-      detailError = '';
-      startedRunId = null;
-      detail = createdDetail({ connection: conn, item: issue });
-      if (requestId) {
-        pendingRun = { connection: conn, issue, requestId, launch, error: '' };
-        syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
-        await startPendingRun();
-      } else shell.refreshSummary?.();
     } catch {
-      createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
+      // createError or pendingRun.error is already set by the failing phase.
     } finally {
       createBusy = false;
     }
