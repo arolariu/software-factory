@@ -1,9 +1,9 @@
 <script lang="ts">
-  import type { ApiDto } from '../shared/api/schemas.js';
+  import type { ActiveSessionSummary, ApiDto } from '../shared/api/schemas.js';
   import { formatAiCredits, formatUsage } from './format/units.js';
   import When from './format/When.svelte';
   import { readPortal, requestVersion } from './portal-read.js';
-  import { readReport } from './report-read.svelte.js';
+  import { readActiveSessions } from './report-read.svelte.js';
   import ReportFrame from './ReportFrame.svelte';
   import Coverage from './shell/Coverage.svelte';
   import { useShell } from './shell/context.js';
@@ -14,7 +14,7 @@
 
   const shell = useShell();
 
-  type Session = ApiDto<'activeSessions'>['sessions'][number];
+  type Session = ActiveSessionSummary['sessions'][number];
   const attention = ['waiting_input', 'needs_auth', 'needs_recovery'] as const;
   const states: readonly Session['state'][] = [...attention, 'queued', 'starting', 'running', 'publishing', 'stopping', 'unverified'];
   const cloudUnavailable = 'GitHub status unavailable.';
@@ -34,7 +34,7 @@
   let checkingCloud = $state(false);
   let recordableOutcome = $state<ApiDto<'cloudTaskStatus'>['recordableOutcome']>();
   const detailVersion = requestVersion();
-  const report = readReport<'activeSessions'>('/api/active-sessions', 'Active Sessions are unavailable. Try again later.', closeTask);
+  const report = readActiveSessions(closeTask);
   const results = $derived(report.data);
   const repositories = $derived(new Map(results?.repositories.map((repo) => [repo.id, repo.name])));
   const unchecked = $derived(results?.unchecked ?? []);

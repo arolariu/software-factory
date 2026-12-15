@@ -12,7 +12,6 @@ import {
 } from '../../provider-http.js';
 
 export type ApiVersion = '2022-11-28' | '2026-03-10';
-export type ContentMediaType = 'application/vnd.github.object+json';
 export type Query = Record<string, string | number | readonly (string | number)[]>;
 export interface GitHubRest {
   request<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string,

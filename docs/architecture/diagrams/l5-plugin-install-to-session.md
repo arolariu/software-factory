@@ -1,5 +1,7 @@
 # L5 · Plugin install to session
 
+> **Proposed delivery.** Installing a plugin does not currently load it into an issue run.
+
 **Question it answers:** who does what, step by step, from the owner installing a plugin to a BYOC session that sees the loadout plugin and calls one of the plugin's MCP tools?
 
 ```mermaid

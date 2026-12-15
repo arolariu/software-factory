@@ -45,6 +45,7 @@ src/shared/api/**
 !src/shared/jobs-schema.test.ts
 !src/shared/line-diff.ts
 !src/shared/line-diff.test.ts
+!src/shared/loadout-limits.ts
 !src/server/
 src/server/**
 !src/server/bootstrap.ts
@@ -136,8 +137,6 @@ src/server/tasks/**
 !src/server/tasks/copilot-cloud-trial.test.ts
 !src/server/tasks/copilot-portal-trial.ts
 !src/server/tasks/copilot-portal-trial.test.ts
-!src/server/persistence/task-controls.ts
-!src/server/persistence/task-controls.test.ts
 !src/server/persistence/task-start.ts
 !src/server/persistence/task-start.test.ts
 !src/server/persistence/task-reads.ts
@@ -224,8 +223,6 @@ src/server/capabilities/**
 src/server/repositories/**
 !src/server/repositories/access-checks.ts
 !src/server/repositories/access-checks.test.ts
-!src/server/repositories/documentation-cache.ts
-!src/server/repositories/documentation-cache.test.ts
 !src/server/repositories/documentation-selection.ts
 !src/server/repositories/documentation-selection.test.ts
 !src/server/repositories/github-documentation.ts
@@ -238,7 +235,6 @@ src/server/repositories/**
 !src/server/repositories/cursors.ts
 !src/server/repositories/github.ts
 !src/server/repositories/issue-updates.ts
-!src/server/repositories/issue-updates.test.ts
 !src/server/repositories/sync.ts
 !src/server/repositories/sync.test.ts
 !src/server/repositories/artifact-branch-store.ts
@@ -330,8 +326,6 @@ src/server/runs/**
 !src/server/runs/instructions.test.ts
 !src/server/runs/states.ts
 !src/server/runs/states.test.ts
-!src/server/runs/scheduler.ts
-!src/server/runs/scheduler.test.ts
 !src/server/runs/review-policy.ts
 !src/server/runs/review-policy.test.ts
 !src/server/runs/checks.ts
@@ -470,8 +464,6 @@ src/web/**
 !src/web/markdown.test.ts
 !src/web/ActiveSessions.svelte
 !src/web/ActiveSessions.test.ts
-!src/web/Statistics.svelte
-!src/web/Statistics.test.ts
 !src/web/ReportFrame.svelte
 !src/web/report-read.svelte.ts
 !src/web/shell/

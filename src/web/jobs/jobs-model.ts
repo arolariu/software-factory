@@ -73,7 +73,7 @@ export const availableTimezones: readonly string[] = [
 ];
 
 export const runtimeLabels: Record<JobRuntime, string> = {
-  byoc: 'BYOC Runner',
+  byoc: 'BYOC (definition only)',
   factory_managed: 'Factory-managed',
   github_managed: 'GitHub-managed',
 };
@@ -82,6 +82,12 @@ export const outputPolicyLabels: Record<OutputPolicy, string> = {
   report_only: 'Report only',
   draft_issues: 'Draft issues',
   draft_pr: 'Draft PR',
+};
+
+export const outputPolicyHints: Record<OutputPolicy, string> = {
+  report_only: 'Factory-managed saves the report on the artifact branch.',
+  draft_issues: 'Factory-managed saves drafts on the artifact branch. You choose which issues to publish.',
+  draft_pr: 'GitHub-managed creates a tracking issue with your instructions and assigns it to Copilot when the job runs.',
 };
 
 export const starterTemplates: readonly JobTemplate[] = [

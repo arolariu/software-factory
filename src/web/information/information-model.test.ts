@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { informationMapNodes, informationRecordIds } from './information-content.js';
+import { informationMapNodes, informationRecords } from './information-content.js';
 import {
   defaultRecordForSection,
   evidenceStepForRecord,
@@ -15,7 +15,7 @@ describe('Information page selection model', () => {
   it('maps every switchyard node to a reachable record in the matching section', () => {
     for (const node of informationMapNodes) {
       const selection = selectionForRecord(node.recordId);
-      expect(informationRecordIds).toContain(node.recordId);
+      expect(informationRecords[node.recordId].id).toBe(node.recordId);
       expect(selection.record).toBe(node.recordId);
       expect(selection.section).toBe(node.section);
     }
@@ -28,23 +28,18 @@ describe('Information page selection model', () => {
     expect(runtimeForRecord('factory-managed')).toBe('factory');
     expect(runtimeForRecord('runtime-contract')).toBeNull();
 
-    const routeStages = [
-      'github-plan', 'github-implement', 'github-review',
-      'factory-direct', 'factory-implement', 'factory-review',
-      'byoc-plan', 'byoc-implement', 'byoc-review',
-    ];
-    expect(routeStages.every((record) => informationRecordIds.includes(record as never))).toBe(true);
-    expect(informationRecordIds).not.toContain('plan');
-    expect(informationRecordIds).not.toContain('implement');
-    expect(informationRecordIds).not.toContain('review');
+    for (const stage of ['plan', 'implement', 'review'] as const) {
+      expect(informationRecords).not.toHaveProperty(stage);
+      for (const runtime of ['github', 'factory', 'byoc'] as const) {
+        expect(informationRecords[recordForStage(stage, runtime)]).toMatchObject({ stage, runtime });
+      }
+    }
   });
 
   it('opens one stable default record for each accordion section', () => {
     expect(defaultRecordForSection('factory')).toBe('factory');
     expect(defaultRecordForSection('runtimes')).toBe('runtime-contract');
     expect(defaultRecordForSection('path')).toBe('production-path');
-
-    expect(selectionForRecord('byoc-review')).toEqual(selectionForRecord('byoc-review'));
   });
 
   it('resolves runtime, stage and evidence-chain navigation targets cleanly', () => {

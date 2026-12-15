@@ -1,4 +1,4 @@
-import { isAlias, parseDocument, stringify, visit } from 'yaml';
+import { parseDocument, stringify, visit } from 'yaml';
 import { skillNamePattern } from './api/skill-name.js';
 
 export const agentPhases = ['planning', 'implementation', 'review', 'merging', 'general'] as const;
@@ -213,6 +213,3 @@ export function renameAgentMd(agentMd: string, name: string): string {
     body: parsed.body,
   });
 }
-
-// Re-export isAlias check helper only if needed; keep alias validation encapsulated inside parseAgentMd.
-export const isYamlAlias = isAlias;

@@ -9,6 +9,9 @@ amended_by: ["0015", "0017", "0022"]
 
 # BYOC credentials are issued on demand and rotated when the work ends
 
+> **Proposal for dispatched sessions.** The implementation supports a separate
+> [runner grant](../architecture/diagrams/s7-pair-a-runner.md), not per-lease issuance.
+
 A BYOC session needs two GitHub credentials, and the factory keeps both:
 
 - **a Copilot token,** which the Copilot runtime inside the session's container uses;
@@ -29,7 +32,7 @@ GitHub fixes these tokens' life at 8 hours, but refreshing one ends every copy o
 
 A refresh, for a rotation or because fewer than 70 minutes remain, ends the old token in every session that holds it. A runtime asks for a new token only when its own nears expiry. So after every refresh, the runner installs the new token in each running session, with the SDK's experimental `session.gitHubAuth.setCredentials`. A parked session gets it from its token provider when it resumes. If a proof shows that `setCredentials` doesn't work, refreshes wait until none of the runner's sessions is running.
 
-MCP server secrets travel for one session, and enter its container too.
+MCP server secrets stay with the factory; see [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md).
 
 ## Why
 
@@ -58,7 +61,8 @@ MCP server secrets travel for one session, and enter its container too.
 
 ## Consequences
 
-- **Accepted risk.** An agent can read the Copilot token in its container. Until the grant rotates, that token carries the App's repository permissions for the requester. MCP secrets in a container are readable in the same way. *(The requester's decision.)*
+- **Residual risk.** An agent in the proposed session container could read its
+  Copilot access token until the grant rotates. MCP credentials are not delivered.
 - **Pairing asks for one device approval,** for the runner's BYOC grant.
 - **The factory's token broker** checks the lease, the epoch and the run before every token, and refuses everything else.
 - **Rotation is serialized per grant,** because a refresh token works only once.
@@ -76,7 +80,7 @@ flowchart LR
     B -.->|rotates when the work ends| V
 ```
 
-See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md#tokens-and-rotation) and the [diagrams](../architecture/byoc-runner/README.md).
+See the [design](../superpowers/specs/2026-11-29-byoc-runner-design.md#tokens-and-rotation) and the [runner components](../architecture/diagrams/c3b-runner-components.md).
 
 ## Amendments
 

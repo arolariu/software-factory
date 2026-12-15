@@ -14,7 +14,7 @@ import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { createRunEffects } from '../persistence/run-effects.js';
-import { createRunStore } from '../persistence/run-store.js';
+import { createRunStore, type HydrateRunResult } from '../persistence/run-store.js';
 import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositories/artifact-github.js';
 import type { MetadataStore } from '../repositories/metadata-store.js';
 import type { MetadataSyncService } from '../repositories/metadata-sync.js';
@@ -43,7 +43,7 @@ import {
   toActivityEventDto,
 } from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
-import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
+import { hydrateRunSnapshot } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode, type RunRecord, type RunState, type RunSyncMode } from './types.js';
 import { recordRunStarted, recordRunTerminal } from '../telemetry/domain.js';
@@ -268,7 +268,7 @@ export function createRuns(deps: {
     connection: RunConnection;
     requesterId: string;
     onSteppedDown?: (runId: string) => void;
-  }): HydrateRunBlobResult {
+  }): HydrateRunResult {
     return hydrateRunSnapshot({
       snapshot: input.snapshot,
       blobSha: input.blobSha,

@@ -9,6 +9,11 @@ amended_by: []
 
 # Work items are drafted in offline sessions and published through the connector
 
+> **Proposal.** “Offline” refers to the session having no repository tools, not to
+> network access. [S4](../architecture/diagrams/s4-draft-and-publish-a-work-item.md)
+> shows the current composer, including optional documentation reads and attachment
+> writes before publication. Persistent conversations are not implemented.
+
 The owner writes a new work item in the factory with Copilot's help, as a draft that lives only in the factory. The draft talks to factory-managed offline local sessions that have no tools and no customizations; everything they know arrives in the prompt, from the sync snapshot and from the owner. Every accepted edit, by the owner or by the session, is a new version. When the owner clicks **Create**, the factory publishes that version through the connector as one effect in the effect ledger, so the work item is created exactly once, even across a restart.
 
 ## Context
@@ -71,10 +76,10 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 
 ## Diagrams
 
-- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [L4 · Draft to published work item](../architecture/diagrams/l4-draft-to-published-work-item.md) · [M3 · Draft states](../architecture/diagrams/m3-draft-states.md)
+- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [M3 · Draft states](../architecture/diagrams/m3-draft-states.md)
 
 ## References
 
-- [Factory-managed runtime and work-item drafting design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)
-- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md)
+- [persistent drafting proposal](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)
+- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
 - PR #20, the portal control room: https://github.com/arolariu/software-factory/pull/20 · PR #22, tool-less sessions and neutralization: https://github.com/arolariu/software-factory/pull/22

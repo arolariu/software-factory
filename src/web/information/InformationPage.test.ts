@@ -38,9 +38,9 @@ it('renders the field report from local data without changing product state', as
 
   await expect.element(page.getByRole('heading', { name: 'Information', level: 1 })).toBeVisible();
   await expect.element(page.getByRole('heading', {
-    name: 'The product is the trail from owner intent to pull-request evidence.',
+    name: 'You approve the plan and decide when to merge.',
   })).toBeVisible();
-  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Two runtimes can work on GitHub issues.' })).toBeVisible();
 
   const switchyard = target.querySelector('[aria-label="Software Factory runtime switchyard"]');
   const report = target.querySelector('[aria-label="Software Factory Information report"]');
@@ -53,10 +53,8 @@ it('renders the field report from local data without changing product state', as
   await expect.element(table).toBeVisible();
   expect(table.getByRole('columnheader').elements()).toHaveLength(11);
 
-  const text = target.textContent ?? '';
-  expect(text).toContain('Software Factory communicates with the sessions using AHP.');
-  expect(text).toContain('Copilot SDK');
-  expect(text).toContain('bi-directional');
+  expect(switchyard?.textContent).toContain('BYOC (planned)');
+  expect(target.textContent).not.toContain('Azure DevOps');
   expect(fetchMock).not.toHaveBeenCalled();
   expect(location.href).toBe(href);
 });
@@ -66,11 +64,9 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
   vi.stubGlobal('fetch', fetchMock);
   app = mount(InformationPage, { target });
 
-  clickImmediately('Open BYOC runtime information');
-  await expect.element(page.getByRole('heading', { name: 'BYOC puts deeper work on owner compute.' })).toBeVisible();
-  expect(target.textContent).toContain(
-    'An installable Rust-based worker creates, hosts, maintains, and orchestrates Copilot sessions.',
-  );
+  clickImmediately('Open BYOC runtime information (execution planned)');
+  await expect.element(page.getByRole('heading', { name: 'You can pair a BYOC runner, but not start a run on it.' })).toBeVisible();
+  expect(target.textContent).toContain('An online runner cannot execute issue runs or scheduled jobs.');
   expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
   expect(target.querySelectorAll('path[data-runtime-route][data-active="true"]')).toHaveLength(1);
 
@@ -87,7 +83,7 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
 
   await page.getByRole('button', { name: 'Open the BYOC implementation stage' }).click();
   await expect.element(page.getByRole('heading', {
-    name: 'One implementer works on each approved piece.',
+    name: 'Proposed BYOC implementation',
   })).toBeVisible();
   expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
 
@@ -95,13 +91,13 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
   await factoryHeader.click();
   await factoryHeader.click();
   await expect.element(page.getByRole('heading', {
-    name: 'The factory is a control room, not another runtime.',
+    name: 'You control the change. GitHub keeps the record.',
   })).toBeVisible();
   expect(factoryHeader.element().getAttribute('aria-expanded')).toBe('true');
 
   await page.getByRole('button', { name: 'Production path' }).click();
   await expect.element(page.getByRole('heading', {
-    name: 'Five stages keep the owner oriented.',
+    name: 'Follow an issue from scope to delivery.',
   })).toBeVisible();
   expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
   expect(fetchMock).not.toHaveBeenCalled();
@@ -145,7 +141,7 @@ it('reveals records without blanking or resizing the report', async () => {
   const openPanel = () => target.querySelector<HTMLElement>('[data-report-panel][data-open="true"]')!;
   const initialHeight = openPanel().getBoundingClientRect().height;
 
-  clickImmediately('Open BYOC runtime information');
+  clickImmediately('Open BYOC runtime information (execution planned)');
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   const transitioningRecords = [...target.querySelectorAll<HTMLElement>('.report-record')];
   expect(transitioningRecords).toHaveLength(2);
@@ -174,9 +170,9 @@ it('clears outgoing content when reduced motion starts during a reveal', async (
   });
   vi.spyOn(window, 'matchMedia').mockReturnValue(query);
   app = mount(InformationPage, { target });
-  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Two runtimes can work on GitHub issues.' })).toBeVisible();
 
-  clickImmediately('Open BYOC runtime information');
+  clickImmediately('Open BYOC runtime information (execution planned)');
   expect(target.querySelectorAll('.record-outgoing')).toHaveLength(1);
 
   reducedMotion = true;
@@ -192,7 +188,7 @@ it('keeps presentation independent from the route fragment', async () => {
 
   app = mount(InformationPage, { target });
 
-  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Two runtimes can work on GitHub issues.' })).toBeVisible();
   expect(scrollIntoView).not.toHaveBeenCalled();
   expect(location.hash).toBe('#information-report');
 });
@@ -203,20 +199,21 @@ it('syncs the thesis evidence chain, stage rail and comparison table with the sw
   app = mount(InformationPage, { target });
 
   await page.getByRole('button', { name: 'Step 1: Intent — open work item record' }).click();
-  await expect.element(page.getByRole('heading', { name: 'The work item fixes the entry contract.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Start with one open GitHub issue.' })).toBeVisible();
+  expect(target.textContent).toContain('Uploading screenshots can write to the artifact branch before you publish.');
 
   await page.getByRole('button', { name: 'BYOC (Bring-Your-Own-Compute)' }).click();
-  await expect.element(page.getByRole('heading', { name: 'BYOC puts deeper work on owner compute.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'You can pair a BYOC runner, but not start a run on it.' })).toBeVisible();
   expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
 
   await page.getByRole('button', { name: 'Stage 4: Review' }).click();
-  await expect.element(page.getByRole('heading', { name: 'A reviewer checks each BYOC pull-request head.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Proposed BYOC review' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Step 4: Review — open review stage' }).element().getAttribute('aria-pressed'))
     .toBe('true');
 
   await page.getByRole('button', { name: 'Step 5: Proof — open pull request record' }).click();
   await expect.element(page.getByRole('heading', {
-    name: 'The pull request returns the work to the source platform.',
+    name: 'You decide when to merge.',
   })).toBeVisible();
   expect(fetchMock).not.toHaveBeenCalled();
 });

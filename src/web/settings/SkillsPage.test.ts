@@ -593,7 +593,7 @@ it('compares two versions and saves an edit against the latest version', async (
   expect(field(root, 'Compatibility')).toBe('Node 24');
   expect(field(root, 'Metadata: team')).toBe('platform');
   expect(field(root, 'Allowed tools')).toContain('Bash Read');
-  expect(root.textContent).toContain("Advisory: only a role's loadout grants tools.");
+  expect(field(root, 'Allowed tools')).toContain('This field does not grant tool access.');
   expect(root.textContent).not.toContain('Compare v');
   expect(root.querySelector('del')).toBeNull();
 
@@ -1244,7 +1244,7 @@ it('switches Acetate Layer tabs with clicks and keyboard navigation, inspects co
   const root = mountSkills();
   await open(root, 'repo-conventions');
   await vi.waitFor(() => expect(root.querySelector('.skill .qc-stamp')?.textContent).toBe('INSPECT'));
-  expect(root.querySelector('.callouts')?.textContent).toContain('2 side-files mounted');
+  expect(root.querySelector('.callouts')?.textContent).toContain('2 companion files');
 
   // Keyboard navigation across the 4 stepped Acetate Layer tabs
   const plateTab = page.getByRole('tab', { name: /Annotated Plate/ });
@@ -1262,7 +1262,7 @@ it('switches Acetate Layer tabs with clicks and keyboard navigation, inspects co
   expect(root.querySelector('.code-frame')?.textContent).toContain('Use spaces.');
 
   await userEvent.keyboard('{ArrowLeft}');
-  await expect.element(page.getByRole('tab', { name: /Mounted Files/ })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByRole('tab', { name: /Bundle Files/ })).toHaveAttribute('aria-selected', 'true');
 
   // Switch back to v2 to inspect text and binary companion files
   await page.getByRole('combobox', { name: 'Version' }).selectOptions('v2');
@@ -1272,7 +1272,7 @@ it('switches Acetate Layer tabs with clicks and keyboard navigation, inspects co
   await page.getByRole('button', { name: /assets\/logo\.png/ }).click();
   expect(root.querySelector('.file-preview')?.textContent).toContain('Binary companion asset');
 
-  await page.getByRole('tab', { name: /Mounted Files/ }).click();
+  await page.getByRole('tab', { name: /Bundle Files/ }).click();
   await userEvent.keyboard('{Home}');
   await expect.element(page.getByRole('tab', { name: /Annotated Plate/ })).toHaveAttribute('aria-selected', 'true');
 });

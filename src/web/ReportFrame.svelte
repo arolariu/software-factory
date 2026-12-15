@@ -1,10 +1,10 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import When from './format/When.svelte';
-  import type { readReport } from './report-read.svelte.js';
+  import type { readActiveSessions } from './report-read.svelte.js';
   import PageHeader from './shell/PageHeader.svelte';
   const { title, context, report, children }: {
-    title: string; context: string; report: ReturnType<typeof readReport>; children: Snippet;
+    title: string; context: string; report: ReturnType<typeof readActiveSessions>; children: Snippet;
   } = $props();
 </script>
 

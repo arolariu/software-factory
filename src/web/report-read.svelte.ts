@@ -1,15 +1,13 @@
 import { onMount } from 'svelte';
-import type { ApiDto } from '../shared/api/schemas.js';
+import type { ActiveSessionSummary } from '../shared/api/schemas.js';
 import { accessProblem, readPortal, requestVersion } from './portal-read.js';
 import { useShell } from './shell/context.js';
 
-export function readReport<K extends 'activeSessions' | 'statistics'>(
-  path: string, unavailable: string, onRefresh?: () => void,
-) {
+export function readActiveSessions(onRefresh: () => void) {
   const shell = useShell();
   const controller = new AbortController();
   const version = requestVersion();
-  let data = $state<ApiDto<K>>();
+  let data = $state<ActiveSessionSummary>();
   let checkedAt = $state('');
   let notice = $state('');
   let pending = $state(true);
@@ -25,7 +23,7 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
       ? 'Repository access could not be verified. Check access from the repository picker.'
       : 'Access to this view is no longer authorized. Check your sign-in and repository connections.';
     shell.reportFreshness({ kind: 'unavailable' });
-    onRefresh?.();
+    onRefresh();
     return true;
   }
 
@@ -33,9 +31,9 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
     const ticket = version.next();
     pending = true;
     notice = '';
-    onRefresh?.();
+    onRefresh();
     try {
-      const current = await readPortal<ApiDto<K>>(path, controller.signal);
+      const current = await readPortal<ActiveSessionSummary>('/api/active-sessions', controller.signal);
       if (version.current(ticket)) {
         data = current;
         checkedAt = new Date().toISOString();
@@ -43,7 +41,7 @@ export function readReport<K extends 'activeSessions' | 'statistics'>(
       }
     } catch (error) {
       if (!clearAccess(error) && version.current(ticket)) {
-        notice = data ? 'Showing the last successful read. Refresh to retry.' : unavailable;
+        notice = data ? 'Showing the last successful read. Refresh to retry.' : 'Active Sessions are unavailable. Try again later.';
         shell.reportFreshness(data ? { kind: 'stale', since: checkedAt } : { kind: 'unavailable' });
       }
     } finally { if (version.current(ticket)) pending = false; }

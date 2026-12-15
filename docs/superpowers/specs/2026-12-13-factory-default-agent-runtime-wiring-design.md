@@ -2,7 +2,11 @@
 
 **Date:** 2026-12-13  
 **Status:** Draft for owner approval  
-**Depends on:** Phase 1 (`docs/superpowers/specs/2026-12-13-factory-default-agent-packages-design.md`, PR #146)  
+**Depends on:** [Bundled agent packages](../../../agents/).
+
+> The [current matrix](../../architecture/runtime-capability-matrix.md) distinguishes local
+> package loading from cloud instructions. No owner loadouts are injected into either mode.
+
 **Scope:** Phase 2 — Wire the four factory-bundled standalone Open Plugin packages (`factory-planner`, `factory-implementer`, `factory-reviewer`, `factory-merger`) into every run phase on both `factory-managed` (end-to-end with live UI/console attribution) and `BYOC` (`src-byoc/runner` 4-role policy, tools, and SDK plugin/agent adapter parity).
 
 ---

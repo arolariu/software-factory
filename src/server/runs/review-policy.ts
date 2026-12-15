@@ -1,7 +1,6 @@
 import { runLimits, type ChecksState, type Verdict } from './types.js';
 
 export const checksWaitMs = 1_800_000;
-export const linkWaitMs = 1_800_000;
 
 export function nextReviewStep(input: {
   verdict: Verdict['verdict']; checks: ChecksState; roundsUsed: number; checksWaitStartedAt: number | null; now: number;

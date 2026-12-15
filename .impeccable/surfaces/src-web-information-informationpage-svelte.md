@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-information-informationpage-svelte"
 primary_target: "src/web/information/InformationPage.svelte"
-related_targets: []
+related_targets: ["src/web/information/RuntimeSwitchyard.svelte","src/web/information/InformationReport.svelte","src/web/information/information-content.ts","src/web/information/runtime-information.ts"]
 ---
 
 # Software Factory Information page
@@ -22,9 +22,9 @@ white ruled report sheets, action-indigo route ink and focused proof records.
 Segoe UI carries the reading hierarchy; provenance details use the existing mono
 voice only where they are source identifiers.
 
-**STORY:** The owner sees what the factory is, follows one scoped change through
-the selected runtime, and reads the exact evidence, boundaries and human handoffs
-that the route produces.
+**STORY:** The owner follows an issue through GitHub-managed or factory-managed
+execution. The third lane explains runner pairing and the proposed BYOC workflow.
+Each BYOC record must make sense when opened directly.
 
 **FIRST VIEWPORT:** At 1080 x 720, the shared shell remains unchanged. A compact
 product thesis and evidence chain lead directly into the full switchyard. The
@@ -44,5 +44,8 @@ interaction. `seed:bcc9911ddc189d94`.
 - Exactly three openable report sections remain present: The factory, The
   runtimes and Production path.
 - Every switchyard item opens the matching detailed record.
-- The existing issue #44 runtime comparison stays factual, semantic and complete.
+- Keep the comparison table and individual records aligned with the
+  [runtime matrix](../../docs/architecture/runtime-capability-matrix.md).
+  Use [one set of fields](../../src/web/information/runtime-information.ts)
+  for both. Pairing is available; BYOC execution is not.
 - Motion is finite and reduced-motion safe; the text is present before animation.

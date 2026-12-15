@@ -14,7 +14,9 @@ The factory learns what changed on GitHub and Azure DevOps by polling them, one 
 ## Context
 
 - [ADR 0005](0005-how-the-parts-connect.md) (proposed) refreshes lists only when the owner selects **Sync** and polls active runs, one poll in flight per run (point 6). It persists first, then pushes server-sent events, one stream per tab; run activity replays from its sequence number, change notices carry none, and GitHub-managed run pages get no activity (point 7).
-- `main` (d690a20) has no event log, stream or webhook: the portal re-reads with GETs, every 15 s in its sessions view, and lists come from snapshots that Sync refreshes, read as `ACCESS_UNVERIFIED` 15 minutes after access was last verified.
+- The portal reads snapshots and has separate streams for [per-run activity](../architecture/diagrams/s3-poll-event-log-live-update.md)
+  and [telemetry](../architecture/diagrams/t2-telemetry-flow.md). The unified
+  cross-run event hub below remains proposed.
 - PR #22 polls a run every 30 s while active and 60 s otherwise, one poll in flight, and maps rate limits (R28). [PR #20](https://github.com/arolariu/software-factory/pull/20) designs the portal for server-sent events, else polling: "An event only tells the page to read again".
 - Wave 2's [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md#normalized-run-events) proposes the run-event envelope and catalog until this record; [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) left open where draft events belong.
 - Checked 29 November 2026 (sources in the design): `EventSource` resumes with `Last-Event-ID` and can't set headers; without HTTP/2 a browser allows 6 such connections per host, across tabs. A GitHub user token shares the owner's 5,000 requests an hour with their other apps, and a `304` to a conditional request doesn't count.
@@ -69,7 +71,7 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 - **Good:** one live path for every page and runtime, drafts and runners included; a dropped connection resumes without re-reading; a GitHub poll that finds nothing costs no primary quota; a page is still correct with no stream at all.
 - **Cost:** two tables (`change_notices`, `poll_cursors`), an in-process hub and a poll scheduler; every module that changes what the portal shows writes a notice in its transaction; every page needs re-read rules; each factory restart resets every open stream once.
 - **Risk:** changes the factory didn't make appear up to 5 minutes late; background polls spend the owner's rate limits around the clock, shared with their other tools; an ingress that buffers turns the portal into 15-second polling.
-- **Follow-ups:** Wave 3: the design, diagrams S2, S3 and X1, the ADR 0005 amendment, draft events as change notices in ADR 0014 and the drafting design, and the two tables with their retention in [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)'s data model. After Wave 3: `src/server/events/` and spikes EV1 to EV5.
+- **Open work:** cross-run change notices, replay and retention for a factory-wide stream.
 
 ## Diagrams
 

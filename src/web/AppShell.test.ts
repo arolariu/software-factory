@@ -139,7 +139,7 @@ it('opens Information as a read-only page with active navigation', async () => {
   expect(location.pathname).toBe('/information');
   expect(current()).toEqual(['Information']);
   expect(document.title).toBe('Information · Software Factory');
-  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Two runtimes can work on GitHub issues.' })).toBeVisible();
   for (const name of ['GitHub-managed', 'Factory-managed', 'BYOC (Bring-Your-Own-Compute)']) {
     await expect.element(page.getByRole('rowheader', { name, exact: true })).toBeVisible();
   }

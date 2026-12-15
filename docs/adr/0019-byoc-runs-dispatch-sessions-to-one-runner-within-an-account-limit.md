@@ -74,13 +74,15 @@ Run states, retries and the effect ledger are [ADR 0018](0018-runs-follow-one-st
 - **Good:** a run's checkouts, image and loadout cache stay on one computer, and fixes resume where the implementer worked. Every wait has a stored reason. The account limit bounds Copilot use across all runners.
 - **Cost:** a run is only as fast as its runner, even while another runner idles; moving a run takes the owner's click; a lapsed session holds a place in the account limit for up to the lapse window.
 - **Risk:** parking needs BYOC Proof 4 (fallback: sessions end after each turn, and fixes and answers start new sessions from the branch head); the default limit waits for Proof 7; that runner pushes run the repository's workflows without approval is an assumption (spike BD1 in the design).
-- **Follow-ups:** Wave 3: the design, S8 and L3; BYOC's `session` retry, which takes a `runnerId`, in ADR 0018's table; the piece events, `session.queued` and `run.runner_changed` in ADR 0020's catalog; the tables under [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md); M4's notes, the capability matrix and the BYOC design's waiting order (coordinator). After the proofs: the `byoc` scheduler and the BYOC adapter.
+- **Open work:** the scheduler and execution adapter, lease persistence,
+  runner selection on retry and event delivery. [Pairing](../architecture/diagrams/s7-pair-a-runner.md)
+  alone does not provide these.
 
 ## Diagrams
 
-[S8 · BYOC run](../architecture/diagrams/s8-byoc-run.md) · [L3 · Issue to PRs, BYOC](../architecture/diagrams/l3-issue-to-prs-byoc.md) · [M4 · Runner and lease states](../architecture/diagrams/m4-runner-and-lease-states.md) · [S7 · Pair a runner](../architecture/diagrams/s7-pair-a-runner.md)
+[S8 · BYOC run](../architecture/diagrams/s8-byoc-run.md) · [M4 · Runner and lease states](../architecture/diagrams/m4-runner-and-lease-states.md) · [S7 · Pair a runner](../architecture/diagrams/s7-pair-a-runner.md)
 
 ## References
 
-- [BYOC runs and dispatch design](../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Run engine](../superpowers/specs/2026-11-29-run-engine-design.md) · [GitHub team runs](../superpowers/specs/2026-11-28-github-team-runs-design.md) (PR #17)
+- [BYOC runs and dispatch design](../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Run engine](../superpowers/specs/2026-11-29-run-engine-design.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
 - [ADR 0001](0001-github-runs-github-managed-or-factory-managed.md) · [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)

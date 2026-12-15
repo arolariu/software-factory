@@ -2,6 +2,7 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { CreateServer, ImportResult, McpServerPage, McpServerRow, McpServerSaved } from '../../shared/api/capability-schemas.js';
+  import { toolWarningThreshold } from '../../shared/loadout-limits.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
@@ -167,7 +168,7 @@
 </script>
 
 <div class="mcp-page">
-  <PageHeader title={pageTitles['mcp-servers']} context="Servers whose tools agents can use. Every save adds a version, secret values are write-only, and the built-in server is read-only.">
+  <PageHeader title={pageTitles['mcp-servers']} context="Manage server definitions, secrets and tool listings. Current runs do not call these tools.">
     {#snippet actions()}
       {#if !panel}
         <button type="button" disabled={busy} onclick={openImport}>Import JSON…</button>
@@ -266,7 +267,7 @@
         <div class="guide-body">
           <div class="guide-block">
             <strong>Write-only secret placeholders</strong>
-            <p>{'Reference credentials as ${NAME} in headers, arguments, or env. Values stay inside credentials.sqlite and never travel to a runner.'}</p>
+            <p>{'Reference vault secrets as ${NAME} in headers, arguments or environment variables. Listing remote tools can send configured headers to the server.'}</p>
           </div>
           <div class="guide-block">
             <strong>Target-pinned confirmation</strong>
@@ -276,7 +277,7 @@
             <strong>Supported transports</strong>
             <div class="spec-rows">
               <div class="spec-row"><code>http</code><span>Public HTTPS · live tool listing &amp; SHA-256 hash pin</span></div>
-              <div class="spec-row"><code>local</code><span>Sandboxed stdio process · declared tools</span></div>
+              <div class="spec-row"><code>local</code><span>Stdio configuration · declared tools</span></div>
               <div class="spec-row"><code>sse</code><span>Remote event stream · declared tools</span></div>
             </div>
           </div>
@@ -313,7 +314,7 @@
               </div>
               <p class="row-target">
                 {#if server.transport === 'builtin'}
-                  <span class="muted">served by the runner</span>
+                  <span class="muted">built-in tool definitions</span>
                 {:else}
                   <code class="target">{server.target}</code>
                 {/if}
@@ -357,7 +358,7 @@
             {#if servers.length > 0}
               <div class="overview-section">
                 <h3>Configured servers</h3>
-                <p class="section-lead">Select any server in the index or below to open its tools, live schema diffs, Vault cartridges, and version spine simultaneously.</p>
+                <p class="section-lead">Select a server to inspect its tools, pending schema changes, secret status and version history.</p>
                 <div class="deck">
                   {#each servers as server (server.id)}
                     <div class="deck-row" class:deck-review={server.reviewPending || server.listingNeeded}>
@@ -373,7 +374,7 @@
                       <div class="deck-info">
                         <div class="deck-top">
                           <code>{server.name}</code>
-                          <span class="meta-tag">{server.transport === 'builtin' ? 'runner core' : server.transport}</span>
+                          <span class="meta-tag">{server.transport === 'builtin' ? 'built-in' : server.transport}</span>
                           <span class="meta-tag" data-numeric>v{server.latestVersion}</span>
                           {#if server.reviewPending || server.listingNeeded}
                             <span class="meta-tag meta-decision">review owed</span>
@@ -386,9 +387,9 @@
                         <p class="deck-sub" data-numeric>
                           {toolCount(server.tools)}
                           {#if server.secrets.total > 0}
-                            {` · ${server.secrets.ready} of ${server.secrets.total} secrets confirmed`}
+                            {` · ${server.secrets.ready} of ${server.secrets.total} secrets set`}
                           {:else if server.transport === 'builtin'}
-                            {' · auto-wired into Planner, Implementer & Reviewer'}
+                            {' · included in the initial role loadouts'}
                           {/if}
                         </p>
                       </div>
@@ -411,7 +412,7 @@
                   </svg>
                   <div class="path-copy">
                     <strong>Import Copilot or VS Code JSON</strong>
-                    <p>Paste or upload an <code>mcpServers</code> block. Literal tokens become write-only Vault secrets automatically.</p>
+                    <p>Preview the <code>mcpServers</code> or <code>servers</code> block before importing. Literal environment and header values become write-only secrets by default. Keep only non-sensitive values as plain text.</p>
                   </div>
                   <button type="button" disabled={busy} onclick={openImport}>Open importer</button>
                 </li>
@@ -435,7 +436,7 @@
                   </svg>
                   <div class="path-copy">
                     <strong>Declare a local stdio server</strong>
-                    <p>Configure command, args, isolated env secrets, and declared tools for host-sandboxed BYOC runs.</p>
+                    <p>Save a command, arguments, environment references and declared tools. This does not start a process.</p>
                   </div>
                   <button type="button" disabled={busy} onclick={() => openCreate('local')}>Add local server</button>
                 </li>
@@ -444,15 +445,15 @@
           </div>
         </section>
 
-        <aside class="sheet envelope-pane" aria-label="Gateway envelope and lifecycle">
+        <aside class="sheet envelope-pane" aria-label="Server setup and proposed MCP gateway">
           <div class="pane-head">
-            <span class="pane-title">Gateway envelope</span>
-            <span class="badge-ready">BYOC only</span>
+            <span class="pane-title">Server setup</span>
+            <span class="badge-ready">Loadout preview</span>
           </div>
 
           <div class="guide-body">
             <div class="guide-block">
-              <strong>How a server reaches a swarm</strong>
+              <strong>How to prepare a loadout</strong>
               <ol class="lifecycle-spine">
                 <li class="spine-step" class:spine-active={lifecycleStep === 1}>
                   <strong>Define or import</strong>
@@ -464,19 +465,19 @@
                 </li>
                 <li class="spine-step" class:spine-active={lifecycleStep === 3}>
                   <strong>Verify &amp; accept tools</strong>
-                  <span>Review added or mutated schemas before runs pin them.</span>
+                  <span>Review new or changed schemas before accepting a listing.</span>
                 </li>
                 <li class="spine-step" class:spine-active={lifecycleStep === 4}>
                   <strong>Assign to role loadouts</strong>
-                  <span>Planner, Implementer, and Reviewer each stay under 25 tools.</span>
+                  <span>Settings warns above {toolWarningThreshold} tools per role, including required tools.</span>
                 </li>
               </ol>
             </div>
 
             <div class="guide-block">
-              <strong>Runtime guardrails</strong>
+              <strong>Proposed MCP gateway limits</strong>
               <div class="spec-rows" data-numeric>
-                <div class="spec-row"><span>Secrets</span><strong>Host Vault only</strong></div>
+                <div class="spec-row"><span>MCP secrets</span><strong>Not sent to runners</strong></div>
                 <div class="spec-row"><span>Call budget</span><strong>60 s · 1 MiB max</strong></div>
                 <div class="spec-row"><span>Concurrency</span><strong>4 / session</strong></div>
                 <div class="spec-row"><span>Audit trail</span><strong>Metadata only</strong></div>

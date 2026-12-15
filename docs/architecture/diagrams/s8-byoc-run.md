@@ -1,5 +1,7 @@
 # S8 · BYOC run
 
+> **Proposed.** A paired runner cannot currently be selected to execute an issue run.
+
 **Question it answers:** how do leases, the planner, filing, implementers and reviewer rounds move a BYOC run from Configure run to draft pull requests that wait for the owner's merge?
 
 ```mermaid
@@ -109,7 +111,8 @@ sequenceDiagram
 
 ## Notes
 
-- Everything drawn is planned: `main` has no runner, leases or pieces. Parking depends on BYOC Proof 4; without it a session ends with its turn, and a fix or an answer starts a new session from the branch head.
+- Parking depends on BYOC proof 4. Without it a session would end with its turn,
+  and a fix or answer would start a new session from the branch head.
 - `Engine` to `Platform` arrows go through the connector. Every write is an effect in the ledger, reserved first, confirmed by the platform's reference and marked; filing effects are run-wide, the push, pull request and findings comment belong to their piece.
 - Room: each `lease.offer` follows a scheduler pass. A ready session waits in one queue for the account, oldest first, until its runner has room and fewer than the account limit (3 by default) run; parked sessions take no room. Waits show as `session.queued` (ADR 0020, proposed).
 - On Azure DevOps, filing creates child work items with dependency links, and each push gets a fresh Entra token ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). On GitHub, each piece is a sub-issue with `blocked_by` dependencies, and its draft PR says `Fixes` and the sub-issue's number.
@@ -119,4 +122,4 @@ sequenceDiagram
 
 ## Sources
 
-[ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [BYOC runs and dispatch design](../../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [S7](s7-pair-a-runner.md) · [L3](l3-issue-to-prs-byoc.md)
+[ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [BYOC runs and dispatch design](../../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [S7](s7-pair-a-runner.md)

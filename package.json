@@ -1,6 +1,9 @@
 {
   "name": "software-factory",
   "version": "0.1.0",
+  "description": "Self-hosted portal for turning GitHub issues into reviewed pull requests with GitHub Copilot.",
+  "repository": "github:arolariu/software-factory",
+  "bugs": "https://github.com/arolariu/software-factory/issues",
   "private": true,
   "type": "module",
   "engines": {

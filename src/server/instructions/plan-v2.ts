@@ -177,8 +177,6 @@ export const legacyPlanV1Schema = strictObject({
   ),
 });
 
-export type LegacyPlanV1 = Static<typeof legacyPlanV1Schema>;
-
 export function isAdaptableApprovedPlan(plan: unknown): boolean {
   return Value.Check(planDocumentV2Schema, plan) || Value.Check(legacyPlanV1Schema, plan);
 }

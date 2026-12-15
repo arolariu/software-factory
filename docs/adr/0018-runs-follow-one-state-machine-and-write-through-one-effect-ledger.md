@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0010 point 5", "0005 point 8"]
-amended_by: []
+amended_by: ["0029"]
 ---
 
 # Runs follow one state machine and write through one effect ledger
@@ -25,7 +25,11 @@ A run is one work item on one connection, bound to one runtime, and every run on
 
 Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
 
-The [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) holds the tables; event kinds belong to [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md).
+The following rules describe the **target design**. For current transitions, holds,
+stop semantics and receipts, use the [run engine guide](../superpowers/specs/2026-11-29-run-engine-design.md).
+The wire field remains `workMode`, runs start in `planning`, and `resolving_conflicts`
+precedes readiness. [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)
+proposes a shared event catalog.
 
 ### The run
 
@@ -80,7 +84,9 @@ The [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) hold
 - **Good:** one list of states for the portal, the API and the tests; no write lost or made twice across retries, stops and restarts; everything that waits on the owner in one place.
 - **Cost:** every effect kind needs a rule for the evidence that settles it; every state change writes the run, its event, its Needs you items and its change notices in one transaction; a follow-up after the end means a new run.
 - **Risk:** an uncertain effect waits for the owner's Recheck, which can hold a run; a GitHub-managed run can stay `stopping` until its agent task ends if GitHub offers no cancel (ADR 0012's spike).
-- **Follow-ups:** amendments to ADR 0010 rule 5 and ADR 0005 point 8; the run engine spec and diagrams M1, M6, S10 and S11; ADRs 0019 (pieces), 0020 (events), 0021 (the migration that re-cuts PR #22's tables) and 0022 (grant renewal); the runtime contract spec's provisional parts pointing here (all Wave 3); the re-cut of PR #22's `src/server/runs/` (after Wave 3).
+- **Implementation:** the [run engine](../superpowers/specs/2026-11-29-run-engine-design.md)
+  starts runs in `planning` and records abandoned effects as `failed` with a reason.
+  [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) describes separate job effects.
 
 ## Diagrams
 
@@ -90,4 +96,4 @@ The [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) hold
 
 - [Run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) · [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md)
 - [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
-- [GitHub team runs spec (PR #17)](../superpowers/specs/2026-11-28-github-team-runs-design.md) · PR #22, the run engine and rulings R37 to R97: https://github.com/arolariu/software-factory/pull/22
+- [issue runs](../architecture/README.md#plan-implement-review-and-merge) · PR #22, the run engine and rulings R37 to R97: https://github.com/arolariu/software-factory/pull/22

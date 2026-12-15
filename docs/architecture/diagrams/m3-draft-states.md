@@ -1,5 +1,7 @@
 # M3 · Draft states
 
+> **Proposed.** The current [issue composer](s4-draft-and-publish-a-work-item.md) does not persist a draft conversation.
+
 **Question it answers:** which states does a draft pass through, from **New work item** to published or discarded, and what happens when publishing fails or the factory restarts?
 
 ```mermaid
@@ -53,4 +55,4 @@ stateDiagram-v2
 
 ## Sources
 
-[ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [Factory-managed runtime and work-item drafting design](../../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [S4 · Draft and publish a work item](s4-draft-and-publish-a-work-item.md) · [L4 · Draft to published work item](l4-draft-to-published-work-item.md)
+[ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [persistent drafting proposal](../../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [S4 · Draft and publish a work item](s4-draft-and-publish-a-work-item.md)

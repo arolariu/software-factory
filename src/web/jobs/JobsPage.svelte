@@ -50,6 +50,7 @@
     olderPendingRunLabel,
     olderPendingRunsFor,
     outcomeLabel,
+    outputPolicyHints,
     outputPolicyLabels,
     pendingDraftCount,
     publishedDraftLabel,
@@ -964,7 +965,7 @@
         {#if jobs.length === 0}
           <div class="state-panel empty-register">
             <p class="state-heading">No scheduled jobs yet</p>
-            <p class="muted">Schedule recurring Copilot sessions for nightly CI triage, dependency audits, or daily PR digests. Every external write waits for your publish approval.</p>
+            <p class="muted">Schedule reports, issue drafts or draft pull requests. Job instructions and results are visible to repository readers on the artifact branch.</p>
             <div class="empty-actions">
               <button type="button" class="primary" onclick={() => { railMode = 'templates'; }}>Browse starter templates</button>
               <button type="button" onclick={openNewJobForm}>Create blank job</button>
@@ -1103,13 +1104,13 @@
             <span class="meta-label">Runtime &amp; loadout</span>
             <strong>{runtimeLabels[selectedTemplate.runtime]}</strong>
             <span class="muted">
-              {selectedTemplate.runtime === 'byoc' ? 'Attach factory skills & MCP on job' : 'No skills or MCP (BYOC only)'}
+              {selectedTemplate.runtime === 'byoc' ? 'You can save this job, but BYOC jobs cannot run yet.' : 'No factory skills or MCP tools'}
             </span>
           </div>
           <div class="meta-cell">
             <span class="meta-label">Output policy</span>
             <strong>{outputPolicyLabels[selectedTemplate.outputPolicy]}</strong>
-            <span class="muted">Owner approves external writes</span>
+            <span class="muted">{outputPolicyHints[selectedTemplate.outputPolicy]}</span>
           </div>
         </div>
 
@@ -1241,6 +1242,7 @@
                     <button type="button" class:on={newPolicy === pol} onclick={() => { newPolicy = pol; }}>{outputPolicyLabels[pol]}</button>
                   {/each}
                 </div>
+                <p class="field-hint">{outputPolicyHints[newPolicy]}</p>
               </div>
             </div>
 
@@ -1452,7 +1454,7 @@
               <div class="field">
                 <div class="field-top">
                   <span class="field-label">Runtime &amp; BYOC loadout</span>
-                  <span class="muted">{contract.runtime === 'byoc' ? 'Runner receives skills & MCP' : 'No skills or MCP'}</span>
+                  <span class="muted">{contract.runtime === 'byoc' ? 'BYOC jobs cannot run yet' : 'No factory skills or MCP tools'}</span>
                 </div>
                 <div class="segmented" role="group" aria-label="Execution runtime">
                   {#each runtimes as rt (rt)}
@@ -1509,14 +1511,13 @@
                     {/if}
                   </div>
                 {:else}
-                  <p class="field-hint">Skills and MCP tools attach to BYOC Runner sessions only. Switch runtime to BYOC to attach loadouts.</p>
+                  <p class="field-hint">Only BYOC definitions can store a loadout. The scheduler does not execute BYOC jobs.</p>
                 {/if}
               </div>
 
               <div class="field">
                 <div class="field-top">
                   <label for={`${uid}-branch`}>Target repository &amp; output policy</label>
-                  <span class="muted">Owner-gated writes</span>
                 </div>
                 <div class="repo-readonly-row">
                   <span class="readonly-repo mono" data-testid="readonly-target-repo">{job.targetRepo}</span>
@@ -1541,6 +1542,7 @@
                     </button>
                   {/each}
                 </div>
+                <p class="field-hint">{outputPolicyHints[contract.outputPolicy]}</p>
               </div>
 
               <div class="contract-foot">

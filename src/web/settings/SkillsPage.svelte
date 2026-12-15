@@ -182,7 +182,7 @@
 </script>
 
 <div class="skills-page">
-  <PageHeader title={pageTitles.skills} context="Versioned playbooks agents load on BYOC runs. Every save adds a version, and built-in skills are read-only.">
+  <PageHeader title={pageTitles.skills} context="Save and compare skill versions, then preview them in a role’s default loadout.">
     {#snippet actions()}
       {#if !creating}
         <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
@@ -242,9 +242,9 @@
           <span class="stage-icon" aria-hidden="true">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="11" rx="2" /><path d="M6.5 10h7M10 7.2v5.6" /></svg>
           </span>
-          <h3><span class="stage-num" data-numeric>04</span> BYOC loadout mount</h3>
+          <h3><span class="stage-num" data-numeric>04</span> Loadout preview</h3>
         </div>
-        <p>Every save mints a SHA-256 version mounted inside runner microVMs — never committed to repositories.</p>
+        <p>Each save records a version and SHA-256 hash. Preview the selected skills in Settings without writing to a repository.</p>
       </li>
     </ol>
   </section>
@@ -429,11 +429,11 @@
                   <div class="byoc-lanes">
                     <div class="lane lane-on">
                       <strong>BYOC Runner</strong>
-                      <span>Injects pinned skill folders per role inside each session microVM.</span>
+                      <span>Delivery to runner sessions is planned. Saving a loadout does not start a session.</span>
                     </div>
                     <div class="lane lane-off">
                       <strong>GitHub &amp; Factory runtimes</strong>
-                      <span>Bypass the skill store; no skill files are committed to target repos.</span>
+                      <span>Neither runtime loads your saved skills into issue runs.</span>
                     </div>
                   </div>
                 </div>

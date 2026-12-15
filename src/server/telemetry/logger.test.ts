@@ -10,7 +10,6 @@ import { logEvent } from './logger.js';
 import {
   getRecordedErrorInfo,
   installProcessErrorLogging,
-  isRecordedFailure,
   recordSafeFailure,
 } from './errors.js';
 import { startBackendTelemetry } from './sdk.js';
@@ -253,8 +252,6 @@ it('records SafeErrorInfo on the active span for both string codes and Error ins
   expect(info.code).toBe('RATE_LIMITED');
   expect(info.frames?.length).toBeGreaterThan(0);
   expect(getRecordedErrorInfo(span)).toEqual(info);
-  expect(isRecordedFailure(span, 'RATE_LIMITED')).toBe(true);
-  expect(isRecordedFailure(span, 'OTHER_CODE')).toBe(false);
   expect(recordException).toHaveBeenCalledOnce();
   expect(recordException.mock.calls[0]?.[0]).toMatchObject({ message: 'RATE_LIMITED' });
   expect(span.setStatus).toHaveBeenCalledWith({ code: 2, message: 'RATE_LIMITED' });

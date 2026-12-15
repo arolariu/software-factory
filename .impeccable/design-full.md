@@ -26,17 +26,17 @@ colors:
   control-stroke: "#8387a8"
 typography:
   headline:
-    fontSize: "24px"
+    fontSize: "20px"
     fontWeight: 680
-    lineHeight: 1.2
-    letterSpacing: "-0.025em"
+    lineHeight: 1.25
+    letterSpacing: "-0.02em"
   title:
-    fontSize: "16px"
+    fontSize: "14px"
     fontWeight: 700
     lineHeight: 1.4
   row-title:
     fontSize: "13px"
-    fontWeight: 700
+    fontWeight: 600
     lineHeight: 1.4
   body:
     fontFamily: "Segoe UI, Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif"
@@ -52,7 +52,7 @@ typography:
     lineHeight: 1.4
   provenance:
     fontFamily: "Consolas, Courier New, Courier, monospace"
-    fontSize: "11px"
+    fontSize: "12px"
     lineHeight: 1.4
 rounded:
   flag: "4px"
@@ -72,7 +72,7 @@ components:
     textColor: "{colors.on-action}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-primary-hover:
     backgroundColor: "{colors.action-hover}"
   button-secondary:
@@ -80,7 +80,7 @@ components:
     textColor: "{colors.ink}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-secondary-hover:
     backgroundColor: "{colors.quiet-surface}"
   button-danger:
@@ -88,31 +88,31 @@ components:
     textColor: "{colors.destructive-red}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-danger-tinted:
     backgroundColor: "{colors.destructive-tint}"
     textColor: "{colors.destructive-red}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-destructive:
     backgroundColor: "{colors.destructive-red}"
     textColor: "{colors.on-action}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   field:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     typography: "{typography.body}"
     rounded: "{rounded.surface}"
-    padding: "4px 6px"
+    padding: ".45rem .65rem"
   rail-link:
     backgroundColor: "{colors.proof-rail}"
     textColor: "{colors.rail-ink}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 6px"
+    padding: "0 8px"
   rail-link-current:
     backgroundColor: "{colors.rail-selection}"
   metadata-chip:
@@ -120,33 +120,33 @@ components:
     textColor: "{colors.muted-ink}"
     typography: "{typography.label}"
     rounded: "{rounded.surface}"
-    padding: "0 4px"
+    padding: "0 .42rem"
   question-flag:
     backgroundColor: "{colors.question-amber}"
     textColor: "{colors.question-ink}"
     typography: "{typography.question-label}"
     rounded: "{rounded.flag}"
-    padding: "1px 5px"
+    padding: "0 8px"
   attention-strip:
     backgroundColor: "{colors.quiet-surface}"
     rounded: "{rounded.surface}"
-    padding: "6px 8px"
+    padding: ".65rem 12px"
   session-filter-selected:
     backgroundColor: "{colors.violet-selection}"
-    textColor: "{colors.action-indigo}"
+    textColor: "{colors.action-hover}"
     rounded: "{rounded.control}"
   freshness-notice:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.surface}"
-    padding: "6px 8px"
+    padding: "1.5rem"
   record-list:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.surface}"
   proof-row-selected:
     backgroundColor: "{colors.violet-selection}"
-    padding: "3px 8px"
+    padding: "6px 8px"
   dialog:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
@@ -162,7 +162,7 @@ components:
 
 Production Proof is a compact, light-only workbench: a pale proof rail, a lilac header, and clean white record sheets. The shell stays small so more records and their metadata fit on screen.
 
-The signature is a violet row that opens its source record in place. Issue triage and session supervision share the same legible row structure, while the controls for reading, starting, and removing work remain distinct. This system records the final standalone HTML preview and its sample states, not a Svelte application or production code.
+An issue opens in place without starting a run. Keep the queue visible and distinguish reading, starting work and confirming a destructive action. Use the [shared CSS](../src/web/portal.css) and [portal components](../src/web/) for current behavior.
 
 **Key Characteristics:**
 
@@ -178,17 +178,18 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 ### Primary
 
 - **Action Indigo** fills primary actions and identifies current selections. Use its deeper hover for filled buttons.
-- **Violet Selection** is the soft fill for a selected repository, the expanded issue row, and the current session-count link. The active workspace view uses a violet underline instead of a filled tab.
+- **Violet Selection** marks the current rail destination, selected filters and expanded issue row.
 
 ### Secondary
 
 - **Proof Rail** uses a pale violet tint, with dark text and a stronger selection fill.
-- **Lilac Header** groups identity, repositories, and counts. **Link Blue** is reserved for source links, the Azure DevOps mark, and the keyboard focus outline.
+- **Lilac Header** groups scope, search, freshness, usage and account controls. **Link Blue** marks links and keyboard focus.
 
 ### Tertiary
 
-- **Question Amber** is a compact flag for an unanswered question, paired with readable text naming what is needed. A running session uses ordinary muted status text.
-- **Destructive Red** marks removal, closing, and archiving: red text on a neutral control, a tinted red outline and fill for the inline close action, and a solid red confirmation button.
+- **Question Amber** marks a decision the owner owes. A required action such as reconnecting uses a neutral outline. Both can appear in **Needs you**.
+- **Destructive Red** distinguishes a destructive action from reading the record. Name the consequence in the confirmation.
+- Use [status families](../src/web/status/families.ts) and the [product brief](../PRODUCT.md) for state labels and colors. Always include words. Unknown states use a dashed outline, not the blue working state.
 
 ### Neutral
 
@@ -203,7 +204,7 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Typography
 
-**Body Font:** Segoe UI, with Aptos, Calibri, platform, and sans-serif fallbacks. The preview uses the same UI stack through the hierarchy rather than introducing a paired display face.
+**Body Font:** Segoe UI, with Aptos, Calibri, platform, and sans-serif fallbacks.
 
 **Label/Mono Font:** Use the UI stack for metadata and question labels. Use Consolas with Courier New, Courier, and monospace fallbacks for build provenance and session codes.
 
@@ -211,11 +212,11 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ### Hierarchy
 
-- **Headline:** Page title (24px, 680, 1.2 line height, −0.025em tracking).
-- **Title:** Dialog or detail heading (16px, 700); settings and group headings use 14px.
-- **Body:** Work descriptions, controls, and navigation (13px, 400, 1.4 line height). The preview's longer supporting note is capped at 72ch.
-- **Label:** Chips, field terms, and repository metadata (12px); blocking questions use 12px semibold. Keep sentence case.
-- **Provenance:** Compact mono (11px, 1.4 line height), reduced to 10px in the narrow proof rail.
+- **Headline:** [Page title](../src/web/shell/PageHeader.svelte) (`--text-title`, 20px); use `--text-figure` (22px) for prominent figures.
+- **Title:** Section and group headings (`--text-section`, 14px).
+- **Body:** Controls, lists and navigation (`--text-body`, 13px). `.roomy` uses 14px and limits ordinary paragraphs and list items to 72ch.
+- **Label:** Chips, field terms and metadata (`--text-label`, 12px). Keep sentence case.
+- **Provenance:** Use the label size with `--mono` for build identifiers and paths.
 
 ### Named Rules
 
@@ -223,15 +224,15 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Layout
 
-The primary viewport is a laptop at 1080 × 720 CSS pixels or larger. A full-width header sits above a 164px proof rail and a flexible workspace. The header puts identity and repository choices on the left and stacks the active-session link above usage on the right. Use 12px vertical and 16px horizontal workspace padding. Keep settings to a 52rem reading width.
+At 1080 × 720 and above, the [shell](../src/web/AppShell.svelte) has a 208px rail beside a flexible workspace. Its [top bar](../src/web/shell/TopBar.svelte) is at least 44px tall and wraps. Below 768px, the menu opens the rail over the workspace. Preserve keyboard access and wrapping at higher zoom.
 
-Use one bordered record surface with divided rows, not a grid of independent cards. Rows use 3px vertical and 8px horizontal insets. At the supported laptop width, align issue title, author, creation date, assignee, and actions under shared column headings. Keep badges and their accessible labels, let long values wrap, and keep actions at the right. Session rows add a repository column. Inline evidence spans the row with 8px padding. In Statistics, place weekly history beside the per-repository breakdown under the summary strip.
+Use one bordered surface with divided rows. [Issues](../src/web/work/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. Let titles wrap and keep wide tables scrollable by keyboard.
 
-Below the supported viewport, preserve the existing wrapping behavior for smaller windows and zoom. Let metadata flow below the issue title and stack the statistics panels when columns no longer fit. Mobile is not a design or release target.
+Use [Insights](../src/web/insights/InsightsPage.svelte) for usage and cost breakdowns. The [Settings ledger](surfaces/src-web-settings-management-svelte.md) uses a single column with tabs, not a second dashboard.
 
 ## Elevation & Depth
 
-Use tonal layers and one-pixel rules for the everyday workspace. Lists, in-row evidence, and settings sheets sit flat. The identity popover and native dialogs use `0 14px 32px rgba(32, 37, 66, .22)`; only the dialog dims the underlying shell with `rgba(24, 28, 51, .46)`.
+Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/AccountMenu.svelte) and [command palette](../src/web/shell/CommandPalette.svelte) as references for popovers and modal overlays.
 
 ### Named Rules
 
@@ -239,41 +240,41 @@ Use tonal layers and one-pixel rules for the everyday workspace. Lists, in-row e
 
 ## Shapes
 
-Use 4px corners for controls, sheets, fields, and flags. Reserve the full capsule (99px) for the identity control. Workspace tabs meet their rule with square corners.
+Use `--radius` (4px) for controls, sheets, fields and flags. Keep the account avatar round.
 
 ## Components
 
 ### Buttons
 
-- **Primary:** Filled Action Indigo for starting, sending, or saving. Use 4px corners, 3px × 8px padding, and the action hover fill. Keep buttons at least 28px tall on desktop.
-- **Secondary:** Sheet fill with the stronger control stroke. Quiet Surface on hover. Keep the labeled, outlined look for view, sync, and dismiss actions; give icon-only controls an accessible name and use an inline SVG.
-- **Destructive:** Archive or remove can use red text on the neutral button. The inline close action uses red text and border on the destructive tint and underlines on hover. Confirmation uses a solid red fill and darkens on hover.
+- **Primary:** Use `.primary` for starting, sending or saving. Standard controls have a 28px minimum height, compact list buttons 24px and roomy controls 32px.
+- **Secondary:** Use outlined controls for view, sync and dismiss actions. Give icon-only controls an accessible name.
+- **Destructive:** Use `.danger-action` and ask for confirmation before destructive work. See **Stop run** in [run detail](../src/web/runs/RunDetailPage.svelte).
 - **Keyboard focus:** Use a Link Blue outline (2px with a 2px offset); hover and selection are not substitutes for it.
 
 ### Chips
 
-Muted metadata chips use a quiet fill, subtle border, 0px × 4px inset, and 12px text; they wrap as a group. The question flag uses 1px × 5px inset, 12px semibold, and no border.
+Use `.chip` for neutral metadata and [StatusChip](../src/web/status/StatusChip.svelte) for states. Let groups wrap.
 
 ### Cards / Containers
 
-Lists and settings groups use the record sheet fill and a one-pixel divider frame with 4px corners. The configure dialog uses 12px insets and 6px form gaps. It stays within the viewport (480px max width, 24px total viewport gutter) and scrolls internally if needed; dismiss and commit actions are right-aligned.
+Use `.sheet` for a white record surface with a divider frame. Keep modal controls inside the viewport and return focus to the invoking control on dismissal.
 
 ### Inputs / Fields
 
-Use the record surface with the stronger one-pixel outline, 4px corners, and 4px × 6px inset for form fields. The focus treatment matches buttons. Keep labels visible above dialog fields and helper text muted; disabled dialog controls retain their outline and use Quiet Surface and Muted Ink.
+Use the shared field styles and visible labels. Associate instructions and warnings with the relevant controls. For example, the issue composer explains repository visibility before a screenshot upload.
 
 ### Navigation
 
-Repository buttons are quiet until selected, when they gain a soft violet fill and stronger text; keep provider marks next to repo labels. Workspace views use a two-pixel underline for the active tab rather than a filled pill. The proof rail uses a filled, outlined current link; its hover uses the fill alone. Keep the current cross-repo session link recognizable in the header rather than duplicating it in the rail.
+The [rail](../src/web/shell/Rail.svelte) separates repository work from factory administration. Use [routes](../src/web/shell/routes.ts) for labels, destinations and scope. The active link has `aria-current="page"`, a selection fill and an inset rule.
 
 ### Inline Proof Row
 
-The record title and chevron toggle the issue evidence without invoking a task. Opening tints the row violet, turns the chevron 90 degrees, and exposes an inset sheet with the source record. Task actions remain separate from the toggle. Opening session detail uses the same inset sheet without tinting the entire session row. When motion is allowed, only the chevron rotation eases (160ms, ease-out); under reduced motion it changes immediately. No entrance motion.
+The issue title toggles `aria-expanded`, highlights the row and reveals the description, comments and available actions in place. Editing, configuring and starting a run are separate controls. Respect reduced motion; never depend on animation to reveal state.
 
 ### Session Attention and Freshness
 
 - **Attention strip:** One quiet, ruled group of count buttons. Show **Needs your answer**, **Reconnect required**, and **Needs recovery** in that order. Amber flags only a nonzero pending question count; violet marks the selected filter. Keep reconnect and recovery neutral and explicit in text.
-- **Filters and groups:** Put repository and status selects above the record list with a visible match count. **Needs attention** precedes **Other sessions**. Retain the repository and provider column and the inline task accordion.
+- **Filters and groups:** [Active Sessions](../src/web/ActiveSessions.svelte) uses the shell's repository scope and a local status filter. Show the match count and **Needs attention** before **Other sessions**. Open legacy tasks inline; link run sessions to the run or its plan.
 - **Freshness:** Put the last successful read beside **Refresh**. During an initial read, withhold the count. Show a neutral, bordered notice when data is stale or unavailable. Use **Retry** after an initial failure; never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no sessions use distinct text.
 
 ## Do's and Don'ts
@@ -288,4 +289,4 @@ The record title and chevron toggle the issue evidence without invoking a task. 
 
 - **Don't** use amber for selection, success, routine progress, or decoration.
 - **Don't** make ordinary record rows look like floating cards; use the shared sheet and its dividers.
-- **Don't** make opening a record look or behave like starting a task.
+- **Don't** make opening a record look or behave like starting a run.

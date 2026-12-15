@@ -28,12 +28,12 @@ The factory's architecture already establishes the governing constraints:
 - **ADR 0022** requires short-lived tokens from the identity token service for named purposes, never logged or persisted outside the vault.
 - **ADR 0023** requires every platform/agent text crossing a boundary to be fenced when entering prompts, neutralized before writing to platforms, and fail-closed on untrusted branch commits.
 - **ADR 0024** requires exact dependency pins.
-- The Phase 1 artifact-branch design (`docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md`, issue #91) established the owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`) with a root `manifest.json`, active `attachments/`, and reserved `jobs/` and `workers/` namespaces, initially assuming a single-writer branch where any remote head advance triggered branch drift.
+- The Phase 1 artifact-branch design ([artifact storage](../architecture/data-model.md#artifact-branch), issue #91) established the owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`) with a root `manifest.json`, active `attachments/`, and reserved `jobs/` and `workers/` namespaces, initially assuming a single-writer branch where any remote head advance triggered branch drift.
 
 ## Decision
 
 1. **One repository per scheduled job.** Every scheduled job MUST belong to exactly one connected repository and live exclusively on that repository's bound artifact branch (`software-factory-artifacts-<owner-alias>`). Target repository identity is anchored at creation and read-only afterward; the portal aggregates jobs across all connected repositories.
-2. **Per-job folder layout on the artifact branch.** This decision amends the Phase 1 artifact-branch design (`2026-12-09-artifact-branch-storage-design.md`) to store each job under `jobs/<job-id>/`:
+2. **Per-job folder layout on the artifact branch.** This decision amends the Phase 1 artifact-branch design ([artifact storage](../architecture/data-model.md#artifact-branch)) to store each job under `jobs/<job-id>/`:
    - `jobs/<job-id>/job.yaml` (≤ 64 KiB): current job contract, metadata, `currentVersion`, and lifecycle status (`active`, `paused`, or `deleted` tombstone with `deletedAt`; branch history is never rewritten and deleted slugs stay retired).
    - `jobs/<job-id>/versions/v<N>.yaml` (≤ 64 KiB, write-once immutable): snapshot of instructions and job contract for version `N`. Saving a new instruction version writes `versions/v<N+1>.yaml` and updates `job.yaml` in one atomic commit.
    - `jobs/<job-id>/runs/<run-key>.yaml` (≤ 128 KiB): execution metadata, timing, lease, measured credits, outcome, neutralized `inputSnapshot`, neutralized `output.reportMarkdown`, external references, and staged `drafts[]`.
@@ -63,10 +63,9 @@ The factory's architecture already establishes the governing constraints:
 
 - **Good:** Multiple instances run by the same owner share full job definitions, version diffs, run outputs, credits, and staged drafts with zero external infrastructure; concurrent cron executions deduplicate atomically via Git CAS; signed-commit and owner-ID verification prevents collaborator tampering while allowing safe multi-instance sync.
 - **Cost:** Each job execution produces 2–3 small commits on the orphan artifact branch (claim, completion, optional draft resolution), consuming primary and secondary GitHub API write quota; large run histories require lazy SHA-based blob reads and bounded run payloads (128 KiB per run file).
-- **Follow-ups:**
-  - `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md` carries a cross-reference amendment note for owner-verified fast-forward and `jobs/<job-id>/...`.
-  - Phase 2 (Azure DevOps `ArtifactStore`) will implement the same `ArtifactStore` port so Azure DevOps connections gain scheduled jobs without changes in `src/server/jobs/`.
-  - When `src/server/byoc/` lands (ADRs 0007–0009, 0016–0017, 0019), `byoc` job dispatch will light up automatically behind the existing capability check.
+- **Open work:** Azure DevOps artifact storage and BYOC job execution. The
+  [scheduler](../../src/server/jobs/scheduler.ts) skips BYOC; the pairing gateway
+  does not dispatch jobs.
 
 ## Diagrams
 
@@ -79,6 +78,6 @@ Shared diagrams updated for this decision: [C3a · Factory server components](..
 ## References
 
 - [Scheduled Copilot Jobs on the Artifact Branch design spec](../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md)
-- [Repository-Backed Artifact Branch Storage Architecture](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) and [issue #91 decision](../plans/issue-91/adr.md)
+- [artifact branch](../architecture/data-model.md#artifact-branch) and [issue 91 decision](issue-decisions.md#artifact-storage)
 - [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md)
 - [Data model](../architecture/data-model.md) · [Threat model](../architecture/threat-model.md) · [Glossary](../../GLOSSARY.md)

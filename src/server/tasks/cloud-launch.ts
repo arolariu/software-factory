@@ -49,7 +49,7 @@ async function sampleCloudUsage(readMetrics: () => Promise<unknown>, turnEnded: 
   }
 }
 
-async function dispatch(client: CloudLaunchClient, request: CloudRequest, sample: boolean, parent?: AbortSignal) {
+export async function probeCloudTask(client: CloudLaunchClient, request: CloudRequest, parent?: AbortSignal) {
   const deadline = AbortSignal.timeout(60_000);
   const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
   signal.throwIfAborted();
@@ -113,27 +113,12 @@ async function dispatch(client: CloudLaunchClient, request: CloudRequest, sample
     } catch (error) {
       if (!deliveryConfirmed) throw error;
     }
-    const usage = sample ? await sampleCloudUsage(() => session.rpc.usage.getMetrics(), finished.promise, signal) : null;
+    const usage = await sampleCloudUsage(() => session.rpc.usage.getMetrics(), finished.promise, signal);
     return { sessionId: session.sessionId, usage, ...(sessionUrl && { sessionUrl }) };
   } finally {
     cancellation[Symbol.dispose]();
     unsubscribe?.();
   }
-}
-
-// Not registered by any production entry point: provider behavior must be proven on the approved target.
-export async function dispatchCloudTask(client: CloudLaunchClient, request: CloudRequest, signal?: AbortSignal) {
-  return (await dispatch(client, request, false, signal)).sessionId;
-}
-
-export function probeCloudTask(client: CloudLaunchClient, request: CloudRequest, signal?: AbortSignal) {
-  return dispatch(client, request, true, signal);
-}
-
-export async function startCloudSession(client: CloudLaunchClient, request: CloudRequest, signal?: AbortSignal):
-  Promise<{ sessionId: string; sessionUrl?: string }> {
-  const { sessionId, sessionUrl } = await dispatch(client, request, false, signal);
-  return { sessionId, ...(sessionUrl && { sessionUrl }) };
 }
 
 export function probeCloudTaskWithSdk(token: string, request: CloudRequest, signal?: AbortSignal) {

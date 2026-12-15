@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10  
 **Status:** Approved (2026-12-10)  
-**Relates to:** [BYOC runner design](2026-11-29-byoc-runner-design.md), [BYOC runner distribution, OS service, and embedded local UI](2026-12-10-byoc-runner-distribution-and-ui-design.md), [Artifact branch storage](2026-12-09-artifact-branch-storage-design.md), [ADRs 0004–0009, 0011, 0018, 0021–0024](../../adr/README.md), [S7 Pair a runner](../../architecture/diagrams/s7-pair-a-runner.md), [D1 Deployment and runner topologies](../../architecture/diagrams/d1-deployment-and-runner-topologies.md)
+**Relates to:** [BYOC runner design](2026-11-29-byoc-runner-design.md), [BYOC runner distribution, OS service, and embedded local UI](2026-12-10-byoc-runner-distribution-and-ui-design.md), [artifact branch](../../architecture/data-model.md#artifact-branch), [ADRs 0004–0009, 0011, 0018, 0021–0024](../../adr/README.md), [S7 Pair a runner](../../architecture/diagrams/s7-pair-a-runner.md), [D1 Deployment and runner topologies](../../architecture/diagrams/d1-deployment-and-runner-topologies.md)
 
 ---
 
@@ -40,7 +40,7 @@ The work is complete when:
 - **Exact interoperability with the `src-byoc` runner MVP:** implements the `sf-pair-1.<base64url>` ticket format and newline-delimited JSON-RPC 2.0 messages (`pair.claim`, `hello`, `welcome`, `heartbeat`, `runner.unpaired`) defined in [2026-12-10-byoc-runner-distribution-and-ui-design.md](2026-12-10-byoc-runner-distribution-and-ui-design.md).
 - **End-to-end pairing and per-runner Copilot authorization:** creates single-use 10-minute pairings, binds runner Ed25519 keys, runs the per-runner GitHub App device flow (`needs_copilot` → `paired`), and rotates/revokes the grant on unpair ([ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md)).
 - **Resilient reconnection via iroh relay:** supports `none` (direct loopback/LAN), `n0` (dev public relay), and `url` (self-hosted `iroh-relay`) so `EndpointId + RelayUrl` survives IP/NAT changes without re-pairing.
-- **Factory-published `workers/` artifact metadata:** commits non-secret `workers/<runner-id>/meta-<rev>.json` snapshots to ready artifact branches through the existing single-writer `ArtifactStore` ledger ([2026-12-09-artifact-branch-storage-design.md](2026-12-09-artifact-branch-storage-design.md)).
+- **Factory-published `workers/` artifact metadata:** commits non-secret `workers/<runner-id>/meta-<rev>.json` snapshots to ready artifact branches through the existing single-writer `ArtifactStore` ledger ([artifact branch](../../architecture/data-model.md#artifact-branch)).
 - **Complete portal UI:** dedicated **Runners** page (`/settings/runners`) with ticket creation, live pairing progress, inline Copilot device approval, runner list/actions, and relay settings.
 - **Packaging parity:** builds and bundles `factory-gateway` in `Containerfile` and `scripts/package-desktop-sidecar.sh`, while degrading cleanly to `CAPABILITY_UNAVAILABLE` if the binary is absent in a raw dev checkout.
 
@@ -88,50 +88,7 @@ The work is complete when:
 
 ## 5. Architecture Overview
 
-```mermaid
-flowchart TB
-  subgraph Browser["Owner Browser (Zone 1)"]
-    UI["Settings › Runners<br/>Ticket · Device Approval · List · Relay"]
-  end
-
-  subgraph Factory["Factory Server Process — Node 24 + Fastify 5 (Zone 2)"]
-    Routes["HTTP Routes<br/>/api/runners/* · /api/settings/byoc"]
-    ByocSvc["BYOC Service (src/server/byoc/)<br/>Pairing · Registry · Heartbeats · JSON-RPC"]
-    AuthSvc["Authorization Service (management/identity)<br/>Per-Runner GitHub Device Flow"]
-    ArtSvc["ArtifactStore (repositories)<br/>workers/&lt;runner-id&gt;/meta-&lt;rev&gt;.json"]
-    Sup["Gateway Supervisor<br/>spawn · stdio NDJSON · crash restart"]
-    DB[("factory.sqlite<br/>runners · runner_pairings<br/>byoc_settings · runner_copilot_grants")]
-    Vault[("credentials.sqlite (Zone 3)<br/>gateway link key · runner BYOC grants")]
-  end
-
-  subgraph Gateway["factory-gateway — Rust Child Process (Zone 2b)"]
-    Link["factory-link (iroh 1.5.0)<br/>Ed25519 mutual auth · QUIC<br/>ALPN: software-factory/runner-link/1"]
-  end
-
-  subgraph Remote["Runner Host (Zone 7)"]
-    Runner["factory-runner<br/>CLI + embedded 127.0.0.1 UI"]
-  end
-
-  subgraph External["External Services"]
-    Relay["iroh Relay<br/>(n0 dev or self-hosted iroh-relay)<br/>ciphertext only"]
-    GitHub["GitHub<br/>Device Flow + software-factory-artifacts-&lt;alias&gt;"]
-  end
-
-  UI -->|"HTTPS + Session + CSRF"| Routes
-  Routes --> ByocSvc
-  Routes --> AuthSvc
-  ByocSvc --> DB
-  ByocSvc --> Vault
-  AuthSvc --> Vault
-  AuthSvc --> GitHub
-  ByocSvc -.->|"async non-blocking"| ArtSvc
-  ArtSvc -->|"sole writer"| GitHub
-  ByocSvc <--> Sup
-  Sup <-->|"private stdin/stdout NDJSON"| Link
-  Runner <-->|"QUIC direct / hole-punched"| Link
-  Runner <-.->|"QUIC ciphertext fallback"| Relay
-  Relay <-.-> Link
-```
+[C3b · Runner components](../../architecture/diagrams/c3b-runner-components.md) and [S7 · Pairing](../../architecture/diagrams/s7-pair-a-runner.md).
 
 ---
 
@@ -398,7 +355,7 @@ Every message on the QUIC stream matches [2026-12-10-byoc-runner-distribution-an
 
 - Uses the existing `ArtifactGitHubService.putArtifact` (`src/server/repositories/artifact-github.ts`), whose `artifact_effects` table already allows `namespace = 'workers'` and `repository_path GLOB 'workers/*'`.
 - **Immutable versioned paths + namespace-isolated reconciliation *(designer's call)*:**
-  - `ArtifactGitHubService` treats artifact paths as immutable (throwing `ATTACHMENT_CONFLICT` if a path already exists with a different digest) and [2026-12-09-artifact-branch-storage-design.md](2026-12-09-artifact-branch-storage-design.md) defines `workers/` as `versioned-hash-pinned`. Therefore each runner metadata update writes an **immutable revision file** at `workers/<runner-id>/meta-<revision>.json` (using `runners.metadata_revision`, deterministic `requestId: 'runner-meta:<runner-id>:<revision>'`, `mimeType: 'application/json'`).
+  - `ArtifactGitHubService` treats artifact paths as immutable (throwing `ATTACHMENT_CONFLICT` if a path already exists with a different digest) and [artifact branch](../../architecture/data-model.md#artifact-branch) defines `workers/` as `versioned-hash-pinned`. Therefore each runner metadata update writes an **immutable revision file** at `workers/<runner-id>/meta-<revision>.json` (using `runners.metadata_revision`, deterministic `requestId: 'runner-meta:<runner-id>:<revision>'`, `mimeType: 'application/json'`).
   - `reconcilePriorUnsettled()` in `src/server/repositories/artifact-github.ts` is scoped by namespace (`attachments` vs `workers` vs `jobs`), and stale unsettled background `workers/` effects that cannot be confirmed on the next `workers/` publish are marked `abandoned` rather than raising `ARTIFACT_BRANCH_NEEDS_RECOVERY` on `attachments/`. This guarantees a transient GitHub timeout on a background `workers/` commit can **never** block owner-initiated work-item image uploads.
 - Triggered asynchronously (serialized per connection through `ArtifactGitHubService`'s existing per-repo lock) whenever a runner is claimed, completes Copilot approval, is renamed, or is unpaired, for each of the owner's connected GitHub repositories where `artifact_branches.state === 'ready'`.
 - Schema (strictly non-secret — **no private/LAN IPs, no relay URLs, no secrets, no tokens** *(designer's call: omits relay URL as well as direct IPs so public repositories never leak operator infrastructure hostnames or LAN topology)*):

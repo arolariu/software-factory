@@ -1,0 +1,59 @@
+# Contributing to Software Factory
+
+Start with the [quick start](README.md#quick-start) and [source map](docs/architecture/README.md#building-blocks).
+You do **not** need a GitHub App, a Copilot subscription or a live repository to
+run the normal test suites.
+
+## Choose a change
+
+- [Search existing issues](https://github.com/arolariu/software-factory/issues)
+  before opening one. Describe the owner workflow and the observed or desired
+  result. For a security concern, [report privately](SECURITY.md).
+- Keep each pull request focused. For a change to architecture, storage or a
+  trust boundary, check the [decision register](docs/adr/README.md) first.
+  Record an undecided choice as a proposed ADR, not as a shipped capability.
+- Branch from current `main`. Use the [glossary](GLOSSARY.md) and follow the
+  [project invariants](AGENTS.md#invariants). For interface work, read the
+  [product brief](PRODUCT.md) and [design system](DESIGN.md).
+
+## Work locally
+
+Use the [pinned toolchain](package.json), Git 2.38+ and Bash. On Windows, put
+Git Bash ahead of the WSL `bash.exe` shim. Keep registry configuration outside
+the repository. Install from the lockfile with `npm ci --ignore-scripts --strict-peer-deps`.
+For browser tests, run `npm exec -- playwright install chromium` once.
+
+| Change | Checks |
+|---|---|
+| TypeScript or Svelte | `npm run check` |
+| Server or shared code | `npm test` or, for one file, `npm test -- src/server/repositories/sync.test.ts` |
+| Portal | `npm exec -- vitest run --config vitest.ui.config.ts` |
+| Both coverage suites | `npm run coverage` |
+| End-to-end flow | `npm run build` then `npm run test:browser` |
+| Desktop, container or runner | [Platform builds and checks](docs/operations.md) · [Development proofs](docs/live-proofs.md) |
+
+Playwright can reuse a server on port 3000. Use a disposable development instance,
+not one with real grants or work. `npm start` serves the **built** application;
+rebuild after editing. Live proofs are separate, can spend credits and may write
+to GitHub. They are never a prerequisite for routine changes.
+
+## Review before submitting
+
+1. Add focused behavior tests beside the implementation in `<module>.test.ts`.
+   Server/shared and portal coverage each require **95%** of statements, branches,
+   functions and lines. Keep browser flows in `*.e2e.test.ts`.
+2. Use Bash for scripts and locked Cargo commands for the Rust workspaces. Keep
+   dependency pins exact. Update the explicit [container allowlist](.containerignore)
+   for every added, moved or removed build input, including tests. Follow the
+   [migration procedure](docs/architecture/data-model.md#migrations) for schema changes.
+3. Update the affected guides and links. For behavior or structure changes,
+   update the architecture overview, ADR register and relevant
+   [Mermaid views](docs/architecture/diagrams/README.md). Preserve accepted
+   decisions using [ADR 0000](docs/adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md).
+4. Review the diff and run `git diff --check`. Do not include private data,
+   prompts, transcripts, credentials, database files or unredacted screenshots.
+   Follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+Use an imperative title and the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
+Include the commands you actually ran and their outcomes. The desktop and runner
+workflows run on pushes to `main`; don't rely on them to validate a proposed change.

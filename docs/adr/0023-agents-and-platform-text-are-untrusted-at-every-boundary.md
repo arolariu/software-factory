@@ -4,10 +4,14 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by: ["0031"]
 ---
 
 # Agents and platform text are untrusted at every boundary
+
+> **Target controls, not a certification.** The [implementation boundaries](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md)
+> include factory-managed shell tools without an OS sandbox. See [ADR 0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md)
+> for the diagnostic pipeline and [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) for local execution.
 
 The factory treats everything an agent writes, and everything a platform, a repository, a plugin or an MCP server hands it, as untrusted data at every boundary. Ten trust zones each reach only what they need: tokens follow ADR 0022's custody table, MCP secrets stay in the factory, and third-party code on the factory host runs in a process sandbox that can't reach the vault. Every text the factory writes to a platform passes one neutralizer, and untrusted text reaches an agent only fenced as data. The owner signs one list of accepted risks; the threat model maps each threat to its mitigation.
 

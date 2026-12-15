@@ -170,7 +170,7 @@ function makeDetail(secretState: 'unset' | 'set' | 'unconfirmed' = 'unset', pend
         { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/com.github.copilot/agents/acme-kit-planner.md', partKind: 'agent' },
       ],
       excludedFiles: [
-        { sourcePath: 'mcp.json', reason: 'Served via factory MCP gateway' },
+        { sourcePath: 'mcp.json', reason: 'MCP server definitions are stored separately from the loadout tree' },
       ],
       gatewayTools: ['acme-kit-tracker__list_milestones'],
     },
@@ -279,7 +279,8 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
   await expect.element(page.getByText(/Changes: v1 → v2/)).toBeVisible();
 
   await userEvent.click(page.getByRole('button', { name: 'Inspect →' }));
-  await expect.element(page.getByText('Future Copilot SDK session injection')).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Plugin loadout preview' })).toBeVisible();
+  await expect.element(page.getByText(/No run loads this plugin/)).toBeVisible();
 
   // Switch back to Edit, add a new file via + File template, edit content, test conflict, then save v3
   await userEvent.click(page.getByRole('tab', { name: 'Edit' }));

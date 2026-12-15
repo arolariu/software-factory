@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0013", "0014", "0017", "0021", "0030"]
+amended_by: ["0013", "0014", "0017", "0021", "0029", "0030"]
 ---
 
 # Storage: embedded SQLite, with credentials in a separate encrypted file
@@ -79,11 +79,18 @@ The decision covers:
 - **The synchronous driver blocks the event loop for the duration of a query.** Queries stay indexed and paginated, and transactions stay short.
 - **Migrations only move forward.** Rolling back an image needs a compatible backup from before the upgrade.
 - **Losing the vault key locks the instance.** The server refuses to start while the vault exists without its matching key, so reconnecting can't recover it. Recovery means restoring the escrowed key.
-- **Runs add their tables through new migrations,** under the invariants in the [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md#records-and-invariants).
+- **Runs add their tables through new migrations,** under the invariants in the [data model](../architecture/data-model.md#runs).
 
-For details, see the [storage and container design](../superpowers/specs/2026-11-26-storage-and-container-design.md#sqlite-schema), the [backend system design](../superpowers/specs/2026-11-26-backend-system-design.md#sqlite-and-runtime-lifecycle), the [container image](../superpowers/specs/2026-11-26-docker-image-design.md#deployment-contract) and the [diagrams](../architecture/software-factory/README.md).
+For current implementation details, see [migration order](../architecture/data-model.md#migrations),
+[startup](../../src/server/main.ts), the [container image](../../Containerfile)
+and [schema diagram](../architecture/diagrams/e1-data-model.md).
 
 ## Amendments
+
+- 2026-12-14, implementation note: [the current registry](../../src/server/persistence/migrations.ts)
+  keeps serial names through `014` and assigns explicit versions to later timestamped SQL.
+  The ledger in ADR 0021 is still proposed. See the [actual retention and backup rules](../architecture/data-model.md)
+  and [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) for job storage.
 
 Proposed with Waves 2 and 3. They take effect when the ADRs they cite are accepted.
 

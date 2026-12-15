@@ -4,7 +4,7 @@ Date: 2026-11-28 · Scope: the web and desktop interfaces of coding-agent orches
 
 Legend: **✓** = primary source, rechecked. **P** = primary source, read once. **S** = secondary (forums, issue trackers, reviews). **U** = not verified.
 
-This is research input for the [portal control room design](../specs/2026-11-28-portal-control-room-design.md). Nothing here is a decision.
+This is research input for the [portal design system](../../../DESIGN.md). Nothing here is a decision.
 
 ## Summary
 

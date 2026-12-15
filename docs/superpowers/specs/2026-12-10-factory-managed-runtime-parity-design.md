@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10  
 **Status:** Approved (2026-12-10)  
-**Relates to:** ADRs 0004, 0005, 0010 (amendment required), 0011, 0012, 0013 (superseded), 0015, 0018, 0020, 0021, 0022, 0023, 0024, 0026; `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md`; `docs/superpowers/specs/2026-12-10-branch-metadata-sync-design.md`
+**Relates to:** ADRs 0004, 0005, 0010 (amendment required), 0011, 0012, 0013 (superseded), 0015, 0018, 0020, 0021, 0022, 0023, 0024, 0026; [artifact storage](../../architecture/data-model.md#artifact-branch); `docs/superpowers/specs/2026-12-10-branch-metadata-sync-design.md`
 
 ---
 
@@ -82,49 +82,7 @@ The owner wants **Factory-managed** (`workMode = 'factory_managed'`) to achieve 
 
 ### 5.1 System Overview
 
-```mermaid
-flowchart TB
-  subgraph Portal["Owner Browser (Svelte 5 Portal)"]
-    UI["RunLaunch · CustomRunDialog · RunDetailPage · RunView · ActiveRuns · Insights"]
-  end
-
-  subgraph Server["Factory Server Process (Fastify / Node 24)"]
-    Engine["Run Engine (engine.ts)<br/>Non-blocking tick loop"]
-    GHMode["github-managed/<br/>(unchanged)"]
-    FMMode["factory-managed/<br/>planning · pieces · conflicts · watch · instructions"]
-    Supervisor["LocalSessionSupervisor<br/>Async SDK turn runner + concurrency slots<br/>Streams activity & SDK usage"]
-    Workspace["GitWorkspacePort (git-workspace.ts)<br/>clone · branch · diff · validate · commit · push · merge-check"]
-    HostPort["PullRequestHostPort<br/>(GitHub adapter in Phase 1;<br/>ADO / GitLab / Local adapters later)"]
-    Store[("factory.sqlite<br/>runs · run_pieces · run_sessions<br/>run_local_turns · run_workspaces<br/>run_effects · run_cost_checkpoints · run_activity")]
-    Vault[("credentials.sqlite<br/>Owner Git & Copilot tokens")]
-  end
-
-  subgraph LocalHost["Factory Host Disk & Child Processes"]
-    SDK["@github/copilot-sdk (1.0.34)<br/>Local coding-agent session<br/>File + workspace shell tools<br/>Stripped env (no tokens)"]
-    WorkDir["<data>/workspaces/<run-id>/<br/>Shallow/branch clone on<br/>factory/issue-<N>-<short-id>"]
-  end
-
-  subgraph Platform["Git Host (GitHub in Phase 1)"]
-    Repo["Git Remote<br/>PR branch + software-factory-artifacts-<alias>"]
-    PR["Issues, Draft PR, CI Checks & Merge"]
-  end
-
-  UI --> Engine
-  Engine -->|"github_managed"| GHMode
-  Engine -->|"factory_managed"| FMMode
-  FMMode --> Supervisor
-  FMMode --> Workspace
-  FMMode --> HostPort
-  FMMode --> Store
-  Supervisor -->|"stdio + Copilot token"| SDK
-  Supervisor -->|"live activity + SDK usage"| Store
-  SDK <-->|"file + shell tools"| WorkDir
-  Workspace -->|"git CLI (per-cmd in-mem token)"| WorkDir
-  Workspace -->|"push_branch ledger effect"| Repo
-  HostPort -->|"create_pull / checks / merge"| PR
-  Workspace -.->|"ephemeral token"| Vault
-  Supervisor -.->|"ephemeral token"| Vault
-```
+[S6 · Factory-managed run](../../architecture/diagrams/s6-factory-managed-run.md) and [process boundaries](../../architecture/diagrams/c2-containers.md).
 
 ### 5.2 Platform-Neutral Ports (Future-Proofing for Local Git / ADO / GitLab)
 

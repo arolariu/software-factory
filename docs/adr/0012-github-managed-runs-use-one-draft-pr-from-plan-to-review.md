@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: [0026]
+amended_by: ["0026"]
 ---
 
 # GitHub-managed runs use one draft pull request, from plan to review
@@ -15,7 +15,9 @@ A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud
 
 - [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) settles this runtime's shape (a draft pull request whose first commit holds the plan, approval in the portal, `@copilot` on the same pull request, Copilot code review) and leaves the details here, including who approves held workflow runs.
 - PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0010 rule 9 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
-- GitHub, checked 29 November 2026: an assignment to Copilot can carry agent fields; the agent tasks API is a public preview with eight task states and user-to-server tokens only; an `@copilot` pull-request comment changes that same pull request, except from forks; the Copilot code review API takes no topics; workflow runs on Copilot's pushes wait for approval; the asker's own approval doesn't count where approvals are required; managed user accounts' repositories have no cloud agent. Sources and assumptions: the spec's [platform facts](../superpowers/specs/2026-11-29-github-managed-runtime-design.md#platform-facts-this-design-relies-on).
+- The [GitHub-managed phases](../../src/server/runs/github-managed/) use issue
+  assignment for planning and mentions for later work. Assignment and visibility
+  of a task do not guarantee a usable PR, approved workflows or a valid verdict.
 
 ## Decision
 
@@ -80,13 +82,15 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 - **Good:** the team sees the whole run on one pull request that GitHub links to the issue and the task. The SDK leaves the critical path, and PR #22's polling, ledger and neutralization carry over.
 - **Cost:** the plan phase exists only if Copilot honours plan-only instructions (Spike 1). Polling costs a few hundred REST calls an hour per active run against the owner's rate limit (PR #22's estimate). Questions show as links until Spike 4 finds their text.
 - **Risk:** an approved workflow run executes Copilot's unreviewed code with the workflows' secrets; the guard covers only workflow and setup-steps changes. Where approving reviews are required, someone other than the owner must approve, because Copilot's pull request is attributed to the owner. Stop may not halt a running task (Spike 3).
-- **Follow-ups:** the [spec](../superpowers/specs/2026-11-29-github-managed-runtime-design.md) and diagrams S5, L1, M2 (Wave 2); the runtime contract spec adopts these events, effects and Needs you kinds (Wave 2); ADRs 0018, 0020, 0022 (which grant calls the agent tasks API) and 0023 (neutralization) in Wave 3; `src/server/runtimes/github-managed/`, salvaged from PR #22, after Wave 2; the [spikes](../superpowers/specs/2026-11-29-github-managed-runtime-design.md#proofs-and-spikes-before-building) before acceptance.
+- **Provider assumptions:** verify plan-only behavior, task-to-PR discovery, model
+  selection, workflow approvals, review availability and stop behavior against a
+  disposable repository. A successful SDK trial is not evidence for this API path.
 
 ## Diagrams
 
-- [S5 · GitHub-managed run](../architecture/diagrams/s5-github-managed-run.md) · [L1 · Issue to PR, GitHub-managed](../architecture/diagrams/l1-issue-to-pr-github-managed.md) · [M2 · GitHub agent-task states](../architecture/diagrams/m2-github-agent-task-states.md)
+- [S5 · GitHub-managed run](../architecture/diagrams/s5-github-managed-run.md) · [M2 · GitHub agent-task states](../architecture/diagrams/m2-github-agent-task-states.md)
 
 ## References
 
-- [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [GitHub team runs spec (PR #17)](../superpowers/specs/2026-11-28-github-team-runs-design.md)
+- [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
 - GitHub, checked 29 November 2026: [Copilot cloud agent through the API](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-via-the-api) · [Copilot code review REST API](https://docs.github.com/en/rest/pulls/copilot-code-review) · [Ask Copilot to make changes to any pull request](https://github.blog/changelog/2026-03-24-ask-copilot-to-make-changes-to-any-pull-request/)

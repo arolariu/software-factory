@@ -14,8 +14,11 @@ Software Factory pins every version two of its parts must agree on: the Node SDK
 ## Context
 
 - [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) rule 9 puts the Node SDK in the factory and the Rust SDK in the runner, and leaves versions here; in [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md) (accepted) the SDK starts the Copilot runtime, the Copilot CLI, as a child over stdio.
-- `main` (d690a20) uses `@github/copilot-sdk` 1.0.34 and Node 24.22.3 from a digest-pinned image. [ADR 0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) (proposed): current runtimes no longer speak SDK 1.0.34's protocol, and the runner uses Rust SDK 2.0.4 (protocol 4); the [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md) builds its session image from `ghcr.io/github/copilot-cli` by digest, and runners don't update themselves. Spike F1 ([factory-managed design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md)) finds the runtime to pin.
-- [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) (proposed) negotiates link versions in `hello`, and the [proofs plan](../superpowers/plans/2026-11-29-byoc-runner-proofs.md) uses the ALPN `software-factory/runner-link/1`; nothing says what happens when the ends differ. The plan names both Rust 1.99 and `rust-version = "1.95"`.
+- The [Node SDK](../../package.json) and [Rust SDK](../../src-byoc/Cargo.toml)
+  communicate with separate Copilot runtimes. Changing one pairing must not silently
+  select another runtime on the host.
+- The [runner link](../../src-byoc/link/src/lib.rs) uses ALPN `software-factory/runner-link/1`.
+  The two-major compatibility window below is a proposal, not the current handshake.
 - MCP, checked 29 November 2026: the current revision is `2026-07-28`; each request carries the protocol version (in `_meta`, and in an `MCP-Protocol-Version` header on Streamable HTTP); a mismatch is an `UnsupportedProtocolVersionError`; servers implement `server/discover`; `initialize` negotiates only revisions up to `2025-11-25`; Streamable HTTP's SSE resumability is gone. Wave 2's [gateway spec](../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) and [S9](../architecture/diagrams/s9-mcp-tool-call.md) assumed `initialize` for every server.
 - Plugins come as Agent Plugins 1.0 or a legacy `plugin.json` and don't auto-update (GitHub Docs, checked 29 November 2026).
 
@@ -31,11 +34,11 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 | Pin | Recorded in | An upgrade re-runs |
 |---|---|---|
-| Node SDK (1.0.34 today) and the Copilot runtime it starts | `package.json`, lock file; image and desktop bundle | Factory-managed contract tests; spikes F1 to F8, F10 |
-| Rust SDK `copilot-sdk` (2.0.4 today) and the session image digest | The runner's `Cargo.toml`, `Cargo.lock`, image definition | BYOC Proofs 1, 2, 4, 9, 10; spike P-1 |
-| Node (24.22.3 today; the major is ADR 0003's); git on the factory host (ADR 0013) | `engines`, the image's base digest, the desktop bundle | Every suite; the container smoke test; F9 |
-| iroh, one version in the runner and the gateway | Both lock files, checked equal | Proof 5; link contract tests |
-| The Rust toolchain | `rust-toolchain.toml` | Every Rust suite |
+| Node SDK and the Copilot runtime it starts | `package.json`, lock file; image and desktop bundle | Factory-managed tests and [live proof](../../scripts/prove-factory-managed.sh) |
+| Rust SDK `copilot-sdk` and session image | [Workspace manifest](../../src-byoc/Cargo.toml), `Cargo.lock`, image definition | [BYOC proofs](../../src-byoc/proofs/) 1, 2, 4, 9, 10 |
+| Node and Git on the factory host (ADR 0030) | `engines`, image and desktop bundle | Every suite and the container smoke test |
+| iroh, one version in runner and gateway | Shared BYOC workspace lockfile | Proof 5 and link tests |
+| The Rust toolchain | [Runner CI](../../.github/workflows/byoc-runner-ci.yml) and [desktop CI](../../.github/workflows/desktop-ci.yml) | Every Rust suite |
 | MCP revisions; plugin layouts; Azure DevOps REST 7.1 | One constant each: gateway, plugin importer, connector | Spikes G-2, P-2; connector tests |
 
 ### Two SDKs, one link
@@ -52,7 +55,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ### The factory's own surfaces
 
-10. The portal and the server ship in one build (ADR 0002; [ADR 0005](0005-how-the-parts-connect.md) point 9), so HTTP routes MUST NOT carry a version, as the [internal API design](../superpowers/specs/2026-11-26-internal-api-design.md) says. Problem and reason codes MUST stay stable: never renamed, given a new meaning or reused. _[proposed]_
+10. The portal and the server ship in one build (ADR 0002; [ADR 0005](0005-how-the-parts-connect.md) point 9), so [HTTP routes](../../src/server/http/) MUST NOT carry a version. Problem and reason codes MUST stay stable: never renamed, given a new meaning or reused. _[proposed]_
 11. An open portal tab MUST reload when `GET /api/build` (`main`) reports another build; it checks whenever its event stream reconnects (ADR 0020) and on each fallback poll. _[proposed]_
 12. The factory MUST refuse a database newer than its build ([ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md)). _[settled]_
 13. What "newer" means, and migration names, MUST follow [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (`MIGRATION_UNKNOWN`). _[proposed]_
@@ -76,9 +79,8 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 - **Good:** every version move is a reviewed diff with evidence; a skewed Copilot runtime stops a session before it starts, with a fix; the factory and runners update in either order within a major.
 - **Good:** the gateway serves servers on both sides of MCP's July 2026 change and needs no SSE resumability: a dropped call fails with `SERVER_FAILED` and is never retried (gateway spec).
-- **Cost:** SDK 1.0.34 and an older runtime stay until one pull request moves both; two SDKs, two contract suites, two link majors and two MCP revisions to keep alive.
-- **Risk:** F1 may find no working runtime: the SDK moves first and ADR 0013 waits. Servers older than `2025-11-25` are refused; G-2 counts common ones. iroh's compatibility across releases is an assumption, confirmed by a cross-release test added to BYOC Proof 5.
-- **Follow-ups:** Wave 3: the gateway spec, S9 and PR #23's listing take rule 8; the runtime contract spec adds `FACTORY_UPDATE_REQUIRED` and the mismatch detail; glossary terms. Before runner code: the BYOC design and proofs plan take the ALPN list, the fixed `hello` and refusal, one Rust toolchain. Wave 4: ADR 0025 (planned) runs both contract suites and refuses ranges.
+- **Cost:** separate SDKs need separate checks. Supporting multiple protocol revisions
+  would also require cross-release testing, including iroh transport compatibility.
 
 ## Diagrams
 
