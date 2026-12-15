@@ -577,6 +577,57 @@ it('edits an open work item and refreshes the issue list after saving', async ()
   await vi.waitFor(() => expect(reads).toBeGreaterThan(1));
 });
 
+it('guards dirty issue edits before a palette scope change but never delays access revocation', async () => {
+  const old = location.href;
+  history.replaceState(null, '', '/issues?repo=r1');
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other', repositoryUrl: 'https://github.com/contoso/other' };
+  let items = [...connections, other];
+  const access = Promise.withResolvers<Response>();
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  vi.stubGlobal('confirm', confirm);
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url === '/api/access-checks') return access.promise;
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [sampleIssue], nextCursor: null });
+    if (url.includes('/issues/42?')) return Response.json({
+      issue: sampleIssue, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, value: sampleIssue.title }] },
+    });
+    return new Response(null, { status: 404 });
+  });
+  const select = async (name: string) => {
+    await userEvent.keyboard('{Control>}k{/Control}');
+    await page.getByRole('option', { name, exact: false }).click();
+  };
+  try {
+    instance = mount(AppShell, { target });
+    const edit = page.getByRole('button', { name: 'Edit work item #42' });
+    const title = page.getByRole('dialog').getByLabelText('Title', { exact: true });
+    await edit.click();
+    await title.fill('Keep these edits');
+    await select('contoso/catalog-api');
+    expect(confirm).not.toHaveBeenCalled();
+    await select('contoso/other');
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(location.search).toBe('?repo=r1');
+    expect(sessionStorage.getItem('factory.scope')).toBe('r1');
+    await expect.element(title).toHaveValue('Keep these edits');
+    await select('contoso/other');
+    await expect.poll(() => location.search).toBe('?repo=r2');
+    await expect.element(title).not.toBeInTheDocument();
+    await edit.click();
+    await title.fill('Private draft');
+    items = connections;
+    access.resolve(Response.json({ items }));
+    await expect.element(title).not.toBeInTheDocument();
+    expect(confirm).toHaveBeenCalledTimes(2);
+  } finally {
+    history.replaceState(null, '', old);
+    sessionStorage.removeItem('factory.scope');
+  }
+});
+
 it('lets the owner keep a dirty issue edit on Back, then explicitly leave', async () => {
   const old = location.href;
   history.replaceState(null, '', '/information');

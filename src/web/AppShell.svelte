@@ -424,10 +424,11 @@
   }
 
   function applyScope(repoId: string | null) {
+    const { view, scoped } = route;
+    if (scoped && repoId !== scope && !navigation.confirmLeave()) return;
     unknownRepository = false;
     remember(repoId);
     const entry = { scope: repoId };
-    const { view, scoped } = route;
     const target = view && connections?.find((connection) => connection.repoId === repoId);
     const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
     if (view && target) {
