@@ -763,13 +763,34 @@ describe('createByocTokenBroker', () => {
   });
 
   it('handles rotateIfLent edge cases: missing grant, auth rejection, transient failure, and concurrent grant change', async () => {
-    // Missing/revoked grant clears lent flag without calling GitHub
+    // Missing/revoked grant clears lent flag without calling GitHub and releases the single-flight lock
+    // so subsequent token issuance (before and after reauthorization) does not spin on a stale promise.
     const fetcher = vi.fn<typeof fetch>();
     const broker = h.makeBroker(fetcher);
     h.lent.set('runner-1', true);
-    await broker.rotateIfLent('runner-1', 'unpaired');
+    const missingRotate = broker.rotateIfLent('runner-1', 'unpaired');
+    const issueDuringMissingRotate = broker.issueToken({ runnerId: 'runner-1', lease: h.makeLease(), kind: 'copilot' });
+    await missingRotate;
+    await expectBrokerError(issueDuringMissingRotate, 'COPILOT_REAUTH_REQUIRED');
     expect(fetcher).not.toHaveBeenCalled();
     expect(h.lent.get('runner-1')).toBe(false);
+
+    // Reauthorize the runner on the same broker instance and verify token issuance succeeds immediately.
+    h.seedGrant('runner-1', {
+      accessToken: 'ghu_reauthed_after_missing_rotate',
+      refreshToken: 'ghr_reauthed_after_missing_rotate',
+      expiresAt: h.now() + 20_000_000,
+    });
+    const issuedAfterReauth = await broker.issueToken({
+      runnerId: 'runner-1',
+      lease: h.makeLease(),
+      kind: 'copilot',
+    });
+    expect(issuedAfterReauth).toEqual({
+      token: 'ghu_reauthed_after_missing_rotate',
+      expiresInSecs: 20_000,
+    });
+    expect(h.lent.get('runner-1')).toBe(true);
 
     // Transient 500 error preserves lent flag and active state for future retry
     h.seedGrant('runner-1', {

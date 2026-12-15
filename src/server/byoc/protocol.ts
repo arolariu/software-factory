@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import Type from 'typebox';
 import Value from 'typebox/value';
 import { LinkPath, RunnerArch, RunnerPlatform } from '../../shared/api/byoc-schemas.js';
+import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
 import {
   createSdkEventNormalizer,
   type RawSdkEvent,
@@ -390,6 +391,7 @@ const protocolVersionsSchema = Type.Array(
 const capacityInt = Type.Integer({ minimum: 0, maximum: 65_535 });
 const nonNegSafeInt = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const nonEmptyId = Type.String({ minLength: 1, maxLength: 128 });
+const opaqueId = Type.String({ pattern: `^${opaqueIdSegment}$` });
 const sha256Hex = Type.String({ pattern: '^[0-9a-f]{64}$' });
 const gitShaHex = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
 
@@ -512,7 +514,7 @@ const QuestionAskParamsSchema = Type.Object({
   leaseId: nonEmptyId,
   epoch: nonNegSafeInt,
   sessionId: nonEmptyId,
-  questionId: nonEmptyId,
+  questionId: opaqueId,
   question: Type.String({ minLength: 1, maxLength: 8192 }),
   choices: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 512 }), { maxItems: 64 })),
 }, { additionalProperties: false });

@@ -3097,7 +3097,8 @@ describe('createByocModule', () => {
       });
       expect(sendCommandsFor(child, 'c1').find((m) => m['id'] === 'no-blob')).toMatchObject({ error: { code: RPC_INVALID_REQUEST } });
 
-      // Default tokenBroker: copilot token refreshes (<70 min) and emits token.rotated notification; repository token rejects with PROVIDER_ERROR
+      // Default tokenBroker: copilot token refreshes (<70 min) and emits token.rotated notification;
+      // repository token is issued from the runner's rotating BYOC grant (ADR 0022).
       child.emitStdout({
         type: 'frame',
         connId: 'c1',
@@ -3122,7 +3123,7 @@ describe('createByocModule', () => {
       });
       await wait(15);
       expect(sendCommandsFor(child, 'c1').find((m) => m['id'] === 'tok-repo')).toMatchObject({
-        error: { code: RPC_INVALID_REQUEST, data: { code: 'PROVIDER_ERROR' } },
+        result: { token: 'ghu_refreshed_tok' },
       });
 
       // Unconfigured mcpGateway returns TOOL_NOT_ALLOWED

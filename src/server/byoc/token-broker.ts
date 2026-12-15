@@ -230,6 +230,22 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
     }
   }
 
+  function registerInFlight<T extends Tokens | null>(
+    runnerId: string,
+    kind: InFlightOperation['kind'],
+    promise: Promise<T>,
+  ): Promise<T> {
+    const entry: InFlightOperation = { kind, promise };
+    inFlight.set(runnerId, entry);
+    const cleanup = () => {
+      if (inFlight.get(runnerId) === entry) {
+        inFlight.delete(runnerId);
+      }
+    };
+    void promise.then(cleanup, cleanup);
+    return promise;
+  }
+
   function startRefresh(runnerId: string, grant: ActiveRunnerGrant): Promise<Tokens> {
     const promise = (async (): Promise<Tokens> => {
       try {
@@ -246,12 +262,9 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
           runnerGrants.markNeedsReauth(runnerId, grant.grantId);
         }
         throw error;
-      } finally {
-        inFlight.delete(runnerId);
       }
     })();
-    inFlight.set(runnerId, { kind: 'refresh', promise });
-    return promise;
+    return registerInFlight(runnerId, 'refresh', promise);
   }
 
   function startRotation(runnerId: string, reason: RotateReason): Promise<Tokens | null> {
@@ -284,12 +297,9 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
         const code = error instanceof TokenBrokerError ? error.code : 'UNEXPECTED';
         onLog?.('warn', `Best-effort runner Copilot rotation failed (runnerId=${runnerId}, reason=${reason}, code=${code})`);
         return null;
-      } finally {
-        inFlight.delete(runnerId);
       }
     })();
-    inFlight.set(runnerId, { kind: 'rotate', promise });
-    return promise;
+    return registerInFlight(runnerId, 'rotate', promise);
   }
 
   async function issueCopilotToken(runnerId: string, purpose: TokenPurpose | undefined): Promise<TokenGetResult> {

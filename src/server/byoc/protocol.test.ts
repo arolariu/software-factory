@@ -857,6 +857,21 @@ describe('extended handshake, runner->factory session RPCs, responses, and frame
       params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', state: '' },
     }))).toMatchObject({ kind: 'error', id: 208, code: RPC_INVALID_PARAMS });
 
+    for (const badQuestionId of ['q/1', '-q1', 'q 1', '../q']) {
+      expect(parseJsonRpcMessage(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2081,
+        method: 'question.ask',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          questionId: badQuestionId,
+          question: 'Need clarification',
+        },
+      }))).toMatchObject({ kind: 'error', id: 2081, code: RPC_INVALID_PARAMS });
+    }
+
     expect(parseJsonRpcMessage(JSON.stringify({
       jsonrpc: '2.0',
       id: 209,
