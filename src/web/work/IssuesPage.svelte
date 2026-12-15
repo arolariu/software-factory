@@ -76,7 +76,8 @@
   interface PendingRunStart { connection: Connection; issue: IssueRow; requestId: string; launch: RunLaunchInput | undefined; error: string }
 
   const shell = useShell();
-  const drafts = shell.drafts;
+  const ownerDrafts = shell.drafts;
+  let drafts: ReturnType<typeof ownerDrafts.forConnection>;
   const uid = $props.id();
   let detailController: AbortController | undefined;
 
@@ -573,10 +574,12 @@
       return;
     }
     const key = composerKey;
-    if (!key || key === editingKey || unsafeToLeave) return;
+    const connection = selectedCreateConn;
+    if (!connection || !key || key === editingKey || unsafeToLeave) return;
     untrack(() => {
       saveComposer();
       editingKey = key;
+      drafts = ownerDrafts.forConnection(connection.id);
       const saved = drafts.read(key, (value): value is IssueDraft => value instanceof IssueDraft);
       restoreComposer(saved?.data);
     });

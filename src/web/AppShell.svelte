@@ -38,8 +38,8 @@
   const toasts = createToastQueue();
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
-  let ownerVersion = $state(0);
-  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}:${ownerVersion}`);
+  let workspaceVersion = $state(0);
+  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}:${workspaceVersion}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(scopeStorageKey));
@@ -64,12 +64,19 @@
   function retireDrafts() {
     drafts.retire();
     drafts = createDrafts(() => !!me);
-    ownerVersion++;
+    workspaceVersion++;
   }
 
-  function lostConnection(next: readonly Connection[]) {
-    return connections?.some((previous) => previous.access === 'checked' &&
+  function retireLostConnections(next: readonly Connection[]) {
+    const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
+    if (!lost?.length) return;
+    for (const connection of lost) drafts.retireConnection(connection.id);
+    if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
+        route.page === 'run-detail' || route.page === 'jobs' ||
+        (route.page === 'workbench' && lost.some((item) => item.id === route.connectionId))) {
+      workspaceVersion++;
+    }
   }
   let copilot = $state<ApiDto<'copilotAccounts'> | null>(null);
   let credits = $state<CopilotCredits | null>(null);
@@ -300,7 +307,7 @@
         }
         const { items } = await response.json() as Partial<ApiDto<'connections'>>;
         if (!Array.isArray(items) || signal.aborted) return;
-        if (lostConnection(items)) retireDrafts();
+        retireLostConnections(items);
         connections = items;
         startRunnersPoll();
         if (items.length > 0) {
@@ -332,7 +339,7 @@
   });
 
   function applyConnections(next: readonly Connection[]) {
-    if (lostConnection(next)) retireDrafts();
+    retireLostConnections(next);
     const changed = connections !== null && (
       next.length !== connections.length ||
       next.some((item) => connections?.find((prev) => prev.id === item.id)?.access !== item.access)

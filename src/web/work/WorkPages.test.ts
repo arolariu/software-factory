@@ -81,14 +81,19 @@ it('refetches the expanded discussion on Back without stealing focus from a new 
   const old = location.href;
   history.replaceState(null, '', '/issues?repo=r1');
   const delayed = Promise.withResolvers<Response>();
+  const access = Promise.withResolvers<Response>();
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  let items = [...connections, other];
   let reads = 0;
   const listing = () => Response.json({ freshness: 'current', fetchedAt: null, items: [sampleIssue], nextCursor: null });
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
-    if (url === '/api/connections') return Response.json({ items: connections });
-    if (url.includes('/issues?')) return ++reads === 1 ? listing() : delayed.promise;
+    if (url === '/api/connections') return Response.json({ items });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url === '/api/access-checks') return access.promise;
+    if (url.includes('/issues?')) return ++reads <= 2 ? listing() : delayed.promise;
     if (url.endsWith('/issues/42')) return Response.json({
-      issue: sampleIssue, description: { format: 'text', content: reads === 1 ? 'Initial description' : 'Edited elsewhere' },
+      issue: sampleIssue, description: { format: 'text', content: reads <= 2 ? 'Initial description' : 'Edited elsewhere' },
       comments: { items: [], nextCursor: null },
     });
     return new Response(null, { status: 404 });
@@ -97,12 +102,17 @@ it('refetches the expanded discussion on Back without stealing focus from a new 
     instance = mount(AppShell, { target });
     const search = page.getByLabelText('Search issues');
     await search.fill('pagination');
+    // An unrelated access loss invalidates old bookmarks, not this queue's ability to make new ones.
+    items = connections;
+    access.resolve(Response.json({ items }));
+    await vi.waitFor(() => expect(reads).toBe(2));
+    await expect.element(search).toHaveValue('pagination');
     await page.getByRole('button', { name: 'Add cursor pagination' }).click();
     await expect.element(page.getByText('Initial description')).toBeVisible();
     await page.getByRole('link', { name: 'Open run', exact: true }).click();
     await expect.element(page.getByText('Run unavailable', { exact: true })).toBeVisible();
     history.back();
-    await vi.waitFor(() => expect(reads).toBe(2));
+    await vi.waitFor(() => expect(reads).toBe(3));
     const palette = page.getByRole('button', { name: 'Go to a page or repository' });
     (palette.element() as HTMLButtonElement).focus();
     delayed.resolve(listing());

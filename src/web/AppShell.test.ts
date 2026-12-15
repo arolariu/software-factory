@@ -695,6 +695,49 @@ it('checks one connection from the repository picker', async () => {
   await expect.element(check).not.toBeInTheDocument();
 });
 
+it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
+  const check = Promise.withResolvers<Response>();
+  let items = [catalog, portal];
+  show('/issues?repo=ra&new=1', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    if (url === '/api/settings/instance') return Response.json({
+      version: 3, repositoryEnabled: true, teamRuns: 'off', visualEvidenceEnabled: false, deviceLabel: 'Host',
+    });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return init?.body === '{}' ? check.promise : Response.json({ items });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected(items)(url, init);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Draft for catalog');
+  await choose('contoso/web-portal · GitHub');
+  await expect.element(title).toHaveValue('');
+  await title.fill('Draft for portal');
+  await railLink('Settings').click();
+  await page.getByRole('tab', { name: 'Managed Runtimes' }).click();
+  await page.getByRole('tab', { name: 'Factory', exact: true }).click();
+  const device = page.getByLabelText('Device name');
+  await device.fill('Unsaved host');
+  items = [{ ...catalog, access: 'unchecked' }, portal];
+  check.resolve(Response.json({ items }));
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  const restore = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
+  await expect.element(restore).toBeVisible();
+  await expect.element(device).toBeVisible();
+  await expect.element(device).toHaveValue('Unsaved host');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  items = [catalog, portal];
+  await restore.click();
+  await expect.element(restore).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await device.fill('Host');
+  await railLink('Issues').click();
+  await expect.element(title).toHaveValue('Draft for portal');
+  await choose('contoso/catalog-api · GitHub');
+  await expect.element(title).toHaveValue('');
+});
+
 it('ignores a pending manual access check when Settings refreshes to a different owner', async () => {
   const pending = Promise.withResolvers<Response>();
   const unchecked = { ...catalog, access: 'unchecked' };
