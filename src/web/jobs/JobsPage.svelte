@@ -314,13 +314,17 @@
     return store.read(`job-contract:${key}`, (item): item is ContractDraft => item instanceof ContractDraft);
   }
 
+  function instructionKey(key: string, version: number | null) {
+    return JSON.stringify(['instructions', key, version]);
+  }
+
   function savedBuffer(key: string, store = drafts) {
     return store.read(key, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && v.every((s) => typeof s === 'string'));
   }
 
   function saveBuffer() {
     if (!syncedBaseKey || inspectedVersion === null) return;
-    const key = JSON.stringify(['instructions', syncedBaseKey, inspectedVersion]);
+    const key = instructionKey(syncedBaseKey, inspectedVersion);
     if (draftInstructions !== syncedInstructions || changeNote) drafts.put(key, [draftInstructions, changeNote]);
     else drafts.drop(key);
   }
@@ -334,10 +338,11 @@
     } else drafts.drop(key);
   }
 
-  function restoreBuffer() {
-    const key = JSON.stringify(['instructions', syncedBaseKey, inspectedVersion]);
-    const saved = savedBuffer(key);
-    if (saved) [draftInstructions, changeNote] = saved;
+  function openVersion(job: ScheduledJob, entry: ScheduledJob['versions'][number]) {
+    inspectedVersion = entry.version;
+    syncedInstructions = entry.instructions;
+    [draftInstructions, changeNote] = savedBuffer(instructionKey(syncedBaseKey, entry.version)) ?? [entry.instructions, ''];
+    if (entry.version < job.currentVersion) diffBaseVersion = entry.version;
   }
 
   function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
@@ -364,11 +369,7 @@
 
     const instructionsUnsaved = preserveUnsaved
       && (draftInstructions !== syncedInstructions || changeNote !== '');
-    if (!instructionsUnsaved) {
-      syncInstructionsFromJob(job);
-    } else {
-      syncedInstructions = job.versions.at(-1)?.instructions ?? '';
-    }
+    if (!instructionsUnsaved) syncInstructionsFromJob(job);
 
     if (!preserveUnsaved || !job.executions.some((run) => run.number === selectedRunNumber)) selectedRunNumber = null;
     confirmingDelete = false;
@@ -377,7 +378,8 @@
     if (!preserveUnsaved) {
       drafts = ownerDrafts.forConnection(job.connectionId);
       ledgerFilter = 'All';
-      restoreBuffer();
+      const parked = job.versions.findLast(({ version }) => savedBuffer(instructionKey(syncedBaseKey, version)));
+      if (parked) openVersion(job, parked);
       const saved = savedContract(syncedBaseKey);
       if (saved) {
         drafts.drop(`job-contract:${syncedBaseKey}`);
@@ -555,24 +557,12 @@
     contract[kind] = list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
   }
 
-  function selectVersion(job: ScheduledJob, version: number) {
-    const entry = job.versions.find((v) => v.version === version);
-    if (!entry) return;
-    saveBuffer();
-    inspectedVersion = version;
-    syncedInstructions = draftInstructions = entry.instructions;
-    changeNote = '';
-    restoreBuffer();
-    const latestVersion = job.versions.at(-1)?.version ?? 0;
-    if (version < latestVersion) diffBaseVersion = version;
-  }
-
   function saveNewVersion(job: ScheduledJob, latestVersion: number) {
     const store = drafts;
     const version = inspectedVersion;
     const instructions = draftInstructions;
     const submittedNote = changeNote;
-    const key = JSON.stringify(['instructions', jobKey(job), version]);
+    const key = instructionKey(jobKey(job), version);
     return runAction(`Could not save new instruction version for ${job.name}.`, () =>
       trackAction('ui.action.job.edit_instructions', {
         'ui.component': 'JobsPage',
@@ -1711,7 +1701,7 @@
                       class="version-pill mono"
                       class:current={inspectedVersion === ver.version}
                       title={ver.note}
-                      onclick={() => selectVersion(job, ver.version)}
+                      onclick={() => { saveBuffer(); openVersion(job, ver); }}
                     >
                       {`v${ver.version}`}
                     </button>

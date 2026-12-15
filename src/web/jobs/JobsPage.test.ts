@@ -1342,6 +1342,37 @@ it('keeps a parked draft editable when only the job instructions advanced', asyn
   await expect.element(branch).toHaveValue('main');
 });
 
+it('reopens parked instructions and their note on the original version after another job was selected', async () => {
+  const jobs = makeSeededJobs();
+  const job = jobs[0]!;
+  const { calls } = installMockApi({ jobs, repositories: [makeRepo()] });
+  const context = shellContext({});
+  app = mount(JobsPage, { target, context });
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  const note = page.getByLabelText('Version change note');
+  await editor.fill('Local triage instructions');
+  await note.fill('Pending revision');
+  await page.getByRole('button', { name: /pr-digest/ }).click();
+  job.currentVersion = 3;
+  job.versions.push({ ...job.versions[1]!, version: 3, instructions: 'Published elsewhere' });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: /ci-triage/ }).click();
+  await expect.element(editor).toHaveValue('Local triage instructions');
+  await expect.element(note).toHaveValue('Pending revision');
+  await expect.element(page.getByText(/Viewing historical version v2/)).toBeVisible();
+  await page.getByRole('button', { name: 'v3', exact: true }).click();
+  await expect.element(editor).toHaveValue('Published elsewhere');
+  await expect.element(note).toHaveValue('');
+  await unmount(app);
+  app = mount(JobsPage, { target, context });
+  await expect.element(editor).toHaveValue('Local triage instructions');
+  await page.getByRole('button', { name: 'Save as v4' }).click();
+  await expect.element(page.getByText('Saved ci-triage instructions as v4.')).toBeVisible();
+  expect(calls.find(({ url }) => url.endsWith('/versions'))?.body).toMatchObject({
+    expectedVersion: 3, instructions: 'Local triage instructions', note: 'Pending revision',
+  });
+});
+
 it('keeps a delayed contract save on its originating job without losing later changes on either job', async () => {
   const pending = Promise.withResolvers<void>();
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: pending.promise });
@@ -1378,9 +1409,10 @@ it('only clears the submitted job version when its instructions finish saving in
   await expect.element(page.getByRole('button', { name: 'Resume' })).toBeEnabled();
   await expect.element(editor).toHaveValue('Unrelated digest');
   await page.getByRole('button', { name: /ci-triage/ }).click();
-  await expect.element(editor).toHaveValue('Submitted triage');
-  await page.getByRole('button', { name: 'v1', exact: true }).click();
   await expect.element(editor).toHaveValue('Earlier triage draft');
+  await expect.element(page.getByText(/Viewing historical version v1/)).toBeVisible();
+  await page.getByRole('button', { name: 'v3', exact: true }).click();
+  await expect.element(editor).toHaveValue('Submitted triage');
   await page.getByRole('button', { name: 'v2', exact: true }).click();
   await expect.element(note).toHaveValue('');
   await expect.element(editor).toHaveValue('# Triage\n\nCheck workflows.\nInclude repro command.');
