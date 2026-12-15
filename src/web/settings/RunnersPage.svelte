@@ -9,6 +9,7 @@
     RunnerSummaryDto,
   } from '../../shared/api/byoc-schemas.js';
   import When from '../format/When.svelte';
+  import { requestVersion } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
@@ -84,6 +85,7 @@
 
   const shell = useShell();
   const lifetime = new AbortController();
+  const runnerReads = requestVersion();
 
   let loadError = $state('');
   let gateway = $state<GatewayStatusDto | null>(null);
@@ -197,11 +199,18 @@
   }
 
   async function refreshRunners(showErrors = false, traceContext?: Context) {
+    const ticket = runnerReads.next();
     await guarded(async () => {
       const data = await readRunners(lifetime.signal, traceContext);
-      applyResponse(data);
+      if (runnerReads.current(ticket) && !lifetime.signal.aborted) applyResponse(data);
     }, (error) => {
-      if (showErrors) loadError = messageFor(error, 'Runners could not be loaded.');
+      if (!runnerReads.current(ticket)) return;
+      const accessLost = error instanceof RunnerApiError && (error.status === 401 || error.status === 403);
+      if (accessLost) settings = null;
+      if (showErrors || accessLost) {
+        gateway = null;
+        loadError = messageFor(error, 'Runners could not be loaded.');
+      }
     });
   }
 
@@ -440,15 +449,15 @@
 </PageHeader>
 
 <section class="sheet runners">
-  {#if loadError}
-    <p class="notice" role="alert">{loadError}</p>
-    <div class="group">
-      <button type="button" onclick={() => void refreshRunners(true)}>Retry</button>
-    </div>
-  {:else if !gateway || !settings}
-    <p class="notice" role="status">Loading runners…</p>
-  {:else}
-    <div class="group desk">
+  <div class="group" class:desk={!!settings}>
+    {#if loadError}
+      <div>
+        <p class="notice" role="alert">{loadError}</p>
+        <button type="button" onclick={() => void refreshRunners(true)}>Retry</button>
+      </div>
+    {:else if !gateway || !settings}
+      <p class="notice" role="status">Loading runners…</p>
+    {:else}
       <div>
       <h2>Gateway &amp; Relay</h2>
       <div class="gateway-row">
@@ -484,9 +493,13 @@
         <p class="muted">Pair a machine, then approve Copilot access separately. Pairing does not enable job or issue dispatch.</p>
       {/if}
       </div>
-      <RelaySettings {settings} onSaved={async (next, ctx) => { settings = next; await refreshRunners(false, ctx); }} />
-    </div>
+    {/if}
+    {#if settings}
+      <RelaySettings {settings} stale={!gateway} onSaved={async (next, ctx) => { settings = next; await refreshRunners(false, ctx); }} />
+    {/if}
+  </div>
 
+  {#if gateway && settings}
     {#if pairingError}
       <p class="notice" role="alert">{pairingError}</p>
     {/if}

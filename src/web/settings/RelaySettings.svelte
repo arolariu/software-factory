@@ -6,9 +6,10 @@
   import { trackAction } from '../telemetry/actions.js';
   import { RunnerApiError, updateByocSettings } from './runners-client.js';
 
-  const { settings, onSaved, component = 'RunnersPage' }: {
+  const { settings, onSaved, stale, component = 'RunnersPage' }: {
     settings: ByocSettingsDto;
     onSaved: (next: ByocSettingsDto, ctx: Context) => void | Promise<void>;
+    stale: boolean;
     component?: 'RunnersPage' | 'Management';
   } = $props();
   const shell = useShell();
@@ -43,7 +44,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (saving || accountSessionLimit === undefined) return;
+    if (saving || stale || accountSessionLimit === undefined) return;
     const input = { version, relayMode, relayUrl: relayMode === 'url' ? relayUrl.trim() : null, accountSessionLimit };
     saving = true;
     error = '';
@@ -85,7 +86,7 @@
       <input type="number" min="1" max="64" step="1" required disabled={saving}
         bind:value={accountSessionLimit} oninput={() => { dirty = true; }} />
     </label>
-    <button class="primary" type="submit" disabled={saving}>Save</button>
+    <button class="primary" type="submit" disabled={saving || stale}>Save</button>
     {#if dirty}<button type="button" disabled={saving} onclick={() => reset(settings)}>Revert relay changes</button>{/if}
   </div>
   {#if error}<p class="notice" role="alert">{error}</p>{/if}

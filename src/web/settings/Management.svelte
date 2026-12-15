@@ -14,7 +14,7 @@
   import PaneDivider from '../shell/PaneDivider.svelte';
   import { tabKeys } from '../shell/keys.js';
   import RelaySettings from './RelaySettings.svelte';
-  import { readRunners } from './runners-client.js';
+  import { readRunners, RunnerApiError } from './runners-client.js';
   import { useShell } from '../shell/context.js';
   import { pageTitles, settingsSection, type SettingsTab } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
@@ -44,6 +44,7 @@
   const split = $derived(width >= 680);
   let loadoutsSummary = $state<LoadoutsSummary | null>();
   let runnersData = $state<RunnersResponseDto | null>();
+  let relaySettings = $state<RunnersResponseDto['settings']>();
   const runnerReads = requestVersion();
 
   let setup = $state<SetupStatus>();
@@ -388,6 +389,10 @@
     return setup;
   }
 
+  function applyRelaySettings(next: RunnersResponseDto['settings']) {
+    if (!relaySettings || next.version >= relaySettings.version) relaySettings = next;
+  }
+
   async function loadRunnersSummary(traceContext?: Context) {
     const ticket = runnerReads.next();
     runnersData = undefined;
@@ -395,8 +400,11 @@
       const body = await readRunners(lifetime.signal, traceContext);
       if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
       runnersData = Array.isArray(body.runners) && body.gateway && body.settings ? body : null;
-    } catch {
-      if (runnerReads.current(ticket) && !lifetime.signal.aborted) runnersData = null;
+      if (runnersData) applyRelaySettings(runnersData.settings);
+    } catch (error) {
+      if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
+      runnersData = null;
+      if (error instanceof RunnerApiError && (error.status === 401 || error.status === 403)) relaySettings = undefined;
     }
   }
 
@@ -414,6 +422,7 @@
     if (!owner || me?.user.id !== owner.user.id) {
       runnerReads.next();
       runnersData = undefined;
+      relaySettings = undefined;
     }
     me = owner ?? undefined;
     if (!me) return;
@@ -1151,21 +1160,19 @@
               </div>
               <a class="control-link" href="/settings/runners">Manage runners</a>
             </div>
-            {#if runnersData}
-              <RelaySettings settings={runnersData.settings} component="Management" onSaved={(next) => {
-                if (runnersData) runnersData.settings = next;
-              }} />
+            {#if relaySettings}
+              <RelaySettings settings={relaySettings} component="Management" stale={!runnersData} onSaved={applyRelaySettings} />
             {/if}
             <div class="runner-ledger">
               <div class="runner-head">
                 <div class="runner-head-meta">
                   <strong>iroh QUIC gateway</strong>
-                  {#if runnersData}
+                  {#if runnersData && relaySettings}
                     <span class="status" data-family={gatewayFamilies[runnersData.gateway.state]}>
                       {runnersData.gateway.state}
                     </span>
                     <span class="muted" data-numeric>
-                      {`${plural(runnersData.runners.length, 'runner')} paired · session limit ${runnersData.settings.accountSessionLimit}`}
+                      {`${plural(runnersData.runners.length, 'runner')} paired · session limit ${relaySettings.accountSessionLimit}`}
                     </span>
                   {:else if runnersData === null}
                     <span class="muted">Runner status unavailable</span>

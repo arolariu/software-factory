@@ -376,6 +376,71 @@ it('retries a failed BYOC read and saves the account limit separately from unsav
   await expect.element(page.getByLabelText('Max concurrent local sessions (1–8)')).toHaveValue(6);
 });
 
+it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the signed-in owner when disconnecting a repository refreshes BYOC (%s)', async (status) => {
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  let disconnected = false;
+  let retry = false;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/connections') return json({ items: [{
+      id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
+      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
+    }] });
+    if (url === '/api/connections/sample/authorization' && init?.method === 'DELETE') {
+      disconnected = true;
+      return noContent();
+    }
+    if (url === '/api/me' && disconnected && status === 'incomplete owner') {
+      return json({ user: { displayName: 'Unknown' }, accounts: [] });
+    }
+    if (url === '/api/runners' && disconnected && typeof status === 'number') {
+      if (status !== 200 && !retry) return new Response(null, { status });
+      return json({ ...emptyRunners, settings: { ...emptyRunners.settings, version: 1, accountSessionLimit: 6 } });
+    }
+    return base(url, init);
+  });
+  mountSetup();
+  const guarded = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  const limit = page.getByLabelText('Account session limit');
+  const save = page.getByRole('form', { name: 'Relay settings' }).getByRole('button', { name: 'Save' });
+  await openTab('Managed Runtimes');
+  await openTab('BYOC');
+  await limit.fill('9');
+  await openTab('Connections');
+  expect(guarded()).toBe(true);
+  await page.getByRole('button', { name: 'Disconnect Sample' }).click();
+  if (status === 'incomplete owner') {
+    await expect.element(page.getByRole('alert')).toBeVisible();
+    await openTab('Managed Runtimes');
+    await expect.element(limit).toHaveValue(9);
+    expect(guarded()).toBe(true);
+    return;
+  }
+  await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
+  await openTab('Managed Runtimes');
+  if (status !== 200) {
+    await expect.element(page.getByText('Runner status unavailable')).toBeVisible();
+    if (status === 401) {
+      expect(guarded()).toBe(false);
+      await expect.element(limit).not.toBeInTheDocument();
+      return;
+    }
+    expect(guarded()).toBe(true);
+    await expect.element(limit).toHaveValue(9);
+    await expect.element(save).toBeDisabled();
+    retry = true;
+    await page.getByRole('button', { name: 'Retry BYOC setup' }).click();
+  }
+  await expect.element(page.getByText('0 runners paired · session limit 6')).toBeVisible();
+  expect(guarded()).toBe(true);
+  await expect.element(limit).toHaveValue(9);
+  await expect.element(save).toBeEnabled();
+  await page.getByRole('button', { name: 'Revert relay changes' }).click();
+  await expect.element(limit).toHaveValue(6);
+  expect(guarded()).toBe(false);
+});
+
 it('makes an unavailable setup visible without exposing the response body', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path) => path === '/api/build'
     ? json({ revision: null, builtAt: null, runUrl: null }) : new Response('private detail', { status: 503 })));
