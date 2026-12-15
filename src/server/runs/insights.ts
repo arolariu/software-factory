@@ -1,5 +1,5 @@
 import { analyticsTimeWindowSpecs, costBucketFor, costBuckets, insightsStages, insightsTimeBucketIndex,
-  insightsTimeBuckets, type AnalyticsTimeRange, type InsightsStage } from '../../shared/analytics.js';
+  insightsTimeBuckets, modelProvider, type AnalyticsTimeRange, type InsightsStage } from '../../shared/analytics.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { InsightsMaterial, InsightsPosition, RunStore } from '../persistence/run-store.js';
 import { workModes, type RunState, type SessionRecord, type SessionUsage, type WorkMode } from './types.js';
@@ -13,7 +13,7 @@ type TopRun = NonNullable<ApiDto<'insights'>['topRuns']>[number];
 type Run = ApiDto<'insightsRuns'>['items'][number];
 type Allocation = { sessionId: string; model: string; stage: InsightsStage; credits: number | null;
   premiumRequests: number | null; unmeasured: boolean; at: number };
-export type InsightsRun = { run: Run; allocations: readonly Allocation[]; position: InsightsPosition };
+export type InsightsRun = { run: Omit<Run, 'selection'>; allocations: readonly Allocation[]; position: InsightsPosition };
 type Local = { sessions: Set<string>; unmeasured: Set<string>; credits: number | null; premiumRequests: number | null };
 type SliceRollup = { runs: number; measuredRuns: number; sessions: number; credits: number | null; unmeasuredSessions: number };
 
@@ -41,6 +41,49 @@ function addAllocation(target: Local, row: Allocation): void {
   if (row.unmeasured) target.unmeasured.add(row.sessionId);
   target.credits = add(target.credits, row.credits);
   target.premiumRequests = add(target.premiumRequests, row.premiumRequests);
+}
+
+function addStage(groups: Map<InsightsStage, Local>, row: Allocation) {
+  if (!groups.has(row.stage)) groups.set(row.stage, local());
+  addAllocation(groups.get(row.stage)!, row);
+}
+
+function mergeStages(target: Map<InsightsStage, Aggregate>, groups: Map<InsightsStage, Local>) {
+  for (const [stage, value] of groups) {
+    if (!target.has(stage)) target.set(stage, empty());
+    merge(target.get(stage)!, value);
+  }
+}
+
+function stageAggregates(groups: Map<InsightsStage, Aggregate>) {
+  return [...groups].sort(([a], [b]) => insightsStages.indexOf(a) - insightsStages.indexOf(b))
+    .map(([stage, value]) => ({ stage, ...value }));
+}
+
+const contribution = (value: Local) => ({
+  credits: value.credits, sessions: value.sessions.size, unmeasuredSessions: value.unmeasured.size,
+});
+
+export function selectedUsage(rows: InsightsRun['allocations'], filter: ApiDto<'insightsRunsQuery'>): Run['selection'] | null {
+  const from = filter.from === undefined ? -Infinity : Date.parse(filter.from);
+  const to = filter.to === undefined ? Infinity : Date.parse(filter.to);
+  const result = local();
+  const groups = new Map<string, { model: string; stage: InsightsStage; value: Local }>();
+  for (const row of rows) {
+    if ((filter.excludeUnknown === '1' && row.model === 'Unknown') ||
+        (filter.provider !== undefined && modelProvider(row.model) !== filter.provider) ||
+        (filter.model !== undefined && row.model !== filter.model) ||
+        (filter.stage !== undefined && row.stage !== filter.stage) || row.at < from || row.at > to) continue;
+    addAllocation(result, row);
+    const key = JSON.stringify([row.model, row.stage]);
+    if (!groups.has(key)) groups.set(key, { model: row.model, stage: row.stage, value: local() });
+    addAllocation(groups.get(key)!.value, row);
+  }
+  if (!result.sessions.size) return null;
+  return {
+    ...contribution(result),
+    byModelStage: [...groups.values()].map(({ model, stage, value }) => ({ model, stage, ...contribution(value) })),
+  };
 }
 
 function merge(target: Aggregate, row: Local): void {
@@ -72,8 +115,7 @@ function percentile(sorted: readonly number[], p: number): number | null {
   return sorted[index]!;
 }
 
-function allocations(material: InsightsMaterial, start: number, end: number): Allocation[] {
-  const rows = durableUsage(material.sessions, material.costs);
+function allocations(material: InsightsMaterial, rows: ReturnType<typeof durableUsage>, start: number, end: number): Allocation[] {
   const present = new Set(rows.map(({ session }) => session.id));
   const result: Allocation[] = [];
   const sessionAt = (session: SessionRecord) => session.observedAt ?? session.updatedAt;
@@ -133,6 +175,7 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
   const totals = empty();
   const models = new Map<string, Aggregate>();
   const stagesMap = new Map<InsightsStage, Aggregate>();
+  const attributedStages = new Map<InsightsStage, Aggregate>();
   const matrix = new Map<string, { model: string; stage: InsightsStage; value: Aggregate }>();
   const buckets: BucketRows = [
     { ...costBuckets[0], runs: 0, credits: 0 }, { ...costBuckets[1], runs: 0, credits: 0 },
@@ -156,11 +199,13 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
 
   for (const material of store.insightsMaterials({ requesterId: scope.requesterId, connectionIds: scope.connectionIds,
     ...(scope.repoId !== undefined && { repoId: scope.repoId }), ...(scope.after && { after: scope.after }), start, end: scope.now })) {
-    const rows = allocations(material, start, scope.now);
+    const usage = durableUsage(material.sessions, material.costs);
+    const rows = allocations(material, usage, start, scope.now);
     if (rows.length === 0) continue;
     const total = local();
     const modelRows = new Map<string, Local>();
     const stageRows = new Map<InsightsStage, Local>();
+    const attributedRows = new Map<InsightsStage, Local>();
     const matrixRows = new Map<string, { model: string; stage: InsightsStage; value: Local }>();
     const bucketLocals = collectRich ? new Map<number, {
       total: Local; byStage: Map<InsightsStage, Local>; byModel: Map<string, Local>;
@@ -169,11 +214,12 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
     for (const row of rows) {
       addAllocation(total, row);
       if (!modelRows.has(row.model)) modelRows.set(row.model, local());
-      if (!stageRows.has(row.stage)) stageRows.set(row.stage, local());
       const key = JSON.stringify([row.model, row.stage]);
       if (!matrixRows.has(key)) matrixRows.set(key, { model: row.model, stage: row.stage, value: local() });
       addAllocation(modelRows.get(row.model)!, row);
-      addAllocation(stageRows.get(row.stage)!, row);
+      addStage(stageRows, row);
+      // One run can use several known models at a stage. Count its membership before merging runs.
+      if (collectRich && row.model !== 'Unknown') addStage(attributedRows, row);
       addAllocation(matrixRows.get(key)!.value, row);
 
       if (bucketLocals) {
@@ -185,8 +231,7 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
             bucketLocals.set(idx, entry);
           }
           addAllocation(entry.total, row);
-          if (!entry.byStage.has(row.stage)) entry.byStage.set(row.stage, local());
-          addAllocation(entry.byStage.get(row.stage)!, row);
+          addStage(entry.byStage, row);
           if (!entry.byModel.has(row.model)) entry.byModel.set(row.model, local());
           addAllocation(entry.byModel.get(row.model)!, row);
         }
@@ -198,10 +243,8 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
       if (!models.has(key)) models.set(key, empty());
       merge(models.get(key)!, value);
     }
-    for (const [key, value] of stageRows) {
-      if (!stagesMap.has(key)) stagesMap.set(key, empty());
-      merge(stagesMap.get(key)!, value);
-    }
+    mergeStages(stagesMap, stageRows);
+    mergeStages(attributedStages, attributedRows);
     for (const [key, row] of matrixRows) {
       if (!matrix.has(key)) matrix.set(key, { model: row.model, stage: row.stage, value: empty() });
       merge(matrix.get(key)!.value, row.value);
@@ -276,12 +319,14 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
     }
 
     if (visit) {
+      const whole = local();
+      for (const row of allocations(material, usage, -Infinity, Infinity)) addAllocation(whole, row);
       if (visit({ run: { runId: run.id, repoId: run.repoId, repoName,
         workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl, state: run.state,
         workMode: run.workMode, credits: total.credits, premiumRequests: total.premiumRequests,
         sessions: total.sessions.size, unmeasuredSessions: total.unmeasured.size,
         models: [...modelRows.keys()].sort(), stages: [...stageRows.keys()].sort(), updatedAt: updatedAtIso,
-        stageCredits },
+        stageCredits, wholeRun: contribution(whole) },
       allocations: rows, position: { connectionId: run.connectionId, repoId: run.repoId, id: run.id } }) === false) break;
     }
   }
@@ -289,8 +334,7 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
   const base = {
     totals,
     models: [...models].sort(([a], [b]) => a.localeCompare(b)).map(([model, value]) => ({ model, ...value })),
-    stages: [...stagesMap].sort(([a], [b]) => insightsStages.indexOf(a) - insightsStages.indexOf(b))
-      .map(([stage, value]) => ({ stage, ...value })),
+    stages: stageAggregates(stagesMap),
     modelStages: [...matrix.values()].sort((a, b) => a.model.localeCompare(b.model) ||
       insightsStages.indexOf(a.stage) - insightsStages.indexOf(b.stage)).map(({ model, stage, value }) => ({ model, stage, ...value })),
     costBuckets: buckets,
@@ -324,6 +368,7 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
 
   return {
     ...base,
+    attributedStages: stageAggregates(attributedStages),
     timeline,
     distribution: {
       medianCredits: percentile(measuredRunCredits, 0.5),

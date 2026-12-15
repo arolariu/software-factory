@@ -279,11 +279,11 @@ it('validates the shared Insights windows, cost buckets and paginated run drill 
   }
   expect(Value.Check(s.insightsQuery, { range: '2d' })).toBe(false);
   expect(Value.Check(s.insightsRunsQuery, {
-    range: '7d', model: 'gpt-5', stage: 'implementation', bucket: '100-300', limit: '100', cursor: 'signed-cursor',
+    range: '7d', provider: 'openai', model: 'gpt-5', stage: 'implementation', bucket: '100-300', limit: '100', cursor: 'signed-cursor',
   })).toBe(true);
   for (const changed of [
     { range: '2d' }, { stage: 'build' }, { bucket: '100-301' }, { limit: '0' }, { limit: '101' },
-    { cursor: '' }, { extra: 'value' },
+    { cursor: '' }, { extra: 'value' }, { provider: 'unsupported' },
   ]) {
     expect(Value.Check(s.insightsRunsQuery, { range: '7d', ...changed }), JSON.stringify(changed)).toBe(false);
   }
@@ -344,6 +344,10 @@ it('validates the shared Insights windows, cost buckets and paginated run drill 
       runId: 'run-1', repoId: 'repo-1', repoName: 'org/repo', workItemKey: '42', title: 'Add analytics',
       issueUrl: 'https://github.com/org/repo/issues/42', state: 'completed', credits: 125, premiumRequests: 4,
       unmeasuredSessions: 1, models: ['gpt-5'], stages: ['implementation'], updatedAt: '2026-12-07T09:00:00Z',
+      selection: { credits: 125, sessions: 3, unmeasuredSessions: 1, byModelStage: [
+        { model: 'gpt-5', stage: 'implementation', credits: 125, sessions: 3, unmeasuredSessions: 1 },
+      ] },
+      wholeRun: { credits: 130, sessions: 4, unmeasuredSessions: 1 },
     }],
     nextCursor: 'next-page',
   })).toBe(true);

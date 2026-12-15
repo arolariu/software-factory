@@ -62,6 +62,8 @@ it('validates and authorizes Insights reads', async () => {
   expect(invalidCursor.json()).toMatchObject({ code: 'INVALID_REQUEST' });
   expect(insights).toHaveBeenCalledWith(requester, { range: '1h' });
   expect(insightsRuns).toHaveBeenCalledWith(requester, { range: '1h' });
+  expect((await serverApp.inject({ url: '/api/insights/runs?range=1h&provider=anthropic', headers: { cookie } })).statusCode).toBe(200);
+  expect(insightsRuns).toHaveBeenCalledWith(requester, { range: '1h', provider: 'anthropic' });
 });
 
 it('serves real Insights pages without exposing another requester', async () => {
@@ -107,6 +109,10 @@ it('serves real Insights pages without exposing another requester', async () => 
     expect(response.statusCode).toBe(200);
     const page: ApiDto<'insightsRuns'> = response.json();
     expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({
+      selection: { credits: null, sessions: 1, unmeasuredSessions: 1 },
+      wholeRun: { credits: null, sessions: 1, unmeasuredSessions: 1 },
+    });
     seen.push(page.items[0]!.runId);
     cursor = page.nextCursor;
     firstCursor ??= cursor;

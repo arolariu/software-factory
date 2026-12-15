@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import {
-  analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages,
+  analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages, modelProviders,
 } from '../analytics.js';
 import {
   ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
@@ -226,6 +226,7 @@ const insightsAggregate = object({
   unmeasuredRuns: count,
   unmeasuredSessions: count,
 });
+const insightsStageAggregate = object({ stage: insightsStage, ...insightsAggregate.properties });
 const insightsCostBucketShapes = Type.Tuple([
   object({
     id: Type.Literal(costBuckets[0].id),
@@ -317,7 +318,13 @@ const insightsTopRun = object({
   updatedAt: at,
   stageCredits: Type.Array(insightsStageCredit),
 });
+const contribution = { credits: nullable(credits), sessions: count, unmeasuredSessions: count };
 const insightsRun = object({
+  selection: object({
+    ...contribution,
+    byModelStage: Type.Array(object({ model: nonempty, stage: insightsStage, ...contribution })),
+  }),
+  wholeRun: object(contribution),
   runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
   state: runState, credits: nullable(credits), premiumRequests: nullable(credits),
   unmeasuredSessions: count, models: Type.Array(nonempty), stages: Type.Array(insightsStage),
@@ -744,7 +751,8 @@ export const ApiSchemas = {
     unchecked: Type.Array(withheld),
     totals: insightsAggregate,
     models: Type.Array(object({ model: nonempty, ...insightsAggregate.properties })),
-    stages: Type.Array(object({ stage: insightsStage, ...insightsAggregate.properties })),
+    stages: Type.Array(insightsStageAggregate),
+    attributedStages: Type.Optional(Type.Array(insightsStageAggregate)),
     modelStages: Type.Array(object({
       model: nonempty, stage: insightsStage, ...insightsAggregate.properties,
     })),
@@ -774,6 +782,7 @@ export const ApiSchemas = {
   }),
   insightsRunsQuery: object({
     range: insightsTimeRange,
+    provider: Type.Optional(names(...modelProviders)),
     repoId: Type.Optional(id),
     model: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     stage: Type.Optional(insightsStage),

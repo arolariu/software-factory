@@ -40,6 +40,21 @@ export function analyticsTimeWindowLabel(range: AnalyticsTimeRange): string {
 export const insightsStages = ['planning', 'implementation', 'review', 'merge_conflict_solving', 'unknown'] as const;
 export type InsightsStage = (typeof insightsStages)[number];
 
+export const modelProviders = ['openai', 'anthropic', 'google', 'xai', 'microsoft', 'other', 'unknown'] as const;
+export type ModelProvider = typeof modelProviders[number];
+const families: readonly (readonly [RegExp, ModelProvider])[] = [
+  [/^(gpt|o\d|chatgpt|codex)/i, 'openai'],
+  [/^claude/i, 'anthropic'],
+  [/^gemini/i, 'google'],
+  [/^grok/i, 'xai'],
+  [/^(mai|phi)/i, 'microsoft'],
+];
+
+export function modelProvider(model: string): ModelProvider {
+  if (!model.trim() || /^(auto|unknown)$/i.test(model)) return 'unknown';
+  return families.find(([pattern]) => pattern.test(model))?.[1] ?? 'other';
+}
+
 // Bucket lower bounds are inclusive and upper bounds are exclusive. The last bucket has no upper bound.
 export const costBuckets = [
   { id: '0-100', label: '0 to <100 credits', minimumCredits: 0, maximumCreditsExclusive: 100 },

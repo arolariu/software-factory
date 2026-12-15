@@ -4,7 +4,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { InsightsPosition, RunStore } from '../persistence/run-store.js';
-import { summarizeInsights } from './insights.js';
+import { selectedUsage, summarizeInsights } from './insights.js';
 
 export function createInsightsReads(deps: {
   store: Pick<RunStore, 'insightsMaterials' | 'insightsRevision'>;
@@ -32,7 +32,7 @@ export function createInsightsReads(deps: {
       .update(JSON.stringify([
         requester.id, query.range, query.repoId ?? null, query.model ?? null, query.stage ?? null,
         query.bucket ?? null, query.from ?? null, query.to ?? null, query.workMode ?? null,
-        query.state ?? null, query.excludeUnknown ?? null,
+        query.state ?? null, query.excludeUnknown ?? null, query.provider ?? null,
       ]))
       .digest('base64url');
   }
@@ -103,20 +103,15 @@ export function createInsightsReads(deps: {
       if (position && position.revision !== revision) throw new ApiFailure('SNAPSHOT_CHANGED');
       const items: ApiDto<'insightsRuns'>['items'] = [];
       let last: InsightsPosition | undefined;
-      const excludeUnknown = query.excludeUnknown === '1';
       summarizeInsights(deps.store, { requesterId: requester.id, connectionIds,
         ...(query.repoId !== undefined && { repoId: query.repoId }), ...(position && { after: position.after }),
         range: query.range as AnalyticsTimeRange, now: at }, ({ run, allocations, position: rowPosition }) => {
         if ((query.workMode !== undefined && run.workMode !== query.workMode) ||
           (query.state !== undefined && run.state !== query.state) ||
           (query.bucket !== undefined && (run.credits === null || costBucketFor(run.credits).id !== query.bucket))) return;
-        if (!allocations.some((row) =>
-          (!excludeUnknown || row.model !== 'Unknown') &&
-          (query.model === undefined || row.model === query.model) &&
-          (query.stage === undefined || row.stage === query.stage) &&
-          (fromMs === null || row.at >= fromMs) &&
-          (toMs === null || row.at <= toMs))) return;
-        items.push(run);
+        const selection = selectedUsage(allocations, query);
+        if (!selection) return;
+        items.push({ ...run, selection });
         if (items.length <= limit) last = rowPosition;
         if (items.length > limit) return false;
         return;

@@ -221,6 +221,42 @@ test('returns to the chosen Overview range and stage', async ({ page }) => {
   await expect(trigger).toBeFocused();
 });
 
+test('reopens the selected Insights contributions when returning from a run', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.goto('/insights?repo=r1');
+  await page.getByRole('button', { name: 'Drill into model gpt-5' }).click();
+  const trigger = page.getByRole('link', { name: /Check manifest/ });
+  await trigger.press('Enter');
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('button', { name: 'Remove model filter gpt-5' })).toBeVisible();
+  await expect(trigger).toBeFocused();
+  await fitsEachWidth(page, 'Insights evidence');
+});
+
+test('keeps the focused report control visible above the evidence grid at high zoom', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/insights?repo=r1');
+  await page.getByRole('button', { name: 'Inspect runs (1)' }).click();
+  const dock = page.getByRole('complementary', { name: /Matching runs/ });
+  await expect(dock.getByRole('table', { name: 'Run contributions' })).toBeVisible();
+  for (const [width, height] of [[1080, 720], [540, 360]] as const) {
+    await page.setViewportSize({ width, height });
+    const target = page.getByRole('button', { name: 'Drill into model gpt-5' });
+    await target.evaluate((button) => {
+      button.scrollIntoView({ block: 'end' });
+      button.focus();
+    });
+    await expect(target).toBeFocused();
+    await expect.poll(() => target.evaluate((button) => {
+      const bounds = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(bounds.left + 12, bounds.top + 10));
+    })).toBe(true);
+    await dock.getByRole('button', { name: 'Fold evidence' }).focus();
+  }
+});
+
 for (const queue of ['issues', 'pull-requests']) {
   test(`restores the filtered ${queue} disclosure and its run link on Back`, async ({ page }) => {
     await reviewedQueue(page);

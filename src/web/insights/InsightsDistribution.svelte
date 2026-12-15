@@ -149,7 +149,7 @@
                           ['State', outcomeTone(point.state).label],
                           ['Repository', point.repoName],
                         ],
-                        note: 'Click dot to inspect this run in drawer',
+                        note: 'Select to inspect this run in the evidence grid',
                       };
                     }}
                     onmousemove={(event) => { if (tip) tip = { ...tip, x: event.clientX, y: event.clientY }; }}
