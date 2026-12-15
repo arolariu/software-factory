@@ -129,7 +129,9 @@ and the On, Require Alt and Off controls. This works before sign-in, too.
 Back returns to the scoped queue. Unsaved editor buffers are local to this
 signed-in tab, not a backup. When a job contract, agent, plugin or skill
 changes elsewhere, compare the newer values with your draft before saving
-over them. Save before refreshing or signing out.
+over them. **Jobs** reopens unsaved instructions and their note on the
+original version. Review the latest version in **History** before saving a
+new one. Save before reloading the browser or signing out.
 
 Visual evidence is off by default. When required for frontend work, describe the
 previous state and the intended result in a `## Before and after` section. Issue
@@ -164,8 +166,10 @@ those settings into either current issue-run mode.
 
 Pairing connects your own compute to the factory for status, authorization and
 runner metadata. **Runners** and **Settings → Managed Runtimes → BYOC** share
-the relay and account session limit. Pairing does **not** enable BYOC issue
-runs or scheduled execution.
+the relay and account session limit. If a gateway check fails, retry it from
+the same page to keep your edits. **Revert relay changes** restores the last
+settings read successfully. Pairing does **not** enable BYOC issue runs or
+scheduled execution.
 
 1. The container and desktop builds bundle `factory-gateway`. For a development
    checkout, run `bash scripts/test-byoc.sh` before starting the factory, or set

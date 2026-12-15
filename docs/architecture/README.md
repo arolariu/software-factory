@@ -24,8 +24,9 @@ shared schema does not by itself make a capability available.
   selections in memory. History records scope and an opaque return key, not
   filters, file contents or drafts. Cancelling Back or Forward returns to the
   original entry without changing the stack. Back re-reads the queue and focuses
-  its originating link if still available. Owner changes and sign-out retire all
-  buffers. Losing repository access retires that connection's drafts and shared
+  its originating link if still available. A confirmed owner change or sign-out
+  retires all buffers; a failed or malformed account read does not.
+  Losing repository access retires that connection's drafts and shared
   queue snapshots without remounting unrelated settings editors.
   See the [portal map](diagrams/x1-portal-sitemap.md).
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/build-app.ts)
@@ -110,9 +111,10 @@ conclusions needed to recalculate them.
 **Files** calls `GET /api/runs/:id/pull/file` with the reviewed head, an opaque
 snapshot of the base branch and commit, and a signed file identifier.
 The [run module](../../src/server/runs/module.ts) rechecks access and revision
-around the [GitHub read](../../src/server/runs/github/github-port.ts). The server
-resolves a listed path; this is not a general repository browser. A changed
-file snapshot invalidates the cached live PR. The portal clears both the
+around the [GitHub read](../../src/server/runs/github/github-port.ts), even if
+the selected path disappears from the listing. An unchanged revision returns
+`NOT_FOUND` for a missing path. A changed revision returns `SNAPSHOT_CHANGED`
+and invalidates the cached live PR. The portal clears both the
 preview and any open merge confirmation when the revision changes. See the
 [evidence boundary](threat-model.md#boundaries).
 
@@ -156,7 +158,9 @@ BYOC is a valid contract value, not an available executor.
 In the [job workspace](../../src/web/jobs/JobsPage.svelte), **Last Run** follows
 the newest execution. **Last job runs** can pin an older result while the job
 continues to update. Draft publication targets that execution, not whichever
-one happened to finish most recently.
+one happened to finish most recently. Reopening a job restores the newest
+instruction version with unsaved edits or a change note. The editor identifies
+that version as historical if another version has since been saved.
 
 ## Building blocks
 

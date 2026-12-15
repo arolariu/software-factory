@@ -34,5 +34,8 @@ flowchart LR
 also handles `/statistics`, `/active-sessions`, connection workbench deep links and
 settings aliases. They are not extra rail entries. The old crew and compute
 fragments open the matching section; shortcut fragments open the rail dialog.
-Run links keep the originating queue's scope on its history entry. See [AppShell](../../../src/web/AppShell.svelte)
+Run links keep the originating queue's scope on its history entry. Both sign-out
+controls and user-initiated scope changes on scoped pages consult the active
+editor's leave guard before changing the session or scope. Revoked access does
+not wait for confirmation. See [AppShell](../../../src/web/AppShell.svelte)
 and [ADR 0002](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md).
