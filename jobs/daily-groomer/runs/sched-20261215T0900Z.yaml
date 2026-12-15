@@ -9,17 +9,116 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-15T09:45:09.632Z
 startedAt: 2026-12-15T09:00:09.632Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-15T09:00:59.320Z
+durationSec: 50
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 13.272
+outcome: needs_decision
+summary: "Two drafts for @​arolariu: investigate recurring Desktop and BYOC Runner CI failures, and review test timeout
+  overrides under V8 coverage. The snapshot contains no source files or workflow logs, so neither a root cause nor a
+  project-wide refactoring finding is confirmed."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (636c39b): 15 open PRs, 19 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 985b4c15b5ff3adae3b8dc59f7d4d8c5140bf80ef4b3f25c451a033569afb614
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2026-12-15
+
+
+    **Triage CI first.** BYOC Runner failed at the supplied `main` head, `636c39b21f31`. The snapshot also shows two
+    revisions where Desktop and BYOC Runner both failed. Comparing those paired runs can distinguish a shared failure
+    from two independent problems.
+
+
+    | Bucket | Evidence | Proposed work |
+
+    | --- | --- | --- |
+
+    | CI reliability | Among the listed runs, Desktop failed on 12 revisions and BYOC Runner on 3. Both failed at
+    `2acbd1c1b03c` and `ae856df5cc5a`. No Desktop result is listed for the current head. | Compare the first failing
+    step on the paired revisions, then check whether the BYOC failure at head matches. Coordinate with PR #150 before
+    changing runner code. |
+
+    | Test simplification | Recent commits adjusted timeout scopes for telemetry, repository, and server tests under V8
+    coverage. A separate portal commit removed a duplicate timeout argument. | Review the remaining overrides. Keep
+    suite-specific budgets where justified; consolidate only if multiple suites repeat the same policy. There is no log
+    evidence tying these changes to the CI failures. |
+
+
+    **Scope:** This was a snapshot review. A checkout and workflow logs were unavailable, so I did not pull `main` or
+    inspect each project's source. The UI, persistence, runs, and capabilities commit titles describe targeted changes
+    but do not establish additional refactoring needs.
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Identify why Desktop and BYOC Runner CI failed on the same two revisions
+    summary: Compare the paired failures on two revisions with the BYOC Runner failure at the current main head. Establish
+      whether the workflows need one fix or separate fixes.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      Start with `2acbd1c1b03c`: [Desktop](https://github.com/arolariu/software-factory/actions/runs/49364945334) and
+      [BYOC Runner](https://github.com/arolariu/software-factory/actions/runs/49364945342). Compare against
+      `ae856df5cc5a`: [Desktop](https://github.com/arolariu/software-factory/actions/runs/49295241080) and [BYOC
+      Runner](https://github.com/arolariu/software-factory/actions/runs/49295241101). Then check the [BYOC Runner
+      failure at the supplied main head](https://github.com/arolariu/software-factory/actions/runs/49404169111).
+
+
+      **Acceptance criteria**
+
+      - Record the first failing step and a sanitized error signature for each run. Group failures by matching evidence,
+      not by timestamp or workflow name.
+
+      - Check whether PR #150 already addresses the BYOC signature before opening a separate fix.
+
+      - For each distinct signature, link a fix and a passing run of the affected job, or file a scoped follow-up with
+      the failing step and the evidence needed to resolve it.
+    labels:
+      - pipeline
+      - automation
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-2
+    kind: issue
+    title: Audit remaining V8 coverage timeout overrides after the suite-specific fixes
+    summary: Review timeout ownership in the telemetry, artifact-GitHub, server fixture, and portal reconciliation tests.
+      Remove redundant overrides without raising the default for unrelated tests.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      The telemetry change (`2acbd1c1b03c`) aligned SSE waits with a 15-second coverage budget, while the repository
+      change (`be5e681170b8`) scoped a 30-second timeout to the artifact-GitHub suite. Server fixture tests also changed
+      (`20420603efd1`), and a portal test needed a duplicate timeout argument removed (`d29fb28f6394`). Different
+      budgets are not inherently a defect; the question is whether each remaining override has one clear owner.
+
+
+      **Acceptance criteria**
+
+      - For the touched suites, identify the effective runner timeout and distinguish it from any inner wait for an
+      event or fixture. Check normal and V8 coverage modes separately.
+
+      - Remove an override only where an existing setting already provides the required behavior. Preserve justified
+      exceptions; do not introduce a shared helper solely because two values match.
+
+      - Run the affected tests normally and under V8 coverage if settings change. If the existing scopes are already
+      correct, record that finding and close without a code change.
+    labels:
+      - enhancement
+      - javascript
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
