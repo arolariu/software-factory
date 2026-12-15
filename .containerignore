@@ -561,6 +561,7 @@ src/web/settings/**
 !src/web/settings/runners-client.ts
 !src/web/settings/runners-client.test.ts
 !src/web/settings/RunnersPage.svelte
+!src/web/settings/RelaySettings.svelte
 !src/web/settings/RunnersPage.test.ts
 !src/web/AppShell.test.ts
 !src/web/AppShell.e2e.test.ts

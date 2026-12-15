@@ -113,6 +113,19 @@ function mountPage() {
 }
 
 describe('RunnersPage', () => {
+  it('shows a reachable recovery when the gateway is missing', async () => {
+    vi.stubGlobal('fetch', async () => Response.json(makePayload({
+      gateway: { state: 'unavailable', reason: 'GATEWAY_BINARY_MISSING', endpointId: null, directAddresses: [], relayUrl: null },
+    })));
+    mountPage();
+    await expect.element(page.getByText('FACTORY_GATEWAY_BIN', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Add runner', exact: true })).toBeDisabled();
+    expect(target.textContent).not.toMatch(/GATEWAY_BINARY_MISSING|click Add runner/i);
+    await expect.element(page.getByRole('button', { name: 'Check gateway' })).toBeEnabled();
+    const input = page.getByLabelText('Account session limit').element() as HTMLInputElement;
+    expect([input.min, input.max]).toEqual(['1', '64']);
+  });
+
   it('shows unavailable gateway precondition banner, disables Add runner, and renders empty state', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === '/api/runners') {
@@ -1187,6 +1200,11 @@ describe('RunnersPage', () => {
       relayUrl: null,
       accountSessionLimit: 5,
     }]);
+    await page.getByRole('button', { name: 'Revert relay changes' }).click();
+    await expect.element(limitInput).toHaveValue(8);
+    await expect.element(page.getByLabelText(/n0 public relay/i)).toBeChecked();
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+    expect(patchBodies).toHaveLength(1);
   });
 
   it('keeps pairing polling and countdown running across transient errors, recovers cleanly, and halts on terminal errors', async () => {

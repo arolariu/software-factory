@@ -5,7 +5,6 @@
     ByocSettingsDto,
     FlowStart,
     GatewayStatusDto,
-    RelayMode,
     RunnersResponseDto,
     RunnerSummaryDto,
   } from '../../shared/api/byoc-schemas.js';
@@ -15,6 +14,7 @@
   import { pageTitles } from '../shell/routes.js';
   import type { Status } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import RelaySettings from './RelaySettings.svelte';
   import { trackAction } from '../telemetry/actions.js';
   import {
     cancelRunnerCopilotGrant,
@@ -27,7 +27,6 @@
     RunnerApiError,
     startRunnerCopilotGrant,
     unpairRunner,
-    updateByocSettings,
     updateRunner,
   } from './runners-client.js';
 
@@ -90,14 +89,6 @@
   let gateway = $state<GatewayStatusDto | null>(null);
   let settings = $state<ByocSettingsDto | null>(null);
   let runners = $state<RunnerSummaryDto[]>([]);
-
-  let relayMode = $state<RelayMode>('none');
-  let relayUrl = $state('');
-  let accountSessionLimit = $state(3);
-  let draftSettingsVersion = $state(0);
-  let settingsDirty = $state(false);
-  let savingSettings = $state(false);
-  let settingsError = $state('');
 
   let pairingBusy = $state(false);
   let pairingError = $state('');
@@ -183,13 +174,7 @@
 
   function applyResponse(data: RunnersResponseDto) {
     gateway = data.gateway;
-    settings = data.settings;
-    if (!settingsDirty) {
-      draftSettingsVersion = data.settings.version;
-      relayMode = data.settings.relayMode;
-      relayUrl = data.settings.relayUrl ?? '';
-      accountSessionLimit = data.settings.accountSessionLimit;
-    }
+    if (!settings || data.settings.version >= settings.version) settings = data.settings;
     runners = data.runners;
     loadError = '';
 
@@ -378,36 +363,6 @@
     }
   }
 
-  async function saveSettings(event: SubmitEvent) {
-    event.preventDefault();
-    savingSettings = true;
-    settingsError = '';
-    try {
-      await guarded(() => trackAction('ui.action.settings.save_byoc', {
-        'ui.component': 'RunnersPage',
-      }, async (ctx) => {
-        const updated = await updateByocSettings({
-          version: draftSettingsVersion,
-          relayMode,
-          relayUrl: relayMode === 'url' ? relayUrl.trim() : null,
-          accountSessionLimit: Number(accountSessionLimit),
-        }, lifetime.signal);
-        settings = updated;
-        draftSettingsVersion = updated.version;
-        relayMode = updated.relayMode;
-        relayUrl = updated.relayUrl ?? '';
-        accountSessionLimit = updated.accountSessionLimit;
-        settingsDirty = false;
-        shell.showToast('BYOC settings saved.');
-        await refreshRunners(false, ctx);
-      }), (error) => {
-        settingsError = messageFor(error, 'Could not save BYOC settings.');
-      });
-    } finally {
-      savingSettings = false;
-    }
-  }
-
   function startRename(runner: RunnerSummaryDto) {
     renamingId = runner.id;
     renameDraft = runner.name;
@@ -484,7 +439,7 @@
   {/snippet}
 </PageHeader>
 
-<section class="sheet runners roomy">
+<section class="sheet runners">
   {#if loadError}
     <p class="notice" role="alert">{loadError}</p>
     <div class="group">
@@ -493,7 +448,8 @@
   {:else if !gateway || !settings}
     <p class="notice" role="status">Loading runners…</p>
   {:else}
-    <div class="group">
+    <div class="group desk">
+      <div>
       <h2>Gateway &amp; Relay</h2>
       <div class="gateway-row">
         <span class="label">Gateway</span>
@@ -515,77 +471,20 @@
 
       {#if gateway.state === 'unavailable'}
         <p class="precondition" role="status">
-          Gateway unavailable — {gateway.reason ?? 'factory-gateway is not running on this host.'}
-          Pairing requires a ready gateway.
-        </p>
-      {/if}
-
-      <form class="relay-form" onsubmit={(event) => void saveSettings(event)}>
-        <fieldset>
-          <legend>Relay mode</legend>
-          <label class="radio">
-            <input
-              type="radio"
-              name="relayMode"
-              value="none"
-              checked={relayMode === 'none'}
-              onchange={() => { relayMode = 'none'; settingsDirty = true; }}
-            />
-            Direct only (same host / LAN)
-          </label>
-          <label class="radio">
-            <input
-              type="radio"
-              name="relayMode"
-              value="n0"
-              checked={relayMode === 'n0'}
-              onchange={() => { relayMode = 'n0'; settingsDirty = true; }}
-            />
-            n0 public relay (development)
-          </label>
-          <label class="radio">
-            <input
-              type="radio"
-              name="relayMode"
-              value="url"
-              checked={relayMode === 'url'}
-              onchange={() => { relayMode = 'url'; settingsDirty = true; }}
-            />
-            Custom iroh-relay URL
-          </label>
-        </fieldset>
-
-        <div class="settings-fields">
-          {#if relayMode === 'url'}
-            <label class="field">
-              Custom relay URL
-              <input
-                type="url"
-                required
-                placeholder="https://relay.example.com"
-                bind:value={relayUrl}
-                oninput={() => { settingsDirty = true; }}
-              />
-            </label>
+          {#if gateway.reason === 'GATEWAY_BINARY_MISSING'}
+            The factory could not find the gateway program. Install <code>factory-gateway</code> on the factory host
+            or set <code>FACTORY_GATEWAY_BIN</code> to its full executable path, then restart the factory.
+          {:else}
+            Gateway unavailable — {gateway.reason && !gateway.reason.startsWith('GATEWAY_') ? gateway.reason : 'factory-gateway is not running on this host.'}
+            Check the gateway installation and restart the factory before pairing.
           {/if}
-          <label class="field limit-field">
-            Account session limit
-            <input
-              type="number"
-              min="1"
-              max="64"
-              required
-              bind:value={accountSessionLimit}
-              oninput={() => { settingsDirty = true; }}
-            />
-          </label>
-          <button class="primary" type="submit" disabled={savingSettings}>Save</button>
-        </div>
-
-        {#if settingsError}
-          <p class="notice inline-notice" role="alert">{settingsError}</p>
-        {/if}
-      </form>
+        </p>
+        <button type="button" onclick={() => void refreshRunners(true)}>Check gateway</button>
+      {:else if gateway.state === 'ready'}
+        <p class="muted">Pair a machine, then approve Copilot access separately. Pairing does not enable job or issue dispatch.</p>
+      {/if}
+      </div>
+      <RelaySettings {settings} onSaved={async (next, ctx) => { settings = next; await refreshRunners(false, ctx); }} />
     </div>
 
     {#if pairingError}
@@ -620,7 +519,7 @@
         </div>
         {#if pairing.expired}
           <p class="notice inline-notice" role="alert">
-            This pairing ticket expired. Click Add runner to issue a new ticket.
+            This pairing ticket expired. {gateway.state === 'ready' ? 'Click Add runner to issue a new ticket.' : 'Wait for a ready gateway before starting again.'}
           </p>
         {:else}
           <p class="muted" role="status">Waiting for runner to connect…</p>
@@ -638,7 +537,10 @@
         <div class="empty-state">
           <p class="state-heading">No runners paired yet</p>
           <p class="muted">
-            Install and run <code>factory-runner</code> on a machine you control, then click <strong>Add runner</strong> above to pair it over iroh QUIC.
+            {#if gateway.state === 'ready' && !hasActivePairing}
+              Install and run <code>factory-runner</code> on a machine you control, then click <strong>Add runner</strong> above to pair it over iroh QUIC.
+            {:else if hasActivePairing}Complete the current pairing on your machine.
+            {:else}Pairing is available when the gateway is ready.{/if}
           </p>
         </div>
       {:else}
@@ -776,8 +678,13 @@
 </section>
 
 <style>
-  .runners { max-inline-size: 60rem; overflow-wrap: anywhere; }
-  .group { padding: 1rem 1.25rem; }
+  .runners { overflow-wrap: anywhere; container-type: inline-size; }
+  .group { padding: var(--space-4) var(--space-5); }
+  .desk { display: grid; gap: var(--space-5); grid-template-columns: minmax(0, 1fr); }
+  @container (min-width: 695px) {
+    .desk { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+    .desk > div { padding-inline-end: var(--space-4); border-inline-end: 1px solid var(--line); }
+  }
   .group + .group { border-top: 1px solid var(--line); }
   h2 { margin: 0 0 .5rem; font-size: var(--text-section); font-weight: 700; }
   h3 { margin: 0; font-size: var(--text-roomy); font-weight: 650; }
@@ -793,14 +700,7 @@
     background: var(--quiet);
     color: var(--ink);
   }
-  .relay-form { display: grid; gap: var(--space-3); }
-  fieldset { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: 0; padding: 0; border: 0; }
-  legend { margin-block-end: var(--space-2); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
-  .radio { display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; }
-  .radio input { min-height: auto; margin: 0; }
-  .settings-fields { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); }
   .field { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-label); font-weight: 650; flex: 1 1 16rem; }
-  .limit-field { flex: 0 1 11rem; }
   .inline-notice { border: 1px solid var(--line); border-radius: var(--radius); margin-block: var(--space-2); }
   .pairing-panel { background: var(--quiet); }
   .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-block-end: var(--space-2); }
