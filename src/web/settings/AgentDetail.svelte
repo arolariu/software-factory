@@ -47,15 +47,14 @@
 
   const lifetime = new AbortController();
   const drafts = useShell().drafts;
-  const draftKey = (version: number) => JSON.stringify(['agent', id, version]);
-  const conflictKey = $derived(JSON.stringify(['agent-conflict', id]));
+  const draftKey = $derived(JSON.stringify(['agent', id]));
   const uid = $props.id();
   const path = $derived(`/api/settings/agents/${encodeURIComponent(id)}`);
   let detail = $state<AgentDetail>();
   let shown = $state<AgentVersionContent>();
   let comparison = $state<{ before: AgentVersionContent; after: AgentVersionContent }>();
-  type AgentDraft = { agentMd: string; note: string; buffer?: AgentBuffer | undefined };
-  let editing = $state<AgentDraft & { baseVersion: number }>();
+  type AgentDraft = { baseVersion: number; buffer: AgentBuffer };
+  let editing = $state<{ baseVersion: number; buffer?: AgentBuffer }>();
   let conflict = $state<Conflict>();
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
@@ -86,8 +85,8 @@
   }
 
   function compareDraft(latest: AgentVersionContent, agentMd: string, note: string) {
-    editing = { baseVersion: latest.version, agentMd, note };
     conflict = { latest, agentMd, note };
+    fields = [];
     alert = `A newer revision (v${latest.version}) was committed.`;
   }
 
@@ -95,26 +94,19 @@
     detail = await readStore<AgentDetail>(path, lifetime.signal);
     await show(detail.agent.latestVersion);
     if (!lifetime.signal.aborted && applyStartEditing && detail.agent.origin === 'owner' && shown) {
-      const pending = drafts.read(conflictKey, (value): value is AgentDraft =>
-        !!value && typeof value === 'object' && 'agentMd' in value && typeof value.agentMd === 'string' &&
-        'note' in value && typeof value.note === 'string');
+      const pending = drafts.read(draftKey, (value): value is AgentDraft =>
+        !!value && typeof value === 'object' && 'baseVersion' in value && typeof value.baseVersion === 'number' &&
+        'buffer' in value && value.buffer instanceof AgentBuffer);
       if (pending) {
-        drafts.drop(conflictKey);
-        compareDraft(shown, pending.agentMd, pending.note);
-        return;
-      }
-      const baseVersion = detail.agent.latestVersion;
-      const buffer = drafts.read(draftKey(baseVersion), (value): value is AgentBuffer => value instanceof AgentBuffer);
-      if (buffer || startEditing) editing = { baseVersion, agentMd: shown.agentMd, note: '', buffer };
+        editing = pending;
+        if (pending.baseVersion !== shown.version) compareDraft(shown, pending.buffer.agentMd, pending.buffer.fields.note);
+      } else if (startEditing) editing = { baseVersion: shown.version };
     }
   }
 
   onMount(() => {
     void perform(() => load(true));
-    return () => {
-      lifetime.abort();
-      if (conflict) drafts.put(conflictKey, { agentMd: conflict.agentMd, note: conflict.note });
-    };
+    return () => lifetime.abort();
   });
 
   function diffLines(before: string, after: string): DiffLine[] | null {
@@ -132,8 +124,8 @@
     confirmingDelete = false;
     conflict = undefined;
     void perform(async () => {
-      const content = await readStore<AgentVersionContent>(`${path}/versions/${latest}`, lifetime.signal);
-      editing = { baseVersion: latest, agentMd: content.agentMd, note: '' };
+      await show(latest);
+      editing = { baseVersion: latest };
     });
   }
 
@@ -154,13 +146,13 @@
         const fresh = await readStore<AgentDetail>(path, lifetime.signal, ctx);
         const latest = await readStore<AgentVersionContent>(`${path}/versions/${fresh.agent.latestVersion}`, lifetime.signal, ctx);
         if (lifetime.signal.aborted) return;
-        drafts.drop(draftKey(baseVersion));
         detail = fresh;
         shown = latest;
         compareDraft(latest, agentMd, note);
         return;
       }
-      drafts.drop(draftKey(baseVersion));
+      if (lifetime.signal.aborted) return;
+      drafts.drop(draftKey);
       editing = undefined;
       detail = saved.detail;
       await show(saved.version, ctx);
@@ -172,7 +164,7 @@
   }
 
   function cancelEdit() {
-    if (editing) drafts.drop(draftKey(editing.baseVersion));
+    drafts.drop(draftKey);
     editing = undefined;
     conflict = undefined;
     void perform(load);
@@ -271,6 +263,7 @@
       {@const base = editing.baseVersion}
       <div class="group">
         <h3>{`Edit ${agent.name}`}</h3>
+        {#if base !== version.version}<span class="chip">{`Draft · base v${base}`}</span>{/if}
         {#if conflict}
           {@const draft = conflict}
           <div class="conflict">
@@ -287,16 +280,17 @@
           </div>
         {:else}
           <AgentEditor
-            agentMd={editing.agentMd}
-            note={editing.note}
+            agentMd={version.agentMd}
             buffer={editing.buffer}
             onleave={(buffer) => {
-              if (editing && !conflict) drafts.put(draftKey(base), buffer);
+              if (!editing) return;
+              editing.buffer = buffer;
+              drafts.put(draftKey, { baseVersion: base, buffer });
             }}
             saving={busy}
             lockName
-            submitLabel={`Save & commit v${base + 1}`}
-            onsave={(agentMd, note) => save(base, agentMd, note)}
+            submitLabel={base === version.version ? `Save & commit v${base + 1}` : `Review against v${version.version}`}
+            onsave={(agentMd, note) => base === version.version ? save(base, agentMd, note) : compareDraft(version, agentMd, note)}
             oncancel={cancelEdit}
           />
         {/if}

@@ -197,6 +197,75 @@ it('switches open files without overwriting an edit or making defaults editable'
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
+it.each(['raw', 'structured'])('recovers invalid %s agent edits parked before a newer commit', async (format) => {
+  let latestVersion = 2;
+  const posts: unknown[] = [];
+  const current = () => ({ ...auditor, latestVersion });
+  serve({
+    'GET /api/settings/agents': () => json({ items: [reviewer, current()], nextCursor: null }),
+    'GET /api/settings/agents/reviewer-id': () => json(detailOf(reviewer)),
+    'GET /api/settings/agents/reviewer-id/versions/1': () => json(contentOf(reviewer)),
+    'GET /api/settings/agents/security-auditor-id': () => json(detailOf(current())),
+    'GET /api/settings/agents/security-auditor-id/versions/2': () => json(contentOf(auditor)),
+    'GET /api/settings/agents/security-auditor-id/versions/3': () => json(contentOf(auditor, 3, 'Changed elsewhere')),
+    'GET /api/settings/agents/security-auditor-id/versions/4': () => json(contentOf(auditor, 4, 'Local change')),
+    'POST /api/settings/agents/security-auditor-id/versions': (body) => {
+      posts.push(body);
+      latestVersion = 4;
+      return json({ detail: detailOf(current()), version: 4, created: true }, 201);
+    },
+  });
+  const root = await mountAgents();
+  await page.getByRole('button', { name: auditor.name, exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const source = page.getByLabelText('.agent.md source');
+  const description = page.getByLabelText('Description', { exact: true });
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  const body = page.getByLabelText('System instructions (Markdown)');
+  const note = page.getByLabelText('Commit note (git history)');
+  const invalid = '---\nname: [\n---\n\nLocal change  \n';
+  const repaired = contentOf(auditor, 2, 'Local change').agentMd;
+  if (format === 'raw') {
+    await page.getByRole('button', { name: 'Raw .agent.md' }).click();
+    await source.fill(invalid);
+  } else {
+    await description.fill('');
+    await skills.fill('  threat-model,, ');
+    await body.fill('Local change');
+  }
+  await note.fill('Keep this note');
+  const park = page.getByRole('tab', { name: 'reviewer.agent.md' });
+  const resume = page.getByRole('tab', { name: 'security-auditor.agent.md' });
+  await park.click();
+  latestVersion = 3;
+  await resume.click();
+  const commit = page.getByRole('button', { name: 'Save on top of v3' });
+  await expect.element(commit).toBeVisible();
+  expect(root.querySelector('.conflict')?.textContent).toContain('- Changed elsewhere');
+  expect(root.querySelector('.conflict')?.textContent).toContain('Local change');
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(note).toHaveValue('Keep this note');
+  if (format === 'raw') {
+    await expect.element(source).toHaveValue(invalid);
+    await source.fill(repaired);
+  } else {
+    await expect.element(description).toHaveValue('');
+    await expect.element(skills).toHaveValue('  threat-model,, ');
+    await expect.element(body).toHaveValue('Local change');
+    await description.fill(auditor.description);
+  }
+  await park.click();
+  await resume.click();
+  await expect.element(commit).toBeVisible();
+  await expect.element(page.getByText(/Draft · base v2/)).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await page.getByRole('button', { name: 'Review against v3' }).click();
+  expect(posts).toEqual([]);
+  await commit.click();
+  await expect.element(page.getByText(/Committed security-auditor v4/)).toBeVisible();
+  expect(posts).toEqual([{ baseVersion: 3, agentMd: repaired, note: 'Keep this note' }]);
+});
+
 it('restores a conflicted definition and note against the current revision after switching open files', async () => {
   let latestVersion = 2;
   let writes = 0;

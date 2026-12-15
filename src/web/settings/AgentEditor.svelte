@@ -5,7 +5,11 @@
   }
   export class AgentBuffer {
     readonly fields: AgentFields;
-    constructor(fields: AgentFields) { this.fields = fields; }
+    readonly agentMd: string;
+    constructor(fields: AgentFields, agentMd: string) {
+      this.fields = fields;
+      this.agentMd = agentMd;
+    }
   }
 </script>
 
@@ -113,7 +117,9 @@
   onDestroy(() => {
     destroyed = true;
     generationController?.abort();
-    onleave?.(new AgentBuffer({ mode, rawMd, name, description, phase, modelMode, customModel, skillsText, toolsText, body, note }));
+    onleave?.(new AgentBuffer({
+      mode, rawMd, name, description, phase, modelMode, customModel, skillsText, toolsText, body, note,
+    }, currentAgentMd()));
   });
 
   $effect(() => {
