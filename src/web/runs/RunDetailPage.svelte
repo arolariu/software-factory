@@ -26,7 +26,7 @@
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
   import TakeoverDialog from './TakeoverDialog.svelte';
   import {
-    availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, livePullDocText,
+    availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, liveChecksText, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
     revisionDiff, revisionsOf, runDestination, runTabs, sortSessionsForRun, type LivePull, type Piece, type TabId,
   } from './run-detail-model.js';
@@ -95,10 +95,13 @@
       const candidate = 'pull' in result ? result.pull : null;
       const nextPull = candidate && 'headSha' in candidate ? candidate : null;
       if (!nextPull) invalidatePull();
-      else if (confirming === 'merge' && nextPull.headSha !== confirmMergeSha) {
-        confirming = null;
-        confirmMergeSha = '';
-        problem = reasonText('PULL_HEAD_CHANGED');
+      else if (confirming === 'merge') {
+        const headChanged = nextPull.headSha !== confirmMergeSha;
+        if (headChanged || nextPull.baseSnapshot !== livePull?.baseSnapshot || nextPull.baseRef !== livePull?.baseRef) {
+          confirming = null;
+          confirmMergeSha = '';
+          problem = headChanged ? reasonText('PULL_HEAD_CHANGED') : 'The pull request base changed. Review the changes before merging.';
+        }
       }
       livePull = nextPull;
       pullError = '';
@@ -952,7 +955,7 @@
             {@const groupedChecks = groupPullChecks(livePull.checks.items)}
             <section class="sheet" aria-label="Pull request checks">
               <div class="card-head">
-                <h2>{`Pull request checks (${livePull.checks.passed}/${livePull.checks.total})`}</h2>
+                <h2>{`Pull request checks (${liveChecksText(livePull.checks, 'passed')})`}</h2>
                 <span class="mono muted">{`${livePull.headRef} · ${livePull.headSha.slice(0, 7)}`}</span>
               </div>
               <ul class="checks-list" data-numeric>

@@ -25,11 +25,15 @@ const start: ApiDto<'startRun'> = {
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
 };
 
-it('sends only the head and opaque id to the file read', async () => {
-  const query = { headSha: 'a'.repeat(40), fileId: 'b'.repeat(64), path: 'ignored' };
+it('sends only the head and opaque base and row identifiers to the file read', async () => {
+  const query = {
+    headSha: 'a'.repeat(40), baseSnapshot: 'c'.repeat(64), fileId: 'b'.repeat(64), fileProof: 'd'.repeat(64),
+    path: 'ignored', baseRef: 'ignored',
+  };
   const calls = serve(() => Response.json({}));
   await readRunPullFile('run:1', query, signal);
-  expect(calls[0]?.url).toBe(`/api/runs/run%3A1/pull/file?headSha=${query.headSha}&fileId=${query.fileId}`);
+  expect(calls[0]?.url).toBe(`/api/runs/run%3A1/pull/file?headSha=${query.headSha}&baseSnapshot=${query.baseSnapshot}` +
+    `&fileId=${query.fileId}&fileProof=${query.fileProof}`);
   expect(calls[0]?.init?.signal).toBe(signal);
 });
 

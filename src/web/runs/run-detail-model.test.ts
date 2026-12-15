@@ -292,11 +292,12 @@ it('describes live PR mergeability and reflects live checks on the Merge station
     checks: { passed: 4, failed: 0, pending: 0, total: 4, items: [] }, documents: { plan: 'P', adr: 'A' },
   };
   expect(mergeSummaryText(samplePull)).toBe('Ready to merge · 4/4 checks passed.');
-  expect(mergeSummaryText({ ...samplePull, checks: { passed: 2, failed: 0, pending: 0, total: 4, items: [
+  const mixedPull = { ...samplePull, checks: { passed: 2, failed: 0, pending: 0, total: 4, items: [
     { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
     { name: 'analysis', status: 'completed', conclusion: 'neutral', url: null },
     ...['build', 'test'].map((name) => ({ name, status: 'completed', conclusion: 'success', url: null })),
-  ] } })).toContain('2/4 checks passed · 2 skipped or neutral');
+  ] } };
+  expect(mergeSummaryText(mixedPull)).toContain('2/4 checks passed · 2 skipped or neutral');
   expect(mergeSummaryText({ ...samplePull, draft: true, checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] } }))
     .toBe('Draft PR · No checks reported · Will mark ready for review before merging.');
   expect(livePullDocText(samplePull, 'plan')).toBe('P');
@@ -316,6 +317,6 @@ it('describes live PR mergeability and reflects live checks on the Merge station
   expect(mergeHeadSha(ready, samplePull)).toBe('abc1234');
   expect(mergeHeadSha(ready, null)).toBe('');
   expect(mergeHeadSha({ ...ready, plan: { revision: 1, summary: 'S', pieces: [], decision: null, feedback: null, documents: { headSha: 'def5678', plan: 'https://example.com/p', adr: 'https://example.com/a' }, outsideFiles: 0 } }, null)).toBe('');
-  const stations = buildStations(ready, [], [], samplePull);
-  expect(stations.at(-1)?.fact).toBe('PR #33 · 4/4 checks');
+  expect(buildStations(ready, [], [], mixedPull).at(-1)?.fact).toBe('PR #33 · 2/4 checks passed · 2 skipped or neutral');
+  expect(buildStations(ready, [], [], samplePull).at(-1)?.fact).toBe('PR #33 · 4/4 checks passed');
 });

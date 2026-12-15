@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { runSnapshotPath } from '../../shared/artifacts.js';
@@ -34,7 +34,7 @@ import {
 import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
 import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
 import { documentPaths } from './github-managed/documents.js';
-import { fileIdFor, maxLiveFiles } from './pull-file.js';
+import { baseSnapshotFor, fileIdFor, maxLiveFiles } from './pull-file.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
 import {
@@ -463,6 +463,10 @@ export function createRuns(deps: {
   const docsBySha = new Map<string, CachedDocs>();
   const livePullCache = new Map<string, { at: number; value: ApiDto<'runPull'> }>();
 
+  // Distinguish a stale listed row from an arbitrary ID even after cache eviction. This never replaces live membership checks.
+  const fileProofFor = (runId: string, number: number, baseSnapshot: string, fileId: string) =>
+    createHmac('sha256', cursorKey).update('run-pull-file.').update(JSON.stringify([runId, number, baseSnapshot, fileId])).digest();
+
   function cacheSet<V>(map: Map<string, V>, key: string, value: V) {
     if (map.size >= maxCacheEntries) {
       const oldest = map.keys().next().value;
@@ -709,6 +713,7 @@ export function createRuns(deps: {
         else if (item.conclusion === 'success') passed += 1;
         else if (item.conclusion !== 'neutral' && item.conclusion !== 'skipped') failed += 1;
       }
+      const baseSnapshot = live.baseSha && baseSnapshotFor(live);
       const value: ApiDto<'runPull'> = {
         pull: {
           number: live.number,
@@ -721,15 +726,17 @@ export function createRuns(deps: {
           mergeableState: live.mergeableState ?? null,
           headRef: live.headRef,
           baseRef: live.baseRef,
+          ...(baseSnapshot && { baseSnapshot }),
           headSha: live.headSha,
           additions: live.additions ?? null,
           deletions: live.deletions ?? null,
           changedFiles: live.changedFiles ?? fileListing.files.length,
-          files: fileListing.files.slice(0, maxLiveFiles).map(({ path, previousPath }) => ({
-            path, previousPath,
-            ...(live.baseSha && live.headRepoId === run.providerRepoId && live.number === run.pull?.number &&
-              { fileId: fileIdFor(live, { path, previousPath }) }),
-          })),
+          files: fileListing.files.slice(0, maxLiveFiles).map(({ path, previousPath }) => {
+            const row = { path, previousPath };
+            if (!baseSnapshot || live.headRepoId !== run.providerRepoId || live.number !== run.pull?.number) return row;
+            const fileId = fileIdFor(live, row);
+            return { ...row, fileId, fileProof: fileProofFor(runId, live.number, baseSnapshot, fileId).toString('hex') };
+          }),
           filesComplete: fileListing.complete && fileListing.files.length <= maxLiveFiles,
           checks: { passed, failed, pending, total: items.length, items },
           documents: docs,
@@ -738,8 +745,11 @@ export function createRuns(deps: {
       cacheSet(livePullCache, cacheKey, { at: now(), value });
       return value;
     },
-    async pullFile(requester, runId, { headSha, fileId }) {
+    async pullFile(requester, runId, { headSha, baseSnapshot, fileId, fileProof }) {
       const { run, number, generation } = checkedPullRun(requester, runId);
+      const expected = fileProofFor(runId, number, baseSnapshot, fileId);
+      const given = Buffer.from(fileProof, 'hex');
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new ApiFailure('NOT_FOUND');
       const github = await openForLivePull(run);
       const changed = () => {
         invalidateLivePull(runId);
@@ -756,6 +766,7 @@ export function createRuns(deps: {
         return live;
       };
       const before = await readHead();
+      if (baseSnapshotFor(before) !== baseSnapshot) throw changed();
       const evidence = await github.previewPullFile(before, fileId);
       const after = await readHead();
       if (after.baseSha !== before.baseSha || after.baseRef !== before.baseRef ||

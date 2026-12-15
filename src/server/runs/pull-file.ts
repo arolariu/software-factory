@@ -10,6 +10,10 @@ type Evidence = ApiDto<'runPullFile'>['source'];
 const maxBytes = 256 * 1024;
 export const maxLiveFiles = 100;
 
+export function baseSnapshotFor(pull: PullInfo): string {
+  return sha256Hex(JSON.stringify([pull.baseRef, pull.baseSha]));
+}
+
 export function fileIdFor(pull: PullInfo, file: PullFile): string {
   return sha256Hex(JSON.stringify([pull.number, pull.baseRef, pull.baseSha, pull.headSha, file.path, file.previousPath]));
 }

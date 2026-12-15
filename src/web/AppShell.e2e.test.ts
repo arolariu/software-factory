@@ -130,6 +130,8 @@ async function reviewedQueue(page: Page) {
     const url = new URL(route.request().url());
     const json = (body: unknown) => route.fulfill({ json: body });
     const fileId = (headSha === head ? '1' : '2').repeat(64);
+    const baseSnapshot = 'c'.repeat(64);
+    const fileProof = (headSha === head ? '3' : '4').repeat(64);
     const snapshot = { fetchedAt: at, freshness: 'current', nextCursor: null };
     switch (url.pathname) {
       case '/api/me': return json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
@@ -160,11 +162,12 @@ async function reviewedQueue(page: Page) {
       case '/api/runs/run-42/refresh': return json(detail);
       case '/api/runs/run-42/pull': return json({ pull: {
         ...pull, title: 'Schema checks', headSha, headRef: 'change', baseRef: 'main', draft: true, merged: false, state: 'open',
-        files: [{ path, previousPath: null, fileId }], filesComplete: true, additions: 1, deletions: 0, changedFiles: 1,
+        baseSnapshot, files: [{ path, previousPath: null, fileId, fileProof }], filesComplete: true, additions: 1, deletions: 0, changedFiles: 1,
         checks: { items: [], passed: 0, pending: 0, failed: 0, total: 0 }, documents: { plan: null, adr: null },
       } });
       case '/api/runs/run-42/pull/file':
-        if (url.searchParams.get('headSha') !== headSha || url.searchParams.get('fileId') !== fileId) {
+        if (url.searchParams.get('headSha') !== headSha || url.searchParams.get('fileId') !== fileId ||
+            url.searchParams.get('baseSnapshot') !== baseSnapshot || url.searchParams.get('fileProof') !== fileProof) {
           return route.fulfill({ status: 409 });
         }
         return json({ headSha, fileId, source: { state: 'text', text: headSha === head ? 'First revision' : 'Second revision' },

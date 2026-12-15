@@ -13,7 +13,10 @@
   const index = $derived(selectedPath === null ? 0 : paths.indexOf(selectedPath));
   const selected = $derived(pull?.files[index]);
   const fileId = $derived(selected?.fileId);
+  const fileProof = $derived(selected?.fileProof);
   const headSha = $derived(pull?.headSha);
+  const baseSnapshot = $derived(pull?.baseSnapshot);
+  const preview = $derived(headSha && baseSnapshot && fileId && fileProof ? { headSha, baseSnapshot, fileId, fileProof } : null);
   let flat = $state(false);
   let diff = $state(false);
   let wrap = $state(false);
@@ -31,9 +34,9 @@
     error = '';
     evidence = null;
     page = 0;
-    if (!headSha || !fileId) return;
+    const input = preview;
+    if (!input) return;
     const controller = new AbortController();
-    const input = { headSha, fileId };
     void readRunPullFile(runId, input, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       if (result.headSha !== input.headSha || result.fileId !== input.fileId) {
@@ -84,7 +87,7 @@
             {#if diff}<span class="muted">Provider patch · may be partial</span>{/if}
           </div>
         {/if}
-        {#if !fileId}
+        {#if !preview}
           <p>{selected ? 'Preview unavailable at this revision.' : 'This file is no longer listed. Select a file to inspect.'}</p>
         {:else if error}
           <p role="alert">{error} <button type="button" onclick={() => { retry++; }}>Retry</button></p>

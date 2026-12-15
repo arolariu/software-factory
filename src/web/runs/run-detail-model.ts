@@ -39,11 +39,16 @@ export function mergeabilityText(pull: Pick<LivePull, 'draft' | 'merged' | 'merg
   return 'Checking mergeability…';
 }
 
+export function liveChecksText({ passed, total, items }: LivePull['checks'], label: 'checks passed' | 'passed' = 'checks passed'): string {
+  if (!total) return 'No checks reported';
+  const other = items.filter(({ status, conclusion }) =>
+    status === 'completed' && (conclusion === 'neutral' || conclusion === 'skipped')).length;
+  return `${passed}/${total} ${label}${other ? ` · ${other} skipped or neutral` : ''}`;
+}
+
 export function mergeSummaryText(pull: LivePull): string {
-  const checks = pull.checks.total > 0 ? `${pull.checks.passed}/${pull.checks.total} checks passed` : 'No checks reported';
-  const other = pull.checks.items.filter((item) => item.conclusion === 'neutral' || item.conclusion === 'skipped').length;
   const readyNote = pull.draft ? ' · Will mark ready for review before merging' : '';
-  return `${mergeabilityText(pull)} · ${checks}${other ? ` · ${other} skipped or neutral` : ''}${readyNote}.`;
+  return `${mergeabilityText(pull)} · ${liveChecksText(pull.checks)}${readyNote}.`;
 }
 
 export function livePullDocText(pull: LivePull, active: 'plan' | 'adr'): string {
@@ -208,7 +213,7 @@ export function buildStations(
       id: 'merge', label: 'Merge', state: mergeState,
       fact: pull
         ? (livePull && livePull.checks.total > 0 && !livePull.merged
-          ? `PR #${pull.number} · ${livePull.checks.passed}/${livePull.checks.total} checks`
+          ? `PR #${pull.number} · ${liveChecksText(livePull.checks)}`
           : `PR #${pull.number} · ${prLabel}`)
         : 'no PR yet',
     },

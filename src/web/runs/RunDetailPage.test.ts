@@ -905,14 +905,14 @@ it('shows signed-out and unavailable states cleanly', async () => {
 it('pages a long source locally, reports failed and mismatched reads, and forgets a removed selection', async () => {
   const headSha = 'a'.repeat(40);
   const files = ['src/long.ts', 'logo.png', 'archive', 'notes.md'].map((path, i) => ({
-    path, previousPath: null, fileId: String(i + 1).repeat(64),
+    path, previousPath: null, fileId: String(i + 1).repeat(64), fileProof: String(i + 5).repeat(64),
   }));
   let current = files;
   let attempts = 0;
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'token' });
     if (url.endsWith('/pull')) return Response.json({ pull: {
-      ...sampleDetail.pull, title: 'Import changes', headSha, headRef: 'change', baseRef: 'main', filesComplete: true,
+      ...sampleDetail.pull, title: 'Import changes', headSha, headRef: 'change', baseRef: 'main', baseSnapshot: 'c'.repeat(64), filesComplete: true,
       files: current, checks: { items: [], passed: 0, pending: 0, failed: 0, total: 0 }, documents: { plan: null, adr: null },
     } });
     if (!url.includes('/pull/file?')) return Response.json(sampleDetail);
@@ -1003,8 +1003,9 @@ it('opens the exact file and rejects late evidence on selection and head changes
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/pull')) return Response.json({ pull: {
-      ...sampleDetail.pull, title: 'Import changes', headSha, headRef: 'change', baseRef: 'main', filesComplete: false,
-      files: [{ path: 'a/item.ts', previousPath: null, fileId: fileA }, { path: 'b/item.ts', previousPath: 'old.ts', fileId: fileB },
+      ...sampleDetail.pull, title: 'Import changes', headSha, headRef: 'change', baseRef: 'main', baseSnapshot: 'c'.repeat(64), filesComplete: false,
+      files: [{ path: 'a/item.ts', previousPath: null, fileId: fileA, fileProof: '3'.repeat(64) },
+        { path: 'b/item.ts', previousPath: 'old.ts', fileId: fileB, fileProof: '4'.repeat(64) },
         { path: 'unknown', previousPath: null }],
       checks: { items: [], passed: 0, pending: 0, failed: 0, total: 0 }, documents: { plan: null, adr: null },
     } });
@@ -1053,11 +1054,12 @@ it('opens the exact file and rejects late evidence on selection and head changes
   expect(target.querySelector('[role="tabpanel"] textarea, [contenteditable="true"]')).toBeNull();
 });
 
-it('revokes the shared merge decision when a file reports a changed revision', async () => {
+it.each(['head', 'base'])('revokes the shared merge decision when a file reports a changed %s', async (changed) => {
   const preview = Promise.withResolvers<Response>();
   const first = 'a'.repeat(40);
   const second = 'b'.repeat(40);
-  let headSha = first;
+  let advanced = false;
+  const requests: URLSearchParams[] = [];
   const detail: RunDetail = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'ready_for_review' },
@@ -1067,13 +1069,20 @@ it('revokes the shared merge decision when a file reports a changed revision', a
   };
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    const headSha = advanced && changed === 'head' ? second : first;
+    const baseSnapshot = (advanced && changed === 'base' ? 'd' : 'c').repeat(64);
+    const fileId = (advanced ? '2' : '1').repeat(64);
+    const fileProof = (advanced ? '4' : '3').repeat(64);
     if (url.endsWith('/pull')) return Response.json({ pull: {
-      ...detail.pull, title: 'Ready pull request', headSha, headRef: 'branch', baseRef: 'main', filesComplete: true,
-      files: [{ path: 'index.ts', fileId: '1'.repeat(64) }], checks: { items: [], total: 0 }, documents: {},
+      ...detail.pull, title: 'Ready pull request', headSha, headRef: 'branch', baseRef: 'main', baseSnapshot, filesComplete: true,
+      files: [{ path: 'index.ts', fileId, fileProof }], checks: { items: [], total: 0 }, documents: {},
     } });
-    if (url.includes('/pull/file?')) return headSha === first ? preview.promise : Response.json({
-      headSha, fileId: '1'.repeat(64), source: { state: 'text', text: 'Updated source' }, diff: { state: 'unavailable' },
-    });
+    if (url.includes('/pull/file?')) {
+      requests.push(new URL(url, location.origin).searchParams);
+      return !advanced ? preview.promise : Response.json({
+        headSha, fileId, source: { state: 'text', text: 'Updated source' }, diff: { state: 'unavailable' },
+      });
+    }
     return Response.json(detail);
   });
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
@@ -1086,6 +1095,8 @@ it('revokes the shared merge decision when a file reports a changed revision', a
   await page.getByRole('button', { name: 'Browse files' }).click();
   await expect.element(page.getByText(/Loading preview/)).toBeVisible();
   await expect.element(confirm).toBeVisible();
+  expect(requests[0]?.get('baseSnapshot')).toBe('c'.repeat(64));
+  expect(requests[0]?.get('fileProof')).toBe('3'.repeat(64));
   preview.resolve(Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 }));
   await expect.element(page.getByRole('alert')).toMatchTextContent('revision changed');
   await expect.element(confirm).not.toBeInTheDocument();
@@ -1093,12 +1104,13 @@ it('revokes the shared merge decision when a file reports a changed revision', a
   expect(target.textContent).not.toContain('Ready to merge');
   expect(target.textContent).not.toContain('Changed files · 0');
   expect(target.textContent).not.toContain('Head aaaaaaaa');
-  headSha = second;
+  advanced = true;
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByText('Updated source')).toBeVisible();
+  expect(requests[1]?.get('baseSnapshot')).toBe((changed === 'base' ? 'd' : 'c').repeat(64));
   await expect.element(confirm).not.toBeInTheDocument();
   await merge.click();
-  await expect.element(page.getByText(/Merge PR #84 at bbbbbbb/)).toBeVisible();
+  await expect.element(page.getByText(changed === 'head' ? /Merge PR #84 at bbbbbbb/ : /Merge PR #84 at aaaaaaa/)).toBeVisible();
 });
 
 it('loads live draft PR details, inline plan/ADR markdown, live refresh, degraded PR warning, and in-portal merge', async () => {
@@ -1230,18 +1242,24 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await expect.element(page.getByRole('status')).toHaveTextContent('Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.');
   await unmount(instance);
 
-  // Confirm merge invalidates cleanly if polling observes a newer PR head SHA while confirmation is open
+  // Polling can observe a new base even when the reviewed head is unchanged.
   let currentSha = 'a41c9e2123456';
+  let baseSnapshot = 'c'.repeat(64);
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   try {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url === '/api/runs/run-43/pull') return Response.json({ pull: { ...livePull.pull, headSha: currentSha } });
+      if (url === '/api/runs/run-43/pull') return Response.json({ pull: { ...livePull.pull, headSha: currentSha, baseSnapshot } });
       return Response.json(readyDetail);
     }));
     instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
     await expect.element(page.getByRole('button', { name: 'Confirm merge', exact: true })).toBeVisible();
+    baseSnapshot = 'd'.repeat(64);
+    await vi.advanceTimersByTimeAsync(8_500);
+    await expect.element(page.getByRole('alert')).toMatchTextContent('base changed');
+    await expect.element(page.getByRole('button', { name: 'Confirm merge', exact: true })).not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
     currentSha = 'new-commit-sha';
     await vi.advanceTimersByTimeAsync(8_500);
     await expect.element(page.getByRole('alert')).toHaveTextContent('New commits landed on the pull request. Refresh and review before merging.');
@@ -1299,11 +1317,12 @@ it('supports retrying a failed piece with additional context, skipping a failed 
       files: [{ path: 'docs/plans/issue-43/plan.md', previousPath: null }],
       filesComplete: true,
       checks: {
-        passed: 3, failed: 1, pending: 1, total: 5,
+        passed: 2, failed: 1, pending: 1, total: 6,
         items: [
           { name: 'copilot', status: 'completed', conclusion: 'success', url: 'https://github.com/contoso/catalog-api/runs/1' },
           { name: 'copilot', status: 'completed', conclusion: 'success', url: 'https://github.com/contoso/catalog-api/runs/2' },
           { name: 'ci / docs', status: 'completed', conclusion: 'skipped', url: null },
+          { name: 'ci / analysis', status: 'completed', conclusion: 'neutral', url: null },
           { name: 'ci / lint', status: 'queued', conclusion: null, url: null },
           { name: 'ci / build', status: 'completed', conclusion: 'failure', url: 'https://github.com/contoso/catalog-api/runs/3' },
         ],
@@ -1329,6 +1348,8 @@ it('supports retrying a failed piece with additional context, skipping a failed 
   await expect.element(page.getByText('Copilot made no changes').first()).toBeVisible();
   await expect.element(page.getByText('×2')).toBeVisible();
   await expect.element(page.getByText('ci / build')).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: /Pull request checks/ }))
+    .toHaveTextContent('Pull request checks (2/6 passed · 2 skipped or neutral)');
 
   // Retry piece with additional guidance
   await page.getByLabelText(/Additional context for Copilot/).fill('Skip code signing and only update docs/desktop.md');

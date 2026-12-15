@@ -611,6 +611,35 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
 });
 
+it.each([
+  { change: 'base commit', patch: { baseSha: 'b'.repeat(40) } },
+  { change: 'base branch', patch: { baseRef: 'release' } },
+])('invalidates a displayed listing when the $change moves before a file read with the same head', async ({ patch }) => {
+  const { db, clock, runs, ports } = fixture();
+  const store = createRunStore(db, () => clock.now);
+  const run = seedRun(db, store);
+  ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '' } });
+  const pull = ports.state.pulls[0]!;
+  pull.baseSha = fakeBaseMainSha;
+  store.setPull(run.id, { number: pull.number, url: pull.url, headSha: pull.headSha });
+  const displayed = (await runs.port.pull!(alice, run.id)).pull!;
+  const row = displayed.files[0]!;
+  const query = {
+    headSha: displayed.headSha, baseSnapshot: displayed.baseSnapshot!, fileId: row.fileId!, fileProof: row.fileProof!,
+  };
+  Object.assign(pull, patch);
+  await expect(runs.port.pullFile!({ id: 'bob' }, run.id, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pullFile!(alice, run.id, { ...query, fileId: 'f'.repeat(64) }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect((await runs.port.pull!(alice, run.id)).pull?.files[0]?.fileId).toBe(query.fileId);
+  await expect(runs.port.pullFile!(alice, run.id, query)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  expect(ports.calls).not.toContain('github.previewPullFile');
+  const fresh = (await runs.port.pull!(alice, run.id)).pull!;
+  expect(fresh.headSha).toBe(query.headSha);
+  expect(fresh.baseSnapshot).not.toBe(query.baseSnapshot);
+  expect(fresh.files[0]?.fileId).not.toBe(query.fileId);
+});
+
 it('covers live pull caching, eviction, statuses, access failures, refresh on terminal runs, uncertain merge, connections, and cost hydration', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
   const db = new SQLite(':memory:');
@@ -712,12 +741,18 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
     documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
   });
 
-  const query = { fileId: liveA.pull!.files[0]!.fileId!, headSha: pullA.headSha };
+  const row = liveA.pull!.files[0]!;
+  const query = { fileId: row.fileId!, fileProof: row.fileProof!, headSha: pullA.headSha, baseSnapshot: liveA.pull!.baseSnapshot! };
   expect(query.fileId).toMatch(/^[a-f0-9]{64}$/);
   await expect(runs.port.pullFile!(alice, runA, query)).resolves.toEqual({
-    ...query, source: { state: 'text', text: '' }, diff: { state: 'unavailable' },
+    headSha: query.headSha, fileId: query.fileId, source: { state: 'text', text: '' }, diff: { state: 'unavailable' },
   });
   await expect(runs.port.pullFile!(alice, runA, { ...query, fileId: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pullFile!(alice, runA, { ...query, baseSnapshot: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  const files = pullA.files;
+  pullA.files = [];
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  pullA.files = files;
   await expect(runs.port.pullFile!(alice, runB, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   grantState = 'denied';
   await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -729,6 +764,7 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   const preview = ports.github.previewPullFile;
   for (const [move, code] of [
     [() => { pullA.baseSha = 'b'.repeat(40); }, 'SNAPSHOT_CHANGED'],
+    [() => { pullA.baseRef = 'release'; }, 'SNAPSHOT_CHANGED'],
     [() => { pullA.headSha = 'c'.repeat(40); }, 'SNAPSHOT_CHANGED'],
     [() => { grantState = 'denied'; }, 'NOT_FOUND'],
   ] as const) {
@@ -745,6 +781,7 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
     }
     pullA.headSha = query.headSha;
     pullA.baseSha = fakeBaseMainSha;
+    pullA.baseRef = liveA.pull!.baseRef;
     grantState = 'valid';
   }
   ports.github.previewPullFile = preview;
