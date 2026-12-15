@@ -14,7 +14,7 @@
   import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
-  import SkillEditor from './SkillEditor.svelte';
+  import SkillEditor, { asLf, skillMdText } from './SkillEditor.svelte';
   import {
     analyzeSkillMarkdown, bundleLinks, localPath, type SkillDraft,
     formatBytes,
@@ -29,9 +29,7 @@
     raw: 'Raw SKILL.md', inspection: 'Inspection', edit: 'Edit' };
   type Layer = keyof typeof layers;
   interface FileChange { path: string; lines: DiffLine[] | null | 'binary' | 'endings' }
-  // A draft whose save found a newer version: the files and note it sent, and that latest version. While it's set the editor isn't
-  // shown, so the comparison is exactly what saving on top sends. Keep editing mounts the editor again, which reads the draft afresh.
-  interface Conflict { latest: SkillVersionFiles; files: SkillFile[]; note: string }
+  type Draft = SkillDraft & { originals: SkillFile[] };
 
   const problems: Record<string, string> = {
     INVALID_SKILL: 'The skill wasn\'t saved. Fix these problems, then try again.',
@@ -40,7 +38,7 @@
   };
   const meterBlocks = Array.from({ length: skillBudgetLimits.meterSegments }, (_, index) => index);
   const drafts = useShell().drafts;
-  const draftKey = (version: number) => JSON.stringify(['skill', id, version]);
+  const draftKey = $derived(JSON.stringify(['skill', id]));
   const skillName = new RegExp(skillNamePattern);
   const lifetime = new AbortController();
   const uid = $props.id();
@@ -48,8 +46,8 @@
   let detail = $state<SkillDetail>();
   let shown = $state<SkillVersionFiles>();
   let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
-  let editing = $state<SkillDraft>();
-  let conflict = $state<Conflict>();
+  let editing = $state<Draft>();
+  let conflict = $state(false);
   let activeLayer = $state<Layer>('plate');
   const layerOrder = $derived((Object.keys(layers) as Layer[]).filter((key) => key !== 'edit' || detail?.skill.origin === 'owner'));
   let treeWidth = $state(183);
@@ -80,7 +78,7 @@
     const file = shown?.files.find((entry) => entry.path === 'SKILL.md');
     return file && 'text' in file ? file.text : '';
   });
-  const activeDraft = $derived(editing?.baseVersion === shown?.version ? editing : undefined);
+  const activeDraft = $derived(detail?.skill.latestVersion === shown?.version ? editing : undefined);
   const workingFiles = $derived(activeDraft?.files ?? shown?.files ?? []);
   const working = $derived(summarizeBundle(workingFiles));
   const openFiles = $derived(opened.filter((path) => workingFiles.some((file) => file.path === path)));
@@ -139,7 +137,8 @@
 
   function updateFile(file: SkillFile) {
     if (!shown || detail?.skill.origin !== 'owner' || shown.version !== detail.skill.latestVersion) return;
-    editing = { baseVersion: shown.version, note: editing?.note ?? '', selectedPath: file.path,
+    editing = { baseVersion: editing?.baseVersion ?? shown.version, originals: editing?.originals ?? shown.files,
+      note: editing?.note ?? '', selectedPath: file.path,
       files: workingFiles.map((other) => other.path === file.path ? file : other) };
   }
 
@@ -171,15 +170,26 @@
     if (!lifetime.signal.aborted) displayVersion(next);
   }
 
+  function compareDraft(latest: SkillVersionFiles) {
+    activeLayer = 'edit';
+    conflict = true;
+    fields = [];
+    alert = `A newer version (v${latest.version}) was saved.`;
+  }
+
   async function load() {
     detail = await readStore<SkillDetail>(path, lifetime.signal);
     await show(detail.skill.latestVersion);
-    if (detail.skill.origin === 'owner') {
-      editing = drafts.read(draftKey(detail.skill.latestVersion), (value): value is SkillDraft =>
+    if (!lifetime.signal.aborted && detail.skill.origin === 'owner' && shown) {
+      editing = drafts.read(draftKey, (value): value is Draft =>
         !!value && typeof value === 'object' && 'files' in value && Array.isArray(value.files) &&
-        'baseVersion' in value && value.baseVersion === detail?.skill.latestVersion &&
+        'originals' in value && Array.isArray(value.originals) &&
+        'baseVersion' in value && typeof value.baseVersion === 'number' &&
         'note' in value && typeof value.note === 'string' && 'selectedPath' in value && typeof value.selectedPath === 'string');
-      if (editing) openFile(editing.selectedPath);
+      if (editing) {
+        openFile(editing.selectedPath);
+        if (editing.baseVersion !== shown.version) compareDraft(shown);
+      }
     }
   }
 
@@ -187,7 +197,7 @@
     void perform(load);
     return () => {
       lifetime.abort();
-      if (editing) drafts.put(draftKey(editing.baseVersion), $state.snapshot(editing));
+      if (editing) drafts.put(draftKey, $state.snapshot(editing));
     };
   });
 
@@ -231,19 +241,25 @@
     if (busy) return;
     if (activeDraft) { activeLayer = 'edit'; return; }
     confirmingDelete = false;
-    conflict = undefined;
+    conflict = false;
     void perform(async () => {
-      await show(editing?.baseVersion ?? latest);
+      await show(latest);
       if (lifetime.signal.aborted || !shown) return;
-      editing ??= { baseVersion: latest, files: shown.files, selectedPath: inspectedFile, note: '' };
+      editing ??= { baseVersion: latest, originals: shown.files, files: shown.files, selectedPath: inspectedFile, note: '' };
       activeLayer = 'edit';
     });
   }
 
-  // A save based on an older version keeps its draft, now based on the latest version, and compares the two. The draft can then be
-  // saved on top as it is, edited further or discarded.
-  function save(baseVersion: number, files: SkillFile[], note: string) {
-    conflict = undefined;
+  // The reviewed save target can advance; the draft's original revision and line endings do not.
+  function save(files: SkillFile[], note: string) {
+    if (!editing || !shown || detail?.skill.origin !== 'owner' || shown.version !== detail.skill.latestVersion) return;
+    const baseVersion = shown.version;
+    if (!conflict && editing.baseVersion !== baseVersion) {
+      editing = { ...editing, files, note };
+      compareDraft(shown);
+      return;
+    }
+    conflict = false;
     void perform(() => trackAction('ui.action.capability.skill_edit', {
       'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': id,
     }, async (ctx) => {
@@ -256,21 +272,18 @@
         if (problemCode(error) !== 'SKILL_CHANGED') throw error;
         const fresh = await readStore<SkillDetail>(path, lifetime.signal, ctx);
         const latest = await readStore<SkillVersionFiles>(`${path}/versions/${fresh.skill.latestVersion}`, lifetime.signal, ctx);
-        if (lifetime.signal.aborted) return;
-        drafts.drop(draftKey(baseVersion));
+        if (lifetime.signal.aborted || !editing) return;
         detail = fresh;
-        editing = { baseVersion: latest.version, files, selectedPath: inspectedFile, note };
+        editing = { ...editing, files, note };
         displayVersion(latest);
-        activeLayer = 'edit';
-        conflict = { latest, files, note };
-        alert = `A newer version (v${latest.version}) was saved.`;
+        compareDraft(latest);
         return;
       }
-      drafts.drop(draftKey(baseVersion));
+      if (lifetime.signal.aborted) return;
+      drafts.drop(draftKey);
       editing = undefined;
       activeLayer = 'plate';
       detail = saved.detail;
-      if (lifetime.signal.aborted) return;
       await show(saved.version, ctx);
       status = saved.created ? `Saved ${saved.detail.skill.name} v${saved.version}.`
         : `Nothing changed: ${saved.detail.skill.name} v${saved.version} already has these files.`;
@@ -279,10 +292,10 @@
 
   // Reloads, so that a version saved elsewhere meanwhile shows up and can be compared. Discarding a draft does the same.
   function cancelEdit() {
-    if (editing) drafts.drop(draftKey(editing.baseVersion));
+    drafts.drop(draftKey);
     editing = undefined;
     activeLayer = 'plate';
-    conflict = undefined;
+    conflict = false;
     void perform(load);
   }
 
@@ -449,24 +462,25 @@
       {@const hiddenCount = shownSummary?.hiddenCharacters ?? skill.hiddenCharacters}
 
       {#if editing && activeLayer === 'edit'}
-        {@const base = editing.baseVersion}
+        {@const draft = editing}
         <div class="group" role="tabpanel" id={`${uid}-panel-edit`} aria-label="Edit">
           <h3>{`Edit ${skill.name}`}</h3>
           {#if conflict}
-            {@const draft = conflict}
             <div class="conflict">
-              <p>{`Changes from v${draft.latest.version} to your draft:`}</p>
-              {@render changes(draft.latest.files, draft.files)}
+              <p>{`Changes from v${version.version} to your draft:`}</p>
+              {@render changes(version.files, draft.files)}
               <div class="controls">
                 <button class="primary" type="button" disabled={busy}
-                  onclick={() => save(draft.latest.version, draft.files, draft.note)}>{`Save on top of v${draft.latest.version}`}</button>
-                <button type="button" disabled={busy} onclick={() => (conflict = undefined)}>Keep editing</button>
+                  onclick={() => save(draft.files, draft.note)}>{`Save on top of v${version.version}`}</button>
+                <button type="button" disabled={busy} onclick={() => (conflict = false)}>Keep editing</button>
                 <button type="button" disabled={busy} onclick={cancelEdit}>Discard draft</button>
               </div>
             </div>
           {:else}
-            <SkillEditor files={editing.files} note={editing.note} saving={busy} onsave={(files, note) => save(base, files, note)}
-              onbuffer={(files, note) => { if (editing) editing = { ...editing, files, note }; }}
+            <SkillEditor files={draft.files} originals={draft.originals} note={draft.note} saving={busy}
+              submitLabel={draft.baseVersion === version.version ? 'Save' : `Review against v${version.version}`}
+              onsave={save}
+              onbuffer={(files, note, originals) => { if (editing) editing = { ...editing, files, note, originals }; }}
               oncancel={cancelEdit} />
           {/if}
         </div>
@@ -500,13 +514,15 @@
         {:else if activeDraft}
           {@const draft = activeDraft}
           <div class="group controls">
-            <button type="button" class="primary" disabled={busy} onclick={() => save(draft.baseVersion, draft.files, draft.note)}>Save bundle</button>
+            <button type="button" class="primary" disabled={busy} onclick={() => save(draft.files, draft.note)}>
+              {draft.baseVersion === version.version ? 'Save bundle' : `Review against v${version.version}`}
+            </button>
             <button type="button" disabled={busy} onclick={cancelEdit}>Discard draft</button>
           </div>
         {:else}
           {@const base = editing.baseVersion}
           <div class="group controls">
-            <button type="button" disabled={busy} onclick={() => void perform(() => show(base))}>Return to draft</button>
+            <button type="button" disabled={busy} onclick={() => void perform(() => show(skill.latestVersion))}>Return to draft</button>
             <span class="muted">{`Based on v${base}`}</span>
           </div>
         {/if}
@@ -779,8 +795,10 @@
                   <span class="muted">{formatBytes(working.entries.find((entry) => entry.path === file.path)!.bytes)}</span>
                   {#if 'text' in file && skill.origin === 'owner' && shown.version === skill.latestVersion}
                     {#key file.path}
-                      <textarea class="code-frame" rows="17" wrap={wrap ? 'soft' : 'off'} spellcheck="false" aria-label={`Edit ${file.path}`} value={file.text}
-                        disabled={busy} oninput={(event) => updateFile({ path: file.path, text: event.currentTarget.value })}></textarea>
+                      <textarea class="code-frame" rows="17" wrap={wrap ? 'soft' : 'off'} spellcheck="false" aria-label={`Edit ${file.path}`} value={asLf(file.text)}
+                        disabled={busy} oninput={(event) => updateFile({
+                          path: file.path, text: skillMdText(activeDraft?.originals ?? version.files, file.path, event.currentTarget.value),
+                        })}></textarea>
                     {/key}
                     {#if originalFile && 'text' in originalFile}
                       <button type="button" class="quiet-action" disabled={busy || file.text === originalFile.text}

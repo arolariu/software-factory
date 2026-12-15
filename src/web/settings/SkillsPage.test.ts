@@ -645,6 +645,45 @@ function serveConflict(posts: unknown[]) {
 }
 const baseVersions = (posts: unknown[]) => posts.map((post) => (post as { baseVersion: number }).baseVersion);
 
+it('compares a parked skill with a newer bundle without losing its base, files, selection or note', async () => {
+  const posts: unknown[] = [];
+  const { saveElsewhere } = serveConflict(posts);
+  const root = mountSkills();
+  const main = conventionsMd('Use early returns.\n');
+  await open(root, conventions.name);
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill(main);
+  await page.getByLabelText('Add files…').upload([new File(['Original'], 'example.md'), new File([new Uint8Array([0])], 'data.bin')]);
+  await page.getByLabelText('Note').fill('Add an example');
+  await page.getByRole('tab', { name: 'Bundle files' }).click();
+  await page.getByRole('button', { name: 'example.md' }).click();
+  const selected = page.getByLabelText('Edit example.md');
+  await selected.fill('Updated example');
+  await page.getByRole('button', { name: 'Back to skills' }).click();
+  saveElsewhere();
+  await open(root, conventions.name);
+  const overwrite = page.getByRole('button', { name: 'Save on top of v3' });
+  await expect.element(overwrite).toBeVisible();
+  expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use tabs and short functions.']);
+  expect(texts(change(root, 'SKILL.md'), 'ins')).toEqual(['Use early returns.']);
+  expect(texts(change(root, 'example.md'), 'ins')).toEqual(['Updated example']);
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(page.getByLabelText('Note')).toHaveValue('Add an example');
+  await page.getByRole('tab', { name: 'Bundle files' }).click();
+  await expect.element(selected).toHaveValue('Updated example');
+  await page.getByRole('button', { name: 'Review against v3' }).click();
+  await expect.element(overwrite).toBeVisible();
+  await page.getByRole('button', { name: 'Back to skills' }).click();
+  await open(root, conventions.name);
+  await expect.element(page.getByText('Draft · base v2')).toBeVisible();
+  expect(posts).toEqual([]);
+  await overwrite.click();
+  await expect.element(page.getByText('Saved repo-conventions v4.')).toBeVisible();
+  expect(posts).toEqual([{ baseVersion: 3, note: 'Add an example', files: [
+    { path: 'SKILL.md', text: main }, { path: 'example.md', text: 'Updated example' }, { path: 'data.bin', base64: 'AA==' },
+  ] }]);
+});
+
 it('compares a draft with the version saved meanwhile, and saves the draft on top of it', async () => {
   const posts: unknown[] = [];
   const { saveElsewhere } = serveConflict(posts);
@@ -694,7 +733,10 @@ it('keeps editing a draft after a newer version was saved, and saves the edits o
   await expect.element(page.getByLabelText('Note')).toHaveValue('Early returns');
   expect(root.querySelector('.conflict')).toBeNull();
   await page.getByLabelText('SKILL.md', { exact: true }).fill(merged);
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Review against v3' }).click();
+  expect(texts(change(root, 'SKILL.md'), 'ins')).toEqual(['Use tabs, short functions and early returns.']);
+  expect(posts).toHaveLength(1);
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v4.'));
   expect(posts).toHaveLength(2);
   expect(posts[1]).toEqual({
@@ -721,10 +763,12 @@ it('compares the draft again when another version was saved before it landed on 
   expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use tabs and short functions everywhere.']);
   expect(root.querySelector('textarea')).toBeNull();
   expect(texts(root.querySelector('.conflict'), 'button')).toEqual(['Save on top of v4', 'Keep editing', 'Discard draft']);
-  // The draft is now based on v4, so editing it goes on from there; untouched, it goes back exactly as it was.
+  // The save target is now v4, but the original draft is still based on v2.
   await page.getByRole('button', { name: 'Keep editing' }).click();
   await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(draft);
-  await page.getByRole('button', { name: 'Save' }).click();
+  await expect.element(page.getByText('Draft · base v2')).toBeVisible();
+  await page.getByRole('button', { name: 'Review against v4' }).click();
+  await page.getByRole('button', { name: 'Save on top of v4' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v5.'));
   expect(baseVersions(posts)).toEqual([2, 3, 4]);
   expect(posts.at(-1)).toEqual({ baseVersion: 4, files: [{ path: 'SKILL.md', text: draft }] });
@@ -768,7 +812,8 @@ it('keeps a draft in the editor when saving it on top of the newer version is re
   await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue(renamed);
   await expect.element(page.getByLabelText('Note')).toHaveValue('Rename');
   await page.getByLabelText('SKILL.md', { exact: true }).fill(tabs);
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Review against v3' }).click();
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v4.'));
   expect(posts.at(-1)).toEqual({ baseVersion: 3, files: [{ path: 'SKILL.md', text: tabs }], note: 'Rename' });
 });
@@ -847,6 +892,44 @@ it('compares added, removed, binary and oversized files', async () => {
 });
 
 const crlf = (text: string) => text.replaceAll('\n', '\r\n');
+
+it.each(['Bundle files', 'Edit'])('keeps each file’s original line endings through edits and undo in %s', async (layer) => {
+  const original = [
+    { path: 'SKILL.md', text: crlf(spaces) },
+    { path: 'rules.md', text: 'One\r\nTwo\nThree\r\n' },
+    { path: 'undo.txt', text: 'First\nSecond\r\nLast\n' },
+    { path: 'lf.txt', text: 'Start\n' },
+  ];
+  const posts: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, original, 'Use spaces.')),
+    'GET /api/settings/skills/repo-conventions-id/versions/3': () => json(versionOf(3, original, 'Use tabs.')),
+    'POST /api/settings/skills/repo-conventions-id/versions': (body) => { posts.push(body); return saved(conventions, 3); },
+  });
+  await open(mountSkills(), conventions.name);
+  await page.getByRole('tab', { name: layer, exact: true }).click();
+  const bundle = layer === 'Bundle files';
+  await page.getByLabelText(bundle ? 'Edit SKILL.md' : 'SKILL.md', { exact: true }).fill(tabs);
+  const companion = async (path: string) => {
+    if (bundle) await page.getByRole('button', { name: path, exact: true }).click();
+    return page.getByLabelText(`Edit ${path}`);
+  };
+  await (await companion('rules.md')).fill('One\nTwo changed\nThree\n');
+  await (await companion('lf.txt')).fill('End\n');
+  const undo = await companion('undo.txt');
+  await undo.click();
+  await userEvent.keyboard('Z{Backspace}');
+  await expect.element(undo).toHaveValue('First\nSecond\nLast\n');
+  await page.getByRole('button', { name: bundle ? 'Save bundle' : 'Save', exact: true }).click();
+  await expect.element(page.getByText('Saved repo-conventions v3.')).toBeVisible();
+  expect(posts).toEqual([{ baseVersion: 2, files: [
+    { path: 'SKILL.md', text: crlf(tabs) },
+    { path: 'rules.md', text: 'One\r\nTwo changed\r\nThree\r\n' },
+    original[2], { path: 'lf.txt', text: 'End\n' },
+  ] }]);
+});
 
 it('keeps CRLF line endings through an edit and compares only the changed line', async () => {
   const stored = new Map([[1, crlf(spaces)]]);
