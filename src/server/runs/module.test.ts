@@ -2437,10 +2437,10 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
 
   const bridge = runs.byocBridge;
   expect(bridge.isRunActive(runId)).toBe(true);
-  const tok = await bridge.readRepositoryToken({
+  // ADR 0022: verifyRepositoryAccess checks ownership/connection access without reading or lending the owner connection grant.
+  expect(() => bridge.verifyRepositoryAccess({
     leaseId: 'lease-1', runId, epoch: 1, sessionId: sess.id, branchName: 'factory/issue-42-abcd1234', pushBranch: true,
-  });
-  expect(tok).toEqual({ accessToken: 'repo-access-token-test', expiresAt: null });
+  })).not.toThrow();
 
   const headSha = 'a'.repeat(40);
   leasesById.set('lease-1', { sessionRowId: sess.id });
@@ -2760,20 +2760,19 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   expect(bridge.runPorts.isRunActive!(runId)).toBe(true);
   expect(bridge.runPorts.isRunActive!('missing-run')).toBe(false);
 
-  // readRepositoryToken with numeric expiresAt, denied grant, and terminal/missing run
-  const tokWithExp = await bridge.readRepositoryToken({
+  // verifyRepositoryAccess checks active run + non-denied grant without lending connection tokens
+  expect(() => bridge.verifyRepositoryAccess({
     leaseId: 'l1', runId, epoch: 1, sessionId: 's1', branchName: 'factory/issue-42-12345678', pushBranch: false,
-  });
-  expect(tokWithExp).toEqual({ accessToken: 'repo-tok-exp', expiresAt: 999_999 });
+  })).not.toThrow();
 
   grantState = 'denied';
-  await expect(bridge.readRepositoryToken({
+  expect(() => bridge.verifyRepositoryAccess({
     leaseId: 'l1', runId, epoch: 1, sessionId: 's1', branchName: 'factory/issue-42-12345678', pushBranch: false,
-  })).rejects.toThrow(TokenBrokerError);
+  })).toThrow(TokenBrokerError);
   grantState = 'valid';
-  await expect(bridge.readRepositoryToken({
+  expect(() => bridge.verifyRepositoryAccess({
     leaseId: 'l1', runId: startedDefault.runId, epoch: 1, sessionId: 's1', branchName: 'factory/issue-43-12345678', pushBranch: false,
-  })).rejects.toThrow(TokenBrokerError);
+  })).toThrow(TokenBrokerError);
 
   // reservePushBranch ignores unknown run and falls back to pieceId: null when lease not found
   bridge.reservePushBranch({ runId: 'missing', leaseId: 'l-missing', branch: 'b', headSha: 'd'.repeat(40) });
@@ -2808,6 +2807,24 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   bridge.runPorts.recordUsage!({
     runId, sessionRowId: 'missing-session', role: 'implementer', aiCredits: 1, premiumRequests: 1, source: 'sdk',
   });
+  // Persisting BYOC sessionId before captureCost records durable cost checkpoints for run totals & Insights
+  expect(store.sessions(runId).find((item) => item.id === pieceSess.id)?.sessionId).toBeNull();
+  bridge.runPorts.recordUsage!({
+    runId, sessionRowId: pieceSess.id, role: 'implementer', aiCredits: 4.5, premiumRequests: 2, source: 'sdk',
+  });
+  expect(store.sessions(runId).find((item) => item.id === pieceSess.id)).toMatchObject({
+    sessionId: pieceSess.id,
+    usageSource: 'sdk',
+    usage: { aiCredits: 4.5, premiumRequests: 2 },
+  });
+  expect(store.costCheckpoints(runId)).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      runSessionId: pieceSess.id,
+      source: 'sdk',
+      sourceId: pieceSess.id,
+      usage: { aiCredits: 4.5, premiumRequests: 2 },
+    }),
+  ]));
   bridge.onToolChanged('missing', 'docs', { added: [], removed: [], changed: ['x'] });
   bridge.onToolActivity({
     id: 'audit-err', runId, sessionRowId: pieceSess.id, role: 'implementer', serverId: 'srv-1',

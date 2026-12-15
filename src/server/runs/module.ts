@@ -16,7 +16,6 @@ import type { LoadoutStore } from '../capabilities/loadouts.js';
 import type { RunLoadoutStore } from '../capabilities/run-loadouts.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { Tokens } from '../identity/credentials.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import type { ToolAuditEntry } from '../mcp-gateway/audit.js';
@@ -73,7 +72,7 @@ import { recordRunStarted, recordRunTerminal } from '../telemetry/domain.js';
 
 export interface RunsByocBridge {
   isRunActive(runId: string): boolean;
-  readRepositoryToken(lease: ValidatedLease): Promise<Pick<Tokens, 'accessToken' | 'expiresAt'>>;
+  verifyRepositoryAccess(lease: ValidatedLease): void;
   reservePushBranch(input: ReservePushBranchInput): void;
   runPorts: ByocRunPorts;
   onToolChanged(runId: string, serverName: string, diff: ToolChangeDiff): void;
@@ -331,7 +330,7 @@ export function createRuns(deps: {
       const run = store.run(runId);
       return run !== undefined && run.syncMode === 'owned' && !isTerminal(run.state) && run.state !== 'stopping';
     },
-    async readRepositoryToken(lease: ValidatedLease): Promise<Pick<Tokens, 'accessToken' | 'expiresAt'>> {
+    verifyRepositoryAccess(lease: ValidatedLease): void {
       const run = store.run(lease.runId);
       if (!run || run.workMode !== 'byoc' || run.syncMode !== 'owned' || isTerminal(run.state) || run.state === 'stopping') {
         throw new TokenBrokerError('PROVIDER_ERROR', 'BYOC run is no longer active.');
@@ -341,11 +340,6 @@ export function createRuns(deps: {
       if (!connection || identity.readGrant(run.connectionId, requester) === 'denied') {
         throw new TokenBrokerError('PROVIDER_ERROR', 'Repository connection is unavailable.');
       }
-      const tokens = await identity.readTokens(connection.grantId, requester);
-      return {
-        accessToken: tokens.accessToken,
-        expiresAt: 'expiresAt' in tokens && typeof tokens.expiresAt === 'number' ? tokens.expiresAt : null,
-      };
     },
     reservePushBranch(input: ReservePushBranchInput): void {
       const run = store.run(input.runId);
@@ -457,11 +451,15 @@ export function createRuns(deps: {
         if (!session) return;
         const usage = { aiCredits: input.aiCredits, premiumRequests: input.premiumRequests };
         store.atomic(() => {
+          const sourceId = session.sessionId ?? session.id;
+          if (session.sessionId !== sourceId) {
+            store.updateSession(session.id, { sessionId: sourceId });
+          }
           captureCost(
             store,
-            session,
+            { ...session, sessionId: sourceId },
             input.source,
-            session.id,
+            sourceId,
             usage,
             costObservationMarker(store, input.runId, now()),
           );

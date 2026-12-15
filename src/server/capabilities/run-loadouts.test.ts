@@ -617,3 +617,66 @@ it('handles bare plugin agents/rules, declared HTTP tools, non-HTTP transport re
     fields: [expect.objectContaining({ code: 'LOADOUT_NAME_CONFLICT' })],
   }));
 });
+
+it('adapts delivered BYOC built-in skills and plugin markdown to file artifacts and ask_owner while preserving SkillStore for Factory-managed', () => {
+  const customPlugin = pluginStore.create(owner, {
+    name: 'team-pack',
+    files: [
+      { path: 'agents/guide.md', text: '# Guide\nCall `ask_requester` and submit the plan with `submit_plan`.\n' },
+      { path: 'rules/review.md', text: '# Rule\nUse `ask_requester` and submit the head-bound verdict with `submit_review`.\n' },
+    ],
+  }).detail.plugin.id;
+
+  const defaults = loadoutStore.read(owner);
+  loadoutStore.update(owner, {
+    ...defaults,
+    roles: {
+      ...defaults.roles,
+      planner: { ...defaults.roles.planner, plugins: [customPlugin] },
+    },
+  });
+
+  const runId = insertRun();
+  const pinned = runLoadouts.pinForRun(owner, runId);
+
+  const readFileText = (role: 'planner' | 'implementer' | 'reviewer', path: string) => {
+    const manifest = runLoadouts.getManifest(runId, role, pinned[role].digest)!;
+    const entry = manifest.files.find((f) => f.path === path);
+    expect(entry, `missing ${path}`).toBeDefined();
+    const chunk = runLoadouts.readBlobChunk(runId, role, entry!.sha256, 0, 262_144)!;
+    return Buffer.from(chunk.dataBase64, 'base64').toString('utf8');
+  };
+
+  const byocPlanner = readFileText('planner', 'skills/factory-planner/SKILL.md');
+  expect(byocPlanner).toContain('ask_owner');
+  expect(byocPlanner).toContain('docs/plans/issue-<N>/plan.md');
+  expect(byocPlanner).not.toContain('submit_plan');
+  expect(byocPlanner).not.toContain('ask_requester');
+
+  const byocReviewer = readFileText('reviewer', 'skills/factory-reviewer/SKILL.md');
+  expect(byocReviewer).toContain('ask_owner');
+  expect(byocReviewer).toContain('docs/plans/issue-<N>/reviews/');
+  expect(byocReviewer).not.toContain('submit_review');
+  expect(byocReviewer).not.toContain('ask_requester');
+
+  const byocImpl = readFileText('implementer', 'skills/factory-implementer/SKILL.md');
+  expect(byocImpl).toContain('ask_owner');
+  expect(byocImpl).not.toContain('ask_requester');
+
+  const byocPluginAgent = readFileText('planner', 'plugin/agents/team-pack-guide.md');
+  expect(byocPluginAgent).toContain('ask_owner');
+  expect(byocPluginAgent).not.toContain('ask_requester');
+  expect(byocPluginAgent).not.toContain('submit_plan');
+
+  const byocPluginRule = readFileText('planner', 'plugin/rules/team-pack-review.md');
+  expect(byocPluginRule).toContain('ask_owner');
+  expect(byocPluginRule).not.toContain('ask_requester');
+  expect(byocPluginRule).not.toContain('submit_review');
+
+  // Factory-managed SkillStore remains completely untouched with tool-based instructions.
+  const plannerSkillId = defaults.roles.planner.skills[0]!;
+  const storedPlanner = skillStore.readVersion(owner, plannerSkillId, 1).files.find((f) => f.path === 'SKILL.md')!;
+  const storedText = 'text' in storedPlanner ? storedPlanner.text : Buffer.from(storedPlanner.base64, 'base64').toString('utf8');
+  expect(storedText).toContain('submit_plan');
+  expect(storedText).toContain('ask_requester');
+});

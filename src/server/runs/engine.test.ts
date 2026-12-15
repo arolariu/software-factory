@@ -4287,3 +4287,51 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
     attentionNote: 'Local workspace validation failed. Close any process using the workspace, then recheck or retry.',
   });
 });
+
+it('handles rejected revokeRunLeases during cancelRun for BYOC runs without unhandled rejection', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  migrate(db);
+  const store = createRunStore(db);
+  const effects = createRunEffects(db);
+  const ports = createFakePorts();
+  const runnerId = '11111111-1111-4111-8111-111111111111';
+  const baseRun = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 42 });
+  db.prepare(`
+    INSERT INTO runners (
+      id, user_id, public_key, name, platform, arch, version, protocol_version,
+      state, is_default, metadata_revision, capacity, running_sessions, parked_sessions,
+      engine_available, copilot_token_lent, created_at, updated_at
+    ) VALUES (?, ?, ?, 'cancel-box', 'linux', 'x64', '0.2.0', 1, 'paired', 1, 1, 2, 0, 0, 1, 0, 1, 1)
+  `).run(runnerId, baseRun.requesterId, 'c'.repeat(64));
+  const run = seedRun(db, store, { workMode: 'byoc', runnerId, parentIssueNumber: 43 });
+  const revokeRunLeases = vi.fn(async () => {
+    throw new Error('gateway unavailable');
+  });
+  const engine = createRunEngine({
+    store,
+    effects,
+    access: { open: async () => ports },
+    byoc: {
+      byoc: {
+        enqueueLease: vi.fn(),
+        getActiveLeaseForSession: vi.fn(),
+        revokeRunLeases,
+        listOpenQuestions: vi.fn(() => []),
+      },
+      loadoutDigest: () => 'd'.repeat(64),
+    },
+  });
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    engine.cancelRun(run.id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(revokeRunLeases).toHaveBeenCalledWith(run.id, 'RUN_CANCELLED');
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

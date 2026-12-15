@@ -75,7 +75,8 @@ export interface ByocTokenBrokerDeps {
   githubClientId: string;
   githubClientSecret?: string | undefined;
   githubTokenEndpoint?: string | undefined;
-  readRepositoryToken: (lease: ValidatedLease) => Promise<Pick<Tokens, 'accessToken' | 'expiresAt'>>;
+  verifyRepositoryAccess?: ((lease: ValidatedLease) => void | Promise<void>) | undefined;
+  readRepositoryToken?: ((lease: ValidatedLease) => Promise<Pick<Tokens, 'accessToken' | 'expiresAt'>>) | undefined;
   reservePushBranch: (input: ReservePushBranchInput) => void | Promise<void>;
   getCopilotTokenLent: (runnerId: string) => boolean;
   setCopilotTokenLent: (runnerId: string, lent: boolean) => void;
@@ -130,6 +131,7 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
     runnerGrants,
     githubClientId,
     githubClientSecret,
+    verifyRepositoryAccess,
     readRepositoryToken,
     reservePushBranch,
     getCopilotTokenLent,
@@ -326,6 +328,10 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
       throw new TokenBrokerError('INVALID_PURPOSE', 'Invalid purpose for repository token request.');
     }
 
+    if (verifyRepositoryAccess) {
+      await verifyRepositoryAccess(input.lease);
+    }
+
     if (purpose === 'push') {
       if (!input.lease.pushBranch) {
         throw new TokenBrokerError('PUSH_NOT_ALLOWED', 'Lease does not permit pushing to the repository.');
@@ -344,12 +350,19 @@ export function createByocTokenBroker(deps: ByocTokenBrokerDeps): ByocTokenBroke
       });
     }
 
-    const repoTokens = await readRepositoryToken(input.lease);
-    if (typeof repoTokens.accessToken !== 'string' || repoTokens.accessToken.length === 0) {
-      throw new TokenBrokerError('PROVIDER_ERROR', 'Repository connection returned an empty access token.');
+    if (readRepositoryToken) {
+      const repoTokens = await readRepositoryToken(input.lease);
+      if (typeof repoTokens.accessToken !== 'string' || repoTokens.accessToken.length === 0) {
+        throw new TokenBrokerError('PROVIDER_ERROR', 'Repository connection returned an empty access token.');
+      }
+      const expiresInSecs = computeExpiresInSecs(repoTokens.expiresAt, now());
+      return { token: repoTokens.accessToken, expiresInSecs };
     }
-    const expiresInSecs = computeExpiresInSecs(repoTokens.expiresAt, now());
-    return { token: repoTokens.accessToken, expiresInSecs };
+
+    // ADR 0022: GitHub repository tokens lent to a BYOC runner come from the runner's own
+    // rotating BYOC grant so idle, stop, lapse, and unpair rotations invalidate every token
+    // ever issued to that host.
+    return issueCopilotToken(input.runnerId, 'initial');
   }
 
   return {

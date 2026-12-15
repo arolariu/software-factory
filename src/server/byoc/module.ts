@@ -198,6 +198,7 @@ export interface ByocModuleOptions {
   runLoadouts?: Pick<RunLoadoutStore, 'getManifest' | 'readBlobChunk'>;
   mcpGateway?: Pick<McpGateway, 'callTool' | 'readResultBlobChunk' | 'closeForRun'>;
   tokenBroker?: ByocTokenBroker;
+  verifyRepositoryAccess?: (lease: ValidatedLease) => void | Promise<void>;
   readRepositoryToken?: (lease: ValidatedLease) => Promise<Pick<Tokens, 'accessToken' | 'expiresAt'>>;
   reservePushBranch?: (input: ReservePushBranchInput) => void | Promise<void>;
   runPorts?: ByocRunPorts;
@@ -452,9 +453,8 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     githubClientId: options.githubClientId,
     githubClientSecret: options.githubClientSecret,
     githubTokenEndpoint: options.githubTokenEndpoint,
-    readRepositoryToken: options.readRepositoryToken ?? (async () => {
-      throw new TokenBrokerError('PROVIDER_ERROR', 'Repository token provider is not configured.');
-    }),
+    verifyRepositoryAccess: options.verifyRepositoryAccess,
+    readRepositoryToken: options.readRepositoryToken,
     reservePushBranch: options.reservePushBranch ?? (() => {}),
     getCopilotTokenLent: (runnerId) => store.getCopilotTokenLent(runnerId),
     setCopilotTokenLent: (runnerId, lent) => store.setCopilotTokenLent(runnerId, lent),

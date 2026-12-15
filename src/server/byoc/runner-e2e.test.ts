@@ -998,7 +998,6 @@ describe('BYOC full integrated Factory pipeline & secret-hygiene audit', () => {
     const PLUGIN_DECOY_SECRET = 'plugin_mcp_json_decoy_secret_88';
     const COPILOT_ACCESS = 'ghu_e2e_pipe_copilot_access';
     const COPILOT_REFRESH = 'ghr_e2e_pipe_copilot_refresh';
-    const REPO_ACCESS = 'ghu_e2e_pipe_repo_access';
     const CONSOLE_LEAK_SECRET = 'ghu_console_leak_should_be_redacted_77';
 
     // 1. Seed real Skills, Plugins, MCP Server (with real vault secret), and Loadouts.
@@ -1164,10 +1163,7 @@ describe('BYOC full integrated Factory pipeline & secret-hygiene audit', () => {
         userId === OWNER.id && host === 'github.com' && subject === '42' ? 'ident-owner' : null,
       runLoadouts,
       mcpGateway,
-      readRepositoryToken: async () => ({
-        accessToken: REPO_ACCESS,
-        expiresAt: Date.now() + 3_600_000,
-      }),
+      verifyRepositoryAccess: () => {},
       reservePushBranch: (input) => {
         reservedPushes.push(input);
       },
@@ -1398,7 +1394,8 @@ describe('BYOC full integrated Factory pipeline & secret-hygiene audit', () => {
       const pushTokenReply = await pollUntil('git push token.get reply', () =>
         findSentFrame(child, (m) => m['id'] === 'tok-push'),
       );
-      expect((pushTokenReply['result'] as { token: string }).token).toBe(REPO_ACCESS);
+      // ADR 0022: GitHub push token comes from the runner's own rotating BYOC grant.
+      expect((pushTokenReply['result'] as { token: string }).token).toBe(COPILOT_ACCESS);
       expect(reservedPushes).toEqual([
         { runId, leaseId: lease.id, branch: lease.offer.branchName, headSha: pushSha },
       ]);

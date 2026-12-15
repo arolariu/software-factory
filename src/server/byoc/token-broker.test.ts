@@ -858,4 +858,49 @@ describe('createByocTokenBroker', () => {
     expect(await noCallbackBroker.issueToken({ runnerId: 'runner-2', lease: h.makeLease(), kind: 'copilot' }))
       .toEqual({ token: 'ghu_min_new', expiresInSecs: 7_200 });
   });
+
+  it('issues GitHub repository clone/push tokens from the runner rotating BYOC grant (ADR 0022) and rotates them on unpair', async () => {
+    h.seedGrant('runner-1', {
+      accessToken: 'ghu_runner_byoc_grant',
+      refreshToken: 'ghr_runner_byoc_refresh',
+      expiresAt: h.now() + 20_000_000,
+    });
+    const verifyAccess = vi.fn();
+    const reservePushBranch = vi.fn();
+    const fetcher = vi.fn<typeof fetch>(async () => jsonResponse({
+      access_token: 'ghu_rotated_after_unpair',
+      refresh_token: 'ghr_rotated_after_unpair',
+      expires_in: 28_800,
+    }));
+    const broker = createByocTokenBroker({
+      runnerGrants: h.grants,
+      githubClientId: 'Iv1.testclient',
+      verifyRepositoryAccess: verifyAccess,
+      reservePushBranch,
+      getCopilotTokenLent: (id) => h.lent.get(id) ?? false,
+      setCopilotTokenLent: (id, value) => { h.lent.set(id, value); },
+      fetcher,
+      now: h.now,
+    });
+
+    const lease = h.makeLease();
+    const pushToken = await broker.issueToken({
+      runnerId: 'runner-1',
+      lease,
+      kind: 'repository',
+      purpose: 'push',
+      branch: lease.branchName,
+      headSha: 'a'.repeat(40),
+    });
+    expect(verifyAccess).toHaveBeenCalledTimes(1);
+    expect(reservePushBranch).toHaveBeenCalledTimes(1);
+    expect(pushToken).toEqual({ token: 'ghu_runner_byoc_grant', expiresInSecs: 20_000 });
+    expect(h.lent.get('runner-1')).toBe(true);
+
+    // Unpairing / stopping rotates the runner grant, invalidating the repository token too.
+    await broker.rotateIfLent('runner-1', 'unpaired');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(h.lent.get('runner-1')).toBe(false);
+    expect(h.grants.readGrant('runner-1')?.tokens.accessToken).toBe('ghu_rotated_after_unpair');
+  });
 });

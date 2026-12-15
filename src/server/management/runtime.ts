@@ -173,7 +173,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         ...(stores ? { runLoadouts: stores.runLoadouts } : {}),
         ...(mcpGateway ? { mcpGateway } : {}),
         ...(byocBridge ? {
-          readRepositoryToken: byocBridge.readRepositoryToken,
+          verifyRepositoryAccess: byocBridge.verifyRepositoryAccess,
           reservePushBranch: byocBridge.reservePushBranch,
           runPorts: byocBridge.runPorts,
         } : {}),

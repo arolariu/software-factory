@@ -206,7 +206,7 @@ export function createRunEngine(deps: {
     }
     if (local) void local.supervisor.abortForRun(runId);
     if (byoc && store.run(runId)?.workMode === 'byoc') {
-      void byoc.byoc.revokeRunLeases(runId, 'RUN_CANCELLED');
+      void byoc.byoc.revokeRunLeases(runId, 'RUN_CANCELLED').catch(() => {});
     }
   }
 
