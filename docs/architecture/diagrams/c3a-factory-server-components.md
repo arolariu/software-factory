@@ -38,7 +38,7 @@ flowchart TB
   drafts --> sdk
   jobs --> sdk
   cloud --> github["GitHub.com"]
-  evidence -->|Changed files and immutable head| github
+  evidence -->|Check base and head, read listed file at immutable head| github
   repos --> github
   artifacts --> github
   jobs --> github

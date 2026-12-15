@@ -115,7 +115,7 @@ does not move a run to another runtime. See the [runtime comparison](architectur
 Open **Files** on a run to inspect the current PR head. The explorer offers up to
 100 changed paths. Source and provider patch are each limited to 256 KiB; a
 patch can be partial. Use **Open PR** on GitHub for the complete review. If the
-head changes, the preview and merge confirmation close. Use **Check GitHub
+base branch, base commit or head changes, the preview and merge confirmation close. Use **Check GitHub
 status** or **Refresh run**, review the new revision and confirm again.
 Skipped and neutral checks do not count as passes.
 
@@ -127,7 +127,9 @@ without a known model; it does not turn missing usage into zero.
 **Keyboard shortcuts** at the foot of the navigation rail opens the reference
 and the On, Require Alt and Off controls. This works before sign-in, too.
 Back returns to the scoped queue. Unsaved editor buffers are local to this
-signed-in tab, not a backup. Save before refreshing or signing out.
+signed-in tab, not a backup. When a job contract, agent, plugin or skill
+changes elsewhere, compare the newer values with your draft before saving
+over them. Save before refreshing or signing out.
 
 Visual evidence is off by default. When required for frontend work, describe the
 previous state and the intended result in a `## Before and after` section. Issue

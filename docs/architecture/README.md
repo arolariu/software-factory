@@ -22,9 +22,12 @@ shared schema does not by itself make a capability available.
   `/api/statistics` endpoint still serves task and run summaries.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
   selections in memory. History records scope and an opaque return key, not
-  filters, file contents or drafts. Back re-reads the queue and focuses its
-  originating link if still available. Owner changes, sign-out and lost repository
-  access retire the buffers. See the [portal map](diagrams/x1-portal-sitemap.md).
+  filters, file contents or drafts. Cancelling Back or Forward returns to the
+  original entry without changing the stack. Back re-reads the queue and focuses
+  its originating link if still available. Owner changes and sign-out retire all
+  buffers. Losing repository access retires that connection's drafts and shared
+  queue snapshots without remounting unrelated settings editors.
+  See the [portal map](diagrams/x1-portal-sitemap.md).
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/build-app.ts)
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
@@ -98,8 +101,14 @@ Stopping a run is not a promise that a remote agent stopped or that its PR was d
 
 The Runs stage map shows current positions, not proof of completed checks. The
 [run workspace](../../src/web/runs/RunDetailPage.svelte) separates Overview,
-Pieces, Plan, Files, Sessions, Activity and Cost. **Files** calls
-`GET /api/runs/:id/pull/file` with the reviewed head and an opaque file ID.
+Pieces, Plan, Files, Sessions, Activity and Cost. Live and newly recorded
+[check counts](../../src/server/runs/checks.ts) count only successes as passed.
+Skipped and neutral checks are non-blocking and remain in the total. Older
+piece counts can include both as passes; the stored totals lack the individual
+conclusions needed to recalculate them.
+
+**Files** calls `GET /api/runs/:id/pull/file` with the reviewed head, an opaque
+snapshot of the base branch and commit, and a signed file identifier.
 The [run module](../../src/server/runs/module.ts) rechecks access and revision
 around the [GitHub read](../../src/server/runs/github/github-port.ts). The server
 resolves a listed path; this is not a general repository browser. A changed
