@@ -10,7 +10,10 @@ export type InsightsRun = ApiDto<'insightsRuns'>['items'][number];
 export type InsightsTimelineBucket = NonNullable<InsightsSummary['timeline']>[number];
 export type InsightsRunPoint = NonNullable<InsightsSummary['distribution']>['runPoints'][number];
 export type InsightsTopRun = NonNullable<InsightsSummary['topRuns']>[number];
-export type InsightsMetric = 'credits' | 'usd' | 'sessions' | 'runs';
+export type InsightsWorkMode = NonNullable<ApiDto<'insightsRunsQuery'>['workMode']>;
+export type InsightsRunState = NonNullable<ApiDto<'insightsRunsQuery'>['state']>;
+export const insightsMetrics = ['credits', 'usd', 'sessions', 'runs'] as const;
+export type InsightsMetric = (typeof insightsMetrics)[number];
 export type ContributionLens = 'models' | 'stages' | 'buckets';
 
 export interface InsightsFilter {
