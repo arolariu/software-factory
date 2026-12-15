@@ -1,6 +1,25 @@
+<script module lang="ts">
+  import { defineQueue } from '../shell/context.js';
+
+  const useIssueQueue = defineQueue<{
+    stateFilter: 'open' | 'closed' | 'archived'; query: string; factoryOnly: boolean;
+    hasRunOnly: boolean; unassignedOnly: boolean; expandedKey: string | null;
+  }>();
+
+  interface ComposerSnapshot {
+    prompt: string; title: string; body: string; labels: string[]; open: boolean;
+    batch: ReturnType<typeof crypto.randomUUID>; receipts: AttachmentUploadResponse[];
+  }
+  class IssueDraft {
+    readonly data: ComposerSnapshot;
+    constructor(data: ComposerSnapshot) { this.data = data; }
+  }
+</script>
+
 <script lang="ts">
   import { context as otelContext, type Context } from '@opentelemetry/api';
   import { onMount, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { marked } from 'marked';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import {
@@ -24,6 +43,7 @@
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
+  import { listKeys } from '../shell/keys.js';
   import { trackAction } from '../telemetry/actions.js';
   import { tracedFetch } from '../telemetry/fetch.js';
   import { logUiEvent } from '../telemetry/logger.js';
@@ -56,18 +76,22 @@
   interface PendingRunStart { connection: Connection; issue: IssueRow; requestId: string; launch: RunLaunchInput | undefined; error: string }
 
   const shell = useShell();
+  const drafts = shell.drafts;
   const uid = $props.id();
-  const detailReads = requestVersion();
+  let detailController: AbortController | undefined;
 
-  let stateFilter = $state<'open' | 'closed' | 'archived'>('open');
+  const { saved, remember } = useIssueQueue(() => ({
+    stateFilter, query, factoryOnly, hasRunOnly, unassignedOnly, expandedKey,
+  }));
+  let stateFilter = $state<'open' | 'closed' | 'archived'>(saved?.stateFilter ?? 'open');
   const currentEpisode = $derived(`${shell.scope ?? 'all'}:${stateFilter}`);
-  let query = $state('');
-  let factoryOnly = $state(false);
-  let hasRunOnly = $state(false);
-  let unassignedOnly = $state(false);
+  let query = $state(saved?.query ?? '');
+  let factoryOnly = $state(saved?.factoryOnly ?? false);
+  let hasRunOnly = $state(saved?.hasRunOnly ?? false);
+  let unassignedOnly = $state(saved?.unassignedOnly ?? false);
   let syncingConnections = $state<string[]>([]);
   let automaticSyncConnections = $state<string[]>([]);
-  let syncNote = $state('');
+  let syncNote = $state<{ message: string; connection: Connection } | { message: string; episode: string } | null>(null);
   let automaticSyncError = $state('');
   let automaticSyncErrorFollowedFailure = false;
   let automaticSyncFailures = $state<{ connection: Connection; message: string; loadFailed: boolean }[]>([]);
@@ -116,8 +140,9 @@
   let editedRows = $state<EditedIssue[]>([]);
   let snapshotLoad = 0;
   let customRunOpen = $state(false);
-  let runStartBusy = $state(false);
-  let pendingRun = $state<PendingRunStart | null>(null);
+  let startingConnection = $state<string | null>(null);
+  const runStartBusy = $derived(startingConnection !== null);
+  const pendingStarts = new SvelteMap<string, PendingRunStart>();
   let attachmentBatch = crypto.randomUUID();
   let attachmentConnectionId = $state('');
   let receipts = $state<AttachmentUploadResponse[]>([]);
@@ -269,13 +294,17 @@
       'operation.name': 'abandon_batch',
     }, async (ctx) => {
       const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal, undefined, ctx);
-      await readPortal<void>(
-        `/api/connections/${encodeURIComponent(connId)}/attachments/batches/${encodeURIComponent(batch)}/abandon`,
-        loader.signal,
-        { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } },
-        ctx,
-      );
-    }).catch(() => {});
+      const url = `/api/connections/${encodeURIComponent(connId)}/attachments/batches/${encodeURIComponent(batch)}/abandon`;
+      const response = await tracedFetch(url, {
+        method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+        signal: loader.signal, body: '{}',
+      }, ctx);
+      if (!response.ok) throw new Error('Attachment batch discard was not confirmed.');
+    }).catch(() => {
+      if (!loader.signal.aborted) shell.notifyToast({
+        kind: 'error', message: 'Draft discarded, but screenshot cleanup was not confirmed. Check the artifact branch for uploaded screenshots.',
+      });
+    });
   }
 
   async function recoverUpload(item: Recovery, cancel = false) {
@@ -474,12 +503,17 @@
       onBeforeLoad: () => {
         snapshotGeneration += 1;
         loadingMore = false;
+        detailController?.abort();
         expandedKey = null; detail = null; detailError = ''; startedRunId = null;
       },
     },
   );
 
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  function inCheckedScope(connection: Connection) {
+    return scopeParts.checked.some((current) => current.id === connection.id && current.repoId === connection.repoId);
+  }
+  const scopedStarts = $derived([...pendingStarts.values()].filter((pending) => inCheckedScope(pending.connection)));
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
   const manualSyncTargets = $derived(scopeParts.checked.filter((connection) =>
     !syncingConnections.includes(connection.id) &&
@@ -494,6 +528,66 @@
   const selectedCreateConn = $derived(
     githubTargets.find((c) => c.id === targetConnectionId) ?? githubTargets[0] ?? null,
   );
+  const composerKey = $derived(selectedCreateConn && JSON.stringify(['issue', selectedCreateConn.repoId, selectedCreateConn.id]));
+  let editingKey = $state<string | null>(null);
+  const unsafeToLeave = $derived(!!(uploadsPending || recoveries.length || createBusy || runStartBusy));
+
+  function saveComposer() {
+    if (!editingKey) return;
+    if (unsafeToLeave || !(aiPrompt || newTitle || newBody || newLabels.length || receipts.length)) {
+      drafts.drop(editingKey);
+      return;
+    }
+    drafts.put(editingKey, new IssueDraft({
+      prompt: aiPrompt, title: newTitle, body: newBody, labels: [...newLabels], open: creating,
+      batch: attachmentBatch, receipts: $state.snapshot(receipts),
+    }));
+  }
+
+  function restoreComposer(snapshot?: ComposerSnapshot) {
+    clearAiRequest();
+    aiPrompt = snapshot?.prompt ?? '';
+    newTitle = snapshot?.title ?? '';
+    newBody = snapshot?.body ?? '';
+    newLabels = snapshot?.labels ?? [];
+    receipts = snapshot?.receipts ?? [];
+    attachmentBatch = snapshot?.batch ?? crypto.randomUUID();
+    attachmentConnectionId = receipts.length ? selectedCreateConn!.id : '';
+    previousDraft = null;
+    previousFields = {};
+    aiNote = createError = attachmentError = attachmentStatus = '';
+    customRunOpen = bodyPreview = false;
+    if (snapshot?.open) creating = true;
+  }
+
+  $effect.pre(() => {
+    if (editing && !inCheckedScope(editing.connection)) editing = null;
+    if (loader.signedOut) {
+      pendingStarts.clear();
+      syncNote = null;
+      createdRows = [];
+      editedRows = [];
+      if (editingKey) drafts.drop(editingKey);
+      editingKey = null;
+      untrack(() => restoreComposer());
+      return;
+    }
+    const key = composerKey;
+    if (!key || key === editingKey || unsafeToLeave) return;
+    untrack(() => {
+      saveComposer();
+      editingKey = key;
+      const saved = drafts.read(key, (value): value is IssueDraft => value instanceof IssueDraft);
+      restoreComposer(saved?.data);
+    });
+  });
+
+  function discardComposer() {
+    if (editingKey) drafts.drop(editingKey);
+    abandonCurrentAttachmentBatch();
+    restoreComposer();
+    creating = false;
+  }
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const duplicateCollisions = $derived.by(() => {
     const checkedIds = new Set(scopeParts.checked.map((connection) => connection.id));
@@ -516,6 +610,13 @@
     return items;
   });
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
+  let reopen = saved?.expandedKey;
+  $effect(() => {
+    if (!reopen || !loader.data) return;
+    const entry = loader.data.rows.find((row) => rowId(row.connection.id, row.item.key) === reopen);
+    reopen = null;
+    if (entry) untrack(() => void toggleIssue(entry));
+  });
   function mergeCreated(base: readonly ScopedIssue[]): ScopedIssue[] {
     if (stateFilter !== 'open') return [...base];
     const checked = new Set(scopeParts.checked.map((connection) => connection.id));
@@ -547,51 +648,51 @@
     } : null;
   }
 
-  async function runPendingStart(traceContext?: Context): Promise<void> {
-    if (runStartBusy || !pendingRun) return;
+  async function runPendingStart(pending: PendingRunStart, traceContext?: Context): Promise<void> {
+    if (runStartBusy) return;
     const parentCtx = traceContext ?? otelContext.active();
-    runStartBusy = true;
-    const pending = pendingRun;
-    pendingRun = { ...pending, error: '' };
+    const id = pending.connection.id;
+    startingConnection = id;
+    pendingStarts.set(id, pending);
     let attempted = pending;
     try {
-      const options = pending.launch ? undefined : await readRunOptions(pending.connection.id, null, loader.signal, parentCtx);
+      const options = pending.launch ? undefined : await readRunOptions(id, null, loader.signal, parentCtx);
       const launch = pending.launch ?? (options && defaultRunLaunch(options));
       if (!launch) throw new Error('Run options unavailable');
+      if (loader.signedOut || loader.signal.aborted) return;
       attempted = { ...pending, launch };
-      pendingRun = attempted;
-      const receipt = await startRun(pending.connection.id, {
+      const receipt = await startRun(id, {
         startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
       }, loader.signal, parentCtx);
+      if (loader.signedOut || loader.signal.aborted) return;
       const runId = confirmedRunId(receipt);
       createdRows = createdRows.map((row) =>
         row.connection.id === pending.connection.id && row.item.key === pending.issue.key
           ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } }
           : row);
-      startedRunId = runId;
-      syncNote = `✨ Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.`;
-      pendingRun = null;
+      if (expandedKey === rowId(id, pending.issue.key)) startedRunId = runId;
+      syncNote = { connection: pending.connection, message: `Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.` };
+      pendingStarts.delete(id);
       shell.refreshSummary?.();
     } catch (error) {
-      pendingRun = {
+      if (pendingStarts.has(id)) pendingStarts.set(id, {
         ...attempted,
         error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
-      };
+      });
       throw error;
     } finally {
-      runStartBusy = false;
+      startingConnection = null;
     }
   }
 
-  async function startPendingRun() {
-    if (runStartBusy || !pendingRun) return;
-    const pending = pendingRun;
+  async function startPendingRun(pending: PendingRunStart) {
+    if (runStartBusy || !scopedStarts.includes(pending)) return;
     try {
       await trackAction('ui.action.run.launch', {
         'ui.component': 'IssuesPage',
         'connection.id': pending.connection.id,
         ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
-      }, () => runPendingStart());
+      }, () => runPendingStart(pending));
     } catch {
       // pendingRun.error is already set by runPendingStart.
     }
@@ -662,7 +763,16 @@
     }
   });
 
-  onMount(() => () => { clearAiRequest(); labelOptionsRequest++; labelOptionsController?.abort(); });
+  onMount(() => {
+    const release = shell.guardLeave?.(() => unsafeToLeave || pendingStarts.size > 0);
+    return () => {
+      release?.();
+      saveComposer();
+      clearAiRequest();
+      labelOptionsRequest++;
+      labelOptionsController?.abort();
+    };
+  });
 
   const draftProblemCategories: Record<string, DraftFailureCategory> = {
     DRAFT_INVALID_RESPONSE: 'invalid_response',
@@ -753,8 +863,8 @@
     newBody = drafted.body;
     newLabels = before.labels.length > 10 ? before.labels : drafted.labels;
     aiNote = mode === 'generate'
-      ? '✨ Generated a structured title, description, and labels — review before creating.'
-      : '✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.';
+      ? 'Generated a structured title, description, and labels — review before creating.'
+      : 'Enhanced your draft with clear structure and acceptance criteria — review before creating.';
     if (labelsUnavailable) aiNote += ' Label suggestions were not applied because label choices are unavailable.';
   }
 
@@ -821,7 +931,7 @@
   }
 
   async function createWorkItem(launch?: RunLaunchInput, shouldStart = launch !== undefined) {
-    if (aiBusy || anyFieldBusy || createBusy || runStartBusy || pendingRun || uploadsPending || recoveries.length) return;
+    if (aiBusy || anyFieldBusy || createBusy || runStartBusy || scopedStarts.length || uploadsPending || recoveries.length) return;
     const conn = selectedCreateConn;
     const title = newTitle.trim();
     if (!conn || !title || !validLabels) return;
@@ -866,9 +976,11 @@
           createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
           throw error;
         }
+        if (loader.signedOut || loader.signal.aborted) return;
         const { issue, description } = created;
+        if (editingKey) drafts.drop(editingKey);
         createdRows = [{ connection: conn, item: issue, description }, ...createdRows];
-        syncNote = `✨ Created work item #${issue.key} in ${conn.name}.`;
+        syncNote = { connection: conn, message: `Created work item #${issue.key} in ${conn.name}.` };
         aiPrompt = '';
         newTitle = '';
         newBody = '';
@@ -881,17 +993,17 @@
         aiNote = '';
         bodyPreview = false;
         creating = false;
-        switchState('open');
-        expandedKey = rowId(conn.id, issue.key);
-        detailReads.next();
-        detailLoading = false;
-        detailError = '';
-        startedRunId = null;
-        detail = createdDetail({ connection: conn, item: issue });
+        if (inCheckedScope(conn)) {
+          switchState('open');
+          expandedKey = rowId(conn.id, issue.key);
+          detailController?.abort();
+          detailLoading = false;
+          detailError = '';
+          startedRunId = null;
+          detail = createdDetail({ connection: conn, item: issue });
+        }
         if (requestId) {
-          pendingRun = { connection: conn, issue, requestId, launch, error: '' };
-          syncNote = `✨ Created work item #${issue.key} in ${conn.name}. Starting a run…`;
-          await runPendingStart(ctx);
+          await runPendingStart({ connection: conn, issue, requestId, launch, error: '' }, ctx);
         } else shell.refreshSummary?.();
       });
     } catch {
@@ -928,6 +1040,7 @@
 
   async function toggleIssue(entry: ScopedIssue) {
     const id = rowId(entry.connection.id, entry.item.key);
+    detailController?.abort();
     if (expandedKey === id) {
       expandedKey = null;
       detail = null;
@@ -941,17 +1054,18 @@
     detailError = '';
     startedRunId = null;
     detailLoading = cached === null;
-    const ticket = detailReads.next();
+    detailController = new AbortController();
+    const signal = AbortSignal.any([loader.signal, detailController.signal]);
     try {
       const loaded = await readPortal<ApiDto<'issue'>>(
         `/api/connections/${encodeURIComponent(entry.connection.id)}/issues/${encodeURIComponent(entry.item.key)}`,
-        loader.signal,
+        signal,
       );
-      if (detailReads.current(ticket)) detail = loaded;
+      if (!signal.aborted) detail = loaded;
     } catch {
-      if (detailReads.current(ticket) && cached === null) detailError = 'Issue details could not be loaded.';
+      if (!signal.aborted && cached === null) detailError = 'Issue details could not be loaded.';
     } finally {
-      if (detailReads.current(ticket)) detailLoading = false;
+      if (!signal.aborted) detailLoading = false;
     }
   }
 
@@ -967,20 +1081,20 @@
     automaticSyncFailures = [];
     backgroundSyncObserved = [];
     syncingConnections = [...new Set([...syncingConnections, ...targets.map((connection) => connection.id)])];
-    syncNote = '';
+    syncNote = null;
     try {
       const result = await trackAction('ui.action.work.repo_sync', {
         'ui.component': 'IssuesPage',
         count: targets.length,
         ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
       }, () => syncConnections(targets, loader.signal, true));
-      if (episode === recoveryEpisode) syncNote = result.message;
+      if (episode === recoveryEpisode) syncNote = { message: result.message, episode };
       if (episode === recoveryEpisode || targets.some((connection) =>
         scopeParts.checked.some((current) => current.id === connection.id))) {
         await loader.load();
       }
     } catch {
-      if (episode === recoveryEpisode) syncNote = 'Sync could not be started. Try again.';
+      if (episode === recoveryEpisode) syncNote = { message: 'Sync could not be started. Try again.', episode };
     } finally {
       syncingConnections = syncingConnections.filter((id) => !targets.some((connection) => connection.id === id));
     }
@@ -1019,7 +1133,7 @@
     automaticSyncTargets = [...eligibleTargets];
     backgroundSyncObserved = backgroundSyncObserved.filter((id) =>
       !eligibleTargets.some((connection) => connection.id === id));
-    syncNote = '';
+    syncNote = null;
     for (const failure of failures) {
       logUiEvent('error', 'UI_ISSUES_SNAPSHOT_LOAD_FAILED', {
         'ui.component': 'IssuesPage',
@@ -1199,7 +1313,8 @@
     stateFilter = next;
     rowsOverride = null;
     remainingTruncated = null;
-    void loader.load(true);
+    // The episode hides stale rows; keep the checked connections for launch recovery if the new list fails.
+    void loader.load();
   }
 </script>
 
@@ -1219,26 +1334,31 @@
         </button>
         {#if githubTargets.length > 0}
           <button type="button" class="primary" aria-expanded={creating}
-            disabled={createBusy || runStartBusy || !!pendingRun}
+            disabled={createBusy || runStartBusy || scopedStarts.length > 0}
             onclick={() => { if (creating) clearAiRequest(); creating = !creating; createError = ''; }}>
-            {creating ? 'Close' : '✨ New work item'}
+            {#if !creating}<svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.plus} /></svg>{/if}
+            {creating ? 'Close' : 'New work item'}
           </button>
         {/if}
       {/if}
     {/snippet}
   </PageHeader>
 
-  {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
-  {#if pendingRun}
+  {#if syncNote && !loader.signedOut && ('connection' in syncNote ? inCheckedScope(syncNote.connection) : syncNote.episode === currentEpisode)}
+    <p class="sheet notice" role="status">{syncNote.message}</p>
+  {/if}
+  {#each scopedStarts as pendingRun (pendingRun.requestId)}
+    {@const starting = startingConnection === pendingRun.connection.id}
     <div class="sheet notice sync-banner" role="alert">
-      <span>{pendingRun.error || 'The work item was created. Finishing the run start…'}</span>
+      <strong>{pendingRun.connection.name}</strong>
+      <span>{starting ? 'The work item was created. Finishing the run start…' : pendingRun.error}</span>
       {#if pendingRun.error}
-        <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun()}>
-          {runStartBusy ? 'Starting…' : 'Retry starting run'}
+        <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun(pendingRun)}>
+          {starting ? 'Starting…' : 'Retry starting run'}
         </button>
       {/if}
     </div>
-  {/if}
+  {/each}
 
   {#if loader.signedOut}
     <SignedOutPanel
@@ -1267,17 +1387,19 @@
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterRows(rows)}
-    {#if creating && selectedCreateConn}
+    {#if creating && selectedCreateConn && editingKey !== composerKey && unsafeToLeave}
+      <p role="status" class="notice">Return to the original repository to finish the pending action.</p>
+    {:else if creating && selectedCreateConn}
       <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
         <div class="composer-head">
-          <h2>✨ Create work item</h2>
+          <h2>Create work item</h2>
           <p class="muted">Write the issue yourself or send your draft and repository context to Copilot for suggestions. Review the result before publishing to GitHub.</p>
         </div>
         <div class="composer-fields">
           {#if githubTargets.length > 1}
             <div class="field">
               <label for={`${uid}-repo`}>Repository</label>
-              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy || uploadsPending > 0 || recoveries.length > 0 || referencedReceipts.length > 0} onchange={(e) => { abandonCurrentAttachmentBatch(); targetConnectionId = (e.currentTarget as HTMLSelectElement).value; previousFields = {}; receipts = []; attachmentBatch = crypto.randomUUID(); attachmentConnectionId = ''; }}>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || unsafeToLeave || referencedReceipts.length > 0} onchange={(e) => { targetConnectionId = e.currentTarget.value; }}>
                 {#each githubTargets as conn (conn.id)}
                   <option value={conn.id}>{conn.name}</option>
                 {/each}
@@ -1386,7 +1508,7 @@
           <button type="submit" value="custom" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim() || !validLabels}>
             Create work item and start custom agentic run
           </button>
-          <button type="button" onclick={() => { abandonCurrentAttachmentBatch(); creating = false; createError = ''; aiNote = ''; }}
+          <button type="button" onclick={discardComposer}
             disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0}>Cancel</button>
         </div>
       </form>
@@ -1412,7 +1534,7 @@
           createdRows = createdRows.map((row) =>
             rowId(row.connection.id, row.item.key) === rowId(entry.connection.id, issue.key) ? { ...row, item: issue } : row);
           editing = null;
-          syncNote = `Updated work item #${issue.key} in ${entry.connection.name}.`;
+          syncNote = { connection: entry.connection, message: `Updated work item #${issue.key} in ${entry.connection.name}.` };
           void loader.load();
         }} />
     {/if}
@@ -1538,7 +1660,7 @@
                 <th scope="col">Opened</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody use:listKeys>
               {#each filtered as entry (rowId(entry.connection.id, entry.item.key))}
                 {@const issue = entry.item}
                 {@const key = rowId(entry.connection.id, issue.key)}
@@ -1546,14 +1668,16 @@
                 <tr class:open-row={isOpen}>
                   <td class="mono">{`#${issue.key}`}</td>
                   <td class="title-cell">
-                    <button type="button" class="row-toggle" aria-expanded={isOpen} onclick={() => void toggleIssue(entry)}>
+                    <button type="button" data-row-primary class="row-toggle" aria-expanded={isOpen}
+                      aria-controls={isOpen ? `${uid}-detail-${key}` : undefined} onclick={() => void toggleIssue(entry)}>
+                      <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
                       {issue.title}
                     </button>
                     {#if issue.createdInFactory}
                       <span class="factory-badge">Created in Factory</span>
                     {/if}
                     {#if issue.state === 'open'}
-                      <button type="button" aria-label={`Edit work item #${issue.key}`} onclick={() => { editing = entry; }}>Edit</button>
+                      <button type="button" class="quiet-action edit" aria-label={`Edit work item #${issue.key}`} onclick={() => { editing = entry; }}>Edit</button>
                     {/if}
                   </td>
                   {#if shell.scope === null}
@@ -1561,7 +1685,7 @@
                   {/if}
                   <td>
                     {#if issue.run}
-                      <a class="run-link" href={`/runs/${encodeURIComponent(issue.run.runId)}`}>
+                      <a class="run-link" use:remember={key} href={`/runs/${encodeURIComponent(issue.run.runId)}`}>
                         <StatusChip status={{ family: 'working', label: issue.run.relation === 'parent' ? 'Run in flight' : 'Piece of run' }} />
                       </a>
                     {:else if issue.linkedPr}
@@ -1578,18 +1702,19 @@
                 {#if isOpen}
                   <tr class="detail-row">
                     <td colspan={shell.scope === null ? 6 : 5}>
-                      <div class="detail-panel roomy">
+                      <div class="detail-panel roomy" id={`${uid}-detail-${key}`}>
                         <div class="detail-bar">
+                          <strong>Run configuration</strong>
                           <a class="control-link" href={issue.url} target="_blank" rel="noreferrer">
                             <span>{`Open on ${entry.connection.provider === 'github' ? 'GitHub' : 'Azure DevOps'}`}</span>
                             <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                           </a>
                           {#if startedRunId}
-                            <a class="primary" href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
+                            <a class="primary" use:remember={`detail:${key}`} href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
                           {:else if issue.run}
-                            <a class="primary" href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
+                            <a class="primary" use:remember={`detail:${key}`} href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
                           {:else if issue.state === 'open' && issue.run === null &&
-                            !(pendingRun?.connection.id === entry.connection.id && pendingRun.issue.key === issue.key)}
+                            pendingStarts.get(entry.connection.id)?.issue.key !== issue.key}
                             <RunLaunch
                               connectionId={entry.connection.id}
                               {issue}
@@ -1602,6 +1727,8 @@
                           {/if}
                         </div>
 
+                        <section class="description" aria-label="Issue details">
+                        <div class="byline"><strong>Description</strong><span class="muted">{issue.author?.displayName ?? 'Unknown author'}</span></div>
                         {#if detailLoading}
                           <p class="muted">Loading issue details…</p>
                         {:else if detailError}
@@ -1620,7 +1747,7 @@
                           {/if}
                           {#if detail.comments.items.length > 0}
                             <div class="comments-block">
-                              <strong>{`Recent comments (${detail.comments.items.length})`}</strong>
+                              <strong>{`Recent comments (${Math.min(5, detail.comments.items.length)}${detail.comments.nextCursor || detail.comments.items.length > 5 ? '+' : ''})`}</strong>
                               <ul class="comments-list">
                                 {#each detail.comments.items.slice(0, 5) as comment (comment.id)}
                                   <li>
@@ -1633,8 +1760,11 @@
                                 {/each}
                               </ul>
                             </div>
+                          {:else}
+                            <p class="muted">No recent comments.</p>
                           {/if}
                         {/if}
+                        </section>
                       </div>
                     </td>
                   </tr>
@@ -1649,7 +1779,7 @@
 </div>
 
 <style>
-  .work-page { display: grid; gap: var(--space-4); }
+  .work-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); overflow-wrap: anywhere; }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .seg-toggle { display: inline-flex; }
   .seg-toggle button { border-radius: 0; border-color: var(--line); }
@@ -1665,17 +1795,22 @@
   .facet[aria-pressed='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
   .count-meta { margin-inline-start: auto; font-size: var(--text-label); }
 
-  .table-wrap { overflow-x: auto; }
+  .table-wrap { container-type: inline-size; }
   .work-table { inline-size: 100%; border-collapse: collapse; text-align: left; }
-  .work-table th, .work-table td { padding: 6px var(--space-3); border-block-start: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+  .work-table th, .work-table td { padding: 4px var(--space-3); border-block-start: 1px solid var(--line); vertical-align: middle; }
   .work-table thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
-  .work-table tbody tr:hover { background: var(--quiet); }
-  .open-row { background: var(--selection); }
-  .detail-row td { padding: 0; white-space: normal; background: var(--selection); }
-  .detail-panel { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }
-  .detail-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+  .work-table tbody tr:hover:not(.open-row) { background: var(--quiet); }
+  .open-row { background: var(--selection); color: var(--action-hover); }
+  .work-table .detail-row td { padding: 0; background: var(--surface); }
+  .detail-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 34%); align-items: start; }
+  .detail-bar { grid-area: 1 / 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); background: var(--canvas); padding: var(--space-4); min-width: 0; }
+  .detail-bar strong { flex-basis: 100%; }
+  .description { min-inline-size: 0; padding: var(--space-4) var(--space-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .byline { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+  .byline span, .edit { font-size: var(--text-label); }
+  .md-body { overflow: auto; }
   .mono { font: var(--text-label)/1.4 var(--mono); color: var(--muted); }
-  .title-cell { white-space: normal; min-inline-size: 220px; }
+  .title-cell { inline-size: 40%; }
   .factory-badge {
     display: inline-flex;
     align-items: center;
@@ -1689,9 +1824,9 @@
     font-weight: 500;
     vertical-align: middle;
   }
-  .row-toggle { border: 0; padding: 0; background: transparent; color: var(--ink); font-weight: 600; text-align: left; }
+  .row-toggle { border: 0; padding: 0; background: transparent; color: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
   .row-toggle:hover { background: transparent; color: var(--link); text-decoration: underline; }
-  .repo-cell { max-inline-size: 160px; overflow: hidden; text-overflow: ellipsis; }
+  .repo-cell { max-inline-size: 160px; font-size: var(--text-label); }
   .run-link { text-decoration: none; }
   .ext-icon { inline-size: 13px; block-size: 13px; }
   .pre-body { margin: 0; white-space: pre-wrap; }
@@ -1699,7 +1834,18 @@
   .md-body :global(p:last-child) { margin-block-end: 0; }
   .comments-block { display: grid; gap: var(--space-2); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
   .comments-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-  .comments-list li { display: grid; gap: 2px; padding: var(--space-2) var(--space-3); background: var(--quiet); border-radius: var(--radius); }
+  .comments-list li { display: grid; gap: 2px; padding-block: var(--space-2); }
+  .comments-list li + li { border-block-start: 1px solid var(--line); }
+  @container (max-width: 719px) {
+    .detail-panel { grid-template-columns: minmax(0, 1fr); }
+    .detail-bar { grid-area: 2 / 1; }
+    .work-table, tbody { display: block; }
+    thead { position: absolute; clip-path: inset(50%); inline-size: 1px; overflow: hidden; }
+    tr { display: flex; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); }
+    .work-table td { border: 0; padding-block: 3px; min-inline-size: 0; }
+    .title-cell { flex: 1 1 calc(100% - 76px); }
+    .detail-row td { inline-size: 100%; }
+  }
   .comment-meta { display: flex; gap: var(--space-2); font-size: var(--text-label); }
   .comment-text { margin: 0; white-space: pre-wrap; }
   .composer { display: grid; gap: var(--space-4); padding: var(--space-5); border-color: var(--action); animation: sf-reveal 180ms ease-out both; }

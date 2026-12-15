@@ -206,11 +206,11 @@ it('retries and cancels field generation without changing sibling fields', async
     }
     return json(detail);
   });
-  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await page.getByRole('button', { name: 'Retry title' }).click();
   await page.getByRole('button', { name: 'Cancel title generation' }).click();
   deferred.resolve(json({ field: 'title', value: 'Cancelled' }));
-  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Generated');
   await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('Original body');
 });
@@ -223,14 +223,14 @@ it('stages whole draft until apply, and supports whole and field undo', async ()
     if (url.endsWith('/draft-field')) return json({ field: 'title', value: 'Field title' });
     return json(detail);
   });
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
   await page.getByRole('button', { name: 'Apply reviewed draft' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Suggested');
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
-  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Field title');
   await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('Original body');
   await page.getByRole('button', { name: 'Undo title AI edit' }).click();
@@ -259,7 +259,7 @@ it('converts generated markdown to safe HTML for HTML descriptions', async () =>
       ...detail.edit, fields: [{ name: 'description', required: false, generation: 'available', value: { format: 'html', content: '<p>Original</p>' } }],
     } });
   });
-  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await page.getByRole('button', { name: 'Generate description with AI' }).click();
   await expect.element(page.getByLabelText('Description (html)')).toHaveValue('<p><strong>Generated</strong> </p>\n');
   await page.getByRole('button', { name: 'Undo description AI edit' }).click();
   await expect.element(page.getByLabelText('Description (html)')).toHaveValue('<p>Original</p>');
@@ -315,15 +315,15 @@ it('handles AI failures, label field generation/undo, description saves, >10 lab
   });
 
   await expect.element(page.getByText(/Whole-draft AI considers the first 10 labels/)).toBeVisible();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByText('Could not generate a draft. Your edits are preserved; try again.')).toBeVisible();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
   await page.getByRole('button', { name: 'Keep editing' }).click();
   await expect.element(page.getByRole('region', { name: 'Review AI draft' })).not.toBeInTheDocument();
 
   // Field generation error paths, then valid labels generation and undo.
-  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await page.getByRole('button', { name: 'Retry labels' }).click();
   await page.getByRole('button', { name: 'Retry labels' }).click();
   await expect.element(page.getByRole('button', { name: 'Undo labels AI edit' })).toBeVisible();
@@ -422,13 +422,13 @@ it('validates required labels and assignees, generates assignees with AI, passes
   await expect.element(page.getByText('Select at least one assignee.')).toBeVisible();
 
   // Generate assignees with AI, pass custom prompt into whole draft, and handle empty title field response.
-  await page.getByRole('button', { name: '✨ Generate assignees with AI' }).click();
+  await page.getByRole('button', { name: 'Generate assignees with AI' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'Alice', exact: true })).toBeChecked();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Tighten scope');
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
   await page.getByRole('button', { name: 'Apply reviewed draft' }).click();
-  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await page.getByRole('button', { name: 'Retry title' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Valid');
 });

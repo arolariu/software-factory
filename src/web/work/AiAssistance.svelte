@@ -108,7 +108,7 @@
         {#if busy}
           {field === 'generate' ? 'Generating draft…' : 'Enhancing with AI…'}
         {:else}
-          {field === 'generate' ? '✨ Generate with AI' : '✨ Enhance with AI'}
+          {field === 'generate' ? 'Generate with AI' : 'Enhance with AI'}
         {/if}
       </button>
       {#if canUndo}<button type="button" class="quiet-action" onclick={onUndo} disabled={busy || disabled}>Undo AI edit</button>{/if}
@@ -122,7 +122,7 @@
 {:else}
   <div class="field-assist">
     <button type="button" onclick={() => void generate()} disabled={disabled || localBusy} aria-busy={localBusy}>
-      {localBusy ? `Generating ${field}…` : localError ? `Retry ${field}` : `✨ Generate ${field} with AI`}
+      {localBusy ? `Generating ${field}…` : localError ? `Retry ${field}` : `Generate ${field} with AI`}
     </button>
     {#if localBusy}<button type="button" onclick={cancel}>{`Cancel ${field} generation`}</button>{/if}
     {#if canUndo}<button type="button" onclick={onUndo} disabled={disabled || localBusy}>{`Undo ${field} AI edit`}</button>{/if}

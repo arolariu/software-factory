@@ -160,7 +160,7 @@
   .head { display: grid; gap: var(--space-1); padding: var(--space-4) var(--space-5); border-block-end: 1px solid var(--line); }
   h2, p { margin: 0; }
   h2 { font-size: var(--text-section); }
-  .body { display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-5); }
+  .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-4) var(--space-5); overflow-wrap: anywhere; }
   label, legend, .runtime-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
   .runtime-group { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
   legend { padding: 0; margin-block-end: var(--space-1); }
@@ -169,5 +169,5 @@
   .mode input { min-height: 0; margin: 0; padding: 0; accent-color: var(--action); }
   .runtime-active { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); font-size: var(--text-label); }
   textarea { resize: vertical; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); color: var(--ink); font: inherit; }
-  .actions { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-4); }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--line); background: var(--canvas); }
 </style>

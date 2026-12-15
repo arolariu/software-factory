@@ -5,6 +5,7 @@ import { cdp, page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../shared/attachments.js';
 import { shellContext } from '../shell/context.js';
+import AppShell from '../AppShell.svelte';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
 
@@ -46,6 +47,74 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('keeps repository drafts separate on retarget and forgets a cancelled draft', async () => {
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    return new Response(null, { status: 404 });
+  });
+  const context = shellContext({});
+  instance = mount(IssuesPage, { target, context });
+  const open = page.getByRole('button', { name: /New work item/ });
+  await open.click();
+  const repo = page.getByRole('combobox', { name: 'Repository', exact: true });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('First workspace');
+  await repo.selectOptions('c2');
+  await expect.element(title).toHaveValue('');
+  await title.fill('Second workspace');
+  await repo.selectOptions('c1');
+  await expect.element(title).toHaveValue('First workspace');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await unmount(instance);
+  instance = mount(IssuesPage, { target, context });
+  await open.click();
+  await expect.element(title).toHaveValue('');
+  await repo.selectOptions('c2');
+  await expect.element(title).toHaveValue('Second workspace');
+});
+
+it('refetches the expanded discussion on Back without stealing focus from a new search', async () => {
+  const old = location.href;
+  history.replaceState(null, '', '/issues?repo=r1');
+  const delayed = Promise.withResolvers<Response>();
+  let reads = 0;
+  const listing = () => Response.json({ freshness: 'current', fetchedAt: null, items: [sampleIssue], nextCursor: null });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return ++reads === 1 ? listing() : delayed.promise;
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: sampleIssue, description: { format: 'text', content: reads === 1 ? 'Initial description' : 'Edited elsewhere' },
+      comments: { items: [], nextCursor: null },
+    });
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(AppShell, { target });
+    const search = page.getByLabelText('Search issues');
+    await search.fill('pagination');
+    await page.getByRole('button', { name: 'Add cursor pagination' }).click();
+    await expect.element(page.getByText('Initial description')).toBeVisible();
+    await page.getByRole('link', { name: 'Open run', exact: true }).click();
+    await expect.element(page.getByText('Run unavailable', { exact: true })).toBeVisible();
+    history.back();
+    await vi.waitFor(() => expect(reads).toBe(2));
+    const palette = page.getByRole('button', { name: 'Go to a page or repository' });
+    (palette.element() as HTMLButtonElement).focus();
+    delayed.resolve(listing());
+    await expect.element(page.getByText('Edited elsewhere')).toBeVisible();
+    await expect.element(search).toHaveValue('pagination');
+    await expect.element(palette).toHaveFocus();
+    expect(JSON.stringify(history.state)).not.toContain('pagination');
+  } finally {
+    history.replaceState(null, '', old);
+    sessionStorage.removeItem('factory.scope');
+  }
+});
+
 it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
   const pending = Promise.withResolvers<Response>();
   const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
@@ -72,7 +141,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   for (const control of [page.getByLabelText('Description (Markdown)'), page.getByRole('button', { name: 'Attach screenshot' })]) {
     await expect.element(control).toHaveAccessibleDescription(expect.stringContaining('Repository readers can see it before you publish'));
   }
@@ -167,7 +236,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Artifact branch screenshot');
   await page.getByLabelText('Description (Markdown)').fill('Keep before  and after');
   const textarea = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -233,7 +302,7 @@ it('recovers a lost upload response using the original command and can cancel a 
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Screenshot');
   await page.getByLabelText('Description (Markdown)').fill('original');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -261,6 +330,49 @@ it('recovers a lost upload response using the original command and can cancel a 
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
 });
 
+it.each([204, 503])('abandons the original screenshot batch only on explicit discard and reports a %i response', async (status) => {
+  const notifyToast = vi.fn();
+  const context = shellContext({ notifyToast });
+  let batchId: string | undefined;
+  const abandoned: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) {
+      batchId = (JSON.parse(String(init?.body)) as { batchId: string }).batchId;
+      return Response.json({ id: 'receipt', url: 'https://example.test/screen.png', previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/abandon') && init?.method === 'POST' && init.body === '{}') {
+      abandoned.push(url);
+      return new Response(null, { status });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context });
+  const open = page.getByRole('button', { name: 'New work item' });
+  await open.click();
+  const file = new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0))],
+    'screen.png', { type: 'image/png' });
+  await page.elementLocator(target.querySelector('input[type="file"]')!).upload(file);
+  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await unmount(instance);
+  instance = mount(IssuesPage, { target, context });
+  await open.click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('![screenshot](https://example.test/screen.png)');
+  expect(abandoned).toEqual([]);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await vi.waitFor(() => expect(abandoned).toEqual([`/api/connections/c1/attachments/batches/${batchId}/abandon`]));
+  await open.click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+  await expect.element(page.getByText('Screenshot uploaded.')).not.toBeInTheDocument();
+  if (status === 204) expect(notifyToast).not.toHaveBeenCalled();
+  else expect(notifyToast).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error', message: expect.stringMatching(/screenshots/i) }));
+});
+
 it('keeps a successful upload when repository scope changes during the request', async () => {
   const pending = Promise.withResolvers<Response>();
   const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
@@ -278,7 +390,7 @@ it('keeps a successful upload when repository scope changes during the request',
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('body');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
   const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
@@ -288,9 +400,11 @@ it('keeps a successful upload when repository scope changes during the request',
   await vi.waitFor(() => expect(uploads).toBe(1));
   scope.set('value', 'r2');
   await vi.waitFor(() => expect(page.getByText('contoso/other').elements().length).toBeGreaterThan(0));
+  await expect.element(page.getByText(/Return to the original repository/)).toBeVisible();
   pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
     mimeType: 'image/png', sizeBytes: bytes.length, displayName: 'screen.png' }));
-  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+  await expect.element(page.getByText('Screenshot uploaded.')).not.toBeInTheDocument();
   scope.set('value', 'r1');
   await vi.waitFor(() => expect((page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value)
     .toContain(`![screenshot](${pinned})`));
@@ -312,7 +426,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('body');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
   const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
@@ -354,7 +468,7 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('original');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
   const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
@@ -362,7 +476,7 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeDisabled();
   await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeDisabled();
   draft.resolve(Response.json({ title: 'Title', body: 'enhanced', labels: [] }));
@@ -401,7 +515,7 @@ it('does not reinsert removed pending placeholders and supports successful drop'
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('original');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
   const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
@@ -452,6 +566,44 @@ it('edits an open work item and refreshes the issue list after saving', async ()
   await vi.waitFor(() => expect(reads).toBeGreaterThan(1));
 });
 
+it('lets the owner keep a dirty issue edit on Back, then explicitly leave', async () => {
+  const old = location.href;
+  history.replaceState(null, '', '/information');
+  history.pushState(null, '', '/issues?repo=r1');
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  vi.stubGlobal('confirm', confirm);
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [sampleIssue], nextCursor: null });
+    if (url.includes('/issues/42?')) return Response.json({
+      issue: sampleIssue, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, value: sampleIssue.title }] },
+    });
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(AppShell, { target });
+    await page.getByRole('button', { name: 'Edit work item #42' }).click();
+    const title = page.getByRole('dialog').getByLabelText('Title', { exact: true });
+    await title.fill('Keep these edits');
+    history.back();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    await expect.element(title).toHaveValue('Keep these edits');
+    history.back();
+    await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
+    await expect.element(title).not.toBeInTheDocument();
+    history.forward();
+    await page.getByRole('button', { name: 'Edit work item #42' }).click();
+    await expect.element(title).toHaveValue(sampleIssue.title);
+    history.back();
+    await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
+    expect(confirm).toHaveBeenCalledTimes(2);
+  } finally {
+    history.replaceState(null, '', old);
+    sessionStorage.removeItem('factory.scope');
+  }
+});
+
 it('retains the saved issue over a stale snapshot and hides it outside checked scope', async () => {
   let updateScope = () => {};
   const subscribe = createSubscriber((update) => { updateScope = update; });
@@ -488,6 +640,7 @@ it('retains the saved issue over a stale snapshot and hides it outside checked s
   await expect.element(page.getByText('Add cursor pagination', { exact: true })).not.toBeInTheDocument();
   scope = 'r2'; updateScope();
   await expect.element(page.getByText('Updated issue', { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Updated work item #42/)).not.toBeInTheDocument();
   scope = 'r1'; checked = false; version++; updateScope();
   await expect.element(page.getByText('Updated issue', { exact: true })).not.toBeInTheDocument();
   checked = true; snapshot = { ...sampleIssue, title: 'Updated issue', revision: 'rev-2' }; version++; updateScope();
@@ -604,12 +757,12 @@ it('preserves exact label choices across field generation, enhancement, undo and
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
-  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
   await expect.element(page.getByText('Whole-draft AI considers the first 10 labels. Your full selection will be preserved.')).toBeVisible();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));
   await expect.element(page.getByRole('checkbox', { name: 'label-18' })).toBeChecked();
@@ -638,11 +791,11 @@ it('preserves the draft when label choices fail and rejects unknown AI labels af
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this');
   await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
   await expect.element(page.getByText('Label suggestions were not applied', { exact: false })).toBeVisible();
   await expect.element(page.getByRole('checkbox', { name: 'invented' })).not.toBeInTheDocument();
@@ -664,12 +817,12 @@ it('preserves selections and rejects unknown AI labels after retrying label look
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this');
   await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
   await page.getByRole('button', { name: 'Retry loading labels' }).click();
   await page.getByRole('checkbox', { name: 'bug, urgent' }).click();
-  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this');
@@ -686,10 +839,10 @@ it('allows label-free drafting while label choices are still loading', async () 
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await expect.element(page.getByText('Loading labels…')).toBeVisible();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
   await expect.element(page.getByRole('checkbox', { name: 'unknown' })).not.toBeInTheDocument();
@@ -715,7 +868,7 @@ it('selects and generates labels from later pages while retaining earlier select
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Title');
   await page.getByRole('checkbox', { name: 'label-0', exact: true }).click();
   await page.getByRole('button', { name: 'Next labels' }).click();
@@ -726,7 +879,7 @@ it('selects and generates labels from later pages while retaining earlier select
   await page.getByRole('button', { name: 'Previous labels' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'later', exact: true })).toBeChecked();
   await page.getByRole('button', { name: 'Next labels' }).click();
-  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await vi.waitFor(() => expect(calls[0]?.['labelPage']).toBe(2));
   await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'label-0', exact: true })).toBeChecked();
@@ -747,15 +900,15 @@ it('generates, retries, cancels and undoes individual create fields without chan
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Keep body');
   await page.getByRole('checkbox', { name: 'bug', exact: true }).click();
-  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0]?.body.field).toBe('title');
   await expect.element(page.getByRole('button', { name: 'Generating title…' })).toBeDisabled();
-  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await page.getByRole('button', { name: 'Generate description with AI' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(2));
   await page.getByRole('button', { name: 'Cancel description generation' }).click();
   expect(requests[1]?.signal.aborted).toBe(true);
@@ -770,7 +923,7 @@ it('generates, retries, cancels and undoes individual create fields without chan
   await expect.element(page.getByRole('checkbox', { name: 'bug', exact: true })).toBeChecked();
   await page.getByRole('button', { name: 'Undo title AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
-  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(4));
   requests[3]?.resolve(Response.json({ field: 'title', value: 'Wrong field' }));
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
@@ -785,9 +938,9 @@ it('generates, retries, cancels and undoes individual create fields without chan
   await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
   await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'bug', exact: true })).toBeChecked();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Whole draft');
-  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(7));
   requests[6]?.resolve(Response.json({ field: 'title', value: 'Field draft' }));
   await expect.element(page.getByLabelText('Title')).toHaveValue('Field draft');
@@ -1401,9 +1554,9 @@ it('surfaces automatic background sync failures, supports composer field AI/labe
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
 
   // Open composer: AI description generation, invalid label validation, dragover event, upload + switch target repo
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Draft with AI');
-  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await page.getByRole('button', { name: 'Generate description with AI' }).click();
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('AI generated markdown description');
 
   const desc = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -1520,10 +1673,11 @@ it('reloads Open after creating a work item from Archived', async () => {
   await expect.element(page.getByText('No open issues match')).toBeVisible();
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await expect.element(page.getByText('Archived work item')).toBeVisible();
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('New work item');
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
-  await expect.element(page.getByRole('button', { name: 'New work item', exact: true })).toBeVisible();
+  const queue = page.getByRole('region', { name: 'Issues table' });
+  await expect.element(queue.getByRole('button', { name: 'New work item', exact: true })).toBeVisible();
   await expect.element(page.getByText('Archived work item')).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Open', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(requestedViews).toEqual(['open', 'archived', 'open']);
@@ -1564,7 +1718,7 @@ it('preserves creation and run recovery when the Open reload fails', async () =>
   await expect.element(page.getByText('No open issues match')).toBeVisible();
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await expect.element(page.getByText('Archived work item')).toBeVisible();
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Created from archive');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
   await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
@@ -1577,6 +1731,32 @@ it('preserves creation and run recovery when the Open reload fails', async () =>
   expect(starts).toHaveLength(2);
   expect(starts[0]!.workItemKey).toBe('98');
   expect(starts[1]!.startRequestId).toBe(starts[0]!.startRequestId);
+});
+
+it('inspects without launching and returns to the issue with Escape', async () => {
+  const writes: string[] = [];
+  const issue = { ...sampleIssue, title: 'Retain state ' + 'long-title-'.repeat(17), run: null, launch: { available: true } };
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.includes('/issues/42')) return Response.json({
+      issue, description: { format: 'text', content: 'Review only' }, fields: [], related: [], comments: { items: [] },
+    });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [issue], nextCursor: null });
+    return new Response(null, { status: 404 });
+  });
+  target.style.width = '838px';
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  const trigger = page.getByRole('button', { name: /Retain state/ });
+  await trigger.click();
+  await expect.element(page.getByText('Review only')).toBeVisible();
+  expect(writes).toEqual([]);
+  const table = page.getByRole('region', { name: 'Issues table' }).element();
+  expect(table.scrollWidth).toBe(table.clientWidth);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(trigger).toHaveFocus();
 });
 
 it('aggregates issues across repositories, expands details in place, creates work items, filters, and triggers sync', async () => {
@@ -1641,9 +1821,9 @@ it('aggregates issues across repositories, expands details in place, creates wor
   await vi.waitFor(() => expect(synced).toEqual(['/api/connections/c1/sync', '/api/connections/c2/sync']));
 
   // Create work item flow: cancel, switch repo, error first, success with body/labels, then title-only
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Repository').selectOptions('c2');
   await page.getByLabelText('Title').fill('New feature request');
   await page.getByLabelText('Description (Markdown)').fill('Details here');
@@ -1656,9 +1836,9 @@ it('aggregates issues across repositories, expands details in place, creates wor
     { title: 'New feature request', body: 'Details here', labels: ['enhancement', 'ui'] },
   ]));
   await expect.element(page.getByText(/Created work item #99/)).toBeVisible();
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Quick title only');
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await vi.waitFor(() => expect(createdPayloads).toHaveLength(2));
@@ -1842,7 +2022,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Add a settings panel');
   await page.getByLabelText('Description (Markdown)').fill('## Summary\nAdd a panel.');
   await page.getByRole('checkbox', { name: 'ui', exact: true }).click();
@@ -1876,8 +2056,8 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await expect.element(page.getByRole('button', { name: '✨ New work item' })).toBeVisible();
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await expect.element(page.getByRole('button', { name: 'New work item' })).toBeVisible();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Repository').selectOptions('c2');
   await page.getByLabelText('Title').fill('Add health metrics');
   await page.getByLabelText('Description (Markdown)').fill('Track p95 latency');
@@ -1887,12 +2067,12 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.');
 
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
-  await expect.element(page.getByText('✨ Created work item #88 in contoso/payments.')).toBeVisible();
+  await expect.element(page.getByText('Created work item #88 in contoso/payments.')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Add health metrics' })).toBeVisible();
 
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect.element(page.getByRole('heading', { name: '✨ Create work item' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('heading', { name: 'Create work item' })).not.toBeInTheDocument();
 });
 
 it('renders each newly created issue description immediately and keeps it through refresh', async () => {
@@ -1935,16 +2115,16 @@ it('renders each newly created issue description immediately and keeps it throug
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await expect.element(page.getByRole('button', { name: '✨ New work item' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'New work item' })).toBeVisible();
 
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('First created issue');
   await page.getByLabelText('Description (Markdown)').fill('## First\n\nFirst **paragraph**.');
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await expect.element(page.getByRole('heading', { name: 'First' })).toBeVisible();
   await expect.element(page.getByText('paragraph', { exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Second created issue');
   await page.getByLabelText('Description (Markdown)').fill('Second **details**.');
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
@@ -1953,7 +2133,7 @@ it('renders each newly created issue description immediately and keeps it throug
   await expect.element(page.getByText('paragraph', { exact: true })).toBeVisible();
   await vi.waitFor(() => expect(detailReads).toContain('91'));
 
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('No description issue');
   await page.getByLabelText('Description (Markdown)').fill('   ');
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
@@ -1992,7 +2172,7 @@ it('creates and starts a run with defaults while disabling every create action',
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start agentic run', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true })).toBeVisible();
@@ -2038,7 +2218,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
   (custom.element() as HTMLButtonElement).click();
   expect(issueRequests).toBe(0);
@@ -2095,7 +2275,7 @@ it('does not start after creation failure and retries only the run start after i
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry start');
   const start = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true });
   await start.click();
@@ -2117,6 +2297,96 @@ it('does not start after creation failure and retries only the run start after i
   expect(createAttempts).toBe(2);
   expect(startBodies[1]).toEqual(startBodies[0]);
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
+});
+
+it.each(['options', 'receipt'])('retires a published issue when sign-out interrupts the launch %s', async (phase) => {
+  const pending = Promise.withResolvers<Response>();
+  let signedOut = false;
+  let waiting = false;
+  let starts = 0;
+  const refreshSummary = vi.fn();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return signedOut ? new Response(null, { status: 401 }) : Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, run: null, launch: { available: true } }, description: { format: 'text', content: '' },
+    }, { status: 201 });
+    if (url.endsWith('/run-options')) {
+      if (phase === 'receipt') return Response.json(runOptions);
+      waiting = true;
+      return pending.promise;
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts++;
+      waiting = true;
+      return pending.promise;
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({ refreshSummary }) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill(sampleIssue.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await vi.waitFor(() => expect(waiting).toBe(true));
+  signedOut = true;
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  pending.resolve(Response.json(phase === 'options' ? runOptions : { runId: 'run-42', state: 'planning' }));
+  await new Promise(requestAnimationFrame);
+  expect(starts).toBe(phase === 'receipt' ? 1 : 0);
+  expect(refreshSummary).not.toHaveBeenCalled();
+  expect(target.textContent).not.toContain('#42');
+});
+
+it('only offers a failed launch in its checked repository and retires its notice on sign-out', async () => {
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const scope = new SvelteMap([['repo', 'r1']]);
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.get('repo') });
+  const detail = Promise.withResolvers<Response>();
+  let signal: AbortSignal | null | undefined;
+  let signedOut = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return signedOut ? new Response(null, { status: 401 }) : Response.json({ items: [...connections, other] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'current', fetchedAt: null, items: url.includes('/c2/') ? [sampleIssue] : [], nextCursor: null,
+    });
+    if (url.endsWith('/issues/42')) {
+      signal = init?.signal;
+      return detail.promise;
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, key: '93', title: 'Retry here', run: null, launch: { available: true } },
+      description: { format: 'markdown', content: '' },
+    }, { status: 201 });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') return new Response(null, { status: 503 });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Retry here');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  const retry = page.getByRole('button', { name: 'Retry starting run' });
+  await expect.element(retry).toBeVisible();
+  scope.set('repo', 'r2');
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await expect.element(retry).not.toBeInTheDocument();
+  expect(target.textContent).not.toContain('#93');
+  await expect.element(page.getByRole('button', { name: 'New work item' })).toBeEnabled();
+  scope.set('repo', 'r1');
+  await expect.element(retry).toBeVisible();
+  expect(signal?.aborted).toBe(true);
+  detail.resolve(Response.json({ issue: sampleIssue, description: { format: 'text', content: 'Obsolete' } }));
+  signedOut = true;
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  expect(target.textContent).not.toContain('#93');
+  await expect.element(retry).not.toBeInTheDocument();
 });
 
 it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
@@ -2141,7 +2411,7 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry receipt');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Retry starting run' }).element()).not.toBeNull());
@@ -2192,7 +2462,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   }));
 
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
 
   // Empty preview state
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
@@ -2202,14 +2472,14 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   // Generate mode error uses the Generate verb and preserves the prompt
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add webhook retry backoff');
   draftError = new Response(null, { status: 500 });
-  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent(
     'AI could not generate a work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.',
   );
 
   // Generate from an idea prompt
-  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
-  await expect.element(page.getByText('✨ Generated a structured title, description, and labels — review before creating.')).toBeVisible();
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByText('Generated a structured title, description, and labels — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
   await expect.element(page.getByRole('checkbox', { name: 'enhancement', exact: true })).toBeChecked();
   await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).toBeChecked();
@@ -2221,8 +2491,8 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await page.getByRole('button', { name: 'Write', exact: true }).click();
 
   // Enhance existing draft + Undo restores prior draft
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
-  await expect.element(page.getByText('✨ Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByText('Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
   expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
 
@@ -2246,7 +2516,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   const messages = new Set<string>();
   for (const { code, status, guidance } of failures) {
     draftError = Response.json({ code }, { status });
-    await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+    await page.getByRole('button', { name: 'Enhance with AI' }).click();
     const alert = page.getByRole('alert');
     await vi.waitFor(() => {
       const content = alert.element().textContent ?? '';
@@ -2261,7 +2531,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
     await expect.element(page.getByLabelText('Title')).toHaveValue(beforeFailure.title);
     await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(beforeFailure.body);
     expect([...target.querySelectorAll<HTMLInputElement>('fieldset input:checked')].map((element) => element.parentElement?.textContent?.trim())).toEqual(beforeFailure.labels);
-    await expect.element(page.getByRole('button', { name: '✨ Enhance with AI' })).toBeEnabled();
+    await expect.element(page.getByRole('button', { name: 'Enhance with AI' })).toBeEnabled();
   }
   expect(messages).toHaveLength(failures.length);
 
@@ -2273,7 +2543,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   // Two activations during one in-flight request produce one request; destroying the page aborts it.
   holdDraftResponse = true;
   const callCountBeforePending = draftCalls.length;
-  const enhanceButton = page.getByRole('button', { name: '✨ Enhance with AI' }).element();
+  const enhanceButton = page.getByRole('button', { name: 'Enhance with AI' }).element();
   enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   await vi.waitFor(() => expect(draftCalls).toHaveLength(callCountBeforePending + 1));
@@ -2303,7 +2573,7 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
   const status = target.querySelector('[role="status"][aria-live="polite"]');
   expect(status).not.toBeNull();
@@ -2311,7 +2581,7 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
     await tick();
     for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
       expect(target.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
@@ -2389,15 +2659,15 @@ it('clears loading when the scoped connection changes and ignores its late respo
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this draft');
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await vi.waitFor(() => expect(draftSignal).toBeDefined());
   await expect.element(page.getByTestId('draft-loading-title')).toBeVisible();
   scope = 'r2';
   updateScope();
   await vi.waitFor(() => expect(draftSignal?.aborted).toBe(true));
-  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
+  await expect.element(page.getByLabelText('Title')).toHaveValue('');
   expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
   expect(target.querySelector('progress')).toBeNull();
   let staleRead = false;
@@ -2406,6 +2676,9 @@ it('clears loading when the scoped connection changes and ignores its late respo
   staleResponse.json = async () => { const result: unknown = await staleJson(); staleRead = true; return result; };
   resolveDraft(staleResponse);
   await vi.waitFor(() => expect(staleRead).toBe(true));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('');
+  scope = 'r1';
+  updateScope();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
 });
 
@@ -2426,9 +2699,9 @@ it('cancels a pending draft on close and ignores its stale response and timers a
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
-  await expect.element(page.getByRole('button', { name: '✨ Generate with AI' })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeEnabled();
   const realTimeout = window.setTimeout.bind(window);
   const waitFor = async (condition: () => boolean) => {
     for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
@@ -2439,17 +2712,17 @@ it('cancels a pending draft on close and ignores its stale response and timers a
   };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
     await started[0];
     await vi.advanceTimersByTimeAsync(1_000);
     (page.getByRole('button', { name: 'Close', exact: true }).element() as HTMLButtonElement).click();
     await tick();
     expect(signals[0]?.aborted).toBe(true);
     expect(target.querySelector('progress')).toBeNull();
-    (page.getByRole('button', { name: '✨ New work item' }).element() as HTMLButtonElement).click();
+    (page.getByRole('button', { name: 'New work item' }).element() as HTMLButtonElement).click();
     await tick();
-    await waitFor(() => !(page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).disabled);
-    (page.getByRole('button', { name: '✨ Generate with AI' }).element() as HTMLButtonElement).click();
+    await waitFor(() => !(page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).disabled);
+    (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
     await started[1];
     let staleRead = false;
     const staleResponse = Response.json({ title: 'Stale title', body: 'Stale body', labels: ['stale'] });
@@ -2495,7 +2768,7 @@ it('rejects malformed successful draft responses without partially replacing the
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original title');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
   await page.getByRole('checkbox', { name: 'original', exact: true }).click();
@@ -2504,7 +2777,7 @@ it('rejects malformed successful draft responses without partially replacing the
     { title: 'Partial title', body: 'Partial description', labels: [42] },
   ]) {
     resolveDraft = undefined!;
-    await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+    await page.getByRole('button', { name: 'Enhance with AI' }).click();
     await vi.waitFor(() => expect(resolveDraft).toBeDefined());
     await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
     resolveDraft(Response.json(malformed));
@@ -2530,7 +2803,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('[Reference](https://example.com/)');
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
@@ -2545,7 +2818,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
     await cdp().send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
     await cdp().send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
   };
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await vi.waitFor(() => expect(resolveDraft).toBeDefined());
   expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(true);
   await clickLinkPosition();
@@ -2580,18 +2853,18 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
   await page.getByRole('checkbox', { name: 'original', exact: true }).click();
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await vi.waitFor(() => expect(pending).toHaveLength(1));
   pending[0]!(Response.json({ title: 'Enhanced', body: 'Enhanced description', labels: ['enhanced'] }));
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
   const status = target.querySelector('[role="status"][aria-live="polite"]');
   expect(status?.textContent).toBe('');
-  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await vi.waitFor(() => expect(pending).toHaveLength(2));
   expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
   expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
@@ -2612,7 +2885,7 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    (page.getByRole('button', { name: '✨ Enhance with AI' }).element() as HTMLButtonElement).click();
+    (page.getByRole('button', { name: 'Enhance with AI' }).element() as HTMLButtonElement).click();
     await tick();
     expect(target.querySelector('progress')?.value).toBe(20);
     expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
@@ -3032,7 +3305,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   expect(refreshSummary).toHaveBeenCalled();
 
   // Create one work item first (selecting second repo), then create a second work item with start failing on unavailable run options and retrying
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Repository').selectOptions('c2');
   // Whitespace-only title submit guard
   await page.getByLabelText('Title').fill('   ');
@@ -3042,7 +3315,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await expect.element(page.getByText(/Created work item #502 in contoso\/web/)).toBeVisible();
 
   runOptionsMode = 'unavailable';
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Second created');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
   await expect.element(page.getByRole('button', { name: 'Retry starting run' })).toBeVisible();
@@ -3110,7 +3383,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Sync', exact: true }).element()).not.toBeDisabled());
 
   // Re-entrant startPendingRun guard on IssuesPage
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Guarded run');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
   await expect.element(page.getByRole('button', { name: 'Retry starting run' })).toBeVisible();
@@ -3137,9 +3410,9 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await expect.element(page.getByText(/contoso\/catalog-api, contoso\/web have not synced yet\./)).toBeVisible();
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Draft idea');
-  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
   // Close composer while /api/auth/csrf is in flight
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   csrfDeferred.resolve(Response.json({ csrfToken: 'tok' }));
@@ -3147,8 +3420,8 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
 
   // Now hold /issues/draft, close composer, then reject it
   holdCsrf = false;
-  await page.getByRole('button', { name: '✨ New work item' }).click();
-  await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   draftDeferred.reject(new Error('network fail'));
   await draftDeferred.promise.catch(() => {});
@@ -3240,17 +3513,17 @@ it('generates and undoes title and description fields with AI and rejects invali
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('My title');
   await page.getByLabelText('Description (Markdown)').fill('My body');
 
-  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await page.getByRole('button', { name: 'Retry title' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('AI Title');
   await page.getByRole('button', { name: 'Undo title AI edit' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('My title');
 
-  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await page.getByRole('button', { name: 'Generate description with AI' }).click();
   await page.getByRole('button', { name: 'Retry description' }).click();
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('AI Description');
   // Non-empty issue edit dialog open/close and save flow on IssuesPage (covers onClose, onSaved, editedRows reconciliation).
@@ -3357,7 +3630,7 @@ it('creates an issue, edits it alongside existing rows, and handles issue detail
   instance = mount(IssuesPage, { target, context: shellContext({}) });
 
   // Create issue #99 (puts it in createdRows), then edit and save #99 while #42 and #43 remain in rows.
-  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Brand new');
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await expect.element(page.getByRole('button', { name: 'Edit work item #99' })).toBeVisible();

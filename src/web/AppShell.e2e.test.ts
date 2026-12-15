@@ -415,7 +415,7 @@ test('publishes the composer through real factory routes and a mocked private Gi
         const accessCheck = page.waitForResponse((response) => response.url() === `${origin}/api/access-checks`);
         await page.goto(`${origin}/issues`);
         await accessCheck;
-        await page.getByRole('button', { name: '✨ New work item' }).click();
+        await page.getByRole('button', { name: 'New work item' }).click();
         await page.getByLabel('Title').fill('Document screenshot');
         const description = page.getByLabel('Description (Markdown)');
         await description.fill('Before after');

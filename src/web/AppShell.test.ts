@@ -1022,6 +1022,50 @@ it('does not let an older account-list refresh replace a newer default selection
   await vi.waitFor(() => expect(footer()?.textContent).not.toContain('8 / 10 AI credits'));
 });
 
+it('restores only the original issue draft, never an enhancement or a signed-out owner’s draft', async () => {
+  const response = Promise.withResolvers<Response>();
+  let owner = 'owner-a';
+  let signal: AbortSignal | null | undefined;
+  show('/issues?new=1', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: owner, displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues/draft')) {
+      signal = init?.signal;
+      return response.promise;
+    }
+    if (url === '/api/auth/logout') {
+      owner = 'owner-b';
+      return new Response(null, { status: 204 });
+    }
+    return connected([catalog])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  const body = page.getByLabelText('Description (Markdown)');
+  const bug = page.getByRole('checkbox', { name: 'bug' });
+  await title.fill('Unpublished change');
+  await body.fill('Original description');
+  await bug.click();
+  await page.getByRole('button', { name: /Enhance with AI/ }).click();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+  await railLink('Information').click();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+  response.resolve(Response.json({ title: 'Late', body: 'Late', labels: [] }));
+  await railLink('Issues').click();
+  await expect.element(title).toHaveValue('Unpublished change');
+  await expect.element(body).toHaveValue('Original description');
+  await expect.element(bug).toBeChecked();
+  expect(JSON.stringify(history.state)).not.toMatch(/Unpublished|Original|receipt/i);
+  await page.getByRole('button', { name: 'Account: Owner' }).click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect.poll(where).toBe('/settings');
+  await railLink('Issues').click();
+  await page.getByRole('button', { name: /New work item/ }).click();
+  await expect.element(title).toHaveValue('');
+  await expect.element(body).toHaveValue('');
+  await expect.element(bug).not.toBeChecked();
+});
+
 it('signs out through the account menu, stops access checks, and goes to Settings', async () => {
   const logouts: (HeadersInit | undefined)[] = [];
   const pending = Promise.withResolvers<Response>();

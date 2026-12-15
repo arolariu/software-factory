@@ -252,14 +252,14 @@
 </div>
 
 <style>
-  .run-launch { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; border-block-start: 1px solid var(--line); margin-block: .65rem; padding-block-start: .65rem; }
+  .run-launch { display: flex; flex-wrap: wrap; align-items: center; min-inline-size: 0; gap: var(--space-3); border-block-start: 1px solid var(--line); padding-block-start: var(--space-3); }
   p { margin: 0; overflow-wrap: anywhere; }
   .problem, .configure, .metadata-notice { flex-basis: 100%; }
   .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
   .gear { display: inline-flex; align-items: center; justify-content: center; inline-size: var(--control-roomy); padding: 0; }
   .gear svg { width: 16px; height: 16px; }
   .gear[aria-expanded='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
-  .configure { display: grid; gap: .65rem; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
+  .configure { display: grid; min-inline-size: 0; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
   fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
   legend { padding: 0; margin-block-end: .25rem; font-weight: 600; }
   .modes, .fields, .actions { display: flex; flex-wrap: wrap; gap: .45rem 1rem; }
@@ -267,7 +267,7 @@
   .mode, .mode label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
   .mode input { min-height: 0; margin: 0; padding: 0; accent-color: var(--action); }
   .fields { align-items: end; }
-  .field { display: grid; gap: .2rem; min-inline-size: 0; max-inline-size: 100%; }
+  .field { display: grid; flex: 1 1 164px; gap: .2rem; min-inline-size: 0; max-inline-size: 100%; }
   .field select { min-inline-size: 0; }
   .actions { gap: .5rem; justify-content: flex-end; }
 </style>
