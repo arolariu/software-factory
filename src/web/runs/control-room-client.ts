@@ -82,6 +82,16 @@ export const pipelineStages: readonly { id: Exclude<RunStage, 'held' | 'done'>; 
   { id: 'merge', label: 'Merge' },
 ];
 
+export const activeStages = [...pipelineStages, { id: 'held', label: 'Held' }] as const;
+
+export function stageOccupancy(runs: readonly ControlRoomRun[]): ReadonlyMap<RunStage, number> {
+  const counts = new Map<RunStage, number>(activeStages.map(({ id }) => [id, 0]));
+  for (const { state, stage } of runs) {
+    if (stage !== 'done' && !isRunTerminal(state)) counts.set(stage, counts.get(stage)! + 1);
+  }
+  return counts;
+}
+
 const stageNames: Record<RunStage, string> = {
   plan: 'Planning',
   approve: 'Plan approval',

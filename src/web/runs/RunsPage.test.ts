@@ -1,9 +1,11 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import AppShell from '../AppShell.svelte';
 import { shellContext } from '../shell/context.js';
 import type { RunsOverview } from './control-room-client.js';
 import RunsPage from './RunsPage.svelte';
+import '../portal.css';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -61,6 +63,66 @@ const overview: RunsOverview = {
     friction: { usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
   },
 };
+
+it('keeps the action and aligned stages in a laptop workspace without assigning a stage to a hold', async () => {
+  await page.viewport(1080, 720);
+  target.style.width = '838px';
+  const current = overview.runs[0]!;
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [
+    { ...current, title: 'Inspect ' + 'long-title-'.repeat(12) },
+    { ...current, runId: 'held', workItemKey: '99', stage: 'held', pendingItems: [] },
+  ] }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  const action = page.getByRole('link', { name: 'Review plan' });
+  await expect.element(action).toBeVisible();
+  expect(action.element().getBoundingClientRect().right).toBeLessThanOrEqual(target.getBoundingClientRect().right);
+  for (const wrap of target.querySelectorAll('.table-wrap')) expect(wrap.scrollWidth).toBe(wrap.clientWidth);
+  await expect.element(page.getByRole('img', { name: 'Current stage: Approve' })).toBeVisible();
+  await expect.element(page.getByText('Held', { exact: true }).last()).toBeVisible();
+  expect(target.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+});
+
+it('keeps queue bookmarks independent across repository switches and clears unrelated bulk targets', async () => {
+  await page.viewport(1080, 720);
+  history.replaceState(null, '', '/runs?repo=r1');
+  const first = overview.runs[0]!;
+  const second = { ...first, runId: 'run-2', repoId: 'r2', connectionId: 'c2', workItemKey: '82', title: 'Check package' };
+  const repositories = [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' }];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections') return Response.json({ items: repositories.map((repo) => ({
+      ...repo, id: repo.connectionId, repoId: repo.id, repositoryUrl: `https://github.com/${repo.name}`,
+      accountLabel: 'owner', state: 'connected', access: 'checked', host: 'github.com',
+    })) });
+    if (url.startsWith('/api/runs?')) return Response.json({ ...overview, repositories, runs: [first, second] });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(AppShell, { target });
+  const search = page.getByLabelText('Search runs');
+  const title = page.getByRole('link', { name: /Validate manifest schema/ });
+  await search.fill('manifest');
+  await page.getByLabelText('Select run #42').click();
+  await title.click();
+  await expect.poll(() => location.pathname).toBe('/runs/run-1');
+  history.back();
+  await expect.element(title).toHaveFocus();
+  await expect.element(page.getByLabelText('Select run #42')).toBeChecked();
+  await page.getByRole('button', { name: 'contoso/catalog-api' }).click();
+  await page.getByRole('button', { name: 'contoso/site · GitHub' }).click();
+  await search.fill('package');
+  await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+  const action = page.getByRole('link', { name: 'Review plan' });
+  await action.click();
+  await expect.poll(() => location.pathname).toBe('/runs/run-2');
+  history.back();
+  await expect.element(action).toHaveFocus();
+  await expect.element(search).toHaveValue('package');
+  history.back();
+  await expect.poll(() => location.search).toBe('?repo=r1');
+  await expect.element(search).toHaveValue('manifest');
+  await expect.element(title).toHaveFocus();
+  sessionStorage.removeItem('factory.scope');
+});
 
 it('groups runs, filters by search/facets/stages, toggles recently finished, and supports bulk stop', async () => {
   const posts: string[] = [];
