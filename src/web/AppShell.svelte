@@ -16,7 +16,7 @@
   import Freshness from './shell/Freshness.svelte';
   import Toast from './shell/Toast.svelte';
   import ToastHost from './shell/ToastHost.svelte';
-  import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './portal-read.js';
+  import { accessProblem, readCopilotCatalog, readOwner, readPortal, requestVersion } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
   import { createDrafts, provideShell } from './shell/context.js';
@@ -262,15 +262,13 @@
     const accountTicket = creditLoads.next();
     credits = null;
     creditsLoading = true;
-    tracedFetch('/api/me', { signal })
-      .then(async (response) => {
-        const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
-        if (!signal.aborted) {
-          if (me && me.user.id !== body?.user?.id) retireDrafts();
-          me = body?.user && typeof body.user.displayName === 'string' ? body as ApiDto<'me'> : null;
-        }
-      })
-      .catch(() => {});
+    void readOwner(signal).then((owner) => {
+      if (signal.aborted) return;
+      if (me && me.user.id !== owner?.user.id) retireDrafts();
+      me = owner;
+    }, () => {
+      if (!signal.aborted) toastController.show({ kind: 'error', message: 'Could not refresh your account. Try again.' });
+    });
     tracedFetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
@@ -379,10 +377,11 @@
     );
   }
 
-  async function signOut() {
+  async function signOut(component: 'AppShell' | 'Management' = 'AppShell') {
+    if (!navigation.confirmLeave()) return;
     signOutError = false;
     try {
-      await trackAction('ui.action.auth.logout', { 'ui.component': 'AppShell' }, async (ctx) => {
+      await trackAction('ui.action.auth.logout', { 'ui.component': component }, async (ctx) => {
         const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal, undefined, ctx);
         const response = await tracedFetch('/api/auth/logout', {
           method: 'POST',
@@ -406,7 +405,7 @@
       stopRunnersPoll();
       stopAccessChecks?.();
       stopAccessChecks = null;
-      navigation.go('/settings');
+      navigation.go('/settings', { remount: false });
     } catch {
       if (!shellController.signal.aborted) signOutError = true;
     }
@@ -672,7 +671,7 @@
       {:else if route.page === 'plugins'}
         {#if PluginsPage}<PluginsPage />{/if}
       {:else if route.page === 'settings'}
-        {#if ManagementPage}<ManagementPage initialHash={navigation.url.hash} />{/if}
+        {#if ManagementPage}<ManagementPage initialHash={navigation.url.hash} onSignOut={() => signOut('Management')} />{/if}
       {:else if route.page === 'agents'}
         {#if AgentsPage}<AgentsPage />{/if}
       {:else if route.page === 'skills'}

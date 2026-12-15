@@ -58,6 +58,7 @@ function mountSetup() {
 }
 
 const json = (value: unknown) => Response.json(value);
+const ownerResponse = (displayName = 'Owner') => json({ user: { id: 'owner', displayName, avatarUrl: null }, accounts: [] });
 const noContent = () => new Response(null, { status: 204 });
 // The default loadouts section loads with the instance settings: the initial defaults, with nothing to choose from yet.
 const emptyRole = { skills: [], tools: [] };
@@ -103,7 +104,7 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<
     const catalog = /^\/api\/copilot\/accounts\/([^/]+)\/catalog$/.exec(path)?.[1];
     if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
     if (path === '/api/authorization/flows') return json({ flow: null });
-    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/me') return ownerResponse();
     if (path === '/api/connections') return json({ items: [] });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
     if (path === '/api/copilot/accounts') return json(accounts);
@@ -141,7 +142,7 @@ it('links Copilot separately and shows models and account quota in their reporte
     const path = String(url);
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
-    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/me') return ownerResponse();
     if (path === '/api/connections') return json({ items: [] });
     if (path === '/api/settings/instance') return json({
       version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: true, teamRuns: 'off',
@@ -268,7 +269,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
     const method = init?.method ?? 'GET';
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/setup/status') return json({ state: claimed ? 'claimed' : 'unclaimed', pairingAvailable: true, signInAvailable: true });
-    if (path === '/api/me') return signed ? json({ user: { displayName: 'Owner' } }) : new Response(null, { status: 401 });
+    if (path === '/api/me') return signed ? ownerResponse() : new Response(null, { status: 401 });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
     if (path === '/api/setup/pair') return noContent();
     if (path === '/api/authorization/flows' && method === 'GET') return json({ flow: null });
@@ -323,7 +324,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
 it('links the owner to the skill and MCP server stores', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: false });
-    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/me') return ownerResponse();
     if (path === '/api/settings/instance') return json({
       version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: false, teamRuns: 'all',
       visualEvidenceEnabled: false, instanceId: '11111111-1111-4111-8111-111111111111', deviceLabel: 'Test-Workstation',
@@ -869,7 +870,8 @@ it('reports non-401 identity errors and ignores aborts after unmount', async () 
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
   mountSetup();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
+  const settings = page.getByRole('region', { name: 'Settings workspace' });
+  await expect.element(settings.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
   await cleanup?.();
   cleanup = undefined;
 
@@ -1279,7 +1281,7 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   });
   const base = wire.getMockImplementation()!;
   wire.mockImplementation(async (url, init) => {
-    if (String(url) === '/api/me') return json({ user: { displayName: 'Alexandru-Razvan Olariu' } });
+    if (String(url) === '/api/me') return ownerResponse('A-Test Operator');
     if (String(url) === '/api/runners') {
       return json({
         gateway: { state: 'ready', reason: null, endpointId: 'node-1', directAddresses: [], relayUrl: null },

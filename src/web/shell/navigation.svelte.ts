@@ -7,6 +7,7 @@ export interface Navigation {
   readonly state: unknown;       // the current entry's history.state
   readonly visit: number;        // increases on every navigation that remounts the page
   guardLeave(unsafe: () => boolean): () => void;
+  confirmLeave(): boolean;
   go(href: string, options?: { replace?: boolean; remount?: boolean; state?: unknown }): void;
   sync(): void;                  // a page changed the URL itself with pushState or replaceState
   dispose(): void;
@@ -54,7 +55,7 @@ export function createNavigation(): Navigation {
   let visit = $state(0);
   const guards = new Set<() => boolean>();
   const unsafe = () => [...guards].some((guard) => guard());
-  const leave = () => !unsafe() || window.confirm('Discard unsaved changes and leave this page?');
+  const confirmLeave = () => !unsafe() || window.confirm('Discard unsaved changes and leave this page?');
   const unload = (event: BeforeUnloadEvent) => {
     if (unsafe()) event.preventDefault();
   };
@@ -69,7 +70,7 @@ export function createNavigation(): Navigation {
       restoring = false;
       return;
     }
-    if ((location.pathname !== url.pathname || location.search !== url.search) && !leave()) {
+    if ((location.pathname !== url.pathname || location.search !== url.search) && !confirmLeave()) {
       // A traversal already moved the browser. Undo its full distance, preserving forward entries.
       const distance = destination === undefined ? 1 : position - destination;
       if (distance) {
@@ -89,6 +90,7 @@ export function createNavigation(): Navigation {
   addEventListener('popstate', onPopState);
   addEventListener('beforeunload', unload);
   return {
+    confirmLeave,
     guardLeave(guard) {
       guards.add(guard);
       return () => { guards.delete(guard); };
@@ -97,7 +99,7 @@ export function createNavigation(): Navigation {
     get state() { return state; },
     get visit() { return visit; },
     go(href, { replace = false, remount = true, state: entry = null } = {}) {
-      if (remount && !leave()) return;
+      if (remount && !confirmLeave()) return;
       const from = routeTemplateOf(url);
       const next = new URL(href, location.href);
       // Like a link to the page already shown, going to the current address replaces its entry.

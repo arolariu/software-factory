@@ -7,7 +7,7 @@
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
   import { toolWarningThreshold } from '../../shared/loadout-limits.js';
   import When from '../format/When.svelte';
-  import { readCopilotCatalog, requestVersion } from '../portal-read.js';
+  import { readCopilotCatalog, readOwner, requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
   import { icons } from '../shell/icons.js';
   import PageHeader from '../shell/PageHeader.svelte';
@@ -24,7 +24,7 @@
 
   const shell = useShell();
 
-  const { initialHash = location.hash }: { initialHash?: string } = $props();
+  const { initialHash = location.hash, onSignOut }: { initialHash?: string; onSignOut: () => Promise<void> } = $props();
   type PhaseTab = LoadoutRole | 'merger';
   type RuntimeTab = 'github' | 'factory' | 'byoc';
   type StatusFamily = 'ready' | 'working' | 'action' | 'waiting' | 'failed';
@@ -406,16 +406,17 @@
     copilotAccounts = [];
     defaultCopilotAccount = null;
     runDefaultsStatus = 'hidden';
-    runnerReads.next();
-    runnersData = undefined;
     if ((await loadSetup(parentCtx)).signInAvailable) {
       const active = await read<{ flow: Flow | null }>('/api/authorization/flows', undefined, parentCtx);
       flow = active.flow ?? undefined;
     }
-    const identity = await tracedFetch('/api/me', { signal: lifetime.signal }, parentCtx);
-    if (identity.status === 401) { me = undefined; return; }
-    if (!identity.ok) throw new Error('Could not load identity.');
-    me = await identity.json() as ApiDto<'me'>;
+    const owner = await readOwner(lifetime.signal, parentCtx);
+    if (!owner || me?.user.id !== owner.user.id) {
+      runnerReads.next();
+      runnersData = undefined;
+    }
+    me = owner ?? undefined;
+    if (!me) return;
     settings = await read<InstanceSettings>('/api/settings/instance', undefined, parentCtx);
     showTeamRuns(settings);
     connections = (await read<ApiDto<'connections'>>('/api/connections', undefined, parentCtx)).items;
@@ -733,11 +734,7 @@
               <div class="controls">
                 <button class="policy" type="button" disabled={busy}
                   onclick={() => toggle(currentSettings)}>{settings.repositoryEnabled ? 'Disable repository authorization' : 'Enable repository authorization'}</button>
-                <button type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.auth.logout', { 'ui.component': 'Management' }, async (ctx) => {
-                  await mutate('/api/auth/logout', 'POST', undefined, ctx);
-                  await load(ctx);
-                  shell.refreshSession?.();
-                }))}>Sign out</button>
+                <button type="button" disabled={busy} onclick={() => void perform(onSignOut)}>Sign out</button>
               </div>
             </div>
             <div class="owner-strip">

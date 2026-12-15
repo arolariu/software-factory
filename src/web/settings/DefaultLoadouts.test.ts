@@ -71,7 +71,7 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
 // The settings page signs the owner in and loads the instance settings, which brings in the default loadouts.
 const settingsPage: Routes = {
   'GET /api/setup/status': () => json({ state: 'claimed', pairingAvailable: false, signInAvailable: false }),
-  'GET /api/me': () => json({ user: { displayName: 'Owner' } }),
+  'GET /api/me': () => json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] }),
   'GET /api/settings/instance': () => json({
     version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false,
     visualEvidenceEnabled: false, deviceLabel: 'Workstation', instanceId: '11111111-1111-4111-8111-111111111111',

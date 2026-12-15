@@ -738,6 +738,76 @@ it('keeps unrelated Settings edits and only retires drafts for the repository th
   await expect.element(title).toHaveValue('');
 });
 
+function editableSession(path: string, refreshedOwner?: () => Response) {
+  let selected = false;
+  let loggedOut = false;
+  return show(path, undefined, (url, init) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    if (loggedOut) return new Response(null, { status: 401 });
+    if (url === '/api/me') return selected && refreshedOwner
+      ? refreshedOwner()
+      : Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/settings/instance') return Response.json({
+      version: 3, repositoryEnabled: true, copilotEnabled: true, teamRuns: 'off', visualEvidenceEnabled: false, deviceLabel: 'Host',
+    });
+    if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
+    if (url === '/api/copilot/accounts') return Response.json({
+      items: [{ id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: selected ? 'work' : null,
+    });
+    if (url === '/api/copilot/accounts/default') {
+      selected = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/auth/logout') {
+      loggedOut = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return Response.json({ items: [catalog] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected([catalog])(url, init);
+  });
+}
+
+async function factoryDevice() {
+  await page.getByRole('tab', { name: 'Managed Runtimes' }).click();
+  await page.getByRole('tab', { name: 'Factory', exact: true }).click();
+  return page.getByLabelText('Device name');
+}
+
+it.each([
+  ['unavailable', () => new Response(null, { status: 503 })],
+  ['missing an owner ID', () => Response.json({ user: { displayName: 'Unknown' }, accounts: [] })],
+  ['missing a display name', () => Response.json({ user: { id: 'other' }, accounts: [] })],
+] as const)('keeps active and parked edits when an owner refresh is %s', async (_, reply) => {
+  const refresh = vi.fn(reply);
+  editableSession('/issues?repo=ra&new=1', refresh);
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Unpublished change');
+  await railLink('Settings').click();
+  const device = await factoryDevice();
+  await device.fill('Unsaved host');
+  await page.getByRole('tab', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+  await expect.element(await factoryDevice()).toHaveValue('Unsaved host');
+  await expect.element(page.getByRole('button', { name: 'Account: Owner' })).toBeVisible();
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  await device.fill('Host');
+  await railLink('Issues').click();
+  await expect.element(title).toHaveValue('Unpublished change');
+});
+
+it('retires editor state on a confirmed unauthenticated owner refresh', async () => {
+  editableSession('/settings', () => new Response(null, { status: 401 }));
+  await (await factoryDevice()).fill('Unsaved host');
+  await page.getByRole('tab', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+});
+
 it('ignores a pending manual access check when Settings refreshes to a different owner', async () => {
   const pending = Promise.withResolvers<Response>();
   const unchecked = { ...catalog, access: 'unchecked' };
@@ -1113,6 +1183,28 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   await expect.element(title).toHaveValue('');
   await expect.element(body).toHaveValue('');
   await expect.element(bug).not.toBeChecked();
+});
+
+it.each(['the account menu', 'Settings'])('checks the leave guard before signing out from %s and prompts only once', async (source) => {
+  const wire = editableSession('/settings');
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  vi.stubGlobal('confirm', confirm);
+  const signOut = async () => {
+    if (source === 'Settings') await page.getByRole('tab', { name: 'Connections' }).click();
+    else await page.getByRole('button', { name: 'Account: Owner' }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  };
+  await (await factoryDevice()).fill('Unsaved host');
+  await signOut();
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  expect(reads(wire, '/api/auth/logout')).toBe(0);
+  await expect.element(await factoryDevice()).toHaveValue('Unsaved host');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  await signOut();
+  await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(reads(wire, '/api/auth/logout')).toBe(1);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(location.pathname + location.hash).toBe('/settings');
 });
 
 it('signs out through the account menu, stops access checks, and goes to Settings', async () => {
