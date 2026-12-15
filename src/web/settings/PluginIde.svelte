@@ -12,6 +12,7 @@
 
   export type IdeTab = 'edit' | 'preview' | 'diff' | 'mcp' | 'loadout';
   export type BlueprintFilter = 'agent' | 'skill' | 'mcp' | 'doc' | null;
+  export type PluginRevision = Pick<PluginVersionFiles, 'version' | 'treeHash'>;
 
   let {
     detail,
@@ -21,6 +22,7 @@
     previous = null,
     draftFiles,
     dirty,
+    staleBase,
     readonly,
     busy,
     blueprintFilter,
@@ -42,6 +44,7 @@
     previous?: PluginVersionFiles | null;
     draftFiles: PluginFile[];
     dirty: boolean;
+    staleBase: PluginRevision | null;
     readonly: boolean;
     busy: boolean;
     blueprintFilter: BlueprintFilter;
@@ -152,7 +155,7 @@
   interface FileChange { path: string; kind: 'Added' | 'Removed' | 'Modified'; lines: DiffLine[] | null | 'binary' }
 
   const diffSummary = $derived.by<{ beforeLabel: string; afterLabel: string; changes: FileChange[] } | null>(() => {
-    const draft = dirty && !readonly;
+    const draft = (dirty || !!staleBase) && !readonly;
     const baseSource = draft ? shown : previous;
     if (!baseSource) return null;
     const beforeMap = new Map(baseSource.files.map((f) => [f.path, f]));
@@ -164,7 +167,8 @@
       const after = afterMap.get(path);
       const beforeText = before?.text;
       const afterText = after && 'text' in after ? after.text : undefined;
-      if (before !== undefined && after !== undefined && beforeText === afterText && before.base64 === ('base64' in after ? after.base64 : undefined)) {
+      if (before !== undefined && after !== undefined && before.mode === after.mode &&
+        beforeText === afterText && before.base64 === ('base64' in after ? after.base64 : undefined)) {
         continue;
       }
       const kind: FileChange['kind'] = before === undefined ? 'Added' : after === undefined ? 'Removed' : 'Modified';
@@ -328,6 +332,13 @@
         {/each}
       </div>
     </div>
+
+    {#if staleBase}
+      <div class="amber-banner" role="status">
+        <span title={`sha256:${staleBase.treeHash}`}>{`Draft · base v${staleBase.version} · sha256:${staleBase.treeHash.slice(0, 12)}`}</span>
+        <span>{`The saved tree changed. Review which files your draft would replace in v${shown.version}.`}</span>
+      </div>
+    {/if}
 
     {#if unsetSecrets.length > 0 && activeTab !== 'mcp'}
       {@const first = unsetSecrets[0]!}
@@ -521,9 +532,23 @@
         <button type="button" class="compact-btn danger-action" disabled={readonly || busy || draftFiles.length <= 1 || selectedPath === 'plugin.json'}
           onclick={removeSelectedFile}>Remove file</button>
         <button type="button" class="compact-btn" disabled={readonly || busy || (!dirty && !versionNote)} onclick={onDiscard}>Discard</button>
-        <button type="button" class="compact-btn primary" disabled={readonly || busy || !dirty} onclick={handleSave}>
-          {`Save as v${detail.plugin.latestVersion + 1}`}
+        {#if staleBase}
+          <button type="button" class="compact-btn primary" disabled={busy} onclick={() => onSelectTab('diff')}>
+            {`Review against v${shown.version}`}
+          </button>
+        {:else}
+          <button type="button" class="compact-btn primary" disabled={readonly || busy || !dirty} onclick={handleSave}>
+            {`Save as v${detail.plugin.latestVersion + 1}`}
+          </button>
+        {/if}
+      </div>
+    {:else if activeTab === 'diff' && staleBase}
+      <div class="ed-footer">
+        <button type="button" class="compact-btn primary" disabled={busy || !dirty} onclick={handleSave}>
+          {`Save on top of v${shown.version}`}
         </button>
+        <button type="button" class="compact-btn" disabled={busy} onclick={() => onSelectTab('edit')}>Keep editing</button>
+        <button type="button" class="compact-btn" disabled={busy} onclick={onDiscard}>Discard draft</button>
       </div>
     {/if}
   </div>

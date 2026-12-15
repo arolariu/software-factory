@@ -305,6 +305,101 @@ it('returns to the package draft and its note without leaking input into the oth
   await expect.element(page.getByText('Binary file changed.')).toBeVisible();
 });
 
+it('compares a parked plugin with the latest tree and requires another review if it advances again', async () => {
+  const other = makeDetail('set', false, { id: 'p2', name: 'build-kit' });
+  const posts: unknown[] = [];
+  let latestVersion = 2;
+  const current = () => makeDetail('set', false, { latestVersion, treeHash: latestVersion === 2 ? hash2 : hash1 });
+  const version = (number: number, text: string) => json({
+    ...v2Files, version: number, treeHash: hash1,
+    files: v2Files.files.map((f) => f.path === 'scripts/check.sh' ? { ...f, text } : f),
+  });
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [current().plugin, other.plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(current()),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/3': () => version(3, 'Changed elsewhere'),
+    'GET /api/settings/plugins/p1/versions/4': () => version(4, 'Changed again'),
+    'GET /api/settings/plugins/p1/versions/5': () => version(5, 'Revised locally'),
+    'GET /api/settings/plugins/p2': () => json(other),
+    'GET /api/settings/plugins/p2/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p2/versions/2': () => json(v2Files),
+    'POST /api/settings/plugins/p1/versions': (body) => {
+      posts.push(body);
+      if (++latestVersion === 4) return problem(409, 'PLUGIN_CHANGED');
+      return json({ detail: current(), version: 5, created: true, strippedSecrets: [] }, 201);
+    },
+  });
+  const root = mountPlugins();
+  const file = page.getByLabelText('Edit scripts/check.sh');
+  const note = page.getByLabelText('Version change note');
+  await page.getByRole('button', { name: 'scripts/check.sh' }).click();
+  await file.fill('Local work');
+  await note.fill('Verify locally');
+  await page.getByRole('button', { name: /build-kit/ }).click();
+  await page.getByRole('button', { name: 'scripts/check.sh' }).click();
+  await file.fill('Other package work');
+  latestVersion = 3;
+  await page.getByRole('button', { name: /acme-kit v2/ }).click();
+  await expect.element(page.getByRole('heading', { name: /Changes: v3 → Unsaved draft/ })).toBeVisible();
+  expect(root.querySelector('.diff-lines del')?.textContent).toBe('- Changed elsewhere');
+  expect(root.querySelector('.diff-lines ins')?.textContent).toBe('+ Local work');
+  expect(root.textContent).not.toContain('Other package work');
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(file).toHaveValue('Local work');
+  await expect.element(note).toHaveValue('Verify locally');
+  await file.fill('Revised locally');
+  await page.getByRole('button', { name: 'Review against v3' }).click();
+  expect(posts).toEqual([]);
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
+  await expect.element(page.getByRole('heading', { name: /Changes: v4 → Unsaved draft/ })).toBeVisible();
+  await expect.element(page.getByText(/Draft · base v2.*bbbbbbbb/)).toBeVisible();
+  expect(root.querySelector('.diff-lines del')?.textContent).toBe('- Changed again');
+  expect(root.querySelector('.diff-lines ins')?.textContent).toBe('+ Revised locally');
+  expect(posts).toHaveLength(1);
+  await page.getByRole('button', { name: 'Save on top of v4' }).click();
+  await expect.element(page.getByText('Saved acme-kit v5.')).toBeVisible();
+  expect(posts).toEqual([3, 4].map((baseVersion) => ({
+    baseVersion, note: 'Verify locally', files: v2Files.files.map(({ path, text, mode }) =>
+      ({ path, mode, text: path === 'scripts/check.sh' ? 'Revised locally' : text })),
+  })));
+});
+
+it('recovers a plugin draft on a hash-only refresh without mixing it with a historical view', async () => {
+  let current = v2Files;
+  const wire = serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail('set', false, { treeHash: current.treeHash })),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p1/versions/2': () => json(current),
+  });
+  const root = mountPlugins();
+  const picker = page.getByLabelText('Inspect plugin version');
+  const file = page.getByLabelText('Edit scripts/check.sh');
+  await page.getByRole('button', { name: 'scripts/check.sh' }).click();
+  await file.fill('Changed locally');
+  await page.getByLabelText('Version change note').fill('Script note');
+  current = { ...v2Files, treeHash: hash1, files: v2Files.files.map((f) =>
+    f.path === 'scripts/check.sh' ? { ...f, text: 'Changed tree' } : f) };
+  await picker.selectOptions('1');
+  await expect.element(page.getByText('Read-only')).toBeVisible();
+  await page.getByRole('tab', { name: 'Diff' }).click();
+  await expect.element(page.getByText(/Only one version exists/)).toBeVisible();
+  expect(root.textContent).not.toContain('Changed locally');
+  await picker.selectOptions('2');
+  await expect.element(page.getByRole('heading', { name: /Changes: v2 → Unsaved draft/ })).toBeVisible();
+  expect(root.querySelector('.diff-lines del')?.textContent).toBe('- Changed tree');
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(file).toHaveValue('Changed locally');
+  await expect.element(page.getByLabelText('Version change note')).toHaveValue('Script note');
+  await page.getByRole('tab', { name: 'Diff' }).click();
+  await page.getByRole('button', { name: 'Discard draft' }).click();
+  await expect.element(file).toHaveValue('Changed tree');
+  await expect.element(page.getByLabelText('Version change note')).toHaveValue('');
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
 it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Diff/Loadout tabs, historical read-only, and conflict errors', async () => {
   let detail = makeDetail('unset');
   let failConflict = false;
