@@ -3,14 +3,20 @@
     PluginDetail, PluginFile, PluginPartKind, PluginVersionFiles,
   } from '../../shared/api/plugin-schemas.js';
   import { safeMarkdown } from '../markdown.js';
+  import FileTree from '../shell/FileTree.svelte';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { tabKeys } from '../shell/keys.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import { formatByteCount, starterFileStub } from './plugin-client.js';
+  import { estimateFileBytes } from './skills-infographic.js';
 
   export type IdeTab = 'edit' | 'preview' | 'diff' | 'mcp' | 'loadout';
   export type BlueprintFilter = 'agent' | 'skill' | 'mcp' | 'doc' | null;
 
-  const {
+  let {
     detail,
+    selectedPath = $bindable(),
+    versionNote = $bindable(),
     shown,
     previous = null,
     draftFiles,
@@ -30,6 +36,8 @@
     onAcceptListing,
   }: {
     detail: PluginDetail;
+    selectedPath: string;
+    versionNote: string;
     shown: PluginVersionFiles;
     previous?: PluginVersionFiles | null;
     draftFiles: PluginFile[];
@@ -49,11 +57,12 @@
     onAcceptListing: (serverId: string, listingId: string) => void;
   } = $props();
 
-  let selectedPath = $state('');
+  let width = $state(0);
+  let treeWidth = $state(198);
+  const tabs: IdeTab[] = ['edit', 'preview', 'diff', 'mcp', 'loadout'];
   let addingFile = $state(false);
   let newFilePath = $state('');
   let addFileError = $state('');
-  let versionNote = $state('');
   let secretInputs = $state<Record<string, string>>({});
   let gutterEl = $state<HTMLDivElement>();
 
@@ -77,11 +86,6 @@
   function fileText(file: PluginFile | undefined): string | null {
     if (!file) return null;
     return 'text' in file ? file.text : null;
-  }
-
-  function fileByteLength(file: PluginFile): number {
-    if ('text' in file) return new TextEncoder().encode(file.text).length;
-    return Math.floor((file.base64.length * 3) / 4);
   }
 
   const activeFiles = $derived<PluginFile[]>(
@@ -137,11 +141,6 @@
     return Array.from({ length: count }, (_, i) => i + 1).join('\n');
   });
 
-  const shortTreeName = (path: string) =>
-    path.replace(/^com\.github\.copilot\/agents\//, '')
-      .replace(/^com\.github\.copilot\//, '')
-      .replace(/^skills\//, '');
-
   const previewHint = $derived.by(() => {
     if (!selectedFile) return '';
     const preview = detail.loadoutPreview;
@@ -153,7 +152,8 @@
   interface FileChange { path: string; kind: 'Added' | 'Removed' | 'Modified'; lines: DiffLine[] | null | 'binary' }
 
   const diffSummary = $derived.by<{ beforeLabel: string; afterLabel: string; changes: FileChange[] } | null>(() => {
-    const baseSource = dirty ? shown : previous;
+    const draft = dirty && !readonly;
+    const baseSource = draft ? shown : previous;
     if (!baseSource) return null;
     const beforeMap = new Map(baseSource.files.map((f) => [f.path, f]));
     const afterMap = new Map(sortedFiles.map((f) => [f.path, f]));
@@ -176,7 +176,7 @@
     }
     return {
       beforeLabel: `v${baseSource.version}`,
-      afterLabel: dirty ? 'Unsaved draft' : `v${shown.version}`,
+      afterLabel: draft ? 'Unsaved draft' : `v${shown.version}`,
       changes,
     };
   });
@@ -265,7 +265,7 @@
   }
 </script>
 
-<div class="ide">
+<div class="ide" bind:clientWidth={width} style:grid-template-columns={width >= 510 ? `${treeWidth}px 8px minmax(0, 1fr)` : 'minmax(0, 1fr)'}>
   <div class="tree-pane">
     <div class="tree-head">
       <span>{blueprintFilter ? `Filtered: ${blueprintFilter}` : `Package files (${sortedFiles.length})`}</span>
@@ -291,53 +291,41 @@
       </div>
     {/if}
 
-    <div class="tree-scroll" role="list" aria-label="Package files">
+    <div class="tree-scroll" role="region" aria-label="Package files">
       {#each treeGroups as group (group.key)}
         <div class="tree-cat"><span>{group.label}</span><span data-numeric>{group.items.length}</span></div>
-        {#each group.items as file (file.path)}
-          {@const warn = file.path === 'mcp.json' && unsetSecrets.length > 0}
-          <button
-            type="button"
-            class="tree-file"
-            class:selected={file.path === selectedPath}
-            title={file.path}
-            onclick={() => {
-              selectedPath = file.path;
-              if (activeTab === 'mcp' || activeTab === 'loadout') onSelectTab('edit');
-            }}
-          >
-            <span class="tree-file-name">{shortTreeName(file.path)}</span>
-            {#if warn}
-              <span class="tree-file-meta amber-text" aria-label="Secret required">!</span>
-            {:else}
-              <span class="tree-file-meta" data-numeric>{formatByteCount(fileByteLength(file))}</span>
-            {/if}
-          </button>
-        {/each}
+        <FileTree paths={group.items.map((file) => file.path)} selected={selectedPath} onSelect={(path) => {
+          selectedPath = path;
+          if (activeTab === 'mcp' || activeTab === 'loadout') onSelectTab('edit');
+        }} />
       {:else}
         <p class="tree-empty muted">No files in this category.</p>
       {/each}
     </div>
   </div>
 
+  {#if width >= 510}
+    <PaneDivider label="Package tree width" axis="x" value={treeWidth} initial={198} min={150}
+      max={Math.min(440, width - 318)} onResize={(n) => { treeWidth = n; }} />
+  {/if}
   <div class="editor-pane">
     <div class="ed-toolbar">
       <span class="ed-filepath" title={selectedPath}>{selectedPath || '(no file selected)'}</span>
+      {#if selectedFile}<span class="muted" data-numeric>{formatByteCount(estimateFileBytes(selectedFile))}</span>{/if}
       {#if dirty && !readonly}<span class="chip">Unsaved draft</span>{/if}
       {#if readonly}<span class="chip">Read-only</span>{/if}
-      <div class="ed-tabs" role="tablist" aria-label="Plugin inspector view">
-        <button type="button" class="tab-btn" role="tab" aria-selected={activeTab === 'edit'} onclick={() => onSelectTab('edit')}>Edit</button>
-        <button type="button" class="tab-btn" role="tab" aria-selected={activeTab === 'preview'} onclick={() => onSelectTab('preview')}>Preview</button>
-        <button type="button" class="tab-btn" role="tab" aria-selected={activeTab === 'diff'} onclick={() => onSelectTab('diff')}>Diff</button>
-        <button type="button" class="tab-btn" role="tab" aria-selected={activeTab === 'mcp'} onclick={() => onSelectTab('mcp')}>
-          MCP
-          {#if unsetSecrets.length > 0}
-            <span class="chip amber-chip" data-numeric>{`! ${unsetSecrets.length}`}</span>
-          {:else}
-            <span class="muted" data-numeric>{`(${detail.mcpServers.length})`}</span>
-          {/if}
-        </button>
-        <button type="button" class="tab-btn" role="tab" aria-selected={activeTab === 'loadout'} onclick={() => onSelectTab('loadout')}>Loadout</button>
+      <div class="ed-tabs" role="tablist" aria-label="Plugin inspector view" use:tabKeys={(index) => onSelectTab(tabs[index]!)}>
+        {#each tabs as tab}
+          <button type="button" class="tab-btn" role="tab" aria-selected={activeTab === tab}
+            tabindex={activeTab === tab ? 0 : -1} onclick={() => onSelectTab(tab)}>
+            {tab === 'mcp' ? 'MCP' : tab[0]!.toUpperCase() + tab.slice(1)}
+            {#if tab === 'mcp'}
+              {#if unsetSecrets.length}
+                <span class="chip amber-chip" data-numeric>{`! ${unsetSecrets.length}`}</span>
+              {:else}<span class="muted" data-numeric>{`(${detail.mcpServers.length})`}</span>{/if}
+            {/if}
+          </button>
+        {/each}
       </div>
     </div>
 
@@ -367,7 +355,7 @@
         {:else if selectedFile}
           <div class="subview">
             <h3>Binary file</h3>
-            <p class="muted">{`${selectedFile.path} (${formatByteCount(fileByteLength(selectedFile))}) is stored as base64 and cannot be edited as text.`}</p>
+            <p class="muted">{`${selectedFile.path} (${formatByteCount(estimateFileBytes(selectedFile))}) is stored as base64 and cannot be edited as text.`}</p>
           </div>
         {/if}
       {:else if activeTab === 'preview'}
@@ -532,7 +520,7 @@
         />
         <button type="button" class="compact-btn danger-action" disabled={readonly || busy || draftFiles.length <= 1 || selectedPath === 'plugin.json'}
           onclick={removeSelectedFile}>Remove file</button>
-        <button type="button" class="compact-btn" disabled={readonly || busy || !dirty} onclick={onDiscard}>Discard</button>
+        <button type="button" class="compact-btn" disabled={readonly || busy || (!dirty && !versionNote)} onclick={onDiscard}>Discard</button>
         <button type="button" class="compact-btn primary" disabled={readonly || busy || !dirty} onclick={handleSave}>
           {`Save as v${detail.plugin.latestVersion + 1}`}
         </button>
@@ -587,25 +575,6 @@
     justify-content: space-between;
   }
   .tree-cat:first-child { margin-block-start: 2px; }
-  .tree-file {
-    inline-size: 100%;
-    border: 0;
-    background: transparent;
-    padding: 4px 8px;
-    min-block-size: 26px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font: var(--text-label)/1.35 var(--mono);
-    font-weight: 400;
-    color: var(--ink);
-    text-align: start;
-  }
-  .tree-file:hover { background: var(--quiet); }
-  .tree-file.selected { background: var(--selection); color: var(--action-hover); font-weight: 650; }
-  .tree-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tree-file-meta { font-size: var(--text-label); color: var(--muted); flex: none; margin-inline-start: 6px; }
-  .amber-text { color: var(--amber-ink); font-weight: 700; }
   .tree-empty { margin: 12px 6px; font-size: var(--text-label); }
 
   .editor-pane { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
@@ -626,7 +595,7 @@
     text-overflow: ellipsis;
     min-inline-size: 0;
   }
-  .ed-tabs { margin-inline-start: auto; display: flex; gap: 3px; flex: none; }
+  .ed-tabs { margin-inline-start: auto; display: flex; flex-wrap: wrap; gap: 3px; }
   .tab-btn {
     min-block-size: 24px;
     padding: 0 8px;
@@ -643,10 +612,11 @@
 
   .amber-banner {
     padding: 6px 12px;
-    background: var(--amber-fill);
+    background: var(--quiet);
     border-block-end: 1px solid var(--line);
-    color: var(--amber-ink);
+    color: var(--ink);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     font-size: var(--text-label);
@@ -723,7 +693,7 @@
   .ed-footer input { flex: 1; min-inline-size: 130px; min-block-size: 26px; padding: 2px 8px; font-size: var(--text-label); }
 
   .compact-btn { min-block-size: 24px; padding: 0 8px; font-size: var(--text-label); }
-  .amber-chip { background: var(--amber-fill); border-color: var(--amber-mark); color: var(--amber-ink); }
+  .amber-chip { background: var(--surface); border-color: var(--stroke); color: var(--ink); }
   .green-chip { background: var(--green-fill); border-color: var(--green-mark); color: var(--green-ink); }
   .blue-chip { background: var(--blue-fill); border-color: var(--blue-mark); color: var(--blue-ink); }
 
