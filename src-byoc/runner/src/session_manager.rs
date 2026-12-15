@@ -138,10 +138,14 @@ pub struct PrepareWorkspaceRequest {
 }
 
 /// Result of [`SessionBackend::prepare_workspace`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PreparedWorkspace {
     pub base_commit: String,
     pub head_sha: String,
+    /// Verified default-branch commit SHA merged during `resolve_conflicts` workspace preparation
+    /// before any container started. Used inside trusted `<session>/push.git` to distinguish
+    /// unchanged inherited `.github/workflows/**` files from resolver edits.
+    pub merge_base_head: Option<String>,
 }
 
 /// Normalized unredacted console event emitted by a running session backend.
@@ -206,15 +210,21 @@ pub struct CopyAndDiffRequest {
     pub paths: SessionPaths,
     pub branch_name: String,
     pub base_commit: String,
+    /// Optional verified merge-base commit SHA fetched before container start for
+    /// `resolve_conflicts` passes.
+    pub inherited_merge_sha: Option<String>,
     pub git_home: PathBuf,
 }
 
 /// Result of copying `refs/heads/<branch_name>` into `<session>/push.git` and computing the exact
 /// tree diff against `base_commit` inside the trusted `push.git`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CopiedBranchDiff {
     pub head_sha: String,
     pub changed_files: Vec<GitChangedFile>,
+    /// Normalized lowercase `.github/workflows/**` paths verified inside `push.git` as unchanged
+    /// relative to the verified merge base commit (inherited verbatim from the default branch).
+    pub inherited_workflow_paths: BTreeSet<String>,
 }
 
 /// Parameters for [`SessionBackend::push_branch`].
@@ -1920,6 +1930,7 @@ impl SessionManager {
                     paths: paths.clone(),
                     branch_name: offer.branch_name.clone(),
                     base_commit: workspace.base_commit.clone(),
+                    inherited_merge_sha: workspace.merge_base_head.clone(),
                     git_home: git_home.clone(),
                 })
                 .await
@@ -1927,9 +1938,10 @@ impl SessionManager {
 
             // Review Focus #1: verify the exact tree diff copied into `<session>/push.git`
             // (and checkout symlinks) BEFORE requesting a push token or calling `git::push`.
-            validate_checkout_paths(
+            validate_checkout_paths_with_inherited(
                 &paths.checkout,
                 &copied.changed_files,
+                &copied.inherited_workflow_paths,
                 offer.allowed_write_prefixes.as_deref(),
             )
             .map_err(|reason| {
@@ -2834,6 +2846,20 @@ pub fn validate_checkout_paths(
     changed_files: &[GitChangedFile],
     allowed_write_prefixes: Option<&[String]>,
 ) -> Result<(), String> {
+    validate_checkout_paths_with_inherited(
+        checkout,
+        changed_files,
+        &BTreeSet::new(),
+        allowed_write_prefixes,
+    )
+}
+
+pub fn validate_checkout_paths_with_inherited(
+    checkout: &Path,
+    changed_files: &[GitChangedFile],
+    inherited_workflow_paths: &BTreeSet<String>,
+    allowed_write_prefixes: Option<&[String]>,
+) -> Result<(), String> {
     // 1. Walk checkout for symlinks escaping the checkout root.
     if checkout.exists() {
         check_checkout_symlinks(checkout)?;
@@ -2844,7 +2870,12 @@ pub fn validate_checkout_paths(
     // 2. Validate every changed/untracked path.
     for file in changed_files {
         let normalized_rel = normalize_checkout_relative_path(&file.path)?;
-        if is_forbidden_repo_path(&normalized_rel) {
+        let normalized_lower = normalized_rel.join("/").to_ascii_lowercase();
+        let is_git_meta = normalized_rel
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(".git"));
+        let is_workflow = is_workflow_repo_path(&normalized_rel);
+        if is_git_meta || (is_workflow && !inherited_workflow_paths.contains(&normalized_lower)) {
             return Err(format!(
                 "modified forbidden repository path {:?}",
                 file.path
@@ -2962,11 +2993,10 @@ fn normalize_checkout_relative_path(raw: &str) -> Result<Vec<String>, String> {
     Ok(segments)
 }
 
-fn is_forbidden_repo_path(segments: &[String]) -> bool {
-    segments.iter().any(|s| s.eq_ignore_ascii_case(".git"))
-        || (segments.len() >= 2
-            && segments[0].eq_ignore_ascii_case(".github")
-            && segments[1].eq_ignore_ascii_case("workflows"))
+fn is_workflow_repo_path(segments: &[String]) -> bool {
+    segments.len() >= 2
+        && segments[0].eq_ignore_ascii_case(".github")
+        && segments[1].eq_ignore_ascii_case("workflows")
 }
 
 fn matches_any_allowed_prefix(rel: &[String], allowed_prefixes: &[String]) -> bool {
@@ -3311,6 +3341,7 @@ fn prepare_workspace_blocking(
         return Ok(PreparedWorkspace {
             base_commit: cloned.base_commit.clone(),
             head_sha: cloned.base_commit,
+            merge_base_head: None,
         });
     }
 
@@ -3329,20 +3360,23 @@ fn prepare_workspace_blocking(
     // Conflict-resolution merge runs strictly here during workspace preparation BEFORE any
     // container is created, while `<session>/checkout` is freshly cloned and untouched by any
     // agent.
-    if req.pass_kind == "resolve_conflicts" {
-        merge_default_branch_isolated(
+    let merge_base_head = if req.pass_kind == "resolve_conflicts" {
+        Some(merge_default_branch_isolated(
             &req.paths.checkout,
             &req.repo_url,
             Protocol::Https,
             &req.default_branch,
             req.token.as_ref(),
             &req.git_home,
-        )?;
-    }
+        )?)
+    } else {
+        None
+    };
 
     Ok(PreparedWorkspace {
         base_commit: cloned.base_commit.clone(),
         head_sha: cloned.base_commit,
+        merge_base_head,
     })
 }
 
@@ -3396,7 +3430,7 @@ fn merge_default_branch_isolated(
     default_branch: &str,
     token: Option<&SecretToken>,
     git_home: &Path,
-) -> Result<(), BackendError> {
+) -> Result<String, BackendError> {
     protocol
         .check(repo_url)
         .map_err(|err| BackendError::Git(err.to_string()))?;
@@ -3451,6 +3485,25 @@ fn merge_default_branch_isolated(
         )));
     }
 
+    let rev_out = isolated_git_command(git_home, &[])
+        .current_dir(checkout)
+        .args([
+            "rev-parse",
+            "--verify",
+            &format!("refs/remotes/origin/{default_branch}^{{commit}}"),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| BackendError::Git(format!("git rev-parse default branch failed: {err}")))?;
+    if !rev_out.status.success() {
+        let stderr = String::from_utf8_lossy(&rev_out.stderr);
+        return Err(BackendError::Git(format!(
+            "could not resolve fetched default branch commit: {}",
+            stderr.trim()
+        )));
+    }
+    let fetched_head = String::from_utf8_lossy(&rev_out.stdout).trim().to_owned();
+
     let merge_out = isolated_git_command(git_home, &[])
         .current_dir(checkout)
         .args([
@@ -3479,7 +3532,7 @@ fn merge_default_branch_isolated(
             )));
         }
     }
-    Ok(())
+    Ok(fetched_head)
 }
 
 /// Copies `refs/heads/<branch_name>` from `<session>/checkout` into `<session>/push.git` via
@@ -3504,10 +3557,73 @@ fn copy_and_diff_branch_blocking(
         &req.git_home,
     )?;
 
+    let inherited_workflow_paths = match req.inherited_merge_sha.as_deref() {
+        Some(merge_sha) => inherited_workflow_paths_blocking(
+            &req.paths.push_repo,
+            merge_sha,
+            &copied.head,
+            &changed_files,
+            &req.git_home,
+        )?,
+        None => BTreeSet::new(),
+    };
+
     Ok(CopiedBranchDiff {
         head_sha: copied.head,
         changed_files,
+        inherited_workflow_paths,
     })
+}
+
+/// Identifies `.github/workflows/**` paths in `changed_files` that are byte-for-byte identical
+/// between the verified `merge_sha` (fetched from the default branch before container start) and
+/// `head_sha` inside the trusted `<session>/push.git` bare repo, only after verifying `merge_sha`
+/// is an ancestor of `head_sha`.
+fn inherited_workflow_paths_blocking(
+    push_repo: &Path,
+    merge_sha: &str,
+    head_sha: &str,
+    changed_files: &[GitChangedFile],
+    git_home: &Path,
+) -> Result<BTreeSet<String>, BackendError> {
+    let workflow_candidates: Vec<String> = changed_files
+        .iter()
+        .filter_map(|file| {
+            let rel = normalize_checkout_relative_path(&file.path).ok()?;
+            is_workflow_repo_path(&rel).then(|| rel.join("/").to_ascii_lowercase())
+        })
+        .collect();
+    if workflow_candidates.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+
+    prepare_isolated_git_home(git_home)?;
+    let ancestor = isolated_git_command(git_home, &[("protocol.allow", OsStr::new("never"))])
+        .current_dir(push_repo)
+        .arg("--git-dir")
+        .arg(push_repo)
+        .args(["merge-base", "--is-ancestor", merge_sha, head_sha])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| BackendError::Git(format!("git merge-base on push.git failed: {err}")))?;
+    if !ancestor.status.success() {
+        return Ok(BTreeSet::new());
+    }
+
+    let from_merge = diff_push_repo_blocking(push_repo, merge_sha, head_sha, git_home)?;
+    let modified_since_merge: BTreeSet<String> = from_merge
+        .iter()
+        .filter_map(|file| {
+            normalize_checkout_relative_path(&file.path)
+                .ok()
+                .map(|rel| rel.join("/").to_ascii_lowercase())
+        })
+        .collect();
+
+    Ok(workflow_candidates
+        .into_iter()
+        .filter(|path| !modified_since_merge.contains(path))
+        .collect())
 }
 
 /// Computes the exact tree diff between `base_commit` and `head_sha` inside the trusted bare

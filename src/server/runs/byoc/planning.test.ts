@@ -495,12 +495,15 @@ describe('byocPlanning', () => {
   });
 
   it('covers active lease wait, existing branch head, PLAN_FILE_MISSING note, oversized instructions, uncertain createPull, and missing PR fetch', async () => {
-    // 1. Active lease while turn is queued/running waits without interrupting
+    // 1. Active lease while turn is queued/running waits without interrupting, and existing run branch sets headMustExist=true even before run.pull is recorded
     const f1 = makeFixture();
     const b1 = byocBranchName(42, f1.run.id);
     f1.ports.state.branchHeads.set(b1, 'c'.repeat(40));
     await byocPlanning(f1.makeCtx());
-    expect(vi.mocked(f1.byoc.enqueueLease).mock.calls[0]![0].offer.expectedHeadSha).toBe('c'.repeat(40));
+    expect(vi.mocked(f1.byoc.enqueueLease).mock.calls[0]![0].offer).toMatchObject({
+      expectedHeadSha: 'c'.repeat(40),
+      headMustExist: true,
+    });
     await byocPlanning(f1.makeCtx());
     expect(f1.byoc.enqueueLease).toHaveBeenCalledTimes(1);
 

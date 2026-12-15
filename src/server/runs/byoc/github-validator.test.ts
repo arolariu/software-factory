@@ -3,6 +3,7 @@ import { createFakePorts, fakeBaseMainSha } from '../fake-ports.js';
 import type { Plan } from '../types.js';
 import { clipNote, formatForbiddenPathsNote } from './context.js';
 import {
+  createConflictMarkerScanner,
   readPlanDocumentsFromGitHub,
   readReviewDocumentFromGitHub,
   scanConflictMarkersFromGitHub,
@@ -300,5 +301,105 @@ describe('BYOC GitHub pushed-path validator (Review Focus #1)', () => {
     expect(note).toContain('FORBIDDEN_PATH_MODIFIED:');
     expect(note).toContain('(+2 more)');
     expect(Array.from(note).length).toBeLessThanOrEqual(1_500);
+  });
+
+  it('allows unchanged inherited .github/workflows files from verified merge base while rejecting resolver workflow edits', async () => {
+    const oldHead = '1'.repeat(40);
+    const mergeBase = '2'.repeat(40);
+    const cleanResolved = '3'.repeat(40);
+    const editedResolved = '4'.repeat(40);
+
+    const compare = vi.fn(async (base: string, head: string) => {
+      if (base === oldHead && head === cleanResolved) {
+        return {
+          complete: true,
+          files: [
+            { path: '.github/workflows/ci.yml', previousPath: null },
+            { path: 'src/app.ts', previousPath: null },
+          ],
+        };
+      }
+      if (base === mergeBase && head === cleanResolved) {
+        // Inherited workflow is identical to mergeBase -> absent from mergeBase..cleanResolved!
+        return {
+          complete: true,
+          files: [{ path: 'src/app.ts', previousPath: null }],
+        };
+      }
+      if (base === oldHead && head === editedResolved) {
+        return {
+          complete: true,
+          files: [
+            { path: '.github/workflows/ci.yml', previousPath: null },
+            { path: 'src/app.ts', previousPath: null },
+          ],
+        };
+      }
+      if (base === mergeBase && head === editedResolved) {
+        // Resolver edited the workflow file -> present in mergeBase..editedResolved!
+        return {
+          complete: true,
+          files: [
+            { path: '.github/workflows/ci.yml', previousPath: null },
+            { path: 'src/app.ts', previousPath: null },
+          ],
+        };
+      }
+      return { complete: false, files: [] };
+    });
+
+    const allowed = await validatePushedCompare({ compare }, oldHead, cleanResolved, undefined, {
+      inheritedBaseSha: mergeBase,
+    });
+    expect(allowed.ok).toBe(true);
+
+    const rejected = await validatePushedCompare({ compare }, oldHead, editedResolved, undefined, {
+      inheritedBaseSha: mergeBase,
+    });
+    expect(rejected).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/ci.yml'],
+    });
+  });
+
+  it('scans conflict markers in bounded batches and caches clean results per (runId, headSha)', async () => {
+    const scanner = createConflictMarkerScanner({ batchSize: 2, maxEntries: 4 });
+    const files = [
+      { path: 'src/a.ts', previousPath: null },
+      { path: 'src/b.ts', previousPath: null },
+      { path: 'src/c.ts', previousPath: null },
+    ];
+    const pullFiles = vi.fn(async () => ({ complete: true, files }));
+    const fileForScan = vi.fn(async () => ({ status: 'text' as const, text: 'clean\n' }));
+    let clock = 1_000;
+    const now = () => clock;
+
+    // Tick 1: scans first 2 files -> pending
+    expect(await scanner.scanPull({ pullFiles, fileForScan }, {
+      runId: 'run-1', pullNumber: 7, headSha: 'a'.repeat(40), deadlineAt: 10_000, now,
+    })).toBe('pending');
+    expect(pullFiles).toHaveBeenCalledTimes(1);
+    expect(fileForScan).toHaveBeenCalledTimes(2);
+
+    // Tick 2: scans remaining 1 file -> clean
+    expect(await scanner.scanPull({ pullFiles, fileForScan }, {
+      runId: 'run-1', pullNumber: 7, headSha: 'a'.repeat(40), deadlineAt: 10_000, now,
+    })).toBe('clean');
+    expect(pullFiles).toHaveBeenCalledTimes(1);
+    expect(fileForScan).toHaveBeenCalledTimes(3);
+
+    // Tick 3 (checks still pending): served straight from clean cache with 0 GitHub calls!
+    expect(await scanner.scanPull({ pullFiles, fileForScan }, {
+      runId: 'run-1', pullNumber: 7, headSha: 'a'.repeat(40), deadlineAt: 10_000, now,
+    })).toBe('clean');
+    expect(pullFiles).toHaveBeenCalledTimes(1);
+    expect(fileForScan).toHaveBeenCalledTimes(3);
+
+    // Deadline expiry stops scanning immediately
+    clock = 10_000;
+    expect(await scanner.scanPull({ pullFiles, fileForScan }, {
+      runId: 'run-1', pullNumber: 7, headSha: 'b'.repeat(40), deadlineAt: 10_000, now,
+    })).toBe('expired');
   });
 });

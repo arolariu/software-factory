@@ -22,8 +22,14 @@ import {
   retireByocSession,
   type ByocPhaseContext,
 } from './context.js';
-import { scanConflictMarkersFromGitHub, validatePushedCompare } from './github-validator.js';
+import {
+  createConflictMarkerScanner,
+  scanConflictMarkersFromGitHub,
+  validatePushedCompare,
+} from './github-validator.js';
 import { watchByocPull } from './watch.js';
+
+const markerScanner = createConflictMarkerScanner();
 
 const codes = {
   targetUnsupported: 'CONFLICT_TARGET_UNSUPPORTED',
@@ -165,12 +171,19 @@ async function validateCleanByocPull(
     }
   }
 
-  const listing = await ctx.github.pullFiles(pull.number);
-  if (!listing.complete) {
-    retryOrFail(ctx, pull, codes.scan, 'Could not scan all pull request files for conflict markers.');
+  const markers = await markerScanner.scanPull(ctx.github, {
+    runId: run.id,
+    pullNumber: pull.number,
+    headSha: pull.headSha,
+    deadlineAt: stage.deadlineAt,
+    now: ctx.now,
+  });
+  if (markers === 'expired') {
+    markerScanner.forget(run.id, pull.headSha);
+    failConflict(ctx, pull, codes.timeout, validationTimeoutNote);
     return;
   }
-  const markers = await scanConflictMarkersFromGitHub(ctx.github, listing.files, pull.headSha);
+  if (markers === 'pending') return;
   if (markers === 'present') {
     retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.');
     return;
@@ -317,7 +330,14 @@ async function handleActiveResolver(
     return;
   }
 
-  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha);
+  const ancestry = stage.expectedBaseSha !== null
+    ? await ctx.github.compareAncestry(stage.expectedBaseSha, resultSha)
+    : null;
+  const baseContained = ancestry === 'ahead' || ancestry === 'identical';
+
+  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha, undefined, {
+    inheritedBaseSha: baseContained ? stage.expectedBaseSha : null,
+  });
   if (!valid.ok) {
     const note = valid.code === 'FORBIDDEN_PATH_MODIFIED'
       ? formatForbiddenPathsNote(valid.code, valid.paths)
@@ -328,10 +348,7 @@ async function handleActiveResolver(
     return;
   }
 
-  const ancestry = stage.expectedBaseSha !== null
-    ? await ctx.github.compareAncestry(stage.expectedBaseSha, resultSha)
-    : null;
-  if (ancestry !== 'ahead' && ancestry !== 'identical') {
+  if (!baseContained) {
     const note = 'Resolved branch does not contain the target base commit.';
     recordByocValidationFailure(ctx, resolver.id, { code: codes.base, summary: note });
     store.atomic(() => retireByocSession(ctx, resolver));

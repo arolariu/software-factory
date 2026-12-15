@@ -730,4 +730,65 @@ describe('byocConflicts', () => {
     await enterByocConflictStage(f12.makeCtx(), (await f12.ports.github.pull(f12.run.pull!.number))!);
     expect(f12.store.run(f12.run.id)!.state).toBe('ready_for_review');
   });
+
+  it('allows unchanged inherited .github/workflows changes from verified merge base and caches clean conflict-marker scans across pending-check ticks', async () => {
+    const f = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    const baseSha = '5'.repeat(40);
+    const resolvedSha = '6'.repeat(40);
+    f.ports.state.branchHeads.set('main', baseSha);
+    f.ports.state.files.set(
+      f.headSha,
+      new Map([
+        ['README.md', '# pr'],
+        ['src/app.ts', 'export const v = 1;\n'],
+      ]),
+    );
+    f.ports.state.files.set(
+      baseSha,
+      new Map([
+        ['README.md', '# main'],
+        ['.github/workflows/ci.yml', 'name: CI updated on main\n'],
+        ['src/app.ts', 'export const v = 2;\n'],
+      ]),
+    );
+    f.ports.state.files.set(
+      resolvedSha,
+      new Map([
+        ['README.md', '# merged'],
+        ['.github/workflows/ci.yml', 'name: CI updated on main\n'],
+        ['src/app.ts', 'export const v = 3;\n'],
+      ]),
+    );
+    f.ports.state.ancestry.set(resolvedSha, new Set([baseSha]));
+    f.store.transition(f.run.id, ['working'], 'resolving_conflicts');
+    await byocConflicts(f.makeCtx());
+
+    const resolver = f.store.activeSession(f.run.id, 'resolver', null)!;
+    f.leases.get(resolver.id)!.state = 'completed';
+    f.store.updateLocalTurn(resolver.id, { status: 'completed', resultSha: resolvedSha });
+
+    // Resolver merge commit preserves main's .github/workflows/ci.yml unchanged -> accepted!
+    await byocConflicts(f.makeCtx());
+    expect(f.store.conflictStage(f.run.id)?.expectedHeadSha).toBe(resolvedSha);
+
+    // Repeated validation ticks while required checks stay pending must NOT re-download PR files.
+    f.ports.state.pulls[0]!.headSha = resolvedSha;
+    f.ports.state.pulls[0]!.mergeable = true;
+    f.ports.state.pulls[0]!.mergeableState = 'clean';
+    f.ports.state.checkRuns.set(resolvedSha, [{
+      name: 'ci', status: 'in_progress', conclusion: null, url: null,
+    }]);
+    const pullFilesSpy = vi.spyOn(f.ports.github, 'pullFiles');
+    const fileForScanSpy = vi.spyOn(f.ports.github, 'fileForScan');
+
+    await byocConflicts(f.makeCtx());
+    const firstPullFilesCalls = pullFilesSpy.mock.calls.length;
+    const firstFileScanCalls = fileForScanSpy.mock.calls.length;
+    expect(firstPullFilesCalls).toBe(1);
+    expect(firstFileScanCalls).toBeGreaterThan(0);
+
+    await byocConflicts(f.makeCtx());
+    expect(pullFilesSpy.mock.calls.length).toBe(firstPullFilesCalls);
+    expect(fileForScanSpy.mock.calls.length).toBe(firstFileScanCalls);
+  });
 });

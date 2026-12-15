@@ -193,7 +193,7 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
     return;
   }
 
-  const headMustExist = run.pull !== null;
+  const headMustExist = run.pull !== null || existingBranch !== null;
   const expectedHeadSha = run.pull?.headSha ?? existingBranch?.sha ?? null;
   const turnBaseSha = expectedHeadSha ?? defaultBranchInfo.sha;
 

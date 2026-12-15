@@ -7,6 +7,7 @@ import { builtInServer } from './builtins.js';
 import type { LoadoutStore } from './loadouts.js';
 import type { Role } from './mcp-format.js';
 import type { McpServerStore, ServerSnapshot } from './mcp-store.js';
+import { mapPluginLoadoutFile } from './plugin-format.js';
 import type { PluginStore } from './plugin-store.js';
 import type { SkillStore } from './skill-store.js';
 import { canonicalJson, toToolDefinition } from './tool-definitions.js';
@@ -117,36 +118,9 @@ function assertSafeRelativePath(path: string): string {
   return normalized;
 }
 
-const pluginPrefixMap: readonly [string, string][] = [
-  ['skills/', 'plugin/skills/'],
-  ['com.github.copilot/agents/', 'plugin/agents/'],
-  ['agents/', 'plugin/agents/'],
-  ['com.github.copilot/rules/', 'plugin/rules/'],
-  ['rules/', 'plugin/rules/'],
-];
-
 function mapPluginFilePath(pluginName: string, filePath: string, partKind: PluginPartKind): string | null {
-  if (
-    partKind === 'mcp_server' ||
-    partKind === 'manifest' ||
-    partKind === 'unsupported' ||
-    filePath === 'mcp.json' ||
-    filePath.endsWith('/mcp.json') ||
-    filePath === '.lsp.json' ||
-    filePath.endsWith('/.lsp.json') ||
-    filePath === 'lsp.json' ||
-    filePath.endsWith('/lsp.json') ||
-    filePath.startsWith('hooks/') ||
-    filePath.startsWith('com.github.copilot/hooks/')
-  ) {
-    return null;
-  }
-  for (const [prefix, target] of pluginPrefixMap) {
-    if (filePath.startsWith(prefix)) {
-      return `${target}${pluginName}-${filePath.slice(prefix.length)}`;
-    }
-  }
-  return null;
+  const mapped = mapPluginLoadoutFile(pluginName, filePath, partKind);
+  return mapped.delivered ? mapped.relativePath : null;
 }
 
 const BYOC_BUILT_IN_PLANNER_SKILL_MD = `---

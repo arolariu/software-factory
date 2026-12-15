@@ -115,6 +115,7 @@ impl SessionBackend for IdleTestBackend {
         Ok(PreparedWorkspace {
             base_commit: req.base_sha.clone(),
             head_sha: req.base_sha,
+            merge_base_head: None,
         })
     }
     async fn start_container(&self, spec: ContainerSpec) -> Result<Started, BackendError> {
@@ -142,6 +143,7 @@ impl SessionBackend for IdleTestBackend {
         Ok(CopiedBranchDiff {
             head_sha: req.base_commit,
             changed_files: Vec::new(),
+            inherited_workflow_paths: std::collections::BTreeSet::new(),
         })
     }
     async fn push_branch(&self, _req: PushBranchRequest) -> Result<(), BackendError> {
@@ -2224,6 +2226,7 @@ impl SessionBackend for DuplexTestBackend {
         Ok(PreparedWorkspace {
             base_commit: req.base_sha.clone(),
             head_sha: req.base_sha,
+            merge_base_head: None,
         })
     }
     async fn start_container(&self, spec: ContainerSpec) -> Result<Started, BackendError> {
@@ -2256,6 +2259,7 @@ impl SessionBackend for DuplexTestBackend {
                 path: "README.md".to_owned(),
                 status: "M".to_owned(),
             }],
+            inherited_workflow_paths: std::collections::BTreeSet::new(),
         })
     }
     async fn push_branch(&self, _req: PushBranchRequest) -> Result<(), BackendError> {

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -23,7 +23,8 @@ use super::{
     MAX_EVENT_PAYLOAD_BYTES, PrepareWorkspaceRequest, PreparedWorkspace, PushBranchRequest,
     RawSessionEvent, RunSessionOutcome, RunSessionRequest, SessionBackend, SessionManager,
     SessionOutbox, copy_and_diff_branch_blocking, diff_push_repo_blocking,
-    merge_default_branch_isolated, validate_checkout_paths, validate_loadout_manifest_paths,
+    merge_default_branch_isolated, validate_checkout_paths, validate_checkout_paths_with_inherited,
+    validate_loadout_manifest_paths,
 };
 use crate::{
     canonical::tool_definition_hash,
@@ -441,6 +442,7 @@ impl SessionBackend for FakeBackend {
         Ok(PreparedWorkspace {
             base_commit: req.base_sha.clone(),
             head_sha: req.base_sha,
+            merge_base_head: None,
         })
     }
 
@@ -485,6 +487,7 @@ impl SessionBackend for FakeBackend {
         Ok(CopiedBranchDiff {
             head_sha: "2222222222222222222222222222222222222222".to_owned(),
             changed_files: self.changed_files.lock().unwrap().clone(),
+            inherited_workflow_paths: BTreeSet::new(),
         })
     }
 
@@ -1499,6 +1502,7 @@ fn copy_and_diff_branch_ignores_malicious_checkout_git_config_and_catches_detach
         paths: paths.clone(),
         branch_name: branch.to_owned(),
         base_commit: cloned.base_commit.clone(),
+        inherited_merge_sha: None,
         git_home: git_home.clone(),
     })
     .unwrap();
@@ -1580,11 +1584,161 @@ fn copy_and_diff_branch_ignores_malicious_checkout_git_config_and_catches_detach
         paths: paths.clone(),
         branch_name: branch.to_owned(),
         base_commit: cloned.base_commit,
+        inherited_merge_sha: None,
         git_home,
     });
     assert!(
         matches!(symlink_err, Err(BackendError::ForbiddenPathModified(_))),
         "expected ForbiddenPathModified for escaping committed symlink, got {symlink_err:?}"
+    );
+}
+
+#[test]
+fn conflict_merge_allows_unchanged_inherited_workflow_and_rejects_resolver_workflow_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote_bare = dir.path().join("remote.git");
+    let seed = dir.path().join("seed");
+    let data_dir = dir.path().join("data");
+    fs::create_dir_all(&remote_bare).unwrap();
+    fs::create_dir_all(&seed).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+
+    run_git_fixture(&remote_bare, &["init", "--bare", "--initial-branch=main"]);
+    run_git_fixture(&seed, &["init", "--initial-branch=main"]);
+    run_git_fixture(&seed, &["config", "user.name", "Test"]);
+    run_git_fixture(&seed, &["config", "user.email", "test@example.com"]);
+    fs::write(seed.join("app.txt"), "base\n").unwrap();
+    run_git_fixture(&seed, &["add", "."]);
+    run_git_fixture(&seed, &["commit", "-m", "initial"]);
+    run_git_fixture(
+        &seed,
+        &["remote", "add", "origin", remote_bare.to_str().unwrap()],
+    );
+    run_git_fixture(&seed, &["push", "-u", "origin", "main"]);
+
+    // PR branch modifies app.txt.
+    let branch = "factory/issue-77-merge";
+    run_git_fixture(&seed, &["checkout", "-b", branch]);
+    fs::write(seed.join("app.txt"), "pr-change\n").unwrap();
+    run_git_fixture(&seed, &["add", "app.txt"]);
+    run_git_fixture(&seed, &["commit", "-m", "pr change"]);
+    run_git_fixture(&seed, &["push", "-u", "origin", branch]);
+
+    // Default branch (`main`) advances with a `.github/workflows/ci.yml` change and a conflicting app.txt change.
+    run_git_fixture(&seed, &["checkout", "main"]);
+    fs::create_dir_all(seed.join(".github/workflows")).unwrap();
+    fs::write(seed.join(".github/workflows/ci.yml"), "name: Main CI\n").unwrap();
+    fs::write(seed.join("app.txt"), "main-change\n").unwrap();
+    run_git_fixture(&seed, &["add", "."]);
+    run_git_fixture(&seed, &["commit", "-m", "main updates workflow and app"]);
+    run_git_fixture(&seed, &["push", "origin", "main"]);
+
+    let remote_url = format!(
+        "file:///{}",
+        remote_bare
+            .to_str()
+            .unwrap()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    let paths = session_paths(&data_dir, "sess-inherited-wf").unwrap();
+    let cloned = git::clone_existing_branch(&remote_url, Protocol::File, branch, None, &paths)
+        .expect("clone existing PR branch");
+    let git_home = data_dir.join("git-home");
+    let fetched_main_sha = merge_default_branch_isolated(
+        &paths.checkout,
+        &remote_url,
+        Protocol::File,
+        "main",
+        None,
+        &git_home,
+    )
+    .expect("merge default branch records fetched SHA");
+    assert_eq!(fetched_main_sha.len(), 40);
+
+    // Resolver resolves app.txt conflict while leaving main's `.github/workflows/ci.yml` untouched.
+    fs::write(paths.checkout.join("app.txt"), "resolved\n").unwrap();
+    run_git_fixture(&paths.checkout, &["add", "app.txt"]);
+    run_git_fixture(
+        &paths.checkout,
+        &[
+            "-c",
+            "user.name=Factory",
+            "-c",
+            "user.email=factory@example.com",
+            "commit",
+            "--no-verify",
+            "-m",
+            "resolve conflict",
+        ],
+    );
+
+    let copied = copy_and_diff_branch_blocking(CopyAndDiffRequest {
+        paths: paths.clone(),
+        branch_name: branch.to_owned(),
+        base_commit: cloned.base_commit.clone(),
+        inherited_merge_sha: Some(fetched_main_sha.clone()),
+        git_home: git_home.clone(),
+    })
+    .expect("copy and diff resolved merge");
+    assert!(
+        copied
+            .inherited_workflow_paths
+            .contains(".github/workflows/ci.yml"),
+        "expected unchanged inherited workflow path, got {:?}",
+        copied.inherited_workflow_paths
+    );
+    validate_checkout_paths_with_inherited(
+        &paths.checkout,
+        &copied.changed_files,
+        &copied.inherited_workflow_paths,
+        None,
+    )
+    .expect("unchanged inherited workflow from verified merge base must be allowed");
+
+    // If the resolver modifies `.github/workflows/ci.yml`, validation MUST still reject it!
+    fs::write(
+        paths.checkout.join(".github/workflows/ci.yml"),
+        "name: Tampered CI\n",
+    )
+    .unwrap();
+    run_git_fixture(&paths.checkout, &["add", ".github/workflows/ci.yml"]);
+    run_git_fixture(
+        &paths.checkout,
+        &[
+            "-c",
+            "user.name=Factory",
+            "-c",
+            "user.email=factory@example.com",
+            "commit",
+            "--no-verify",
+            "-m",
+            "tamper workflow",
+        ],
+    );
+    let tampered = copy_and_diff_branch_blocking(CopyAndDiffRequest {
+        paths: paths.clone(),
+        branch_name: branch.to_owned(),
+        base_commit: cloned.base_commit,
+        inherited_merge_sha: Some(fetched_main_sha),
+        git_home,
+    })
+    .expect("copy tampered branch");
+    assert!(
+        !tampered
+            .inherited_workflow_paths
+            .contains(".github/workflows/ci.yml"),
+        "modified workflow must not be marked inherited"
+    );
+    assert!(
+        validate_checkout_paths_with_inherited(
+            &paths.checkout,
+            &tampered.changed_files,
+            &tampered.inherited_workflow_paths,
+            None,
+        )
+        .is_err(),
+        "resolver edit to .github/workflows/ci.yml must still be rejected"
     );
 }
 

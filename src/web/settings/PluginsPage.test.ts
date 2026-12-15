@@ -167,7 +167,7 @@ function makeDetail(secretState: 'unset' | 'set' | 'unconfirmed' = 'unset', pend
       treeHash: row.treeHash,
       targets: ['byoc', 'factory-managed'],
       deliveredFiles: [
-        { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/com.github.copilot/agents/acme-kit-planner.md', partKind: 'agent' },
+        { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/plugin/agents/acme-kit-planner.md', partKind: 'agent' },
       ],
       excludedFiles: [
         { sourcePath: 'mcp.json', reason: 'MCP server definitions are stored separately from the loadout tree' },
