@@ -35,7 +35,20 @@ function recordNavigation(from: string, to: string, trigger: 'push' | 'replace' 
   });
 }
 
+function entryPosition() {
+  const index: unknown = window.navigation?.currentEntry?.index ?? history.state?.factoryPosition;
+  return typeof index === 'number' && Number.isSafeInteger(index) ? index : undefined;
+}
+
+// Older webviews lack the Navigation API. Mark the current entry without adding a visit.
+function markPosition(position: number) {
+  history.replaceState({ ...history.state, factoryPosition: position }, '');
+  return position;
+}
+
 export function createNavigation(): Navigation {
+  let position = entryPosition() ?? markPosition(0);
+  let restoring = false;
   let url = $state.raw(new URL(location.href));
   let state = $state.raw<unknown>(history.state);
   let visit = $state(0);
@@ -45,13 +58,24 @@ export function createNavigation(): Navigation {
   const unload = (event: BeforeUnloadEvent) => {
     if (unsafe()) event.preventDefault();
   };
-  const sync = () => {
+  const sync = (fallback = position + 1) => {
+    position = entryPosition() ?? markPosition(fallback);
     url = new URL(location.href);
     state = history.state;
   };
   const onPopState = () => {
+    const destination = entryPosition();
+    if (restoring && destination === position) {
+      restoring = false;
+      return;
+    }
     if ((location.pathname !== url.pathname || location.search !== url.search) && !leave()) {
-      history.pushState(state, '', url);
+      // A traversal already moved the browser. Undo its full distance, preserving forward entries.
+      const distance = destination === undefined ? 1 : position - destination;
+      if (distance) {
+        restoring = true;
+        history.go(distance);
+      } else history.replaceState(state, '', url);
       return;
     }
     const from = routeTemplateOf(url);
@@ -79,7 +103,7 @@ export function createNavigation(): Navigation {
       // Like a link to the page already shown, going to the current address replaces its entry.
       const effectiveReplace = replace || next.href === location.href;
       history[effectiveReplace ? 'replaceState' : 'pushState'](entry, '', next);
-      sync();
+      sync(effectiveReplace ? position : position + 1);
       if (remount) visit += 1;
       const to = routeTemplateOf(next);
       if (remount || to !== from) {
