@@ -5,6 +5,8 @@
   import { toolWarningThreshold } from '../../shared/loadout-limits.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { useShell } from '../shell/context.js';
   import { pageTitles } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, readStore, sendStore } from './capability-client.js';
@@ -31,11 +33,16 @@
   };
   const importUrl = '/api/settings/mcp-servers/import';
   const lifetime = new AbortController();
+  const shell = useShell();
+  let width = $state(0);
+  let registerWidth = $state(248);
+  let search = $state('');
   let archived = $state(false);
   let servers = $state<McpServerRow[]>([]);
   let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let selected = $state<string>();
+  let inspector = $state<ReturnType<typeof McpServerDetail>>();
   let panel = $state<'create' | 'import'>();
   let createTransport = $state<CreateServer['transport']>();
   let importJson = $state('');
@@ -47,15 +54,18 @@
   let fields = $state<string[]>([]);
 
   const activeServer = $derived(servers.find((server) => server.id === selected));
+  const visible = $derived(servers.filter((server) => `${server.name} ${server.transport} ${server.target}`.toLowerCase().includes(search.toLowerCase().trim())));
   const lifecycleStep = $derived(activeLifecycleStep(summarizeMcpFleet(servers)));
 
   function openImport() {
+    if (inspector && !inspector.allowClose()) return;
     selected = undefined;
     createTransport = undefined;
     panel = 'import';
   }
 
   function openCreate(transport?: CreateServer['transport']) {
+    if (inspector && !inspector.allowClose()) return;
     selected = undefined;
     createTransport = transport;
     panel = 'create';
@@ -87,7 +97,8 @@
 
   onMount(() => {
     void perform(() => load());
-    return () => lifetime.abort();
+    const release = shell.guardLeave?.(() => !!panel);
+    return () => { release?.(); lifetime.abort(); };
   });
 
   const toolCount = ({ count, source }: McpServerRow['tools']) =>
@@ -171,6 +182,7 @@
   <PageHeader title={pageTitles['mcp-servers']} context="Manage server definitions, secrets and tool listings. Current runs do not call these tools.">
     {#snippet actions()}
       {#if !panel}
+        {#if selected}<button type="button" onclick={back}>Setup guide</button>{/if}
         <button type="button" disabled={busy} onclick={openImport}>Import JSON…</button>
         <button class="primary" type="button" disabled={busy} onclick={() => openCreate()}>New server</button>
       {/if}
@@ -285,26 +297,29 @@
       </aside>
     </div>
   {:else}
-    <div class="workbench" class:has-selection={selected !== undefined}>
+    <div class="workbench" class:has-selection={selected !== undefined} bind:clientWidth={width}
+      style:grid-template-columns={selected && width >= 685 ? `${registerWidth}px 8px minmax(0, 1fr)` : undefined}>
       <section class="sheet server-rail" aria-label="Server index">
         <div class="pane-head">
-          <span class="pane-title" data-numeric>Servers ({servers.length})</span>
+          <span class="pane-title" data-numeric>{`Servers (${servers.length}${nextCursor ? '+' : ''})`}</span>
           <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={(event) => {
+            if (inspector && !inspector.allowClose()) { event.currentTarget.checked = archived; return; }
             archived = event.currentTarget.checked;
             selected = undefined;
             void perform(() => load());
           }} /> Archived</label>
         </div>
 
+        <input type="search" aria-label="Filter MCP servers" placeholder="Name, transport or target" class="search" bind:value={search} />
         <ul class="server-list">
-          {#each servers as server (server.id)}
+          {#each visible as server (server.id)}
             <li class:selected-row={selected === server.id} class:review-row={server.reviewPending || server.listingNeeded}>
               <div class="row-head">
                 <button
                   type="button"
                   class="server-name"
                   aria-pressed={selected === server.id}
-                  onclick={() => (selected = server.id)}
+                  onclick={() => { if (server.id !== selected && (!inspector || inspector.allowClose())) selected = server.id; }}
                 >{server.name}</button>
                 {#if server.transport === 'builtin'}
                   <span class="chip">built-in</span>
@@ -331,7 +346,7 @@
               </p>
             </li>
           {:else}
-            {#if loaded}<li class="muted empty-row">{archived ? 'No archived MCP servers.' : 'No MCP servers yet.'}</li>{/if}
+            {#if loaded}<li class="muted empty-row">{search ? 'No servers match this filter.' : archived ? 'No archived MCP servers.' : 'No MCP servers yet.'}</li>{/if}
           {/each}
         </ul>
 
@@ -344,8 +359,12 @@
       </section>
 
       {#if selected}
+        {#if width >= 685}
+          <PaneDivider label="Server index width" axis="x" min={198} max={Math.min(width - 446, 440)} value={registerWidth}
+            initial={248} onResize={(n) => { registerWidth = n; }} />
+        {/if}
         {#key selected}
-          <McpServerDetail id={selected} onback={back} onsync={syncServerRow} />
+          <McpServerDetail bind:this={inspector} id={selected} onback={back} onsync={syncServerRow} />
         {/key}
       {:else}
         <section class="sheet overview-pane roomy" aria-label="MCP fleet overview">
@@ -503,8 +522,11 @@
     align-items: start;
   }
   .workbench.has-selection {
-    grid-template-columns: 268px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
   }
+  .search { margin: var(--space-3); inline-size: calc(100% - 16px); }
+  .server-rail { max-block-size: 76vh; overflow-y: auto; }
   .panel-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 304px;
