@@ -143,7 +143,8 @@ it('opens Information as a read-only page with active navigation', async () => {
   for (const name of ['GitHub-managed', 'Factory-managed', 'BYOC (Bring-Your-Own-Compute)']) {
     await expect.element(page.getByRole('rowheader', { name, exact: true })).toBeVisible();
   }
-  expect(main()?.querySelectorAll('button')).toHaveLength(31);
+  await expect.element(page.getByRole('group', { name: 'Comparison fields' })).toBeVisible();
+  expect(main()?.querySelectorAll('button[data-record]')).toHaveLength(15);
   expect(main()?.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
 });
 

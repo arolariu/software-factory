@@ -86,16 +86,17 @@ it('focuses one complete runtime route while retaining the other route shapes', 
   expect(target.querySelectorAll('path[data-runtime-route]')).toHaveLength(3);
 });
 
-it('keeps review stations on their route before converging', () => {
+it('routes only the two executable lanes into the draft pull request', () => {
   app = mount(RuntimeSwitchyard, {
     target,
     props: { selectedRecord: 'runtime-contract', onSelect: vi.fn() },
   });
 
-  for (const runtime of ['github', 'byoc']) {
-    const path = target.querySelector<SVGPathElement>(`path[data-runtime-route="${runtime}"]`);
-    expect(path?.getAttribute('d')).toContain('H 960 L 1020');
-  }
+  const route = (runtime: string) => target.querySelector<SVGPathElement>(`path[data-runtime-route="${runtime}"]`)!;
+  const end = (runtime: string) => route(runtime).getPointAtLength(route(runtime).getTotalLength());
+  expect(end('github').x).toBe(end('factory').x);
+  expect(end('byoc').x).toBeLessThan(end('github').x);
+  expect(getComputedStyle(route('byoc')).strokeDasharray).toContain(',');
 });
 
 it('supports arrow-key navigation across switchyard stations and route previews', () => {

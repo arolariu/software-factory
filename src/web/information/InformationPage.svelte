@@ -13,6 +13,7 @@
   } from './information-model.js';
 
   let selectedRecord = $state<InformationRecordId>('runtime-contract');
+  let short = $state(false);
   const selection = $derived(selectionForRecord(selectedRecord));
   const selectedRuntime = $derived(runtimeForRecord(selectedRecord));
   const activeStep = $derived(evidenceStepForRecord(selectedRecord));
@@ -46,7 +47,11 @@
   <PageHeader
     title="Information"
     context="How Software Factory turns a GitHub issue into a reviewed pull request."
-  />
+  >
+    {#snippet actions()}
+      <button type="button" onclick={() => { short = !short; }}>{short ? 'Full descriptions' : 'Short descriptions'}</button>
+    {/snippet}
+  </PageHeader>
 
   <section class="sheet thesis" aria-labelledby="information-thesis">
     <div class="thesis-copy">
@@ -81,7 +86,7 @@
   </section>
 
   <RuntimeSwitchyard {selectedRecord} onSelect={selectRecord} />
-  <InformationReport {selection} onSelectSection={selectSection} onSelectRecord={selectRecord} />
+  <InformationReport {selection} {short} onSelectSection={selectSection} onSelectRecord={selectRecord} />
 </div>
 
 <style>
@@ -89,7 +94,8 @@
     container-type: inline-size;
     container-name: information;
     display: grid;
-    gap: var(--space-4);
+    gap: var(--space-3);
+    grid-template-columns: minmax(0, 1fr);
     overflow-anchor: none;
   }
   .thesis {
@@ -106,7 +112,7 @@
   h2 {
     max-inline-size: 42ch;
     margin: 0 0 var(--space-2);
-    font-size: var(--text-figure);
+    font-size: var(--text-title);
     line-height: 1.12;
     letter-spacing: -.03em;
     text-wrap: balance;
@@ -125,8 +131,8 @@
     margin: 0;
     padding: var(--space-4) var(--space-3);
     border-inline-start: 1px solid color-mix(in srgb, var(--surface) 24%, transparent);
-    background: var(--action);
-    color: var(--surface);
+    background: var(--rail);
+    color: var(--action);
     list-style: none;
   }
   .evidence-chain li {
@@ -147,44 +153,43 @@
     border: 0;
     border-radius: var(--radius);
     background: transparent;
-    color: color-mix(in srgb, var(--surface) 84%, transparent);
+    color: var(--muted);
     font-size: var(--text-label);
     font-weight: 600;
     text-align: center;
     transition: background-color var(--motion), color var(--motion);
   }
   .chain-step:hover {
-    background: color-mix(in srgb, var(--surface) 14%, transparent);
-    color: var(--surface);
+    background: var(--selection);
+    color: var(--action);
   }
   .chain-step:focus-visible {
-    outline: 2px solid var(--surface);
+    outline: 2px solid var(--link);
     outline-offset: -2px;
-    color: var(--surface);
+    color: var(--action);
   }
   .chain-step.active {
-    background: color-mix(in srgb, var(--surface) 16%, transparent);
-    color: var(--surface);
+    background: var(--selection);
+    color: var(--action-hover);
   }
   .chain-index {
     display: grid;
     place-items: center;
     inline-size: 28px;
     block-size: 28px;
-    border: 1px solid color-mix(in srgb, var(--surface) 58%, transparent);
+    border: 1px solid var(--stroke);
     border-radius: 99px;
     font-size: var(--text-label);
     font-weight: 700;
     transition: background-color var(--motion), color var(--motion), border-color var(--motion), transform var(--motion);
   }
   .chain-step:hover .chain-index {
-    border-color: var(--surface);
-    transform: scale(1.06);
+    border-color: var(--action);
   }
   .chain-step.active .chain-index {
-    border-color: var(--surface);
-    background: var(--surface);
-    color: var(--action);
+    border-color: var(--action);
+    background: var(--action);
+    color: var(--surface);
   }
   .chain-label {
     line-height: 1.2;
@@ -195,7 +200,7 @@
     inset-block-start: 17px;
     inline-size: 12px;
     block-size: 12px;
-    color: color-mix(in srgb, var(--surface) 50%, transparent);
+    color: var(--muted);
     pointer-events: none;
   }
   @container information (max-width: 920px) {
