@@ -182,7 +182,9 @@
   <PageHeader title={pageTitles['mcp-servers']} context="Manage server definitions, secrets and tool listings. Current runs do not call these tools.">
     {#snippet actions()}
       {#if !panel}
-        {#if selected}<button type="button" onclick={back}>Setup guide</button>{/if}
+        {#if selected}
+          <button type="button" onclick={() => { if (!inspector || inspector.allowClose()) back(); }}>Setup guide</button>
+        {/if}
         <button type="button" disabled={busy} onclick={openImport}>Import JSON…</button>
         <button class="primary" type="button" disabled={busy} onclick={() => openCreate()}>New server</button>
       {/if}

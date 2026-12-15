@@ -646,6 +646,7 @@ it('keeps the built-in server read-only and shows the tools its release declares
     declaredTools: [
       { name: 'get_run_context', description: 'Returns the run context.', roles: ['planner', 'implementer', 'reviewer'] },
       { name: 'submit_plan', roles: ['planner'] },
+      { name: 'read_notes' },
     ],
     author: 'release', note: null, createdAt: at, sourceRelease,
   });
@@ -661,13 +662,13 @@ it('keeps the built-in server read-only and shows the tools its release declares
   for (const action of ['Edit', 'Archive', 'Restore', 'Delete', 'List tools']) expect(buttons(root)).not.toContain(action);
   expect(group(root, 'Tools')?.textContent).toContain('Tools are declared, not listed.');
   const declared = listingBlock(root, 'Declared tools');
-  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan']);
+  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan', 'read_notes']);
   expect(declared?.textContent).toContain('Returns the run context.');
   expect(declared?.textContent).toContain('for planner, implementer, reviewer');
   await page.getByRole('button', { name: 'Reviewer', exact: true }).click();
-  expect(texts(declared, 'code')).toEqual(['get_run_context']);
+  expect(texts(declared, 'code')).toEqual(['get_run_context', 'read_notes']);
   await page.getByRole('button', { name: 'All roles' }).click();
-  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan']);
+  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan', 'read_notes']);
   expect(texts(group(root, 'Versions'), '.chip')).toEqual(['release 0.3.0', 'release 0.2.0']);
   expect(field(group(root, 'Settings'), 'Target')?.textContent).toBe('builtin:software-factory');
   expect(field(group(root, 'Settings'), 'URL')).toBeUndefined();
@@ -1099,7 +1100,7 @@ it.each([
   await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
 });
 
-it('asks before the server register or an import replaces an unsaved server edit', async () => {
+it('asks before the server register, import or setup guide replaces an unsaved server edit', async () => {
   await page.viewport(1080, 720);
   serve({
     [`GET ${base}?archived=false`]: () => listing(docs, sentry),
@@ -1119,9 +1120,16 @@ it('asks before the server register or an import replaces an unsaved server edit
     await page.getByRole('button', { name: 'New server' }).click();
     await page.getByLabelText('Archived').click();
     await expect.element(page.getByLabelText('Archived')).not.toBeChecked();
+    const setup = page.getByRole('button', { name: 'Setup guide' });
+    await setup.click();
     await expect.element(command).toHaveValue('local-docs');
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
     confirm.mockReturnValue(true);
+    await setup.click();
+    await expect.element(page.getByRole('button', { name: 'Add HTTPS server' })).toBeVisible();
+    await expect.element(command).not.toBeInTheDocument();
+    await open(root, 'docs');
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await open(root, 'sentry');
     await expect.element(command).not.toBeInTheDocument();
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);

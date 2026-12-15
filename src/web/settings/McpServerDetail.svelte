@@ -461,7 +461,7 @@
                 </div>
               {/if}
               <ul class="declared">
-                {#each latest.declaredTools.filter((item) => !role || item.roles?.includes(role)) as tool (tool.name)}
+                {#each latest.declaredTools.filter((item) => !role || item.roles === undefined || item.roles.includes(role)) as tool (tool.name)}
                   {@const pips = rolePips(tool.roles)}
                   <li class="declared-specimen">
                     <div class="specimen-top">
