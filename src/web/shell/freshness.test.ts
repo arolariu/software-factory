@@ -65,6 +65,7 @@ it('formats unavailable and invalid timestamps without inventing a time', () => 
 });
 
 it('renders Freshness component states for null, unavailable, stale, and read', async () => {
+  await page.viewport(1080, 720);
   target = document.createElement('div');
   document.body.append(target);
 
@@ -82,4 +83,7 @@ it('renders Freshness component states for null, unavailable, stale, and read', 
   await expect.element(page.getByText('Stale since', { exact: true })).toBeVisible();
   expect(target.querySelector('.mark.stale')).not.toBeNull();
   expect(target.querySelector('time')?.getAttribute('datetime')).toBe(sameDayIso);
+  await page.viewport(390, 844);
+  await expect.element(page.getByText('Stale', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Stale since', { exact: true })).not.toBeVisible();
 });

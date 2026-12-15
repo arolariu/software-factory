@@ -12,9 +12,9 @@
 </div>
 
 <style>
-  .page-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); margin-block-end: var(--space-4); }
+  .page-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-block-end: var(--space-3); overflow-wrap: anywhere; }
   h1 { margin: 0; font-size: var(--text-title); font-weight: 680; line-height: 1.25; letter-spacing: -.02em; }
-  .controls, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+  .controls, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-inline-size: 0; }
   .context { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   .actions { margin-inline-start: auto; }
 </style>

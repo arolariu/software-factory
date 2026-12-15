@@ -1,6 +1,8 @@
 <script lang="ts">
   import { shortcuts, type ShortcutMode } from './preferences.svelte.js';
 
+  const { compact = false }: { compact?: boolean } = $props();
+
   type ShortcutKeyId = 'search' | 'scope' | 'go' | 'help' | 'palette';
 
   const options: readonly { value: ShortcutMode; title: string; label: string; summary: string }[] = [
@@ -45,12 +47,14 @@
   }
 </script>
 
-<fieldset class="shortcut-setting">
-  <legend>Keyboard shortcuts</legend>
+<fieldset class="shortcut-setting" class:compact>
+  <legend>{compact ? 'Single-key shortcuts' : 'Keyboard shortcuts'}</legend>
+  {#if !compact}
   <div class="intro-row">
     <p class="muted intro">Single-key shortcuts help keyboard users, but speech input can trigger them by accident.</p>
     <span class="chip">Saved in this browser</span>
   </div>
+  {/if}
 
   <div class="modes">
     {#each options as option (option.value)}
@@ -67,6 +71,7 @@
     {/each}
   </div>
 
+  {#if !compact}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div class="sandbox" role="region" aria-label="Interactive shortcut preview" onkeydown={onSandboxKeydown}>
     <div class="key-rack">
@@ -132,6 +137,7 @@
     <kbd class="mini">Space</kbd> inspect issue ·
     <kbd class="mini">Esc</kbd> close
   </p>
+  {/if}
 </fieldset>
 
 <style>
@@ -155,6 +161,13 @@
   .mode-row { display: flex; align-items: center; gap: var(--space-2); color: var(--ink); font-weight: 700; }
   .mode-title { font-size: var(--text-body); }
   .mode-desc { color: var(--muted); font-size: var(--text-label); padding-inline-start: 22px; }
+  .compact { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .compact legend { float: left; margin: 0; font-size: var(--text-body); }
+  .compact .modes { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .compact .mode-card { padding: var(--space-1) var(--space-3); background: var(--surface); }
+  .compact .selected { background: var(--selection); color: var(--action-hover); }
+  .compact .mode-card:focus-within { outline: 2px solid var(--link); outline-offset: 1px; }
+  .compact .mode-desc { display: none; }
   input[type='radio'] { flex: none; inline-size: 15px; block-size: 15px; min-height: auto; margin: 0; padding: 0; accent-color: var(--action); }
   .sandbox {
     display: flex;

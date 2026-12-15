@@ -15,8 +15,9 @@ import { openDatabase } from '../server/persistence/open.js';
 const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
 
 async function fitsEachWidth(page: Page, name: string) {
-  for (const width of [1080, 390, 320]) {
-    await page.setViewportSize({ width, height: 720 });
+  for (const width of [1440, 1080, 616, 390, 320]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 720 });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     expect(await page.evaluate(scrollsSideways), `${name} at ${width} CSS px`).toBe(false);
   }
 }
@@ -58,6 +59,23 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await page.keyboard.type('ins');
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/insights$/);
+});
+
+test('keeps shortcuts, pairing and alternate entry points usable without signing in', async ({ page }) => {
+  await page.goto('/setup');
+  await expect(page.getByLabel('Host pairing code')).toBeVisible();
+  const shortcuts = page.getByRole('contentinfo').getByRole('button', { name: 'Keyboard shortcuts' });
+  await shortcuts.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(shortcuts).toBeFocused();
+  await fitsEachWidth(page, 'Setup');
+  for (const [url, name] of [['/active-sessions', 'Active Sessions'], ['/missing', 'Page not found']] as const) {
+    await page.goto(url);
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+    await fitsEachWidth(page, name);
+  }
 });
 
 test('generates and edits a skill before explicitly saving it', async ({ page }) => {

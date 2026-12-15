@@ -2240,7 +2240,7 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
         });
       }
       if (url.startsWith('/api/runs?')) return Response.json({ items: [], nextCursor: null });
-      if (url.startsWith('/api/settings/') || url === '/api/skills' || url === '/api/mcp-servers') {
+      if (url.startsWith('/api/settings/')) {
         return Response.json({ items: [] });
       }
       if (url.startsWith('/api/insights?')) return Response.json(insightsSummary);

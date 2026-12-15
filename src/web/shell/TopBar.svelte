@@ -21,5 +21,17 @@
   .end { margin-inline-start: auto; }
   .menu { display: none; place-items: center; inline-size: var(--control); padding: 0; }
   svg { inline-size: 16px; block-size: 16px; }
-  @media (max-width: 767.98px) { .menu { display: inline-grid; } }
+  @media (max-width: 1240px) {
+    header, .start, .end { gap: var(--space-2); }
+    header { padding-inline: var(--space-3); }
+    .start { flex-wrap: nowrap; }
+  }
+  @media (max-width: 767.98px) {
+    .menu { display: inline-grid; }
+    .start { flex: 1; }
+    .end { max-inline-size: 100%; }
+  }
+  @media (max-width: 640px) {
+    .end { flex-basis: 100%; justify-content: space-between; gap: var(--space-1); }
+  }
 </style>

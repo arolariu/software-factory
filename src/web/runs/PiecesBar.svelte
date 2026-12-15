@@ -36,8 +36,8 @@
 {/if}
 
 <style>
-  .pieces-bar { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap; }
-  .segments { display: inline-flex; align-items: center; gap: 2px; }
+  .pieces-bar { display: inline-flex; align-items: center; max-inline-size: 100%; gap: var(--space-2); white-space: nowrap; }
+  .segments { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; min-inline-size: 0; }
   .seg {
     display: inline-block;
     inline-size: 9px;
@@ -48,11 +48,8 @@
   }
   .seg[data-tone='merged'] { border-color: var(--green-mark); background: var(--green-mark); }
   .seg[data-tone='ready'] { border-color: var(--green-mark); background: var(--green-fill); }
-  .seg[data-tone='working'] { border-color: var(--blue-mark); background: var(--blue-mark); color: var(--blue-mark); animation: sf-pulse 2.2s ease-in-out infinite; }
-  .seg[data-tone='decision'] { border-color: var(--amber-mark); background: var(--amber-mark); color: var(--amber-mark); animation: sf-pulse 2.2s ease-in-out infinite; }
-  @media (prefers-reduced-motion: reduce) {
-    .seg[data-tone='working'], .seg[data-tone='decision'] { animation: none; }
-  }
+  .seg[data-tone='working'] { border-color: var(--blue-mark); background: var(--blue-mark); color: var(--blue-mark); }
+  .seg[data-tone='decision'] { border-color: var(--amber-mark); background: var(--amber-mark); color: var(--amber-mark); }
   .seg[data-tone='failed'] { border-color: var(--red-mark); background: var(--red-mark); }
   .seg[data-tone='action'] { border-color: var(--ink); background: var(--surface); }
   .seg[data-tone='waiting'] { border-color: var(--slate-mark); background: var(--surface); }

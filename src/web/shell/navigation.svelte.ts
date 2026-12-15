@@ -6,6 +6,7 @@ export interface Navigation {
   readonly url: URL;
   readonly state: unknown;       // the current entry's history.state
   readonly visit: number;        // increases on every navigation that remounts the page
+  guardLeave(unsafe: () => boolean): () => void;
   go(href: string, options?: { replace?: boolean; remount?: boolean; state?: unknown }): void;
   sync(): void;                  // a page changed the URL itself with pushState or replaceState
   dispose(): void;
@@ -38,21 +39,41 @@ export function createNavigation(): Navigation {
   let url = $state.raw(new URL(location.href));
   let state = $state.raw<unknown>(history.state);
   let visit = $state(0);
+  const guards = new Set<() => boolean>();
+  const unsafe = () => [...guards].some((guard) => guard());
+  const leave = () => !unsafe() || window.confirm('Discard unsaved changes and leave this page?');
+  const unload = (event: BeforeUnloadEvent) => {
+    if (unsafe()) event.preventDefault();
+  };
   const sync = () => {
     url = new URL(location.href);
     state = history.state;
   };
   const onPopState = () => {
+    if ((location.pathname !== url.pathname || location.search !== url.search) && !leave()) {
+      history.pushState(state, '', url);
+      return;
+    }
     const from = routeTemplateOf(url);
+    // Back can revisit another bookmarked scope without changing the page component.
+    if (typeof history.state?.queue === 'string' && location.pathname === url.pathname && location.search !== url.search) {
+      visit += 1;
+    }
     sync();
     recordNavigation(from, routeTemplateOf(url), 'popstate');
   };
   addEventListener('popstate', onPopState);
+  addEventListener('beforeunload', unload);
   return {
+    guardLeave(guard) {
+      guards.add(guard);
+      return () => { guards.delete(guard); };
+    },
     get url() { return url; },
     get state() { return state; },
     get visit() { return visit; },
     go(href, { replace = false, remount = true, state: entry = null } = {}) {
+      if (remount && !leave()) return;
       const from = routeTemplateOf(url);
       const next = new URL(href, location.href);
       // Like a link to the page already shown, going to the current address replaces its entry.
@@ -66,6 +87,10 @@ export function createNavigation(): Navigation {
       }
     },
     sync,
-    dispose: () => removeEventListener('popstate', onPopState),
+    dispose() {
+      guards.clear();
+      removeEventListener('beforeunload', unload);
+      removeEventListener('popstate', onPopState);
+    },
   };
 }

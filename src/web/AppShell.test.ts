@@ -694,6 +694,47 @@ it('checks one connection from the repository picker', async () => {
   await expect.element(check).not.toBeInTheDocument();
 });
 
+it('ignores a pending manual access check when Settings refreshes to a different owner', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const unchecked = { ...catalog, access: 'unchecked' };
+  let switched = false;
+  let checkSignal: AbortSignal | null | undefined;
+  show('/settings', undefined, (url, init) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    if (url === '/api/me') return Response.json({
+      user: { id: switched ? 'second' : 'first', displayName: switched ? 'Second' : 'First', avatarUrl: null }, accounts: [],
+    });
+    if (url === '/api/settings/instance') return Response.json({ version: 1, repositoryEnabled: true, teamRuns: 'off', copilotEnabled: true });
+    if (url === '/api/copilot/accounts') return Response.json({
+      items: [{ id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: switched ? 'work' : null,
+    });
+    if (url === '/api/copilot/accounts/default') {
+      switched = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url === '/api/access-checks' && init?.body !== '{}') {
+      checkSignal = init?.signal;
+      return pending.promise;
+    }
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items: [switched ? portal : unchecked] });
+    return new Response(null, { status: 409 });
+  });
+  const scope = page.getByRole('banner').getByRole('button', { name: 'All repositories' });
+  await scope.click();
+  await picker().getByRole('button', { name: 'Check access to contoso/catalog-api' }).click();
+  await vi.waitFor(() => expect(checkSignal?.aborted).toBe(false));
+  await userEvent.keyboard('{Escape}');
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await expect.element(page.getByRole('button', { name: 'Account: Second' })).toBeVisible();
+  pending.resolve(Response.json({ items: [catalog] }));
+  await scope.click();
+  expect(picker().element().textContent).toContain('contoso/web-portal');
+  expect(picker().element().textContent).not.toContain('contoso/catalog-api');
+  expect(checkSignal?.aborted).toBe(true);
+});
+
 it('shows freshness in the top bar for Active Sessions, marks Stale on failed refresh, and omits it on Settings', async () => {
   let reads = 0;
   show('/active-sessions', undefined, (url) => {
@@ -745,6 +786,17 @@ it('opens and closes the command palette on Ctrl+K and the search button, and ru
   await userEvent.keyboard('{Control>}k{/Control}');
   await dialog.getByRole('option', { name: 'Insights' }).click();
   await expect.poll(where).toBe('/insights?repo=rb');
+});
+
+it('changes the shortcut mode from the signed-out footer and restores focus', async () => {
+  show('/overview');
+  const trigger = page.getByRole('button', { name: 'Keyboard shortcuts', exact: true });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await dialog.getByRole('radio', { name: /^Require Alt/ }).click();
+  expect(shortcuts.mode).toBe('modifier');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
 });
 
 it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt mode', async () => {
@@ -972,11 +1024,24 @@ it('does not let an older account-list refresh replace a newer default selection
 
 it('signs out through the account menu, stops access checks, and goes to Settings', async () => {
   const logouts: (HeadersInit | undefined)[] = [];
+  const pending = Promise.withResolvers<Response>();
+  const access = Promise.withResolvers<Response>();
+  let checkSignal: AbortSignal | null | undefined;
+  let signal: AbortSignal | null | undefined;
   show('/settings/skills', undefined, (url, init?: RequestInit) => {
+    if (url === '/api/settings/mcp-servers') {
+      signal = init?.signal;
+      return pending.promise;
+    }
+    if (url === '/api/settings/agents') return new Response(null, { status: 503 });
     if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
     if (url === '/api/connections') return Response.json({ items: [catalog] });
     if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'logout-tok' });
+    if (url === '/api/access-checks') {
+      checkSignal = init?.signal;
+      return access.promise;
+    }
     if (url === '/api/auth/logout') {
       logouts.push(init?.headers);
       return new Response(null, { status: 204 });
@@ -986,11 +1051,19 @@ it('signs out through the account menu, stops access checks, and goes to Setting
   const account = page.getByRole('button', { name: 'Account: Test User', exact: true });
   await expect.element(account).toBeVisible();
   await vi.waitFor(() => expect(footer()?.textContent).toContain('1 repository · 0 Copilot accounts'));
+  await expect.element(rail().getByRole('link', { name: /Agents.*count unavailable/ })).toBeVisible();
   await account.click();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await vi.waitFor(() => expect(logouts).toEqual([{ 'X-CSRF-Token': 'logout-tok' }]));
   await expect.poll(where).toBe('/settings');
+  expect(signal?.aborted).toBe(true);
+  pending.resolve(Response.json({ items: [{}], nextCursor: null }));
+  access.resolve(Response.json({ items: [catalog] }));
   await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect.element(railLink('MCP servers')).toBeVisible();
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  expect(picker().element().textContent).not.toContain('contoso/catalog-api');
+  expect(checkSignal?.aborted).toBe(true);
   expect(footer()?.querySelector('.summary')).toBeNull();
 });
 
@@ -1023,8 +1096,11 @@ it('keeps a long repository name inside 320 CSS px', async () => {
 it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
   show('/overview?repo=rb', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog, portal] });
-    if (url === '/api/skills') return Response.json({ items: [{ name: 'a' }, { name: 'b' }] });
-    if (url === '/api/mcp-servers') return Response.json({ items: [{ name: 'm1' }] });
+    if (url === '/api/settings/skills') return Response.json({ items: Array(20).fill({}), nextCursor: 'more' });
+    if (url === '/api/settings/plugins?archived=false') return Response.json({
+      items: [{ needsSecret: false }, { needsSecret: true }, { needsSecret: true }], nextCursor: 'more',
+    });
+    if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
     if (url.startsWith('/api/runs')) {
       return Response.json({
         days: 7, repositories: [], unchecked: [], runs: [],
@@ -1042,6 +1118,7 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   });
   const pill = page.getByRole('button', { name: '2 need you', exact: true });
   await expect.element(pill).toBeVisible();
+  await expect.element(rail().getByRole('link', { name: /Plugins.*2\+ needing secret/ })).toBeVisible();
   await expect.element(pill).toHaveAttribute('data-decision', 'true');
   const creditsLink = page.getByRole('link', { name: '≥ 46.2 AI credits this week', exact: true });
   const tooltipText = 'Estimated ≈ $0.46 USD (1 AI credit = $0.01)';
@@ -1060,12 +1137,17 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await page.getByRole('tooltip').hover();
   await expect.element(page.getByRole('tooltip')).toBeVisible();
   await expect.element(rail().getByText('2', { exact: true }).first()).toBeVisible();
+  await expect.element(railLink('Skills 20+')).toBeVisible();
+  await expect.element(railLink('MCP servers 1')).toBeVisible();
+  await page.viewport(390, 844);
+  expect(target.querySelector('header')!.getBoundingClientRect().height).toBeLessThanOrEqual(84);
   await pill.click();
   await expect.poll(where).toBe('/runs?needs=1');
   await expect.poll(scopeLabel).toBe('All repositories');
   await unmount(app!);
 
   // Action-only needs-you pill with unchecked repos, then calm in-flight muted rail count
+  await page.viewport(1080, 720);
   show('/overview', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
     if (url.startsWith('/api/runs')) {
@@ -1293,12 +1375,12 @@ it('handles malformed or failing session, summary, skills, MCP, access-check, an
   await expect.element(page.getByText('Credits unavailable', { exact: true })).toBeVisible();
   await unmount(app!);
 
-  // Rejecting /api/runs, /api/skills, /api/mcp-servers, non-array background & manual access checks, and manual check 503/401
+  // Rejecting summary and catalog reads, non-array background & manual access checks, and manual check 503/401
   const uncheckedCatalog = { ...catalog, access: 'unchecked' };
   let accessCall = 0;
   show('/statistics', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog] });
-    if (url === '/api/runs?range=7d' || url === '/api/skills' || url === '/api/mcp-servers') {
+    if (url === '/api/runs?range=7d' || url === '/api/settings/skills' || url === '/api/settings/mcp-servers') {
       return Promise.reject(new Error('offline'));
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });

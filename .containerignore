@@ -477,6 +477,8 @@ src/web/shell/**
 !src/web/shell/Freshness.svelte
 !src/web/shell/PageHeader.svelte
 !src/web/shell/PageHeader.test.ts
+!src/web/shell/PaneDivider.svelte
+!src/web/shell/PaneDivider.test.ts
 !src/web/shell/PlaceholderPage.svelte
 !src/web/shell/Rail.svelte
 !src/web/shell/RailCredits.svelte

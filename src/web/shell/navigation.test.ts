@@ -57,6 +57,28 @@ it('keeps the page mounted with remount: false', () => {
   expect(navigation.visit).toBe(0);
 });
 
+it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {
+  navigation.go('/editing');
+  const release = navigation.guardLeave(() => true);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    navigation.go('/other');
+    expect(where()).toBe('/editing');
+    history.replaceState(null, '', '/editing#section');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(navigation.url.hash).toBe('#section');
+    await back();
+    expect(where()).toBe('/editing');
+    confirm.mockReturnValue(true);
+    navigation.go('/other');
+    expect(where()).toBe('/other');
+    release();
+    confirm.mockReturnValue(false);
+    navigation.go('/free');
+    expect(where()).toBe('/free');
+  } finally { confirm.mockRestore(); }
+});
+
 it('reads the address and state a page pushed itself', () => {
   history.pushState({ scope: 'ra' }, '', '/pushed?view=x');
   expect(navigation.url.pathname).toBe('/start');

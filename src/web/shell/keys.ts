@@ -89,27 +89,74 @@ export function shortcutLabel(key: '/' | 'R' | 'G' | '?', mode: ShortcutMode): s
   return mode === 'modifier' ? `Alt ${key}` : key;
 }
 
+function available(control: HTMLElement) {
+  return !control.matches(':disabled, [aria-disabled="true"]') && control.checkVisibility({ visibilityProperty: true });
+}
+
+export function keyboardScroll(node: HTMLElement) {
+  function onKeydown(event: KeyboardEvent) {
+    if (event.target !== node || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
+    event.preventDefault();
+  }
+  node.addEventListener('keydown', onKeydown);
+  return { destroy: () => node.removeEventListener('keydown', onKeydown) };
+}
+
+export function tabKeys(node: HTMLElement, choose: (index: number) => void) {
+  function onKeydown(event: KeyboardEvent) {
+    const { target, key } = event;
+    if (!(target instanceof Element) || isEditable(target) || event.altKey || event.metaKey || event.ctrlKey ||
+        target.closest('[role="tablist"]') !== node) return;
+    const vertical = node.getAttribute('aria-orientation') === 'vertical';
+    const forward = key === (vertical ? 'ArrowDown' : 'ArrowRight');
+    if (!forward && key !== (vertical ? 'ArrowUp' : 'ArrowLeft') && key !== 'Home' && key !== 'End') return;
+    const tabs = [...node.querySelectorAll<HTMLElement>('[role="tab"]')]
+      .filter((tab) => tab.closest('[role="tablist"]') === node);
+    const enabled = tabs.filter(available);
+    const current = enabled.findIndex((tab) => tab.contains(target));
+    if (current < 0) return;
+    const next = key === 'Home' ? 0 : key === 'End' ? enabled.length - 1
+      : (current + (forward ? 1 : -1) + enabled.length) % enabled.length;
+    const tab = enabled[next]!;
+    event.preventDefault();
+    tab.focus();
+    choose(tabs.indexOf(tab));
+  }
+  node.addEventListener('keydown', onKeydown);
+  return {
+    update(next: typeof choose) { choose = next; },
+    destroy() { node.removeEventListener('keydown', onKeydown); },
+  };
+}
+
 export function listKeys(node: HTMLElement): { destroy(): void } {
   function onKeydown(event: KeyboardEvent) {
-    if (event.ctrlKey || event.metaKey || event.altKey || isEditable(event.target)) return;
-    const rows = [...node.children].filter((child): child is HTMLLIElement => child.tagName === 'LI');
-    if (!rows.length) return;
-    const currentRow = event.target instanceof Element ? rows.find((row) => row.contains(event.target as Node)) : undefined;
+    const { target } = event;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || isEditable(target)) return;
     const key = event.key.toLowerCase();
+    if (!['j', 'k', 'escape'].includes(key)) return;
+    const rows = [...node.querySelectorAll<HTMLElement>('[data-row-primary]')]
+      .filter((control) => control.closest('li, tr')?.parentElement === node && available(control));
+    if (!rows.length) return;
+    const row = target instanceof Element ? target.closest('li, tr') : null;
+    if (row && row.parentElement !== node) return;
+    const index = rows.findIndex((control) => {
+      const owner = control.closest('li, tr');
+      return owner === row || (row?.tagName === 'TR' && owner === row.previousElementSibling &&
+        !row.querySelector('[data-row-primary]') && control.getAttribute('aria-expanded') === 'true');
+    });
     if (key === 'j' || key === 'k') {
       event.preventDefault();
-      const index = currentRow ? rows.indexOf(currentRow) : -1;
       const next = index === -1
         ? (key === 'j' ? 0 : rows.length - 1)
         : Math.min(rows.length - 1, Math.max(0, index + (key === 'j' ? 1 : -1)));
-      rows[next]?.querySelector<HTMLElement>('[data-row-primary]')?.focus();
-    } else if (event.key === 'Escape' && currentRow) {
-      const expanded = currentRow.querySelector<HTMLElement>('[aria-expanded="true"]');
-      if (expanded) {
-        event.preventDefault();
-        expanded.click();
-        expanded.focus();
-      }
+      rows[next]!.focus();
+    } else if (rows[index]?.getAttribute('aria-expanded') === 'true') {
+      event.preventDefault();
+      rows[index]!.click();
+      rows[index]!.focus();
     }
   }
   node.addEventListener('keydown', onKeydown);
