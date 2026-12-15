@@ -1,16 +1,27 @@
+<script module lang="ts">
+  import type { RunStage, TimeRange } from '../runs/control-room-client.js';
+  import { defineQueue } from '../shell/context.js';
+
+  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null }>();
+</script>
+
 <script lang="ts">
   import When from '../format/When.svelte';
   import {
-    conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
-    stageLabel, timeRangeLabel, timeRanges, type ControlRoomRun, type RunStage, type RunsOverview, type TimeRange,
+    activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
+    stageLabel, stageOccupancy, timeRangeLabel, timeRanges, type ControlRoomRun, type RunDetail, type RunsOverview,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import { readRun } from '../runs/run-api.js';
+  import { workModeText } from '../runs/labels.js';
+  import { listKeys } from '../shell/keys.js';
   import PiecesBar from '../runs/PiecesBar.svelte';
   import { plural, scopeContextLabel } from '../work/scope-sync.js';
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
   import PageHeader from '../shell/PageHeader.svelte';
+  import ShareRing from '../shell/ShareRing.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
@@ -31,19 +42,38 @@
   const modelColors = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)'] as const;
   const colorAt = (index: number) => modelColors[Math.min(index, modelColors.length - 1)]!;
 
-  let range = $state<TimeRange>('7d');
-  let selectedStage = $state<RunStage | null>(null);
+  const { saved, remember } = useOverview(() => ({ range, selectedStage }));
+  let range = $state<TimeRange>(saved?.range ?? '7d');
+  let selectedStage = $state<RunStage | null>(saved?.selectedStage ?? null);
   const loader = createPageLoader<RunsOverview>(
     async (signal) => ({ data: await readRunsOverview(range, signal, shell.scope) }),
     'Overview data could not be loaded. Try again.',
     { watchScope: true, pollMs: 30_000 },
   );
 
+  const projection = $derived(loader.data && scopeOverview(loader.data, shell.scope));
+  const next = $derived(projection?.queue[0]);
+  const planRun = $derived(next?.item.type === 'plan_approval' ? next.run.runId : null);
+  const revision = $derived(next?.run.planRevisions);
+  let plan = $state.raw<RunDetail['plan'] | undefined>();
+  $effect(() => {
+    plan = undefined;
+    const version = revision;
+    if (!planRun) return;
+    const controller = new AbortController();
+    void readRun(planRun, controller.signal).then((detail) => {
+      if (!controller.signal.aborted) {
+        plan = detail.run?.runId === planRun && detail.plan?.revision === version && !detail.plan?.decision ? detail.plan : null;
+      }
+    }, () => { if (!controller.signal.aborted) plan = null; });
+    return () => controller.abort();
+  });
+
   const context = $derived.by(() => {
     const uncheckedCount = loader.data ? loader.data.unchecked.length : 0;
     const checkedCount = loader.data ? loader.data.repositories.length : 0;
     const scopeText = scopeContextLabel(shell.scope, shell.scopeName, checkedCount, checkedCount + uncheckedCount);
-    return `${timeRangeLabel(range)} · ${scopeText} · your runs only`;
+    return `${scopeText} · your runs only`;
   });
 
   function settledConflict(run: ControlRoomRun): string | null {
@@ -92,8 +122,8 @@
       </select>
     {/snippet}
     {#snippet actions()}
-      <a class="control-link" href="/issues?new=1">✨ New work item</a>
-      <a class="primary" href="/runs">🚀 Open runs</a>
+      <a class="control-link" href="/issues?new=1">New work item</a>
+      <a class="primary" href="/runs">Open runs</a>
     {/snippet}
   </PageHeader>
 
@@ -116,18 +146,20 @@
     </div>
   {:else}
     {@const overview = loader.data}
-    {@const scoped = scopeOverview(overview, shell.scope)}
+    {@const scoped = projection!}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
     {@const s = scoped.summary}
-    {@const stageCounts = pipelineStages.map((stage) => ({ ...stage, count: scoped.inFlight.filter((run) => run.stage === stage.id).length }))}
-    {@const heldCount = scoped.inFlight.filter((run) => run.stage === 'held').length}
-    {@const visibleInFlight = scoped.inFlight
+    {@const outcomes = [
+      { name: 'Merged', n: s.prsMerged, color: 'var(--green-mark)' },
+      { name: 'Closed unmerged', n: s.prsClosedUnmerged, color: 'var(--slate-mark)' },
+    ]}
+    {@const counts = stageOccupancy(scoped.inFlight)}
+    {@const matching = scoped.inFlight
       .filter((run) => selectedStage === null || run.stage === selectedStage)
-      .toSorted((left, right) => runProgressRank(right) - runProgressRank(left) || right.updatedAt.localeCompare(left.updatedAt))
-      .slice(0, 8)}
+      .toSorted((left, right) => runProgressRank(right) - runProgressRank(left) || right.updatedAt.localeCompare(left.updatedAt))}
+    {@const visibleInFlight = matching.slice(0, 8)}
     {@const totalModelCredits = overview.summary.models.reduce((sum, item) => sum + (item.credits ?? 0), 0)}
-    {@const sparkMax = Math.max(1, ...overview.summary.dailyRunsInFlight.map((d) => d.count))}
     {@const showOnboarding = (connectionsCount === 0 && overview.runs.length === 0) || copilotCount === 0}
     {#if loader.errorText}
       <p class="notice" role="alert">{loader.errorText} <button type="button" class="quiet-action" onclick={() => void loader.load()}>Retry</button></p>
@@ -175,15 +207,7 @@
     <section class="sheet summary-strip" aria-label="Factory summary" data-numeric>
       <div class="metric">
         <span class="metric-label">Runs in flight</span>
-        <div class="metric-row">
-          <span class="metric-value">{s.runsInFlight}</span>
-          <svg class="sparkline" viewBox="0 0 56 18" aria-hidden="true">
-            {#each overview.summary.dailyRunsInFlight as point, idx (point.date)}
-              {@const h = Math.max(2, Math.round((point.count / sparkMax) * 16))}
-              <rect x={idx * 8} y={18 - h} width="5" height={h} rx="1" fill="var(--chart-1)" opacity={idx === overview.summary.dailyRunsInFlight.length - 1 ? 1 : 0.65} />
-            {/each}
-          </svg>
-        </div>
+        <span class="metric-value">{s.runsInFlight}</span>
         <span class="metric-sub muted">{plural(s.activeSessions, 'session working', 'sessions working')}</span>
       </div>
 
@@ -220,7 +244,7 @@
       </div>
 
       <div class="metric">
-        <span class="metric-label">Credits per merged PR</span>
+        <span class="metric-label">Credits / merged PR</span>
         <span class="metric-value" title={s.medianCreditsPerMergedPr.value === null ? 'Not yet measured' : undefined}>
           {s.medianCreditsPerMergedPr.value === null ? '—' : fmt.format(s.medianCreditsPerMergedPr.value)}
         </span>
@@ -230,71 +254,116 @@
       </div>
     </section>
 
-    <div class="pipeline-strip" role="group" aria-label="Filter runs in flight by stage">
-      <button type="button" class="stage-btn" aria-pressed={selectedStage === null} onclick={() => { selectedStage = null; }}>
-        <span>All in flight</span>
-        <span class="stage-count" data-numeric>{scoped.inFlight.length}</span>
-      </button>
-      {#each stageCounts as stage (stage.id)}
-        <button type="button" class="stage-btn" aria-pressed={selectedStage === stage.id}
-          onclick={() => { selectedStage = selectedStage === stage.id ? null : stage.id; }}>
-          <span>{stage.label}</span>
-          <span class="stage-count" data-numeric>{stage.count}</span>
-        </button>
-      {/each}
-      {#if heldCount > 0}
-        <button type="button" class="stage-btn" aria-pressed={selectedStage === 'held'}
-          onclick={() => { selectedStage = selectedStage === 'held' ? null : 'held'; }}>
-          <span>Held</span>
-          <span class="stage-count" data-numeric>{heldCount}</span>
-        </button>
-      {/if}
-    </div>
-
+    {#if scoped.otherNeedsYouRuns > 0}
+      <p class="notice cross-scope">
+        {`${plural(scoped.otherNeedsYouRuns, 'more run needs', 'more runs need')} you in other repositories.`}
+        <button type="button" class="quiet-action" onclick={() => shell.setScope(null)}>Show all repositories</button>
+      </p>
+    {/if}
     <div class="columns">
+      <section class="sheet decision-pane" aria-labelledby={`${uid}-decision`}>
+        <div class="section-head">
+          <h2 id={`${uid}-decision`}>
+            {#if next?.item.kind === 'decision'}<span class="decision-mark" aria-hidden="true"></span>{/if}
+            {next?.item.kind === 'action' ? 'Next action' : 'Next decision'}
+          </h2>
+          {#if next}<span class="age muted">Waiting <When at={next.item.since} /></span>{/if}
+        </div>
+        {#if next}
+          {@const run = next.run}
+          <div class="queue-row evidence">
+            <div class="queue-chips">
+              <a href={run.issueUrl} target="_blank" rel="noreferrer">{run.repoName} #{run.workItemKey}</a>
+              <StatusChip status={{ family: pendingFamily(next.item.kind), label: next.item.label }} />
+              {#if isMirroredRun(run.ownership, run.state)}<span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>{/if}
+            </div>
+            <h3>{run.title}</h3>
+            <div class="facts muted">
+              <span>{next.item.detail}</span>
+              <span>{workModeText(run.workMode)}</span>
+              <span>{run.usage.measured === null ? 'Not yet measured' : `${formatCreditsCompact(run.usage)} credits`}</span>
+              {#if run.pull}<span>PR #{run.pull.number} · {pullStatusChip(run.pull.status)}</span>{/if}
+            </div>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (bounded plan and piece evidence scrolls independently) -->
+            <div class="revision" role="region" aria-label="Decision evidence" tabindex="0">
+              {#if planRun}
+                {#if plan}
+                  <h4>Plan summary · v{plan.revision}</h4>
+                  <p>{plan.summary}</p>
+                  <ol>
+                    {#each plan.pieces as piece (piece.id)}
+                      <li><strong>{piece.title}</strong><p class="muted">{piece.scope}</p></li>
+                    {/each}
+                  </ol>
+                {:else}
+                  <p class="muted">{plan === undefined ? 'Loading the plan…' : 'Revision unavailable. Open the run to check the latest plan.'}</p>
+                {/if}
+              {:else}
+                {#if run.attention?.note}<p>{run.attention.note}</p>{/if}
+                {#if run.pieces.length}
+                  <h4>Piece progress</h4>
+                  <ol>
+                    {#each run.pieces as piece (piece.id)}
+                      <li><strong>{piece.title}</strong><p class="muted">{piece.state.replaceAll('_', ' ')} · {piece.checks ?? 'No check results'}</p></li>
+                    {/each}
+                  </ol>
+                {/if}
+              {/if}
+            </div>
+            <div class="actions">
+              <a class={next.item.kind === 'decision' ? 'primary' : 'control-link'} use:remember={'next'} href={next.href}
+                target={next.external ? '_blank' : undefined} rel="noreferrer">{next.item.actionLabel}</a>
+              <a class="control-link" use:remember={'decision'} href={`/runs/${encodeURIComponent(run.runId)}`}>Open run</a>
+              {#if run.pull}<a class="control-link" href={run.pull.url} target="_blank" rel="noreferrer">
+                <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24"><path d={icons['pull-requests']} /></svg>View PR
+              </a>{/if}
+            </div>
+          </div>
+        {:else}
+          <div class="calm-empty">
+            <h3>Nothing needs you right now.</h3>
+            <p class="muted">{unchecked.length ? 'Check access to include unavailable repositories.' : 'No outstanding requests in this scope.'}</p>
+            <a class="control-link" href="/issues">Browse issues</a>
+          </div>
+        {/if}
+      </section>
       <div class="primary-col">
         <section class="sheet queue-card" aria-labelledby={`${uid}-needs`}>
           <div class="section-head">
             <div class="head-title">
-              <h2 id={`${uid}-needs`}>Needs you</h2>
-              {#if scoped.queue.length > 0}
-                <span class="count-badge" data-decision={String(s.needsYouHasDecision)} data-numeric>{scoped.queue.length}</span>
+              <h2 id={`${uid}-needs`}>Also needs you</h2>
+              {#if scoped.queue.length > 1}
+                <span class="count-badge" data-decision={String(scoped.queue[1]?.item.kind === 'decision')} data-numeric>{scoped.queue.length - 1}</span>
               {/if}
             </div>
             <a class="more" href="/runs?needs=1">Open queue →</a>
           </div>
-          {#if scoped.otherNeedsYouRuns > 0}
-            <p class="notice cross-scope">
-              {`${plural(scoped.otherNeedsYouRuns, 'more run needs', 'more runs need')} you in other repositories.`}
-              <button type="button" class="quiet-action" onclick={() => shell.setScope(null)}>Show all repositories</button>
-            </p>
-          {/if}
-          {#if scoped.queue.length === 0}
-            <p class="calm-empty muted">✨ Nothing needs you right now.</p>
+          {#if scoped.queue.length < 2}
+            <p class="calm-empty muted">No other requests in this scope.</p>
           {:else}
-            <ul class="queue-list compact-list">
-              {#each scoped.queue as entry (`${entry.run.runId}:${entry.item.id}`)}
-                {@const btnClass = entry.item.kind === 'decision' ? 'primary action-btn' : 'control-link action-btn'}
+            <ul class="queue-list compact-list" use:listKeys>
+              {#each scoped.queue.slice(1) as entry (`${entry.run.runId}:${entry.item.id}`)}
                 <li class="queue-row">
                   <span class="queue-chips">
+                    <span class="muted">{entry.run.repoName}</span>
                     <StatusChip status={{ family: pendingFamily(entry.item.kind), label: entry.item.label }} />
+                    <span class="muted">{entry.item.detail}</span>
                     {#if isMirroredRun(entry.run.ownership, entry.run.state)}
                       <span class="chip mirrored-badge">{mirroredDeviceLabel(entry.run.ownership)}</span>
                     {/if}
                   </span>
-                  <a class="run-title" href={`/runs/${encodeURIComponent(entry.run.runId)}`}>
+                  <a class="run-title" data-row-primary use:remember={entry.item.id} href={`/runs/${encodeURIComponent(entry.run.runId)}`}>
                     <span class="issue-key" data-numeric>{`#${entry.run.workItemKey}`}</span>
                     <span>{entry.run.title}</span>
                   </a>
-                  <span class="detail muted">{entry.item.detail}</span>
                   <span class="age muted"><When at={entry.item.since} /></span>
                   {#if entry.external}
-                    <a class={btnClass} href={entry.href} target="_blank" rel="noreferrer">
+                    <a class="control-link action-btn" href={entry.href} target="_blank" rel="noreferrer">
                       <span>{entry.item.actionLabel}</span>
                       <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                     </a>
                   {:else}
-                    <a class={btnClass} href={entry.href}>{entry.item.actionLabel}</a>
+                    <a class="control-link action-btn" use:remember={'action'} href={entry.href}>{entry.item.actionLabel}</a>
                   {/if}
                 </li>
               {/each}
@@ -305,8 +374,10 @@
         <section class="sheet runs-card" aria-labelledby={`${uid}-runs`}>
           <div class="section-head">
             <div class="head-title">
-              <h2 id={`${uid}-runs`}>Runs in flight</h2>
-              <span class="muted count-plain" data-numeric>{selectedStage === null ? String(visibleInFlight.length) : `${visibleInFlight.length} · ${stageLabel(selectedStage)}`}</span>
+              <h2 id={`${uid}-runs`}>In progress</h2>
+              <span class="muted count-plain" data-numeric>
+                {visibleInFlight.length}{matching.length > visibleInFlight.length ? ` of ${matching.length}` : ''}{selectedStage ? ` · ${stageLabel(selectedStage)}` : ''}
+              </span>
             </div>
             <a class="more" href={selectedStage ? `/runs?stage=${selectedStage}` : '/runs'}>All runs →</a>
           </div>
@@ -328,40 +399,32 @@
                 <thead>
                   <tr>
                     <th scope="col">Run</th>
-                    <th scope="col">Title</th>
-                    {#if shell.scope === null}<th scope="col">Repository</th>{/if}
                     <th scope="col">Stage</th>
-                    <th scope="col">Pieces</th>
-                    <th scope="col">PR</th>
                     <th scope="col">Credits</th>
-                    <th scope="col">Age</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody use:listKeys>
                   {#each visibleInFlight as run (run.runId)}
                     <tr>
-                      <td class="mono-cell">{`#${run.workItemKey}`}</td>
                       <td class="title-cell">
-                        <a href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title}</a>
+                        <a data-row-primary use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title}</a>
+                        <div class="facts muted">
+                          <span class="mono-cell">{shell.scope === null ? run.repoName : ''} #{run.workItemKey}</span>
+                          {#if run.pull}
+                            <a href={run.pull.url} target="_blank" rel="noreferrer">{`#${run.pull.number}`}</a>
+                            <span>{pullStatusChip(run.pull.status)}</span>
+                          {/if}
+                          <When at={run.updatedAt} />
+                        </div>
                       </td>
-                      {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
                       <td>
                         <StatusChip status={runChip(run)} />
                         {#if isMirroredRun(run.ownership, run.state)}
                           <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
                         {/if}
-                      </td>
-                      <td><PiecesBar pieces={run.pieces} /></td>
-                      <td class="pr-cell">
-                        {#if run.pull}
-                          <a href={run.pull.url} target="_blank" rel="noreferrer">{`#${run.pull.number}`}</a>
-                          <span class="muted">{pullStatusChip(run.pull.status)}</span>
-                        {:else}
-                          <span class="muted">—</span>
-                        {/if}
+                        {#if run.pieces.length}<div><PiecesBar pieces={run.pieces} /></div>{/if}
                       </td>
                       <td title={run.usage.measured === null ? 'Not yet measured' : undefined}>{formatCreditsCompact(run.usage)}</td>
-                      <td class="muted"><When at={run.updatedAt} /></td>
                     </tr>
                   {/each}
                 </tbody>
@@ -370,27 +433,51 @@
           {/if}
         </section>
       </div>
-
-      <aside class="side-col" aria-label="Usage and friction insights">
+    </div>
+    <aside class="side-col" aria-label="Usage and friction insights">
+        <section class="sheet">
+          <div class="section-head"><h2>Stage totals</h2><span class="muted">Now</span></div>
+          <div class="pipeline-strip" role="group" aria-label="Filter runs in flight by stage">
+            <button type="button" class="stage-btn" aria-pressed={selectedStage === null} onclick={() => { selectedStage = null; }}>
+              All in flight <span class="stage-count" data-numeric>{scoped.inFlight.length}</span>
+            </button>
+            {#each activeStages as stage (stage.id)}
+              <button type="button" class="stage-btn" aria-pressed={selectedStage === stage.id}
+                onclick={() => { selectedStage = selectedStage === stage.id ? null : stage.id; }}>
+                {stage.label} <span class="stage-count" data-numeric>{counts.get(stage.id)}</span>
+              </button>
+            {/each}
+          </div>
+        </section>
+        <section class="sheet">
+          <div class="section-head"><h2>Pull request outcomes</h2><span class="muted">{timeRangeLabel(range)}</span></div>
+          <div class="side-body breakdown" data-numeric>
+            <ShareRing label={`Closed pull requests: ${s.prsMerged} merged, ${s.prsClosedUnmerged} unmerged`} parts={outcomes} />
+            <div class="metric-list">
+              <strong>{s.prsMerged + s.prsClosedUnmerged} closed</strong>
+              {#each outcomes as outcome (outcome.name)}
+                <div class="outcome">
+                  <span class="swatch" style:background={outcome.color} aria-hidden="true"></span>
+                  {outcome.name} <strong>{outcome.n}</strong>
+                </div>
+              {/each}
+            </div>
+          </div>
+        </section>
         <CreditsChart days={overview.summary.dailyCredits} totalUnmeasured={overview.summary.credits.unmeasuredSessions}
-          moreHref="/insights" />
+          title={range === '7d' ? 'Weekly usage' : `Credits · ${timeRangeLabel(range)}`} moreHref="/insights" />
 
         <section class="sheet side-card" aria-labelledby={`${uid}-models`}>
           <div class="section-head">
-            <h2 id={`${uid}-models`}>Models used</h2>
+            <h2 id={`${uid}-models`}>Model mix</h2>
           </div>
-          <div class="side-body">
+          <div class="side-body" class:breakdown={totalModelCredits > 0}>
             {#if overview.summary.models.length === 0}
               <p class="muted zero-copy">No model sessions recorded in this period.</p>
             {:else}
               {#if totalModelCredits > 0}
-                <div class="model-bar" aria-hidden="true">
-                  {#each overview.summary.models.slice(0, 4) as item, index (`${item.model}:${item.role}:${item.source}`)}
-                    {#if item.credits !== null && item.credits > 0}
-                      <span class="model-seg" style:flex-grow={item.credits} style:background={colorAt(index)}></span>
-                    {/if}
-                  {/each}
-                </div>
+                <ShareRing label="Model share of measured credits"
+                  parts={overview.summary.models.map((item, index) => ({ name: item.model, n: item.credits ?? 0, color: colorAt(index) }))} />
               {/if}
               <ul class="metric-list" data-numeric>
                 {#each overview.summary.models as item, index (`${item.model}:${item.role}:${item.source}`)}
@@ -403,7 +490,7 @@
                     </span>
                     <span class="model-nums">
                       {#if share}<span class="muted">{share}</span>{/if}
-                      <strong>{item.credits === null ? '—' : fmt.format(item.credits)}</strong>
+                      <strong>{formatCreditsCompact({ measured: item.credits, unmeasuredSessions: item.unmeasuredSessions })}</strong>
                     </span>
                   </li>
                 {/each}
@@ -412,7 +499,7 @@
           </div>
         </section>
 
-        <section class="sheet side-card" aria-labelledby={`${uid}-friction`}>
+        <section class="sheet friction" aria-labelledby={`${uid}-friction`}>
           <div class="section-head">
             <h2 id={`${uid}-friction`}>Where agents struggled</h2>
           </div>
@@ -444,41 +531,40 @@
           </ul>
         </section>
       </aside>
-    </div>
   {/if}
 </div>
 
 <style>
-  .overview-page { display: grid; gap: var(--space-4); }
+  .overview-page { display: grid; grid-template-columns: minmax(0, 1fr); container-type: inline-size; gap: var(--space-3); overflow-wrap: anywhere; }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .summary-strip {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: 1fr 1fr .95fr 1fr 1fr 1.25fr;
   }
   .metric {
     display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
     align-content: start;
-    gap: 2px;
-    padding: var(--space-3) var(--space-4);
+    gap: 2px var(--space-2);
+    padding: var(--space-2) var(--space-3);
     border-inline-start: 1px solid var(--line);
   }
   .metric:first-child { border-inline-start: 0; }
   .metric-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.35; }
-  .metric-row { display: flex; align-items: baseline; gap: var(--space-3); }
-  .metric-value { font-size: var(--text-figure); font-weight: 680; line-height: 1.2; color: var(--ink); }
+  .metric-value { grid-row: 1; font-size: var(--text-section); font-weight: 700; line-height: 1.2; color: var(--ink); }
   .metric-value.decision-ink { color: var(--amber-ink); }
-  .metric-sub { font-size: var(--text-label); line-height: 1.35; }
-  .sparkline { inline-size: 56px; block-size: 18px; flex: none; }
-
+  .metric-sub { grid-column: 1 / -1; font-size: var(--text-label); line-height: 1.35; }
   .pipeline-strip {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1);
+    padding: var(--space-3);
   }
   .stage-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--space-2);
     min-height: var(--target);
     padding: 0 var(--space-3);
@@ -496,22 +582,52 @@
 
   .columns {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 332px;
-    align-items: start;
-    gap: var(--space-4);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+    gap: var(--space-3);
   }
-  .primary-col, .side-col { display: grid; gap: var(--space-4); min-inline-size: 0; }
+  .primary-col, .side-col { display: grid; gap: var(--space-3); min-inline-size: 0; }
+  .primary-col { grid-template-rows: auto 1fr; align-items: start; }
+  .side-col { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .friction { grid-column: 1 / -1; }
+  .friction-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+  .outcome { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: var(--space-2); }
+
+  .decision-pane { display: flex; flex-direction: column; }
+  .decision-pane .evidence {
+    display: flex; flex-direction: column; align-items: stretch; gap: var(--space-3); flex: 1;
+    padding: var(--space-4) var(--space-5); border: none; font-size: var(--text-roomy);
+  }
+  h3, h4, .evidence p { margin: 0; }
+  h3 { font-size: var(--text-decision); line-height: 1.3; }
+  .facts, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+  .facts { font-size: var(--text-label); }
+  .actions { padding-top: var(--space-4); border-top: 1px solid var(--line); margin-top: auto; }
+  .actions a { flex: 1 1 auto; font-size: var(--text-body); }
+  .revision { max-block-size: max(160px, 32vh); overflow: auto; padding-top: var(--space-3); border-top: 1px solid var(--line); }
+  .revision:focus-visible { outline-offset: -2px; }
+  .revision h4 { margin-block-end: var(--space-2); }
+  .revision ol { margin: var(--space-3) 0 0; padding: 0; list-style-position: inside; border: 1px solid var(--line); border-radius: var(--radius); }
+  .revision li { background: var(--canvas); padding: var(--space-2) var(--space-4); font-size: var(--text-body); }
+  .revision li::marker { color: var(--action); font-weight: 650; }
+  .revision li + li { border-top: 1px solid var(--line); }
+  .revision li p { margin-inline-start: 2ch; }
 
   .section-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-4);
+    min-block-size: 37px;
+    font-size: var(--text-label);
     border-block-end: 1px solid var(--line);
   }
   .head-title { display: flex; align-items: center; gap: var(--space-2); min-inline-size: 0; }
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
+  .decision-mark {
+    display: inline-block; inline-size: 10px; block-size: 10px; margin-inline: 2px var(--space-2);
+    transform: rotate(45deg); border: 1.5px solid var(--amber-ink); background: var(--amber-fill);
+  }
   .count-badge {
     display: inline-flex;
     align-items: center;
@@ -532,17 +648,18 @@
 
   .cross-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .calm-empty { margin: 0; padding: var(--space-4); }
-  .queue-list { margin: 0; padding: 0; list-style: none; }
+  .queue-list { margin: 0; padding: 0; list-style: none; max-block-size: min(224px, 27vh); overflow: auto; }
   .queue-row {
     display: grid;
-    grid-template-columns: auto minmax(0, 1.4fr) minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--space-3);
+    gap: 1px var(--space-3);
     padding: var(--space-2) var(--space-4);
     border-block-start: 1px solid var(--line);
   }
   .queue-row:first-child { border-block-start: 0; }
-  .queue-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+  .queue-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-label); }
+  .queue-list .queue-chips, .run-title { grid-column: 1; }
   .run-title {
     display: flex;
     align-items: baseline;
@@ -552,36 +669,32 @@
     font-weight: 600;
     text-decoration: none;
   }
-  .run-title span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .run-title:hover { color: var(--link); text-decoration: underline; }
   .issue-key { flex: none; font: var(--text-label)/1.4 var(--mono); color: var(--muted); }
-  .detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-label); }
-  .age { font-size: var(--text-label); white-space: nowrap; }
-  .action-btn { white-space: nowrap; padding-inline: var(--space-3); font-size: var(--text-label); }
-  .ext-icon { inline-size: 13px; block-size: 13px; }
+  .age { grid-area: 1 / 2; text-align: end; font-size: var(--text-label); }
+  .action-btn { grid-area: 2 / 2; max-width: 124px; padding-inline: var(--space-3); font-size: var(--text-label); text-align: center; }
+  .ext-icon { inline-size: 14px; block-size: 14px; stroke: currentColor; stroke-width: 1.75; fill: none; }
 
   .empty-runs { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); }
   .empty-runs p { margin: 0; }
-  .table-wrap { overflow-x: auto; }
-  .runs-table { inline-size: 100%; border-collapse: collapse; text-align: left; }
-  .runs-table th, .runs-table td { padding: 6px var(--space-2); border-block-start: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+  .table-wrap { overflow: auto; max-block-size: min(232px, 30vh); }
+  .runs-table { inline-size: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
+  .runs-table th, .runs-table td { padding: var(--space-1) var(--space-3); border-block-start: 1px solid var(--line); vertical-align: middle; }
+  .runs-table tr > :last-child { inline-size: 68px; text-align: end; }
+  .runs-table th:nth-child(2) { inline-size: 28%; }
   .runs-table thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
   .runs-table tbody tr:hover { background: var(--quiet); }
   .mono-cell { font: var(--text-label)/1.4 var(--mono); color: var(--muted); }
-  .title-cell { white-space: normal; min-inline-size: 130px; max-inline-size: 205px; }
-  .title-cell a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 600; text-decoration: none; }
+  .title-cell > a { display: block; color: var(--ink); font-weight: 600; text-decoration: none; }
   .title-cell a:hover { color: var(--link); text-decoration: underline; }
-  .repo-cell { max-inline-size: 120px; overflow: hidden; text-overflow: ellipsis; }
-  .pr-cell { display: flex; align-items: baseline; gap: var(--space-1); }
 
   .side-body { display: grid; gap: var(--space-3); padding: var(--space-4); }
+  .breakdown { grid-template-columns: 28% minmax(0, 1fr); align-items: center; min-block-size: 122px; }
   .zero-copy { margin: 0; }
-  .model-bar { display: flex; block-size: 8px; gap: 2px; border-radius: 2px; overflow: hidden; }
-  .model-seg { min-inline-size: 4px; border-radius: 1px; }
   .metric-list, .friction-list { margin: 0; padding: 0; list-style: none; }
-  .metric-list { display: grid; gap: var(--space-2); }
+  .metric-list { display: grid; gap: var(--space-2); font-size: var(--text-label); }
   .metric-list li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font-size: var(--text-label); }
-  .model-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-inline-size: 0; }
+  .model-info { display: flex; flex-wrap: wrap; align-items: center; gap: 1px var(--space-1); min-inline-size: 0; }
   .swatch { inline-size: 8px; block-size: 8px; border-radius: 2px; flex: none; }
   .model-name { font-weight: 600; color: var(--ink); }
   .model-nums { display: inline-flex; align-items: baseline; gap: var(--space-2); white-space: nowrap; }
@@ -624,18 +737,26 @@
   }
   .steps li.done .step-mark { border-color: var(--green-mark); background: var(--green-fill); color: var(--green-ink); }
 
-  @media (max-width: 1279.98px) {
+  @container (max-width: 1030px) {
+    .side-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .decision-pane .evidence { padding: var(--space-4); }
+    .metric { padding-inline: var(--space-2); }
+    .metric-value { font-size: var(--text-body); }
+  }
+  @container (max-width: 740px) {
     .summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .metric:nth-child(4) { border-inline-start: 0; }
     .metric:nth-child(n + 4) { border-block-start: 1px solid var(--line); }
     .columns { grid-template-columns: minmax(0, 1fr); }
-    .side-col { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+    .queue-list, .revision, .table-wrap { max-block-size: none; }
   }
-  @media (max-width: 767.98px) {
+  @container (max-width: 540px) {
+    .side-col { grid-template-columns: minmax(0, 1fr); }
     .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .metric:nth-child(odd) { border-inline-start: 0; }
+    .metric:nth-child(4) { border-inline-start: 1px solid var(--line); }
     .metric:nth-child(n + 3) { border-block-start: 1px solid var(--line); }
-    .queue-row { grid-template-columns: auto minmax(0, 1fr) auto; }
-    .detail, .age { grid-column: 2; }
+    .queue-row { grid-template-columns: minmax(0, 1fr); }
+    .queue-row .age, .action-btn { grid-area: auto; text-align: start; }
   }
 </style>

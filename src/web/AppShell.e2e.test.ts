@@ -205,6 +205,22 @@ test('returns from a reviewed file to the same scoped queue', async ({ page }) =
   expect(await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))).not.toMatch(/manifest|revision/i);
 });
 
+test('returns to the chosen Overview range and stage', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.goto('/overview?repo=r1');
+  const range = page.getByLabel('Date range');
+  await range.selectOption('30d');
+  const stage = page.getByRole('button', { name: /^Build 1/ });
+  await stage.click();
+  const trigger = page.getByRole('link', { name: /Check manifest/ });
+  await trigger.press('Enter');
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.goBack();
+  await expect(range).toHaveValue('30d');
+  await expect(stage).toHaveAttribute('aria-pressed', 'true');
+  await expect(trigger).toBeFocused();
+});
+
 test('generates and edits a skill before explicitly saving it', async ({ page }) => {
   const proposal = '---\nname: review-helper\ndescription: Review changes\n---\nReview the diff.';
   const edited = `${proposal}\nCheck the tests.`;

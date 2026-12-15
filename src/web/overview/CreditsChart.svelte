@@ -22,7 +22,7 @@
   const weekdayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
   const shortDateFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
-  const hasMeasured = $derived(days.some((bucket) => bucket.credits !== null && bucket.credits > 0));
+  const hasMeasured = $derived(days.some((bucket) => bucket.credits !== null));
   const maxCredits = $derived(Math.max(1, ...days.map((bucket) => bucket.credits ?? 0)));
   const chartWidth = 280;
   const chartHeight = 92;
@@ -81,12 +81,12 @@
       <p class="empty muted">No credits measured in this period yet.</p>
     {:else}
       {@const slot = chartWidth / Math.max(1, days.length)}
-      {@const barWidth = Math.max(4, Math.min(32, slot - (days.length > 10 ? 3 : 8)))}
+      {@const barWidth = Math.min(28, slot * .72)}
       <svg class="bars" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img"
         aria-label={`${title}: ${days.map((d) => `${d.date} ${d.credits === null ? 'unmeasured' : fmt.format(d.credits)}`).join(', ')}`}>
         <line x1="0" y1={plotBottom} x2={chartWidth} y2={plotBottom} stroke="var(--line)" stroke-width="1" />
         {#each days as bucket, index (bucket.date)}
-          {@const height = bucket.partial && bucket.credits === null ? 24 : barHeight(bucket.credits)}
+          {@const height = barHeight(bucket.credits)}
           {@const x = index * slot + (slot - barWidth) / 2}
           {@const y = plotBottom - height}
           {@const label = dayLabel(bucket.date, index)}
@@ -106,19 +106,20 @@
       </svg>
     {/if}
     <p class="caption muted">
-      Cumulative task usage by latest observation · today is partial.{#if totalUnmeasured > 0}{' '}{totalUnmeasured === 1 ? '1 session has' : `${totalUnmeasured} sessions have`} not reported usage, so totals are a lower bound.{/if}
+      Usage by latest observation.{#if days.some((day) => day.partial)}{' Last period is partial.'}{/if}{#if totalUnmeasured > 0}{' '}{totalUnmeasured === 1 ? '1 session has' : `${totalUnmeasured} sessions have`} not reported usage.{/if}
     </p>
   </div>
 </section>
 
 <style>
-  .chart-card { display: grid; }
+  .chart-card { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
   .card-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-4);
     border-block-end: 1px solid var(--line);
   }
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
@@ -126,8 +127,8 @@
   .toggle { min-height: var(--target); padding: 0 var(--space-2); font-size: var(--text-label); }
   .more { font-size: var(--text-label); font-weight: 600; text-decoration: none; white-space: nowrap; }
   .more:hover { text-decoration: underline; }
-  .card-body { display: grid; gap: var(--space-3); padding: var(--space-4); }
-  .bars { display: block; inline-size: 100%; block-size: auto; max-block-size: 112px; }
+  .card-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-3) var(--space-4); }
+  .bars { display: block; inline-size: 100%; block-size: auto; max-block-size: 92px; }
   .bar { fill: var(--chart-3); transform-box: fill-box; transform-origin: bottom; animation: sf-bar-grow 320ms cubic-bezier(.22,1,.36,1) both; transition: fill var(--motion); }
   .bar:hover { fill: var(--chart-1); }
   .bar.partial { fill: var(--selection); stroke: var(--chart-1); stroke-width: 1.25; stroke-dasharray: 3 2; }
