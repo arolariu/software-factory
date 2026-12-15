@@ -446,6 +446,28 @@ it('allows entering a fresh host code after cancelling an expired pairing', asyn
   await vi.waitFor(() => expect(root.textContent).toContain('WXYZ-ABCD'));
 });
 
+it.each([
+  ['Device name', '', 'Build host'],
+  ['Max concurrent local sessions (1–8)', '9', '3'],
+])('reveals and focuses an invalid Factory %s when saving from GitHub', async (label, invalid, valid) => {
+  const wire = signedInOwner();
+  mountSetup();
+  await openTab('Managed Runtimes');
+  await openTab('Factory');
+  const input = page.getByLabelText(label);
+  await input.fill(invalid);
+  await openTab('GitHub');
+  const save = page.getByRole('button', { name: 'Save team runs' });
+  await save.click();
+  await expect.element(page.getByRole('tab', { name: 'Factory', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(input).toBeVisible();
+  await expect.element(input).toHaveFocus();
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  await input.fill(valid);
+  await save.click();
+  await expect.element(page.getByText('Settings saved.')).toBeVisible();
+});
+
 it('saves the team runs mode and visual evidence toggle without a repository list', async () => {
   const wire = signedInOwner();
   const root = mountSetup();

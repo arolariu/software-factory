@@ -1,6 +1,6 @@
 <script lang="ts">
   import { context, type Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
   import type { RunnersResponseDto } from '../../shared/api/byoc-schemas.js';
   import type { ApiDto, ArtifactBranchStatus, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../shared/artifacts.js';
@@ -522,6 +522,11 @@
     visualEvidenceEnabled = current.visualEvidenceEnabled;
     factoryManagedMaxConcurrent = current.factoryManagedMaxConcurrent ?? 2;
     deviceLabel = current.deviceLabel;
+  }
+
+  function revealInvalidHost() {
+    // Native form validation focuses the first invalid input before the next Svelte update.
+    flushSync(() => { runtime = 'factory'; });
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
@@ -1074,7 +1079,7 @@
               <div class="device-row" hidden={runtime !== 'factory'}>
                 <label class="field-pair" for="device-label">
                   <span>Device name</span>
-                  <input id="device-label" type="text" bind:value={deviceLabel} maxlength="64" required />
+                  <input id="device-label" type="text" bind:value={deviceLabel} maxlength="64" required oninvalid={revealInvalidHost} />
                 </label>
                 <label class="field-pair" for="factory-max-concurrent">
                   <span>Max concurrent local sessions (1–8)</span>
@@ -1085,6 +1090,7 @@
                     max="8"
                     step="1"
                     bind:value={factoryManagedMaxConcurrent}
+                    oninvalid={revealInvalidHost}
                     aria-describedby="factory-max-concurrent-hint"
                     required
                   />
