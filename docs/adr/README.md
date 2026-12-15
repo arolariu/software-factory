@@ -15,12 +15,12 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | ADR | Decision | Read with |
 |---|---|---|
 | [0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) | Record decisions and draw diagrams as code | [Diagram index](../architecture/diagrams/README.md) |
-| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a Svelte SPA from the factory origin | [Portal](../../src/web/) |
+| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a Svelte SPA from the factory origin | [Portal](../../src/web/), [route map](../architecture/diagrams/x1-portal-sitemap.md) and [same-origin evidence reads](../architecture/README.md#observe-and-recover) |
 | [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Use one Node process and Fastify modules | [Server components](../architecture/diagrams/c3a-factory-server-components.md) |
 | [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Use embedded SQLite and a separate credential vault | [Actual schema and backups](../architecture/data-model.md) |
 | [0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) | Design for three runtimes without automatic fallback | Replaces 0001 and overrides 0005 points 4–5. [Currently launchable runtimes](../architecture/runtime-capability-matrix.md) |
 | [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner; preconditions rather than feature gates | Amended by 0026 |
-| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Allow an explicit, head-bound owner merge in the portal | Amends 0011 and 0012; never automatic |
+| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Allow an explicit, head-bound owner merge in the portal | Amends 0011 and 0012; [inspecting a file](../architecture/threat-model.md#boundaries) never authorizes a merge |
 
 ## Proposed
 

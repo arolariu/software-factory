@@ -20,6 +20,11 @@ shared schema does not by itself make a capability available.
   Run detail addresses a specific run. Jobs, the customization stores, Runners and Settings
   have their own pages. The old `/statistics` URL opens Insights. The separate
   `/api/statistics` endpoint still serves task and run summaries.
+- The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
+  selections in memory. History records scope and an opaque return key, not
+  filters, file contents or drafts. Back re-reads the queue and focuses its
+  originating link if still available. Owner changes, sign-out and lost repository
+  access retire the buffers. See the [portal map](diagrams/x1-portal-sitemap.md).
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/build-app.ts)
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
@@ -91,6 +96,17 @@ Stopping a run is not a promise that a remote agent stopped or that its PR was d
 
 ### Observe and recover
 
+The Runs stage map shows current positions, not proof of completed checks. The
+[run workspace](../../src/web/runs/RunDetailPage.svelte) separates Overview,
+Pieces, Plan, Files, Sessions, Activity and Cost. **Files** calls
+`GET /api/runs/:id/pull/file` with the reviewed head and an opaque file ID.
+The [run module](../../src/server/runs/module.ts) rechecks access and revision
+around the [GitHub read](../../src/server/runs/github/github-port.ts). The server
+resolves a listed path; this is not a general repository browser. A changed
+file snapshot invalidates the cached live PR. The portal clears both the
+preview and any open merge confirmation when the revision changes. See the
+[evidence boundary](threat-model.md#boundaries).
+
 The browser refreshes views with HTTP reads. The Activity tab also reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
 using server-sent events. The [activity client](../../src/web/runs/activity-client.ts)
@@ -100,7 +116,13 @@ factory-wide `/api/events` route.
 [Cost checkpoints](../../src/server/runs/costs.ts) preserve measured usage. A bounded
 [startup pass](../../src/server/runs/hydrate-costs.ts) can fill gaps without blocking
 readiness. [Insights](../../src/server/runs/insights-reads.ts) projects this history into
-summaries and paged drill-downs. Missing usage is not zero.
+summaries and paged drill-downs. [Attribution](../../src/server/runs/insights.ts)
+intersects time, provider, model and stage on the same usage allocation. A
+drill-down returns the selected contribution, range usage and whole-run usage
+separately. Provider flows sum credits, not overlapping counts of runs or
+sessions. For **Exclude Unknown**, the summary groups known allocations
+by stage within each run before counting runs or calculating averages.
+The evidence grid totals only loaded rows. Missing usage is not zero.
 
 ### Share state across the owner's installations
 
@@ -121,6 +143,11 @@ staged issue is a separate owner action. A [GitHub-managed job](../../src/server
 instead opens a tracking issue with the job instructions and assigns it to Copilot
 to request a draft PR. It does not wait for a separate **Publish** action.
 BYOC is a valid contract value, not an available executor.
+
+In the [job workspace](../../src/web/jobs/JobsPage.svelte), **Last Run** follows
+the newest execution. **Last job runs** can pin an older result while the job
+continues to update. Draft publication targets that execution, not whichever
+one happened to finish most recently.
 
 ## Building blocks
 

@@ -213,6 +213,7 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 ### Hierarchy
 
 - **Headline:** [Page title](../src/web/shell/PageHeader.svelte) (`--text-title`, 20px); use `--text-figure` (22px) for prominent figures.
+- **Decision:** [Overview](../src/web/overview/OverviewPage.svelte) uses `--text-decision` (18px, line height 1.3) for the selected issue title. Keep the supporting plan at reading size.
 - **Title:** Section and group headings (`--text-section`, 14px).
 - **Body:** Controls, lists and navigation (`--text-body`, 13px). `.roomy` uses 14px and limits ordinary paragraphs and list items to 72ch.
 - **Label:** Chips, field terms and metadata (`--text-label`, 12px). Keep sentence case.
@@ -224,11 +225,13 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Layout
 
-At 1080 × 720 and above, the [shell](../src/web/AppShell.svelte) has a 208px rail beside a flexible workspace. Its [top bar](../src/web/shell/TopBar.svelte) is at least 44px tall and wraps. Below 768px, the menu opens the rail over the workspace. Preserve keyboard access and wrapping at higher zoom.
+The [shell](../src/web/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**.
 
-Use one bordered surface with divided rows. [Issues](../src/web/work/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. Let titles wrap and keep wide tables scrollable by keyboard.
+In [Overview](surfaces/src-web-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the three reporting panels below. The [Runs stage map](surfaces/src-web-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
 
-Use [Insights](../src/web/insights/InsightsPage.svelte) for usage and cost breakdowns. The [Settings ledger](surfaces/src-web-settings-management-svelte.md) uses a single column with tabs, not a second dashboard.
+Keep each queue on one ruled sheet. [Issues](../src/web/work/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. The [pull request query bar](surfaces/src-web-work-pullrequestspage-svelte.md) leaves room for at least 18 ordinary rows at 1080 × 720 and 24 at 1440 × 900. Wrap longer titles rather than clipping the action.
+
+[Settings](surfaces/src-web-settings-management-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub, Factory and BYOC within Managed Runtimes.
 
 ## Elevation & Depth
 
@@ -265,11 +268,17 @@ Use the shared field styles and visible labels. Associate instructions and warni
 
 ### Navigation
 
-The [rail](../src/web/shell/Rail.svelte) separates repository work from factory administration. Use [routes](../src/web/shell/routes.ts) for labels, destinations and scope. The active link has `aria-current="page"`, a selection fill and an inset rule.
+The [rail](../src/web/shell/Rail.svelte) places the folded factory mark above repository work and factory administration. Use [routes](../src/web/shell/routes.ts) for labels, destinations and scope. The active link uses `aria-current="page"`, violet fill and heavier indigo text and icon. Keep keyboard focus distinct. The footer opens the [shortcut reference and mode](../src/web/shell/ShortcutsDialog.svelte), including before sign-in.
 
 ### Inline Proof Row
 
-The issue title toggles `aria-expanded`, highlights the row and reveals the description, comments and available actions in place. Editing, configuring and starting a run are separate controls. Respect reduced motion; never depend on animation to reveal state.
+Issue and pull request titles toggle `aria-expanded` and reveal evidence below the selected row. Editing, configuring and starting a run are separate controls. Escape closes the disclosure. Back from a run restores the originating queue and focus when the record is still available. Respect reduced motion; never depend on animation to reveal state.
+
+### Evidence and file workspaces
+
+The [run ledger](surfaces/src-web-runs-rundetailpage-svelte.md) keeps the decision above Overview, Pieces, Plan, Files, Sessions, Activity and Cost. Only Overview reserves space for Measured usage, Files in PR and Progress. Files opens a read-only tree at the reviewed revision. Activity has a collapsible filter rail. Use full paths to distinguish same-named files in [editable bundles](surfaces/src-web-settings-skillspage-svelte.md). Identify the draft or saved version before presenting a check or save.
+
+Use the [pane divider](../src/web/shell/PaneDivider.svelte) between a register and an editor or above pinned [Jobs output](surfaces/src-web-jobs-jobspage-svelte.md) and the [Insights evidence grid](surfaces/src-web-insights-insightspage-svelte.md). Drag or use the corresponding arrows in 8px steps. Home and End reach the limits; Enter or a double-click resets the divider. Stack narrow panes and keep the controls that restore hidden content reachable. Scroll wide code, tables and charts locally by keyboard.
 
 ### Session Attention and Freshness
 
