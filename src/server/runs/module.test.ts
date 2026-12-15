@@ -611,10 +611,7 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
 });
 
-it.each([
-  { change: 'base commit', patch: { baseSha: 'b'.repeat(40) } },
-  { change: 'base branch', patch: { baseRef: 'release' } },
-])('invalidates a displayed listing when the $change moves before a file read with the same head', async ({ patch }) => {
+async function displayedPullFile() {
   const { db, clock, runs, ports } = fixture();
   const store = createRunStore(db, () => clock.now);
   const run = seedRun(db, store);
@@ -627,6 +624,14 @@ it.each([
   const query = {
     headSha: displayed.headSha, baseSnapshot: displayed.baseSnapshot!, fileId: row.fileId!, fileProof: row.fileProof!,
   };
+  return { runs, ports, run, pull, query };
+}
+
+it.each([
+  { change: 'base commit', patch: { baseSha: 'b'.repeat(40) } },
+  { change: 'base branch', patch: { baseRef: 'release' } },
+])('invalidates a displayed listing when the $change moves before a file read with the same head', async ({ patch }) => {
+  const { runs, ports, run, pull, query } = await displayedPullFile();
   Object.assign(pull, patch);
   await expect(runs.port.pullFile!({ id: 'bob' }, run.id, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(runs.port.pullFile!(alice, run.id, { ...query, fileId: 'f'.repeat(64) }))
@@ -637,6 +642,22 @@ it.each([
   const fresh = (await runs.port.pull!(alice, run.id)).pull!;
   expect(fresh.headSha).toBe(query.headSha);
   expect(fresh.baseSnapshot).not.toBe(query.baseSnapshot);
+  expect(fresh.files[0]?.fileId).not.toBe(query.fileId);
+});
+
+it.each([
+  { change: 'head', patch: { headSha: 'c'.repeat(40) } },
+  { change: 'base', patch: { baseSha: 'b'.repeat(40) } },
+])('invalidates a missing preview when the $change moves during the provider listing', async ({ patch }) => {
+  const { runs, ports, run, pull, query } = await displayedPullFile();
+  ports.github.previewPullFile = async () => {
+    Object.assign(pull, patch);
+    pull.files = [{ path: 'src/renamed.ts', previousPath: 'src/a.ts' }];
+    throw new ApiFailure('NOT_FOUND');
+  };
+  await expect(runs.port.pullFile!(alice, run.id, query)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  const fresh = (await runs.port.pull!(alice, run.id)).pull!;
+  expect(fresh.files[0]?.path).toBe('src/renamed.ts');
   expect(fresh.files[0]?.fileId).not.toBe(query.fileId);
 });
 

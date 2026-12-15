@@ -755,22 +755,27 @@ export function createRuns(deps: {
         invalidateLivePull(runId);
         return new ApiFailure('SNAPSHOT_CHANGED');
       };
-      const readHead = async () => {
+      const readRevision = async () => {
         const live = await github.pull(number);
         const current = checkedPullRun(requester, runId);
         if (!live || live.number !== number || live.headRepoId !== run.providerRepoId ||
             current.run.connectionId !== run.connectionId || current.run.identityId !== run.identityId ||
             current.run.repoId !== run.repoId) throw new ApiFailure('NOT_FOUND');
         if (current.number !== number || current.generation !== generation ||
-            !live.baseSha || live.headSha !== headSha) throw changed();
+            !live.baseSha || live.headSha !== headSha || baseSnapshotFor(live) !== baseSnapshot) throw changed();
         return live;
       };
-      const before = await readHead();
-      if (baseSnapshotFor(before) !== baseSnapshot) throw changed();
-      const evidence = await github.previewPullFile(before, fileId);
-      const after = await readHead();
-      if (after.baseSha !== before.baseSha || after.baseRef !== before.baseRef ||
-          evidence.headSha !== headSha || evidence.fileId !== fileId) throw changed();
+      const before = await readRevision();
+      let evidence: ApiDto<'runPullFile'>;
+      try {
+        evidence = await github.previewPullFile(before, fileId);
+      } catch (error) {
+        // The provider lists files by PR number, so a new revision can remove the selected path.
+        if (error instanceof ApiFailure && error.code === 'NOT_FOUND') await readRevision();
+        throw error;
+      }
+      await readRevision();
+      if (evidence.headSha !== headSha || evidence.fileId !== fileId) throw changed();
       return evidence;
     },
     async refresh(requester, runId) {
