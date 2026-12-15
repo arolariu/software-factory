@@ -533,6 +533,7 @@ src/web/settings/**
 !src/web/settings/line-diff.test.ts
 !src/web/settings/AgentDetail.svelte
 !src/web/settings/AgentEditor.svelte
+!src/web/settings/AgentSource.svelte
 !src/web/settings/AgentsPage.svelte
 !src/web/settings/AgentsPage.test.ts
 !src/web/settings/SkillsPage.svelte
