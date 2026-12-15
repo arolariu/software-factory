@@ -800,6 +800,11 @@ it('changes the shortcut mode from the signed-out footer and restores focus', as
   await expect.element(trigger).toHaveFocus();
 });
 
+it('opens legacy shortcut links without requiring a settings account', async () => {
+  show('/settings#keyboard-shortcuts');
+  await expect.element(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
+});
+
 it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt mode', async () => {
   show('/settings/skills', undefined, connected());
   await expect.poll(scopeLabel).toBe('All repositories');
@@ -1339,7 +1344,7 @@ it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and
     if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
     return Response.json({ items: [], nextCursor: null });
   });
-  await page.getByRole('tab', { name: /Compute & Runs/ }).click();
+  await page.getByRole('tab', { name: /Managed Runtimes/ }).click();
   const form = await vi.waitFor(() => {
     const el = target.querySelector('form.team-runs');
     expect(el).not.toBeNull();

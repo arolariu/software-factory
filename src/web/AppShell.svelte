@@ -28,7 +28,7 @@
   import { createToastQueue } from './shell/toasts.svelte.js';
   import type { CopilotCredits } from './shell/rail-credits.js';
   import { createNavigation } from './shell/navigation.svelte.js';
-  import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
+  import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
@@ -502,6 +502,12 @@
   });
 
   $effect(() => {
+    if (route.page === 'settings' && settingsSection(navigation.url.hash) === 'shortcuts') {
+      shortcutsOpen = true;
+    }
+  });
+
+  $effect(() => {
     if (route.page === 'runs' && !RunsPage) void import('./runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
     if (route.page === 'run-detail' && !RunDetailPage) void import('./runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
     if (route.page === 'issues' && !IssuesPage) void import('./work/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
@@ -582,7 +588,8 @@
   });
 </script>
 
-<svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown} />
+<svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown}
+  onhashchange={() => { if (route.page === 'settings' && settingsSection(location.hash) === 'shortcuts') shortcutsOpen = true; }} />
 <svelte:document onclick={intercept} onfocusin={followFocus} />
 
 <div class="shell">
@@ -658,7 +665,7 @@
       {:else if route.page === 'plugins'}
         {#if PluginsPage}<PluginsPage />{/if}
       {:else if route.page === 'settings'}
-        {#if ManagementPage}<ManagementPage />{/if}
+        {#if ManagementPage}<ManagementPage initialHash={navigation.url.hash} />{/if}
       {:else if route.page === 'agents'}
         {#if AgentsPage}<AgentsPage />{/if}
       {:else if route.page === 'skills'}
