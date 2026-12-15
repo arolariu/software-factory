@@ -1,4 +1,5 @@
 import type { McpServerRow } from '../../shared/api/capability-schemas.js';
+import { toolWarningThreshold } from '../../shared/loadout-limits.js';
 
 export type GaugeSegment = 'builtin' | 'listed' | 'declared' | 'empty';
 
@@ -45,8 +46,6 @@ export interface RolePip {
   label: string;
 }
 
-export const ROLE_TOOL_CAP = 25;
-
 const roleMap: Readonly<Record<'planner' | 'implementer' | 'reviewer', RolePip>> = {
   planner: { code: 'P', label: 'Planner' },
   implementer: { code: 'I', label: 'Implementer' },
@@ -69,34 +68,34 @@ function buildSegments(builtInTools: number, listedTools: number, declaredTools:
   const total = builtInTools + listedTools + declaredTools;
   const segments: GaugeSegment[] = [];
   if (total === 0) {
-    return Array.from({ length: ROLE_TOOL_CAP }, () => 'empty');
+    return Array.from({ length: toolWarningThreshold }, () => 'empty');
   }
 
   let builtInSlots: number;
   let listedSlots: number;
   let declaredSlots: number;
 
-  if (total <= ROLE_TOOL_CAP) {
+  if (total <= toolWarningThreshold) {
     builtInSlots = builtInTools;
     listedSlots = listedTools;
     declaredSlots = declaredTools;
   } else {
     const reserveForOthers = (listedTools > 0 ? 1 : 0) + (declaredTools > 0 ? 1 : 0);
     builtInSlots = builtInTools > 0
-      ? Math.min(ROLE_TOOL_CAP - reserveForOthers, Math.max(1, Math.round((builtInTools / total) * ROLE_TOOL_CAP)))
+      ? Math.min(toolWarningThreshold - reserveForOthers, Math.max(1, Math.round((builtInTools / total) * toolWarningThreshold)))
       : 0;
     const reserveForDeclared = declaredTools > 0 ? 1 : 0;
-    const remainingAfterBuiltIn = ROLE_TOOL_CAP - builtInSlots;
+    const remainingAfterBuiltIn = toolWarningThreshold - builtInSlots;
     listedSlots = listedTools > 0
-      ? Math.min(remainingAfterBuiltIn - reserveForDeclared, Math.max(1, Math.round((listedTools / total) * ROLE_TOOL_CAP)))
+      ? Math.min(remainingAfterBuiltIn - reserveForDeclared, Math.max(1, Math.round((listedTools / total) * toolWarningThreshold)))
       : 0;
-    declaredSlots = declaredTools > 0 ? Math.max(1, ROLE_TOOL_CAP - builtInSlots - listedSlots) : 0;
+    declaredSlots = declaredTools > 0 ? Math.max(1, toolWarningThreshold - builtInSlots - listedSlots) : 0;
   }
 
   for (let i = 0; i < builtInSlots; i += 1) segments.push('builtin');
   for (let i = 0; i < listedSlots; i += 1) segments.push('listed');
   for (let i = 0; i < declaredSlots; i += 1) segments.push('declared');
-  while (segments.length < ROLE_TOOL_CAP) segments.push('empty');
+  while (segments.length < toolWarningThreshold) segments.push('empty');
   return segments;
 }
 
@@ -165,7 +164,7 @@ export function gatewayCircuitState(active: McpServerRow | undefined): GatewayCi
   if (!active) {
     return {
       mode: 'fleet',
-      headline: 'Zero-leak Factory MCP Gateway (BYOC runs only)',
+      headline: 'Zero-leak Factory MCP gateway (BYOC runs)',
       callSample: 'server__tool()',
       shimNote: 'No keys on runner',
       gatewayBadge: 'Vault inject · SHA-256 pin',
@@ -198,12 +197,12 @@ export function gatewayCircuitState(active: McpServerRow | undefined): GatewayCi
   if (active.transport === 'local') {
     return {
       mode: 'local',
-      headline: `Tracing ${active.name} · Sandboxed local stdio`,
+      headline: `Tracing ${active.name} · Local stdio (sandbox pending)`,
       callSample: `${active.name}__tool()`,
       shimNote: 'No keys on runner',
-      gatewayBadge: secretBlocked ? 'Secret missing in Vault' : 'Isolated env · Vault key',
+      gatewayBadge: secretBlocked ? 'Secret missing in Vault' : 'Sandbox unavailable',
       serverTitle: 'Local stdio',
-      serverNote: 'Host sandbox',
+      serverNote: 'Pending sandbox',
       needsDecision,
       secretBlocked,
       ...circuitColors('local', needsDecision, secretBlocked),

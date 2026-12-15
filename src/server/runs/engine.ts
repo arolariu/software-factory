@@ -17,6 +17,9 @@ import {
   resolveWorkspacePath, retireLocalSession, workspaceRetentionMs, type LocalPhaseContext,
 } from './factory-managed/context.js';
 import type { LocalSessionSupervisor } from './factory-managed/local-sessions.js';
+import {
+  classifyGitError, formatLocalWorkspaceGitSummary, GitExecError,
+} from './factory-managed/git-exec.js';
 import { factoryPieces } from './factory-managed/pieces.js';
 import { factoryPlanning } from './factory-managed/planning.js';
 import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
@@ -47,6 +50,8 @@ import { recordSafeFailure } from '../telemetry/errors.js';
 import { domainOperation, markActiveDomainFailure, recordConflictAttempt, recordSessionFinished } from '../telemetry/domain.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
+export const LOCAL_WORKSPACE_MAX_RETRIES = 3;
+const LOCAL_FS_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOSPC', 'ENOTEMPTY']);
 const FINALIZATION_MAX_ATTEMPTS = 3;
 const FINALIZATION_MAX_WINDOW_MS = 60_000;
 const FINALIZATION_BACKOFF_MS = [5_000, 15_000, 30_000] as const;
@@ -188,9 +193,11 @@ export function createRunEngine(deps: {
   };
   let running: Promise<void> | undefined;
   const activeRunControllers = new Map<string, Set<AbortController>>();
+  const localWorkspaceFailures = new Map<string, number>();
   const STEPPED_DOWN_ABORT = Symbol('run_stepped_down');
 
   function cancelRun(runId: string): void {
+    localWorkspaceFailures.delete(runId);
     const controllers = activeRunControllers.get(runId);
     if (controllers) {
       for (const controller of controllers) {
@@ -1307,6 +1314,36 @@ export function createRunEngine(deps: {
     return false;
   }
 
+  function localWorkspaceFailureSummary(error: unknown): {
+    scope: 'local' | 'remote';
+    summary: string;
+    lockedPaths: string[];
+    subcommand?: string;
+  } | null {
+    if (error instanceof GitExecError) {
+      const classification = classifyGitError(error);
+      if (classification.scope === 'remote') {
+        return { scope: 'remote', summary: `Git remote ${error.subcommand} failed`, lockedPaths: [], subcommand: error.subcommand };
+      }
+      return {
+        scope: 'local',
+        summary: formatLocalWorkspaceGitSummary(error, classification),
+        lockedPaths: classification.lockedPaths,
+        subcommand: error.subcommand,
+      };
+    }
+    if (error instanceof Error) {
+      const fsCode = (error as NodeJS.ErrnoException).code;
+      if (typeof fsCode === 'string' && LOCAL_FS_ERROR_CODES.has(fsCode)) {
+        return { scope: 'local', summary: `Local workspace filesystem operation failed (${fsCode})`, lockedPaths: [] };
+      }
+      if (error.message.startsWith('WORKSPACE_ESCAPE:') || error.message.startsWith('FORBIDDEN_PATH_MODIFIED:')) {
+        return { scope: 'local', summary: 'Local workspace validation failed', lockedPaths: [] };
+      }
+    }
+    return null;
+  }
+
   function recover(runId: string, error: unknown, signal: AbortSignal | undefined) {
     // A stop landed mid-tick, so the run made no new effect; its next tick runs the stop phase.
     if (error instanceof RunStopping) return;
@@ -1319,6 +1356,84 @@ export function createRunEngine(deps: {
     if (signal?.aborted) return;
     markActiveDomainFailure();
     recordSafeFailure('TEAM_RUN_WORKER_FAILED');
+
+    const localFailure = localWorkspaceFailureSummary(error);
+    if (localFailure !== null) {
+      if (localFailure.scope === 'remote') {
+        const note = `${localFailure.summary}; retrying automatically`;
+        if (store.activity(runId, 1)[0]?.label !== note) store.addActivity(runId, 'note', note);
+        return schedule(runId, now() + pollMs.waiting);
+      }
+
+      const failures = (localWorkspaceFailures.get(runId) ?? 0) + 1;
+      if (failures >= LOCAL_WORKSPACE_MAX_RETRIES) {
+        localWorkspaceFailures.delete(runId);
+        const attentionNote = `${localFailure.summary}. Close any process using the workspace, then recheck or retry.`;
+        const transitioned = store.atomic(() => {
+          const ws = store.workspace(runId);
+          if (ws && ws.state !== 'cleaned') {
+            store.updateWorkspace(runId, { state: 'retained', retainUntil: now() + workspaceRetentionMs });
+          }
+          const moved = store.transition(runId, blockableStates, 'needs_attention', {
+            attentionCode: 'WORKSPACE_ERROR',
+            attentionNote,
+          });
+          if (moved) store.addActivity(runId, 'note', attentionNote);
+          return moved;
+        });
+        if (transitioned && activityIngest) {
+          activityIngest.record({
+            runId,
+            pieceId: null,
+            sessionRowId: null,
+            runtimeSource: 'engine',
+            eventId: `engine:workspace_error:${newId()}`,
+            sdkType: 'engine.workspace_error',
+            category: 'error',
+            level: 1,
+            status: 'failed',
+            title: localFailure.summary,
+            payload: {
+              attentionCode: 'WORKSPACE_ERROR',
+              attempts: failures,
+              ...(localFailure.subcommand !== undefined && { subcommand: localFailure.subcommand }),
+              ...(localFailure.lockedPaths.length > 0 && { lockedPaths: localFailure.lockedPaths }),
+            },
+            occurredAt: now(),
+          });
+        }
+        return;
+      }
+
+      localWorkspaceFailures.set(runId, failures);
+      const retryNote = `${localFailure.summary}; retrying automatically`;
+      if (store.activity(runId, 1)[0]?.label !== retryNote) {
+        store.addActivity(runId, 'note', retryNote);
+        if (activityIngest) {
+          activityIngest.record({
+            runId,
+            pieceId: null,
+            sessionRowId: null,
+            runtimeSource: 'engine',
+            eventId: `engine:workspace_retry:${newId()}`,
+            sdkType: 'engine.workspace_retry',
+            category: 'error',
+            level: 2,
+            status: 'info',
+            title: retryNote,
+            payload: {
+              attempt: failures,
+              maxAttempts: LOCAL_WORKSPACE_MAX_RETRIES,
+              ...(localFailure.subcommand !== undefined && { subcommand: localFailure.subcommand }),
+              ...(localFailure.lockedPaths.length > 0 && { lockedPaths: localFailure.lockedPaths }),
+            },
+            occurredAt: now(),
+          });
+        }
+      }
+      return schedule(runId, now() + pollMs.waiting);
+    }
+
     const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
     const note = `GitHub status check failed (${code}); retrying automatically`;
     if (store.activity(runId, 1)[0]?.label !== note) store.addActivity(runId, 'note', note);
@@ -1463,6 +1578,7 @@ export function createRunEngine(deps: {
         }
         const next = current();
         await dispatch(next.ctx, next.localCtx, next.byocCtx);
+        localWorkspaceFailures.delete(due.id);
         if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
           steppedDown = true;
         }

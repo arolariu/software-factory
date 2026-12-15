@@ -74,12 +74,18 @@ export function runActions(input: {
   const transferredRecheck = run.state === 'needs_attention'
     && run.attentionCode === 'LOCAL_SESSION_TRANSFERRED'
     && run.resumeState !== 'planning';
+  const workspacePlanning = run.state === 'needs_attention'
+    && run.attentionCode === 'WORKSPACE_ERROR'
+    && (run.resumeState === 'planning' || (run.resumeState === null && run.pull === null && pieces.length === 0));
+  const workspaceRecheck = run.state === 'needs_attention'
+    && run.attentionCode === 'WORKSPACE_ERROR'
+    && !workspacePlanning;
   return {
     approve: availability(ended, mirrored, awaiting),
     requestChanges: availability(ended, mirrored, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
     reject: availability(ended, mirrored, awaiting),
     retryPlanning: availability(halted, mirrored, check(
-      run.state === 'needs_attention' && (planningAttention.has(run.attentionCode) || transferredPlanning),
+      run.state === 'needs_attention' && (planningAttention.has(run.attentionCode) || transferredPlanning || workspacePlanning),
       'NOT_NEEDED',
     )),
     retryConflicts: availability(halted, mirrored, pullClosedReason(run),
@@ -91,7 +97,8 @@ export function runActions(input: {
       check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     recheck: availability(halted, mirrored, pullClosedReason(run), check(
-      run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && (conflictRecheck || transferredRecheck)),
+      run.state === 'needs_recovery' || uncertain
+        || (run.state === 'needs_attention' && (conflictRecheck || transferredRecheck || workspaceRecheck)),
       'NOTHING_TO_RECHECK',
     )),
     merge: availability(halted, mirrored, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),

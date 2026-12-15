@@ -570,3 +570,39 @@ it('emits actionable pending items for LOCAL_SESSION_TRANSFERRED on owned runs o
   const mirroredTransferred = { ...planningTransferred, syncMode: 'mirrored' as const };
   expect(runPendingItems(mirroredTransferred, [], [], [])).toEqual([]);
 });
+
+it('emits actionable pending items for WORKSPACE_ERROR on owned runs', () => {
+  const { store } = fixture();
+  const rWs = store.createRun(newRun(210, { workMode: 'factory_managed' }));
+  store.block(rWs, 'needs_attention', 'WORKSPACE_ERROR', 'Local workspace git clean failed because files are locked (vite.log).');
+  const planningWs = store.run(rWs)!;
+  expect(runPendingItems(planningWs, [], [], [])).toMatchObject([{
+    id: 'workspace-error',
+    kind: 'action',
+    type: 'retry_planning',
+    label: 'Workspace needs attention',
+    detail: 'Local workspace git clean failed because files are locked (vite.log).',
+    actionLabel: 'Retry planning',
+    externalUrl: null,
+  }]);
+
+  const workingWs = { ...planningWs, resumeState: 'working' as const, attentionNote: null };
+  expect(runPendingItems(workingWs, [], [], [])).toMatchObject([{
+    id: 'workspace-error',
+    kind: 'action',
+    type: 'recheck',
+    label: 'Workspace needs attention',
+    detail: 'The local run workspace could not be prepared. Resolve the workspace issue, then recheck.',
+    actionLabel: 'Recheck',
+    externalUrl: null,
+  }]);
+
+  const planningWsDefaultNote = { ...planningWs, attentionNote: null };
+  expect(runPendingItems(planningWsDefaultNote, [], [], [])).toMatchObject([{
+    id: 'workspace-error',
+    type: 'retry_planning',
+    detail: 'The local run workspace could not be prepared. Resolve the workspace issue, then retry planning.',
+  }]);
+
+  expect(runPendingItems({ ...workingWs, syncMode: 'mirrored' as const }, [], [], [])).toEqual([]);
+});

@@ -1,6 +1,6 @@
 # Factory MCP gateway
 
-**Status:** Proposed for review, 29 November 2026. Details [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) (proposed). Builds on [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) and the [plugins and loadouts design](2026-11-29-plugins-and-loadouts-design.md), the [skill and MCP server stores design](2026-11-28-skill-and-mcp-server-stores-design.md) (PR #21, built in PR #23), the [BYOC runner design](2026-11-29-byoc-runner-design.md) and the [runtime contract design](2026-11-29-runtime-contract-design.md). Diagram: [S9 · MCP tool call](../../architecture/diagrams/s9-mcp-tool-call.md).
+**Status:** Proposed for review, 29 November 2026. Details [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) (proposed). Builds on [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) and the [plugins and loadouts design](2026-11-29-plugins-and-loadouts-design.md), the [customization stores](../../../src/server/capabilities/) (PR #21, built in PR #23), the [BYOC runner design](2026-11-29-byoc-runner-design.md) and the [runtime contract design](2026-11-29-runtime-contract-design.md). Diagram: [S9 · MCP tool call](../../architecture/diagrams/s9-mcp-tool-call.md).
 
 ## Intent
 
@@ -315,7 +315,7 @@ Terms follow PR #20's control room (https://github.com/arolariu/software-factory
 | G-3 Hash vectors | Tool-definition and tree hashes agree in TypeScript and Rust on a shared set of test vectors | Fix the canonical form before shipping |
 | G-4 Link round trip | Latency direct and through the relay; results over one frame through `blob.get`; a link drop mid-call | Tune the limits; document the latency |
 
-The [BYOC proofs plan](../plans/2026-11-29-byoc-runner-proofs.md) takes the extended Proof 9, G-1 and G-3 when it is next revised.
+The [BYOC proof harness](../../../src-byoc/proofs/) takes the extended Proof 9, G-1 and G-3 when it is next revised.
 
 ## Acceptance
 
@@ -344,6 +344,6 @@ The [BYOC proofs plan](../plans/2026-11-29-byoc-runner-proofs.md) takes the exte
 ## References
 
 - [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md)
-- [Plugins and loadouts design](2026-11-29-plugins-and-loadouts-design.md) · [Runtime contract design](2026-11-29-runtime-contract-design.md) · [Skill and MCP server stores design](2026-11-28-skill-and-mcp-server-stores-design.md) · [BYOC runner design](2026-11-29-byoc-runner-design.md) · [BYOC runner proofs](../plans/2026-11-29-byoc-runner-proofs.md)
+- [Plugins and loadouts design](2026-11-29-plugins-and-loadouts-design.md) · [Runtime contract design](2026-11-29-runtime-contract-design.md) · [customization stores](../../../src/server/capabilities/) · [BYOC runner design](2026-11-29-byoc-runner-design.md) · [BYOC proof harness](../../../src-byoc/proofs/)
 - Diagrams: [S9 · MCP tool call](../../architecture/diagrams/s9-mcp-tool-call.md) · [L5 · Plugin install to session](../../architecture/diagrams/l5-plugin-install-to-session.md) · [M5 · Customization versions](../../architecture/diagrams/m5-customization-versions.md) · [C3b · Runner components](../../architecture/diagrams/c3b-runner-components.md) · [D1 · Deployment and runner topologies](../../architecture/diagrams/d1-deployment-and-runner-topologies.md)
 - [Glossary](../../../GLOSSARY.md) · [Runtime capability matrix](../../architecture/runtime-capability-matrix.md) · PR #23: https://github.com/arolariu/software-factory/pull/23

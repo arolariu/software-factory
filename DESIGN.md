@@ -26,17 +26,17 @@ colors:
   control-stroke: "#8387a8"
 typography:
   headline:
-    fontSize: "24px"
+    fontSize: "20px"
     fontWeight: 680
-    lineHeight: 1.2
-    letterSpacing: "-0.025em"
+    lineHeight: 1.25
+    letterSpacing: "-0.02em"
   title:
-    fontSize: "16px"
+    fontSize: "14px"
     fontWeight: 700
     lineHeight: 1.4
   row-title:
     fontSize: "13px"
-    fontWeight: 700
+    fontWeight: 600
     lineHeight: 1.4
   body:
     fontFamily: "Segoe UI, Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif"
@@ -52,7 +52,7 @@ typography:
     lineHeight: 1.4
   provenance:
     fontFamily: "Consolas, Courier New, Courier, monospace"
-    fontSize: "11px"
+    fontSize: "12px"
     lineHeight: 1.4
 rounded:
   flag: "4px"
@@ -72,7 +72,7 @@ components:
     textColor: "{colors.on-action}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-primary-hover:
     backgroundColor: "{colors.action-hover}"
   button-secondary:
@@ -80,7 +80,7 @@ components:
     textColor: "{colors.ink}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-secondary-hover:
     backgroundColor: "{colors.quiet-surface}"
   button-danger:
@@ -88,31 +88,31 @@ components:
     textColor: "{colors.destructive-red}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-danger-tinted:
     backgroundColor: "{colors.destructive-tint}"
     textColor: "{colors.destructive-red}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   button-destructive:
     backgroundColor: "{colors.destructive-red}"
     textColor: "{colors.on-action}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 8px"
+    padding: ".3rem .7rem"
   field:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     typography: "{typography.body}"
     rounded: "{rounded.surface}"
-    padding: "4px 6px"
+    padding: ".45rem .65rem"
   rail-link:
     backgroundColor: "{colors.proof-rail}"
     textColor: "{colors.rail-ink}"
     typography: "{typography.body}"
     rounded: "{rounded.control}"
-    padding: "3px 6px"
+    padding: "0 8px"
   rail-link-current:
     backgroundColor: "{colors.rail-selection}"
   metadata-chip:
@@ -120,33 +120,33 @@ components:
     textColor: "{colors.muted-ink}"
     typography: "{typography.label}"
     rounded: "{rounded.surface}"
-    padding: "0 4px"
+    padding: "0 .42rem"
   question-flag:
     backgroundColor: "{colors.question-amber}"
     textColor: "{colors.question-ink}"
     typography: "{typography.question-label}"
     rounded: "{rounded.flag}"
-    padding: "1px 5px"
+    padding: "0 8px"
   attention-strip:
     backgroundColor: "{colors.quiet-surface}"
     rounded: "{rounded.surface}"
-    padding: "6px 8px"
+    padding: ".65rem 12px"
   session-filter-selected:
     backgroundColor: "{colors.violet-selection}"
-    textColor: "{colors.action-indigo}"
+    textColor: "{colors.action-hover}"
     rounded: "{rounded.control}"
   freshness-notice:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.surface}"
-    padding: "6px 8px"
+    padding: "1.5rem"
   record-list:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.surface}"
   proof-row-selected:
     backgroundColor: "{colors.violet-selection}"
-    padding: "3px 8px"
+    padding: "6px 8px"
   dialog:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
@@ -171,9 +171,14 @@ Rules:
 Don't:
 - Don't use amber for selection, success, routine progress, or decoration.
 - Don't make ordinary record rows look like floating cards; use the shared sheet and its dividers.
-- Don't make opening a record look or behave like starting a task.
+- Don't make opening a record look or behave like starting a run.
 Do:
 - Do keep one ruled list and open supporting evidence inside its row without reordering the queue.
 - Do pair the question flag with words that say a reply is needed, and keep destructive controls explicitly labeled.
 - Do keep read, launch, and destructive controls visually distinct and preserve visible keyboard focus.
 Full: .impeccable/design-full.md (read a section when you need its detail)
+
+Use the [portal guide](.impeccable/design-full.md) for layout, interaction and
+status conventions. [Shared CSS](src/web/portal.css) and the [Svelte components](src/web/)
+define the rendered interface; the [component samples](.impeccable/design.json)
+illustrate the design, not a second implementation.

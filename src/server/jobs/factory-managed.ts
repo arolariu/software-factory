@@ -25,8 +25,7 @@ import {
   type RuntimeFactory,
 } from '../identity/copilot-runtime.js';
 import { readCopilotUsage } from '../persistence/task-usage.js';
-import type { RepositoryDocumentationEntry } from '../repositories/documentation-cache.js';
-import { selectRepositoryDocumentation } from '../repositories/documentation-selection.js';
+import { selectRepositoryDocumentation, type RepositoryDocumentationEntry } from '../repositories/documentation-selection.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';

@@ -7,17 +7,29 @@ related_targets: ["src/web/settings/DefaultLoadouts.svelte","src/web/shell/Short
 
 # Software Factory Settings page
 
-Mode: operate. Covers `/settings` (and `/setup` alias), implemented in `src/web/settings/Management.svelte`, `src/web/settings/DefaultLoadouts.svelte`, and `src/web/shell/ShortcutSetting.svelte`. One person per instance configures identity, repository & artifact-branch connections, Copilot access & quota, agent crew models & BYOC default loadouts, team-run runtime lanes, visual evidence guardrails, and keyboard shortcuts.
+Mode: operate. [Settings](../../src/web/settings/Management.svelte) at `/settings`
+and `/setup` covers identity, repository connections, Copilot access and quota,
+model defaults, loadout previews, run policy, visual evidence and shortcuts.
 
 ## Direction contract
 
-**THESIS:** A single-column flush-folder blueprint ledger that turns a 3,000px settings scroll into four live-status stations fused directly into a crisp white ruled sheet. It refuses multi-column card dashboards and loose stacked forms.
+**THESIS:** Organize related settings into four tabs on a single ruled sheet.
+Keep each status and save action next to the settings it describes.
 
-**OWN-WORLD:** Production Proof, light and flat: cool `#f7f8fd` canvas, `#eef0fb` inactive stepped folder tabs, `#ffffff` ruled ledger sheet with `#d4d7e8` dividers, `#413a9d` active tab top border and primary actions, `#e9e7fb` violet selection, green ready badges, blue mode badges, neutral action outlines for owner action needed, slate for waiting/pending metadata, and red for destructive actions and hard limits. Amber stays reserved strictly for work waiting on a human answer elsewhere in the portal (never used for operational settings badges). Segoe UI with tabular numerals; Consolas only for provenance, identifiers, branches, tool names, and keycaps.
+**OWN-WORLD:** Follow the [portal](portal.md). Use a neutral outline when
+action is needed. Do not use amber for operational status. Keep identifiers,
+branches, tool names and keycaps in monospace.
 
-**STORY:** The owner reads instance health across the four flush blueprint tabs at a glance, clicks straight to the station they need (Connections, Crew & Loadouts, Compute & Runs, or Preferences), uses inline visual instruments (wiring rails, quota bars, 4-role pipeline strip, 25-segment tool meter, 3-lane runtime switch, Before/After evidence preview, interactive keycap sandbox), and saves with immediate confirmation.
+**STORY:** Show four model selectors, but only the planner, implementer and
+reviewer have [loadout previews](../../src/web/settings/DefaultLoadouts.svelte)
+(pinned into BYOC runs when started). The tool count is advisory. Team runs has
+three policies: `off`, `factory_managed` only, or `all` (enabling GitHub-managed,
+factory-managed and BYOC when a paired runner is online with Copilot and a
+working container engine).
 
-**FIRST VIEWPORT:** At 1080 × 720, the shared portal rail and top bar remain unchanged. Below the compact Settings header and instance badge sit the four flush-joined Blueprint Tabs (`Connections`, `Crew & Loadouts`, `Compute & Runs`, `Preferences`) directly attached to the single-column ruled ledger sheet—zero gap, no two-column split, with the active station's full interactive controls visible above the fold.
+**FIRST VIEWPORT:** Beneath the Settings header, attach `Connections`,
+`Crew & Loadouts`, `Compute & Runs` and `Preferences` directly to the active
+panel. Keep the tabs and their status badges visible above the panel content.
 
 **FORM:** Flush Folder Blueprint Tabs + Ruled Ledger, owner-selected from Round 2 & Round 3 drafts inside Production Proof; `seed:1f1eb6ae02f32b3d`.
 

@@ -231,7 +231,8 @@ The `identity-owner-grant` file keeps the newest live grant of `main`'s three as
 
 ## HTTP and protocol additions
 
-Under the [internal API](2026-11-26-internal-api-design.md)'s rules.
+These are proposals. For current behavior see the [management routes](../../../src/server/http/management-routes.ts)
+and [separate grants](../../architecture/diagrams/s1-sign-in-claim-and-grants.md).
 
 | Method and path | Contract |
 |---|---|
@@ -323,6 +324,6 @@ The layout of `src/server/identity/`; the vault's `replace` signature; timers wi
 ## References
 
 - ADRs [0004](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md), [0005](../../adr/0005-how-the-parts-connect.md), [0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), [0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), and those linked above.
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [factory-managed and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed](2026-11-29-github-managed-runtime-design.md) · [BYOC runs](2026-11-29-byoc-runs-and-dispatch-design.md) · [events](2026-11-29-events-and-live-updates-design.md) · [desktop management plane](2026-11-27-desktop-management-plane-design.md)
+- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed sequence](../../architecture/diagrams/s5-github-managed-run.md) · [BYOC runs](2026-11-29-byoc-runs-and-dispatch-design.md) · [events](2026-11-29-events-and-live-updates-design.md) · [deployment modes](../../architecture/README.md#deployment)
 - [S1](../../architecture/diagrams/s1-sign-in-claim-and-grants.md) · [S12](../../architecture/diagrams/s12-token-lifecycle.md) · [Glossary](../../../GLOSSARY.md)
 - `main` (d690a20): migrations 002, 004, 005; `src/server/identity/credentials.ts`; `docs/superpowers/research/2026-11-27-interactive-management-plane.md`. PR #22, ruling R17: https://github.com/arolariu/software-factory/pull/22

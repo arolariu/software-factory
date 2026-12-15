@@ -2,6 +2,7 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { CreateServer, ImportResult, McpServerPage, McpServerRow, McpServerSaved } from '../../shared/api/capability-schemas.js';
+  import { toolWarningThreshold } from '../../shared/loadout-limits.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
@@ -167,7 +168,7 @@
 </script>
 
 <div class="mcp-page">
-  <PageHeader title={pageTitles['mcp-servers']} context="Servers whose tools agents can use. Every save adds a version, secret values are write-only, and the built-in server is read-only.">
+  <PageHeader title={pageTitles['mcp-servers']} context="Manage MCP servers for BYOC runs. Remote HTTPS tools execute through the Factory MCP gateway with write-only vault secrets; local stdio servers await OS-sandbox proof.">
     {#snippet actions()}
       {#if !panel}
         <button type="button" disabled={busy} onclick={openImport}>Import JSON…</button>
@@ -266,7 +267,7 @@
         <div class="guide-body">
           <div class="guide-block">
             <strong>Write-only secret placeholders</strong>
-            <p>{'Reference credentials as ${NAME} in headers, arguments, or env. Values stay inside credentials.sqlite and never travel to a runner.'}</p>
+            <p>{'Reference vault secrets as ${NAME} in headers, arguments, or env. Values stay inside the Factory vault and never travel to a BYOC runner.'}</p>
           </div>
           <div class="guide-block">
             <strong>Target-pinned confirmation</strong>
@@ -275,8 +276,8 @@
           <div class="guide-block">
             <strong>Supported transports</strong>
             <div class="spec-rows">
-              <div class="spec-row"><code>http</code><span>Public HTTPS · live tool listing &amp; SHA-256 hash pin</span></div>
-              <div class="spec-row"><code>local</code><span>Sandboxed stdio process · declared tools</span></div>
+              <div class="spec-row"><code>http</code><span>Public HTTPS · live BYOC gateway, tool listing &amp; SHA-256 hash pin</span></div>
+              <div class="spec-row"><code>local</code><span>Stdio definition · SANDBOX_UNAVAILABLE pending OS-sandbox proof</span></div>
               <div class="spec-row"><code>sse</code><span>Remote event stream · declared tools</span></div>
             </div>
           </div>
@@ -357,7 +358,7 @@
             {#if servers.length > 0}
               <div class="overview-section">
                 <h3>Configured servers</h3>
-                <p class="section-lead">Select any server in the index or below to open its tools, live schema diffs, Vault cartridges, and version spine simultaneously.</p>
+                <p class="section-lead">Select a server to inspect its tools, pending schema changes, secret status and version history.</p>
                 <div class="deck">
                   {#each servers as server (server.id)}
                     <div class="deck-row" class:deck-review={server.reviewPending || server.listingNeeded}>
@@ -373,7 +374,7 @@
                       <div class="deck-info">
                         <div class="deck-top">
                           <code>{server.name}</code>
-                          <span class="meta-tag">{server.transport === 'builtin' ? 'runner core' : server.transport}</span>
+                          <span class="meta-tag">{server.transport === 'builtin' ? 'built-in' : server.transport}</span>
                           <span class="meta-tag" data-numeric>v{server.latestVersion}</span>
                           {#if server.reviewPending || server.listingNeeded}
                             <span class="meta-tag meta-decision">review owed</span>
@@ -386,9 +387,9 @@
                         <p class="deck-sub" data-numeric>
                           {toolCount(server.tools)}
                           {#if server.secrets.total > 0}
-                            {` · ${server.secrets.ready} of ${server.secrets.total} secrets confirmed`}
+                            {` · ${server.secrets.ready} of ${server.secrets.total} secrets set`}
                           {:else if server.transport === 'builtin'}
-                            {' · auto-wired into Planner, Implementer & Reviewer'}
+                            {' · included in the initial role loadouts'}
                           {/if}
                         </p>
                       </div>
@@ -411,7 +412,7 @@
                   </svg>
                   <div class="path-copy">
                     <strong>Import Copilot or VS Code JSON</strong>
-                    <p>Paste or upload an <code>mcpServers</code> block. Literal tokens become write-only Vault secrets automatically.</p>
+                    <p>Preview the <code>mcpServers</code> or <code>servers</code> block before importing. Literal environment and header values become write-only secrets by default. Keep only non-sensitive values as plain text.</p>
                   </div>
                   <button type="button" disabled={busy} onclick={openImport}>Open importer</button>
                 </li>
@@ -435,7 +436,7 @@
                   </svg>
                   <div class="path-copy">
                     <strong>Declare a local stdio server</strong>
-                    <p>Configure command, args, isolated env secrets, and declared tools for host-sandboxed BYOC runs.</p>
+                    <p>Save a command, arguments, environment references, and declared tools. Blocked on BYOC runs (<code>SANDBOX_UNAVAILABLE</code>) until OS-sandbox proof lands.</p>
                   </div>
                   <button type="button" disabled={busy} onclick={() => openCreate('local')}>Add local server</button>
                 </li>
@@ -447,12 +448,12 @@
         <aside class="sheet envelope-pane" aria-label="Gateway envelope and lifecycle">
           <div class="pane-head">
             <span class="pane-title">Gateway envelope</span>
-            <span class="badge-ready">BYOC only</span>
+            <span class="badge-ready">BYOC live</span>
           </div>
 
           <div class="guide-body">
             <div class="guide-block">
-              <strong>How a server reaches a swarm</strong>
+              <strong>How a server reaches a BYOC run</strong>
               <ol class="lifecycle-spine">
                 <li class="spine-step" class:spine-active={lifecycleStep === 1}>
                   <strong>Define or import</strong>
@@ -464,11 +465,11 @@
                 </li>
                 <li class="spine-step" class:spine-active={lifecycleStep === 3}>
                   <strong>Verify &amp; accept tools</strong>
-                  <span>Review added or mutated schemas before runs pin them.</span>
+                  <span>Review new or changed schemas before BYOC runs pin them.</span>
                 </li>
                 <li class="spine-step" class:spine-active={lifecycleStep === 4}>
                   <strong>Assign to role loadouts</strong>
-                  <span>Planner, Implementer, and Reviewer each stay under 25 tools.</span>
+                  <span>Settings warns above {toolWarningThreshold} tools per role, including required tools.</span>
                 </li>
               </ol>
             </div>

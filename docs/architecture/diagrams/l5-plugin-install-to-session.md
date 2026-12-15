@@ -1,5 +1,7 @@
 # L5 · Plugin install to session
 
+> **Live for BYOC runs** with pinned skills, ADR 0016 plugins (`/loadout/plugin`, hooks and LSPs stripped) and remote HTTPS MCP tools (`src/server/mcp-gateway/`). Local stdio MCP servers return `SANDBOX_UNAVAILABLE`. GitHub-managed and factory-managed runs never load owner plugins.
+
 **Question it answers:** who does what, step by step, from the owner installing a plugin to a BYOC session that sees the loadout plugin and calls one of the plugin's MCP tools?
 
 ```mermaid

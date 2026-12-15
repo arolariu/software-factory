@@ -142,13 +142,16 @@
       .replace(/^com\.github\.copilot\//, '')
       .replace(/^skills\//, '');
 
-  const normalizedDeliveryHint = $derived.by(() => {
+  const deliveryHint = $derived.by(() => {
     if (!selectedFile) return '';
-    const match = detail.loadoutPreview.deliveredFiles.find((d) => d.sourcePath === selectedFile.path);
-    if (match) return `Delivered as ${match.deliveredPath}`;
-    const excluded = detail.loadoutPreview.excludedFiles.find((e) => e.sourcePath === selectedFile.path);
-    if (excluded) return excluded.reason;
-    return `Delivered under /loadout/${detail.plugin.name}`;
+    const preview = detail.loadoutPreview;
+    const match = preview.deliveredFiles.find((d) => d.sourcePath === selectedFile.path);
+    const excluded = preview.excludedFiles.find((e) => e.sourcePath === selectedFile.path);
+    return match
+      ? `Delivered on BYOC v${preview.version}: ${match.deliveredPath}`
+      : excluded
+        ? `Excluded from BYOC v${preview.version}: ${excluded.reason}`
+        : `v${preview.version}: Not materialized in /loadout/plugin`;
   });
 
   interface FileChange { path: string; kind: 'Added' | 'Removed' | 'Modified'; lines: DiffLine[] | null | 'binary' }
@@ -185,10 +188,10 @@
   const loadoutTreeText = $derived.by(() => {
     const lp = detail.loadoutPreview;
     const lines = [
-      '/loadout/  (read-only mount, SHA-256 verified)',
+      '/loadout/  (read-only BYOC mount, SHA-256 verified)',
       ...lp.deliveredFiles.map((f) => `  ${f.deliveredPath.replace(/^\/loadout\//, '')}`),
       '',
-      '# Excluded from session container:',
+      '# Excluded from BYOC session container:',
       ...(lp.excludedFiles.length > 0
         ? lp.excludedFiles.map((e) => `#   ${e.sourcePath} — ${e.reason}`)
         : ['#   (none)']),
@@ -345,7 +348,7 @@
     {#if unsetSecrets.length > 0 && activeTab !== 'mcp'}
       {@const first = unsetSecrets[0]!}
       <div class="amber-banner" role="status">
-        <span>{`! ${first.serverName} MCP server needs secret ${first.name} before its tools can join run loadouts.`}</span>
+        <span>{`! ${first.serverName} MCP server needs secret ${first.name} before its tools can join a loadout.`}</span>
         <button type="button" class="compact-btn" onclick={() => onSelectTab('mcp')}>Configure secret →</button>
       </div>
     {/if}
@@ -421,7 +424,7 @@
         <div class="subview wide">
           <div>
             <h3>Plugin-owned MCP servers</h3>
-            <p class="muted">Served through the Software Factory MCP gateway. Secret values stay write-only in the vault and never enter plugin files or exported archives.</p>
+            <p class="muted">Remote HTTPS servers run through the Software Factory MCP gateway on BYOC runs with write-only vault secrets. Local stdio servers return SANDBOX_UNAVAILABLE pending OS-sandbox proof.</p>
           </div>
           {#if detail.mcpServers.length === 0}
             <p class="muted">This plugin has no MCP servers declared in <code>mcp.json</code>.</p>
@@ -435,6 +438,8 @@
                   <span class="mono muted">{mcp.server.target}</span>
                   {#if needsSec}
                     <span class="chip amber-chip">! Secret required</span>
+                  {:else if mcp.server.transport === 'local'}
+                    <span class="chip amber-chip">Sandbox pending</span>
                   {:else}
                     <span class="chip green-chip">Gateway ready</span>
                   {/if}
@@ -504,8 +509,8 @@
       {:else if activeTab === 'loadout'}
         <div class="subview wide">
           <div>
-            <h3>Future Copilot SDK session injection</h3>
-            <p class="muted">{`When a BYOC or factory-managed run pins ${detail.plugin.name} v${detail.loadoutPreview.version}, Software Factory materializes this read-only /loadout tree and serves its MCP tools through the factory gateway.`}</p>
+            <h3>BYOC container loadout delivery</h3>
+            <p class="muted">{`When a BYOC run pins ${detail.plugin.name} v${detail.loadoutPreview.version}, Software Factory materializes skills/, agents/, and rules/ read-only under /loadout/plugin (stripping hooks and LSP configs) and serves remote HTTPS MCP tools through the factory gateway.`}</p>
           </div>
           <div class="loadout-grid">
             <div class="loadout-box">
@@ -523,7 +528,7 @@
 
     {#if activeTab === 'edit'}
       <div class="ed-footer">
-        <span class="norm-path" title={normalizedDeliveryHint}>{normalizedDeliveryHint}</span>
+        <span class="norm-path" title={deliveryHint}>{deliveryHint}</span>
         <input
           type="text"
           bind:value={versionNote}

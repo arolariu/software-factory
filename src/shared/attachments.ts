@@ -4,13 +4,10 @@ import { assertArtifactPath } from './artifacts.js';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.js';
 
 export { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.js';
-export const DEFAULT_ATTACHMENT_MAX_BYTES = ATTACHMENT_MAX_BYTES;
-export const DEFAULT_ATTACHMENT_MAX_COUNT = ATTACHMENT_MAX_COUNT;
 export const ATTACHMENT_DIRECTORY = 'attachments';
 export const ATTACHMENT_MAX_DISPLAY_NAME = 120;
 
 export const attachmentMimeTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
-export const ATTACHMENT_MIME_TYPES = attachmentMimeTypes;
 export type AttachmentMimeType = (typeof attachmentMimeTypes)[number];
 
 const extensions: Record<AttachmentMimeType, string> = {

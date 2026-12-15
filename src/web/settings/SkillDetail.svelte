@@ -450,7 +450,7 @@
                   {#each Object.entries(version.frontmatter.metadata ?? {}) as [key, value] (key)}<dt>{`Metadata: ${key}`}</dt><dd>{value}</dd>{/each}
                   {#if version.frontmatter.allowedTools !== undefined}
                     <dt>Allowed tools</dt>
-                    <dd class="mono-val">{version.frontmatter.allowedTools}<span class="muted advisory-note">Advisory: only a role's loadout grants tools.</span></dd>
+                    <dd class="mono-val">{version.frontmatter.allowedTools}<span class="muted advisory-note">Advisory: only a role's BYOC loadout grants tools.</span></dd>
                   {/if}
                 </dl>
               </div>
@@ -532,19 +532,19 @@
 
               <div class="spec-ledger">
                 <section class="ledger-section">
-                  <h3>BYOC Injection Path</h3>
-                  <div class="mini-pipe" aria-label="SQLite store to loadout pin to BYOC microVM">
+                  <h3>BYOC Delivery Path</h3>
+                  <div class="mini-pipe" aria-label="Skill version to loadout pin to BYOC container">
                     <span class="pipe-node">{`SQLite v${version.version}`}</span>
                     <svg class="pipe-arrow" aria-hidden="true" viewBox="0 0 12 12"><path d="M3 6h6M6.5 3.2L9.3 6L6.5 8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
                     <span class="pipe-node">Loadout pin</span>
                     <svg class="pipe-arrow" aria-hidden="true" viewBox="0 0 12 12"><path d="M3 6h6M6.5 3.2L9.3 6L6.5 8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
-                    <span class="pipe-node pipe-vm">MicroVM</span>
+                    <span class="pipe-node pipe-container">Container</span>
                   </div>
                   <p class="rail-note">
                     {#if detail.references.defaultLoadouts > 0}
-                      {`Pinned in ${detail.references.defaultLoadouts} default ${detail.references.defaultLoadouts === 1 ? 'loadout' : 'loadouts'}. Mounted on BYOC sessions only; never committed to git.`}
+                      {`Pinned in ${detail.references.defaultLoadouts} default ${detail.references.defaultLoadouts === 1 ? 'loadout' : 'loadouts'}. Mounted read-only at /loadout/skills on BYOC runs; never committed to git.`}
                     {:else}
-                      Not yet pinned in a default loadout. Assign it under Settings to inject on BYOC runs.
+                      Not yet pinned in a default loadout. Assign it to a role in Settings to mount it on BYOC runs.
                     {/if}
                   </p>
                 </section>
@@ -659,7 +659,7 @@
                   {#if 'text' in selectedFileObj}
                     <pre class="code-frame">{selectedFileObj.text}</pre>
                   {:else}
-                    <p class="muted">Binary companion asset mounted verbatim inside the BYOC runner container.</p>
+                    <p class="muted">Binary companion asset mounted read-only inside the BYOC runner container.</p>
                   {/if}
                 </div>
               {/if}
@@ -942,7 +942,7 @@
   .ledger-section:first-child { border-block-start: 0; }
   .mini-pipe { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); font-family: var(--mono); font-size: var(--text-label); font-weight: 700; }
   .pipe-node { padding: 3px 7px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--ink); }
-  .pipe-node.pipe-vm { border-color: var(--action); background: var(--action); color: var(--surface); }
+  .pipe-node.pipe-container { border-color: var(--action); background: var(--action); color: var(--surface); }
   .pipe-arrow { inline-size: 12px; block-size: 12px; color: var(--action); }
   .rail-note { margin: 0; color: var(--muted); font-size: var(--text-label); line-height: 1.4; }
   .files-columns { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3); }

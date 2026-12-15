@@ -623,7 +623,9 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await page.getByRole('button', { name: 'ci-triage', exact: true }).click();
   await page.getByRole('button', { name: 'playwright-mcp', exact: true }).click();
   await page.getByRole('button', { name: 'github-mcp', exact: true }).click();
+  await expect.element(page.getByText(/You choose which issues to publish/)).toBeVisible();
   await page.getByRole('button', { name: 'Draft PR', exact: true }).click();
+  await expect.element(page.getByText(/GitHub-managed creates a tracking issue with your instructions/)).toBeVisible();
   await page.getByRole('button', { name: 'Save contract' }).click();
 
   const patchCall = calls.find((c) => c.method === 'PATCH' && c.url === '/api/connections/conn-1/jobs/ci-triage/contract');
@@ -749,7 +751,7 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
 
   await page.getByRole('tab', { name: /Starter Templates/ }).click();
   await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
-  await expect.element(page.getByText(/Attach factory skills & MCP on job/i)).toBeVisible();
+  await expect.element(page.getByText('You can save this job, but BYOC jobs cannot run yet.')).toBeVisible();
   await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
   await page.getByRole('button', { name: 'Use this template' }).click();
   await expect.element(page.getByRole('heading', { name: 'daily-pr-digest', level: 2 })).toBeVisible();
@@ -775,7 +777,7 @@ it('triggers Run now, displays live running tile, polls GET /api/jobs every 5s u
   // First test CAPABILITY_UNAVAILABLE error handling on Run now
   state.nextError = { pathMatch: '/run', method: 'POST', status: 409, code: 'CAPABILITY_UNAVAILABLE', title: 'Capability unavailable' };
   await page.getByRole('button', { name: 'Run now' }).click();
-  await expect.element(page.getByText(/Check preconditions/i)).toBeVisible();
+  await expect.element(page.getByText(/Check the artifact branch and runtime/i)).toBeVisible();
 
   // Now trigger a real run
   await page.getByRole('button', { name: 'Run now' }).click();

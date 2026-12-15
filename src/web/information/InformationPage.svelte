@@ -45,16 +45,15 @@
 <div class="information-page">
   <PageHeader
     title="Information"
-    context="A self-hosted control room for one owner, connecting scoped work, Copilot runs and reviewable evidence on the source platform."
+    context="How Software Factory turns a GitHub issue into a reviewed pull request."
   />
 
   <section class="sheet thesis" aria-labelledby="information-thesis">
     <div class="thesis-copy">
-      <h2 id="information-thesis">The product is the trail from owner intent to pull-request evidence.</h2>
+      <h2 id="information-thesis">You approve the plan and decide when to merge.</h2>
       <p>
-        Software Factory connects GitHub and Azure DevOps repositories, helps draft work, coordinates Copilot runs
-        and keeps the owner at consequential decisions. The source platforms remain the home of work items,
-        pull requests, reviews and merges.
+        Start with an open GitHub.com issue. Copilot can work on GitHub, on your factory host or on a paired BYOC runner.
+        Follow the plan, commits and reviews on one pull request.
       </p>
     </div>
     <ol class="evidence-chain" aria-label="Software Factory evidence chain">

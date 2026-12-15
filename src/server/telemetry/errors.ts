@@ -9,10 +9,6 @@ export function getRecordedErrorInfo(span: object): SafeErrorInfo | undefined {
   return recordedErrors.get(span);
 }
 
-export function isRecordedFailure(span: object, code: unknown): code is string {
-  return typeof code === 'string' && getRecordedErrorInfo(span)?.code === code;
-}
-
 function recordException(span: Span, info: SafeErrorInfo): void {
   recordedErrors.set(span, info);
   span.recordException(new Error(info.code));

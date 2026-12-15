@@ -1243,7 +1243,7 @@
   {#if loader.signedOut}
     <SignedOutPanel
       heading="Sign in to browse issues and start runs"
-      detail="Connect your GitHub or Azure DevOps repositories in Settings to triage open issues and launch Copilot team runs."
+      detail="Connect a GitHub.com repository in Settings to triage open issues and start Copilot runs."
     />
   {:else if loader.errorText && (!loader.data || loader.data.episode !== currentEpisode)}
     <div class="sheet state-panel">
@@ -1256,7 +1256,7 @@
   {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
-      <p class="muted">Connect a GitHub or Azure DevOps repository in Settings to sync issues and start runs.</p>
+      <p class="muted">Connect a GitHub.com repository in Settings to sync issues and start runs.</p>
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
   {:else}
@@ -1271,7 +1271,7 @@
       <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
         <div class="composer-head">
           <h2>✨ Create work item</h2>
-          <p class="muted">Draft with Copilot offline, refine the structured Markdown, then publish as a GitHub issue ready for factory workers.</p>
+          <p class="muted">Write the issue yourself or send your draft and repository context to Copilot for suggestions. Review the result before publishing to GitHub.</p>
         </div>
         <div class="composer-fields">
           {#if githubTargets.length > 1}
@@ -1320,7 +1320,7 @@
                   {/if}
                 </div>
               {:else}
-                <textarea id={`${uid}-body`} rows="8" bind:this={bodyInput} bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy || fieldBusy.description}
+                <textarea id={`${uid}-body`} rows="8" aria-describedby={`${uid}-upload-note`} bind:this={bodyInput} bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy || fieldBusy.description}
                   onpaste={(event) => { const files = event.clipboardData?.files; if (files?.length) { event.preventDefault(); uploadFiles(files); } }}
                   ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                   ondrop={(event) => { const files = event.dataTransfer?.files; if (files?.length) { event.preventDefault(); uploadFiles(files); } }}></textarea>
@@ -1329,7 +1329,8 @@
             </div>
             <input bind:this={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden
               onchange={(event) => { const input = event.currentTarget; if (input.files) uploadFiles(input.files, pickerSelection); input.value = ''; }} />
-            <button type="button" disabled={aiBusy || createBusy || bodyPreview} onclick={() => { pickerSelection = selection(); fileInput?.click(); }}>Attach screenshot</button>
+            <span id={`${uid}-upload-note`}>Pasting, dropping or attaching a screenshot uploads it to the artifact branch. Repository readers can see it before you publish the issue.</span>
+            <button type="button" aria-describedby={`${uid}-upload-note`} disabled={aiBusy || createBusy || bodyPreview} onclick={() => { pickerSelection = selection(); fileInput?.click(); }}>Attach screenshot</button>
             {#if attachmentStatus}<p role="status">{attachmentStatus}</p>{/if}
             {#if attachmentError}<p class="notice" role="alert">{attachmentError}</p>{/if}
             {#each recoveries as recovery (recovery.id)}

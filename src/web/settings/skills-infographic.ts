@@ -157,7 +157,7 @@ export function analyzeSkillMarkdown(body: string, companionCount: number): Mark
     callouts.push({
       figure: 'Fig A',
       title: 'Concise instruction sheet',
-      detail: 'Loaded verbatim when pinned to a BYOC role loadout.',
+      detail: 'Loaded verbatim at /loadout/skills when pinned to a BYOC role loadout.',
     });
   }
 
@@ -179,12 +179,12 @@ export function analyzeSkillMarkdown(body: string, companionCount: number): Mark
     ? {
       figure: 'Fig C',
       title: companionCount === 1 ? '1 side-file mounted' : `${companionCount} side-files mounted`,
-      detail: 'Placed beside SKILL.md inside the isolated BYOC microVM.',
+      detail: 'Mounted read-only beside SKILL.md inside the BYOC runner container.',
     }
     : {
       figure: 'Fig C',
       title: 'Single-file playbook',
-      detail: 'Self-contained SKILL.md mounted on BYOC runs; never committed to git.',
+      detail: 'Self-contained SKILL.md mounted read-only on BYOC runs; never committed to git.',
     });
 
   return { headings, stepCount, neverCount, toolMentions, callouts };

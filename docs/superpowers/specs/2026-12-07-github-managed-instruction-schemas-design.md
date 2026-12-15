@@ -148,7 +148,7 @@ Separate **reusable, runtime-agnostic instruction & validation primitives** from
 
 #### Layer 2 — GitHub-Managed Runtime Adapter (`src/server/runs/github-managed/instructions.ts`)
 - Defines the GitHub transport profiles (`githubPrCommentProfile`, `githubIssueAssignmentProfile`), the strict TypeBox `GitHubInstructionSpec` union for all 9 passes, and `renderGitHubInstruction(spec)` which maps each pass spec to a generic `InstructionBlueprint` and calls `renderInstruction(blueprint, profile)`.
-- Existing `src/server/runs/instructions.ts` re-exports shared primitives (`fenceUntrusted`, `neutralizeGitHubText`, `marker`) and delegates GitHub-managed instruction builders to the adapter while keeping legacy `factory_managed` helpers (`plannerPrompt`, `implementerInstructions`, `reviewerPrompt`, `pieceIssueBody`, `planComment`, `findingsComment`, `followUp`, `retryFollowUpText`) intact until factory-managed migrates onto `src/server/instructions/`.
+- [Run instructions](../../../src/server/runs/instructions.ts) re-export `fenceUntrusted` and `neutralizeGitHubText`, define markers and approval comments, and retain the prompts used by the [live proofs](../../../src/server/runs/proofs/proof-steps.ts). [Factory-managed turns](../../../src/server/runs/factory-managed/instructions.ts) have their own instruction builders.
 - Every new directory and file under `src/server/instructions/` and `src/server/runs/github-managed/` is explicitly allowlisted in `.containerignore`.
 
 ---

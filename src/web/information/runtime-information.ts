@@ -1,7 +1,7 @@
-export type InformationRuntimeId = 'github' | 'factory' | 'byoc';
+export const runtimeIds = ['github', 'factory', 'byoc'] as const;
+export type InformationRuntimeId = (typeof runtimeIds)[number];
 
-export interface RuntimeInformation {
-  id: InformationRuntimeId;
+interface RuntimeInformation {
   name: string;
   repositorySupport: string;
   recommendedUse: string;
@@ -15,47 +15,44 @@ export interface RuntimeInformation {
   pullRequestOutput: string;
 }
 
-export const runtimeInformation: readonly RuntimeInformation[] = [
-  {
-    id: 'github',
+export const runtimeInformation: Readonly<Record<InformationRuntimeId, RuntimeInformation>> = {
+  github: {
     name: 'GitHub-managed',
-    repositorySupport: 'Available only for GitHub repositories.',
-    recommendedUse: 'No additional task-size limit is specified.',
-    sessionCreation: 'Uses @copilot and the GitHub API to schedule Copilot agentic sessions.',
+    repositorySupport: 'Open GitHub.com issues where Copilot can be assigned.',
+    recommendedUse: 'Work that should run on GitHub rather than on your host.',
+    sessionCreation: 'The factory assigns Copilot to the issue.',
     computeLocation: 'GitHub-hosted compute.',
     communication: '@copilot and the GitHub API.',
-    sessionModel: 'GitHub Copilot cloud agent on GitHub-hosted compute.',
-    plan: 'One plan commit on a draft pull request; the owner approves that revision.',
-    review: 'Mention review, native Copilot review fallback and bounded fix passes.',
-    customizations: 'Repository instructions apply; factory skills and MCP tools are not available.',
-    pullRequestOutput: 'One pull request per run.',
+    sessionModel: 'The cloud agent works on the same pull request across phases.',
+    plan: 'Approve the plan commit or request changes.',
+    review: 'Mention review, then native Copilot review on a clean verdict. Fix rounds are limited.',
+    customizations: 'GitHub repository settings, not the saved factory loadout.',
+    pullRequestOutput: 'One draft pull request per run.',
   },
-  {
-    id: 'factory',
+  factory: {
     name: 'Factory-managed',
-    repositorySupport: 'No repository-type restriction is specified.',
-    recommendedUse: 'Recommended only for small tasks.',
-    sessionCreation: 'Creates Copilot agentic sessions with the Copilot SDK on that host platform.',
-    computeLocation: 'The Software Factory host platform.',
-    communication: 'Software Factory communicates with the sessions using AHP.',
-    sessionModel: 'Multi-phase local Copilot SDK sessions (planner, implementer, reviewer, resolver) on the Software Factory host.',
-    plan: 'A local planner writes plan.md and adr.md on a draft pull request for owner approval.',
-    review: 'A local reviewer checks each piece with bounded fix passes, plus conflict resolution before owner merge.',
-    customizations: 'Repository instructions apply; factory skills and MCP tools are not available.',
-    pullRequestOutput: 'One pull request per run.',
+    repositorySupport: 'Open GitHub.com issues. The factory host needs Git 2.38 or newer.',
+    recommendedUse: 'Trusted repositories only. Sessions have file and shell access.',
+    sessionCreation: 'The factory starts a local Copilot SDK session for each turn.',
+    computeLocation: 'The factory host, not a container sandbox.',
+    communication: 'Copilot SDK for model calls; Git and GitHub APIs for publishing.',
+    sessionModel: 'One active turn per run for planning, implementation, review or conflict resolution.',
+    plan: 'The factory pushes the plan and opens a draft pull request for your approval.',
+    review: 'Local review and fix turns for each piece, followed by conflict resolution if needed.',
+    customizations: 'Bundled role packages, not the saved factory loadout.',
+    pullRequestOutput: 'One draft pull request per run.',
   },
-  {
-    id: 'byoc',
+  byoc: {
     name: 'BYOC (Bring-Your-Own-Compute)',
-    repositorySupport: 'Works with any type of Git repository.',
-    recommendedUse: 'Recommended as the enterprise runtime for any task complexity, subject to compute capacity.',
-    sessionCreation: 'An installable Rust-based worker creates, hosts, maintains, and orchestrates Copilot sessions.',
-    computeLocation: 'The owner-supplied compute platform running the Rust worker.',
-    communication: 'Communication between Software Factory and the worker is bi-directional.',
-    sessionModel: 'Planner, implementer and reviewer sessions in isolated containers on a paired runner.',
-    plan: 'A planner revision proposes 1 to 6 pieces for owner approval.',
-    review: 'A reviewer session checks each pull-request head, with bounded fix rounds.',
-    customizations: 'Skills, plugins and MCP tools from a pinned loadout.',
-    pullRequestOutput: 'One draft pull request per approved piece.',
+    repositorySupport: 'Open GitHub.com issues (Team runs set to all, runner online).',
+    recommendedUse: 'Isolated runs with pinned skills, plugins and HTTPS MCP.',
+    sessionCreation: 'Leases Copilot SDK containers on a paired runner.',
+    computeLocation: 'A paired machine running factory-runner.',
+    communication: 'Encrypted iroh QUIC link (direct, hole-punched or relay); GitHub APIs.',
+    sessionModel: 'Isolated containers per phase, with live Activity and owner questions.',
+    plan: 'The runner planner writes plan.md and adr.md on a draft pull request.',
+    review: 'Runner review and bounded fix passes, plus conflict resolution.',
+    customizations: 'Pinned skills, plugins (/loadout) and remote HTTPS MCP via gateway. Local stdio MCP awaits OS-sandbox proof.',
+    pullRequestOutput: 'One draft pull request per run.',
   },
-];
+};

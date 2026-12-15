@@ -1,0 +1,57 @@
+name: Bug report
+description: Report unexpected behavior in the portal, server, desktop app or runner.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. For security or privacy concerns, follow the
+        [security policy](https://github.com/arolariu/software-factory/blob/main/SECURITY.md).
+        Use synthetic examples. Omit credentials, codes, private URLs, prompts, transcripts and raw logs.
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Where did this happen?
+      options:
+        - Local development server
+        - Linux container
+        - Desktop
+        - BYOC runner or gateway
+        - Build, tests or documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Build and environment
+      description: Commit or version, OS and browser if applicable. For the server, see /api/build.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Run mode, if relevant
+      options:
+        - GitHub-managed
+        - Factory-managed
+        - Both
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Start with the page or command and list the steps using disposable data.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened instead?
+      description: Include a non-sensitive error code or a redacted screenshot if useful.
+    validations:
+      required: true

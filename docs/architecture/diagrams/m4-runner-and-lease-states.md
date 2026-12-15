@@ -1,5 +1,7 @@
 # M4 · Runner and lease states
 
+> **Live in v1 single-PR BYOC runs** (except cross-container session parking: `parkedSessions: 0` remains deferred, so turns end cleanly instead of parking). [Pairing and heartbeat](s7-pair-a-runner.md) work independently of lease dispatch.
+
 **Question it answers:** which states do a runner and a lease pass through, from pairing to unpairing and from queued to ended, and what moves them?
 
 ```mermaid
@@ -77,4 +79,4 @@ stateDiagram-v2
 
 ## Sources
 
-[ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) (rule 8) · [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [BYOC diagrams](../byoc-runner/README.md)
+[ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) (rule 8) · [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [runner components](c3b-runner-components.md)

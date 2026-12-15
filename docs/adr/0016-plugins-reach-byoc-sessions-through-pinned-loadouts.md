@@ -84,6 +84,6 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ## References
 
-- [Plugins and loadouts spec](../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [Factory MCP gateway spec](../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [Skill and MCP server stores design](../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md) (PR #21) · [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md)
+- [Plugins and loadouts spec](../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [Factory MCP gateway spec](../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [customization stores](../../src/server/capabilities/) · [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md)
 - [ADR 0006](0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md) · [ADR 0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)
 - GitHub Docs, checked 29 November 2026: [Plugin directories in the Copilot SDK](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/plugin-directories)

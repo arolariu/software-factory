@@ -1,5 +1,7 @@
 # M5 · Customization versions
 
+> **Proposed session pinning.** Versioned stores exist; BYOC delivery is separate.
+
 **Question it answers:** how does a version of a skill, a plugin or an MCP server move from imported or edited to current, superseded and archived, and where do the plugin update review and the MCP tool-listing acceptance fit?
 
 ```mermaid
@@ -52,4 +54,4 @@ stateDiagram-v2
 
 ## Sources
 
-[ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [Plugins and loadouts spec](../../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [Factory MCP gateway spec](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [Skill and MCP server stores design](../../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md) (PR #21) · [L5 · Plugin install to session](l5-plugin-install-to-session.md) · [Glossary](../../../GLOSSARY.md)
+[ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [Plugins and loadouts spec](../../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [Factory MCP gateway spec](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [customization stores](../../../src/server/capabilities/) · [L5 · Plugin install to session](l5-plugin-install-to-session.md) · [Glossary](../../../GLOSSARY.md)

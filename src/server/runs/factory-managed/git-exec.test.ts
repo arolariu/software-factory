@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import {
+  classifyGitError,
+  formatLocalWorkspaceGitSummary,
   getNullHooksPath,
   GitExecError,
   nullHooksPath,
@@ -576,3 +578,90 @@ describe('runGit', () => {
     }
   });
 });
+
+describe('classifyGitError and formatLocalWorkspaceGitSummary', () => {
+  it('classifies locked-file git clean failures as local and caps/sanitizes locked paths', () => {
+    const err = new GitExecError('Command failed: git clean -fd', {
+      code: 1,
+      subcommand: 'clean',
+      stdout: '',
+      stderr: [
+        'warning: failed to remove .visual-evidence-after-vite.err.log: Invalid argument',
+        'warning: failed to remove .visual-evidence-after-vite.log: Invalid argument',
+        'warning: failed to remove .visual-evidence-base-vite.err.log: Invalid argument',
+        'warning: failed to remove .visual-evidence-base-vite.log: Invalid argument',
+      ].join('\n'),
+    });
+
+    const classification = classifyGitError(err);
+    expect(classification).toEqual({
+      scope: 'local',
+      lockedPaths: [
+        '.visual-evidence-after-vite.err.log',
+        '.visual-evidence-after-vite.log',
+        '.visual-evidence-base-vite.err.log',
+        '.visual-evidence-base-vite.log',
+      ],
+    });
+    expect(formatLocalWorkspaceGitSummary(err, classification)).toBe(
+      'Local workspace git clean failed because files are locked (.visual-evidence-after-vite.err.log, .visual-evidence-after-vite.log, .visual-evidence-base-vite.err.log (+1 more))',
+    );
+  });
+
+  it('extracts unlink and index.lock paths without leaking absolute host directories', () => {
+    const err = new GitExecError('fatal: unable to lock', {
+      code: 128,
+      subcommand: 'fetch',
+      stdout: '',
+      stderr: [
+        "error: unable to unlink old 'C:\\Users\\secret-owner\\repo\\dist\\app.js': Permission denied",
+        "fatal: Unable to create 'C:/Users/secret-owner/repo/.git/index.lock': File exists.",
+      ].join('\n'),
+    });
+
+    const classification = classifyGitError(err);
+    expect(classification.scope).toBe('local');
+    expect(classification.lockedPaths).toEqual(['dist/app.js', '.git/index.lock']);
+    expect(formatLocalWorkspaceGitSummary(err, classification)).not.toContain('secret-owner');
+  });
+
+  it('classifies remote transport failures as remote and formats generic local errors cleanly', () => {
+    const remoteErr = new GitExecError('fatal: Could not resolve host: github.com', {
+      code: 128,
+      subcommand: 'fetch',
+      stdout: '',
+      stderr: 'fatal: Could not resolve host: github.com',
+    });
+    expect(classifyGitError(remoteErr)).toEqual({ scope: 'remote', lockedPaths: [] });
+
+    const genericLocal = new GitExecError('git failed', { code: null, stdout: '', stderr: '' });
+    expect(genericLocal.subcommand).toBe('other');
+    expect(classifyGitError(genericLocal)).toEqual({ scope: 'local', lockedPaths: [] });
+    expect(formatLocalWorkspaceGitSummary(genericLocal)).toBe('Local workspace git failed');
+
+    const exitCodeLocal = new GitExecError('git reset failed', {
+      code: 128,
+      subcommand: 'reset',
+      stdout: '',
+      stderr: 'fatal: corrupt object',
+    });
+    expect(formatLocalWorkspaceGitSummary(exitCodeLocal)).toBe('Local workspace git reset failed (exit 128)');
+  });
+
+  it('populates subcommand on GitExecError thrown by runGit', async () => {
+    const cwd = makeTempDir('factory-git-subcommand-');
+    await expect(
+      runGit(['clean', '-fd'], {
+        cwd,
+        exec: async () => {
+          throw Object.assign(new Error('clean failed'), {
+            code: 1,
+            stdout: '',
+            stderr: 'warning: failed to remove locked.log: Invalid argument',
+          });
+        },
+      }),
+    ).rejects.toMatchObject({ name: 'GitExecError', subcommand: 'clean', code: 1 });
+  });
+});
+

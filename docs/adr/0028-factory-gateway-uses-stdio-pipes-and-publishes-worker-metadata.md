@@ -16,7 +16,7 @@ The factory server supervises `factory-gateway` as a child process over private 
 - [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) (proposed) establishes that runners reach the factory over one iroh QUIC runner link terminated by a small Rust gateway child process, and originally described the gateway forwarding each runner link to a second loopback-only WebSocket listener in the factory server.
 - Opening a loopback WebSocket listener requires adding WebSocket dependencies to both the Node server (`package.json`) and the Rust workspace (`src-byoc/Cargo.toml`) plus a second local TCP listener and channel-token handshake, even though the factory server already owns the `factory-gateway` child process and its stdio file descriptors.
 - [ADR 0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) and [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) require each runner to hold its own BYOC grant of the instance's GitHub App, kept in the vault (`credentials.sqlite`) and rotated on unpair, separate from the owner's portal grant (`delegated_grants`).
-- The [artifact branch decision](../plans/issue-91/adr.md) reserves `workers/` on the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) with immutable digest checks in `ArtifactStore` (`artifact_effects`). Work-item `attachments/` uploads are owner-initiated foreground writes, while `workers/` metadata publication is a background non-blocking write that must never stall `attachments/` or fail local pairing mutations.
+- The [issue 91 decision](issue-decisions.md#artifact-storage) reserves `workers/` on the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) with immutable digest checks in `ArtifactStore` (`artifact_effects`). Work-item `attachments/` uploads are owner-initiated foreground writes, while `workers/` metadata publication is a background non-blocking write that must never stall `attachments/` or fail local pairing mutations.
 
 ## Decision
 
@@ -47,5 +47,5 @@ The factory server supervises `factory-gateway` as a child process over private 
 
 - [BYOC pairing, gateway, and runner management design](../superpowers/specs/2026-12-10-factory-byoc-pairing-and-gateway-design.md)
 - [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md)
-- [Issue #91 artifact branch ADR](../plans/issue-91/adr.md)
+- [issue 91 decision](issue-decisions.md#artifact-storage)
 - [S7 Pair a runner](../architecture/diagrams/s7-pair-a-runner.md) · [C3a Factory server components](../architecture/diagrams/c3a-factory-server-components.md)

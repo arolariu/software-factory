@@ -25,6 +25,7 @@
     LoadoutPreview, McpServerDetail, McpServerRow, RoleLoadout, RolePreview, SkillRow,
   } from '../../shared/api/capability-schemas.js';
   import type { PluginRow } from '../../shared/api/plugin-schemas.js';
+  import { toolWarningThreshold } from '../../shared/loadout-limits.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { trackAction } from '../telemetry/actions.js';
@@ -58,8 +59,6 @@
   const roles: readonly { role: Role; label: string }[] = [
     { role: 'planner', label: 'Planner' }, { role: 'implementer', label: 'Implementer' }, { role: 'reviewer', label: 'Reviewer' },
   ];
-  // Agents choose worse among many tools, so a role with more than this many, the required ones included, gets a warning.
-  const toolWarningThreshold = 25;
   const meterSegments = Array.from({ length: toolWarningThreshold }, (_, index) => index);
   const loadoutsUrl = '/api/copilot/default-loadouts';
   const previewUrl = `${loadoutsUrl}/preview`;
@@ -418,18 +417,18 @@
           <legend>{label}</legend>
 
           <div class="meter" class:over={overBudget}>
-            <span class="meter-label">Tool budget</span>
+            <span class="meter-label">Tool count</span>
             <div class="segments" aria-hidden="true">
               {#each meterSegments as segment (segment)}
                 <span class="segment" class:filled={segment < count} class:over={overBudget && segment < count}></span>
               {/each}
             </div>
             <p class="count" data-numeric>{count === 1 ? '1 tool' : `${count} tools`}</p>
-            <span class="budget-cap muted" data-numeric>/ {toolWarningThreshold}</span>
+            <span class="threshold muted" data-numeric>Warn above {toolWarningThreshold}</span>
           </div>
 
           {#if overBudget}
-            <p class="warning">Agents choose worse among many tools. Keep each role under 25.</p>
+            <p class="warning">Consider reducing this role to {toolWarningThreshold} tools or fewer, including required tools.</p>
           {/if}
 
           <div class="matrix">
@@ -546,7 +545,7 @@
       <section class="preview" aria-labelledby={`${uid}-preview`}>
         <div class="preview-head">
           <h3 id={`${uid}-preview`}>Resolved loadouts</h3>
-          <p class="muted">What a BYOC run starting now would get from your saved defaults.</p>
+          <p class="muted">What a BYOC run starting now receives from your saved defaults (pinned versions, remote HTTPS MCP tools, and secret status; local stdio MCP stays blocked pending OS-sandbox proof).</p>
         </div>
         <div class="resolved-list">
           {#each roles as { role, label } (role)}
@@ -667,7 +666,8 @@
   .segments {
     flex: 1 1 12rem;
     display: grid;
-    grid-template-columns: repeat(25, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 2px;
     block-size: 8px;
     border-radius: var(--radius);
@@ -677,7 +677,7 @@
   .segment.filled { background: var(--action); border-color: var(--action); }
   .segment.over { background: var(--danger); border-color: var(--danger); }
   .count { margin: 0; font-family: var(--mono); font-size: var(--text-label); font-weight: 700; color: var(--ink); }
-  .budget-cap { font-family: var(--mono); font-size: var(--text-label); }
+  .threshold { font-family: var(--mono); font-size: var(--text-label); }
   .warning {
     margin: 0;
     padding: 6px 10px;

@@ -49,7 +49,7 @@ it('keeps exactly three accordion headers and one exposed report', async () => {
   expect(onSelectSection).toHaveBeenNthCalledWith(2, 'path');
 });
 
-it('renders the complete semantic runtime comparison from the preserved facts', async () => {
+it('compares all three live GitHub.com runtimes accurately', async () => {
   mountReport('runtimes', 'runtime-contract');
 
   const table = page.getByRole('table', { name: 'Runtime comparison' });
@@ -57,7 +57,7 @@ it('renders the complete semantic runtime comparison from the preserved facts', 
   expect(table.getByRole('columnheader').elements().map((header) => header.textContent?.trim())).toEqual([
     'Runtime',
     'Repository support',
-    'Recommended task size',
+    'Best fit',
     'Session creation',
     'Compute location',
     'Communication',
@@ -68,11 +68,22 @@ it('renders the complete semantic runtime comparison from the preserved facts', 
     'Pull-request output',
   ]);
   expect(table.getByRole('row').elements()).toHaveLength(4);
-  expect(table.getByRole('row', { name: /Factory-managed/ }).element().textContent).toContain(
-    'Software Factory communicates with the sessions using AHP.',
-  );
-  expect(table.getByRole('row', { name: /BYOC/ }).element().textContent).toContain('bi-directional');
-  expect(table.getByRole('row', { name: /GitHub-managed/ }).element().textContent).toContain('@copilot and the GitHub API.');
+  const github = table.getByRole('row', { name: /GitHub-managed/ }).element().textContent;
+  const factory = table.getByRole('row', { name: /Factory-managed/ }).element().textContent;
+  const byoc = table.getByRole('row', { name: /BYOC/ }).element().textContent;
+  for (const row of [github, factory, byoc]) {
+    expect(row).toContain('Open GitHub.com issues');
+    expect(row).toContain('One draft pull request per run.');
+  }
+  for (const row of [github, factory]) {
+    expect(row).toContain('not the saved factory loadout');
+  }
+  expect(github).toContain('@copilot and the GitHub API.');
+  expect(factory).toContain('not a container sandbox');
+  expect(factory).toContain('file and shell access');
+  expect(byoc).toContain('iroh QUIC');
+  expect(byoc).toContain('remote HTTPS MCP');
+  expect(byoc).toContain('Local stdio MCP awaits OS-sandbox proof.');
 });
 
 it('shows the Factory-managed plan stage on the production chain', async () => {
@@ -87,8 +98,8 @@ it('shows the Factory-managed plan stage on the production chain', async () => {
 const routeRecords: readonly [InformationSectionId, InformationRecordId, string, string][] = [
   ['path', 'factory-direct', 'Factory-managed plans locally on a draft pull request.', 'draft pull request'],
   ['path', 'github-plan', 'GitHub-managed plans on a draft pull request.', 'Plan files committed'],
-  ['path', 'byoc-implement', 'One implementer works on each approved piece.', 'One draft pull request per approved piece.'],
-  ['path', 'byoc-review', 'A reviewer checks each BYOC pull-request head.', 'Up to 2 bounded rounds.'],
+  ['path', 'byoc-implement', 'Runner containers implement each approved piece.', 'One draft pull request per run'],
+  ['path', 'byoc-review', 'Runner review, conflict resolution and owner merge.', 'Up to 2 bounded review/fix rounds.'],
 ];
 
 for (const [section, record, heading, evidence] of routeRecords) {

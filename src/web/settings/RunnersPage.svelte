@@ -477,7 +477,7 @@
   });
 </script>
 
-<PageHeader title={pageTitles.runners} context="Pair your own compute over iroh QUIC to run sessions with skills and MCP servers.">
+<PageHeader title={pageTitles.runners} context="Pair compute you control over an encrypted iroh QUIC link, authorize Copilot, and run isolated BYOC issue sessions with pinned skills, plugins, and remote HTTPS MCP tools.">
   {#snippet actions()}
     <button
       class="primary"

@@ -1,6 +1,6 @@
 # BYOC runs and dispatch
 
-**Status:** Proposed for review, 29 November 2026. Details [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed). Builds on the [BYOC runner design](2026-11-29-byoc-runner-design.md) with ADRs 0007–0009, the [runtime contract](2026-11-29-runtime-contract-design.md), the [run engine](2026-11-29-run-engine-design.md) and [GitHub team runs](2026-11-28-github-team-runs-design.md) (PR #17, with PR #22's rulings).
+**Status:** Proposed for review, 29 November 2026. Details [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed). Builds on the [BYOC runner design](2026-11-29-byoc-runner-design.md) with ADRs 0007–0009, the [runtime contract](2026-11-29-runtime-contract-design.md), the [run engine](2026-11-29-run-engine-design.md) and [issue runs](../../architecture/README.md#plan-implement-review-and-merge) (PR #17, with PR #22's rulings).
 
 ## Intent
 
@@ -249,7 +249,8 @@ PR #22's checks `ordinal BETWEEN 1 AND 6`, `rounds_used BETWEEN 0 AND 2` and `re
 
 ## HTTP and protocol additions
 
-All proposed, under the [internal API](2026-11-26-internal-api-design.md)'s rules and problem responses.
+All proposed. The current [runner routes](../../../src/server/http/byoc-routes.ts)
+cover pairing, grants and administration, not dispatch.
 
 | Route | Change |
 |---|---|
@@ -311,7 +312,7 @@ It states the pinned limits ("up to 6 pieces, 2 review rounds each; sessions sta
 
 ## Proofs and spikes before building
 
-- BYOC Proofs 4 (parking), 6 (engines, extended to record what each reports: BA4), 7 (the default limit) and 8 (safe git), in the [proofs plan](../plans/2026-11-29-byoc-runner-proofs.md).
+- BYOC Proofs 4 (parking), 6 (engines, extended to record what each reports: BA4), 7 (the default limit) and 8 (safe git), in the [BYOC proof harness](../../../src-byoc/proofs/).
 - **BD1** (new): on a repository that holds Copilot's pushes, a runner push with the owner's App user token starts the workflows without approval. If not, BYOC takes ADR 0012's workflow-approval path and this design changes.
 - **BD2** (new): PR #17's Proof 5 for sub-issues and `blocked_by`, through the GitHub connector with the owner's App user token; connectors spike CN4 covers Azure DevOps.
 - **BD3** (measurement): how long runners take to reconnect after sleep or a network change, on each OS, to check the 30-minute window.
@@ -343,5 +344,5 @@ Table layouts within the invariants; id and branch formats within the patterns a
 ## References
 
 - ADRs 0007–0011 and 0015–0017, through [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)'s references · [Plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md) · [Factory MCP gateway](2026-11-29-factory-mcp-gateway-design.md)
-- [S8 · BYOC run](../../architecture/diagrams/s8-byoc-run.md) · [L3 · Issue to PRs, BYOC](../../architecture/diagrams/l3-issue-to-prs-byoc.md) · [M4](../../architecture/diagrams/m4-runner-and-lease-states.md) · [M1](../../architecture/diagrams/m1-run-states.md) · [S11](../../architecture/diagrams/s11-stop-and-recovery.md) · [Runtime capability matrix](../../architecture/runtime-capability-matrix.md) · [Glossary](../../../GLOSSARY.md)
+- [S8 · BYOC run](../../architecture/diagrams/s8-byoc-run.md) · [M4](../../architecture/diagrams/m4-runner-and-lease-states.md) · [M1](../../architecture/diagrams/m1-run-states.md) · [S11](../../architecture/diagrams/s11-stop-and-recovery.md) · [Runtime capability matrix](../../architecture/runtime-capability-matrix.md) · [Glossary](../../../GLOSSARY.md)
 - PR #22 and its rulings R50, R61, R64, R75, R78, R79, R82, R89, R91: https://github.com/arolariu/software-factory/pull/22

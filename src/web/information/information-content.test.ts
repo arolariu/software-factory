@@ -1,53 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { informationMapNodes, informationRecords, informationSections } from './information-content.js';
-import { runtimeInformation } from './runtime-information.js';
-
-const legacyComparison = [
-  {
-    name: 'GitHub-managed',
-    repositorySupport: 'Available only for GitHub repositories.',
-    recommendedUse: 'No additional task-size limit is specified.',
-    sessionCreation: 'Uses @copilot and the GitHub API to schedule Copilot agentic sessions.',
-    computeLocation: 'GitHub-hosted compute.',
-    communication: '@copilot and the GitHub API.',
-  },
-  {
-    name: 'Factory-managed',
-    repositorySupport: 'No repository-type restriction is specified.',
-    recommendedUse: 'Recommended only for small tasks.',
-    sessionCreation: 'Creates Copilot agentic sessions with the Copilot SDK on that host platform.',
-    computeLocation: 'The Software Factory host platform.',
-    communication: 'Software Factory communicates with the sessions using AHP.',
-  },
-  {
-    name: 'BYOC (Bring-Your-Own-Compute)',
-    repositorySupport: 'Works with any type of Git repository.',
-    recommendedUse: 'Recommended as the enterprise runtime for any task complexity, subject to compute capacity.',
-    sessionCreation: 'An installable Rust-based worker creates, hosts, maintains, and orchestrates Copilot sessions.',
-    computeLocation: 'The owner-supplied compute platform running the Rust worker.',
-    communication: 'Communication between Software Factory and the worker is bi-directional.',
-  },
-] as const;
 
 describe('Information page content', () => {
-  it('preserves the issue 44 runtime comparison while adding richer behavior fields', () => {
-    expect(runtimeInformation).toHaveLength(3);
-    expect(runtimeInformation.map((runtime) => ({
-      name: runtime.name,
-      repositorySupport: runtime.repositorySupport,
-      recommendedUse: runtime.recommendedUse,
-      sessionCreation: runtime.sessionCreation,
-      computeLocation: runtime.computeLocation,
-      communication: runtime.communication,
-    }))).toEqual(legacyComparison);
-
-    for (const runtime of runtimeInformation) {
-      expect(runtime.sessionModel.length).toBeGreaterThan(0);
-      expect(runtime.plan.length).toBeGreaterThan(0);
-      expect(runtime.review.length).toBeGreaterThan(0);
-      expect(runtime.customizations.length).toBeGreaterThan(0);
-      expect(runtime.pullRequestOutput.length).toBeGreaterThan(0);
+  it('describes live BYOC stages without claiming unsupported local stdio MCP or jobs', () => {
+    for (const node of informationMapNodes.filter((node) => node.runtime === 'byoc' && node.kind === 'stage')) {
+      const record = informationRecords[node.recordId];
+      expect(record.title).not.toContain('Proposed');
+      expect(record.evidence.join(' ')).not.toContain('is not available');
     }
+    expect(informationRecords.byoc.evidence.join(' ')).toContain('Scheduled jobs remain GitHub-managed or Factory-managed only.');
+    expect(informationRecords['byoc-implement'].evidence.join(' ')).toContain('SANDBOX_UNAVAILABLE');
   });
 
   it('owns one complete field-report record for every selectable detail', () => {
@@ -65,25 +27,7 @@ describe('Information page content', () => {
       .toContain('in the portal or on GitHub');
     expect(informationRecords['factory-implement'].evidence.join(' ')).toContain('.github/workflows');
 
-    // Factory-managed reflects multi-phase local Copilot SDK orchestration while keeping BYOC-only customizations clear.
-    const factoryText = [
-      informationRecords['factory-managed'].summary,
-      ...informationRecords['factory-managed'].fields.map((f) => f.value),
-      ...informationRecords['factory-managed'].evidence,
-      informationRecords['factory-direct'].summary,
-      informationRecords['factory-implement'].summary,
-      ...informationRecords['factory-implement'].fields.map((f) => f.value),
-      informationRecords['factory-review'].summary,
-    ].join(' ');
-    expect(factoryText).toContain('Copilot SDK');
-    expect(factoryText).toContain('plan');
-    expect(factoryText).toContain('conflict resolution');
-    expect(factoryText).toContain('shell');
-    expect(factoryText).toContain('@copilot');
-    expect(factoryText).toContain('BYOC');
-    expect(informationRecords['factory-direct'].stage).toBe('plan');
-    expect(runtimeInformation.find((r) => r.id === 'factory')?.customizations)
-      .toContain('factory skills and MCP tools are not available');
+    expect(informationRecords['factory-implement'].evidence.join(' ')).toContain('not an operating system sandbox');
   });
 
   it('keeps the switchyard to fifteen distinct readable controls', () => {

@@ -1,6 +1,5 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
@@ -11,7 +10,6 @@ import {
   approveHeldRuns,
   checkEvidenceCurrent,
   checksReady,
-  effect,
   gateNotes,
   hasUncoveredPending,
   holdVisualEvidence,
@@ -137,27 +135,6 @@ it('reports unreadable work items, stale pulls, renamed UI files, parent-inherit
 
   vi.spyOn(ports.github, 'pullFiles').mockRejectedValueOnce(new Error('network reset'));
   expect(await visualEvidenceProblem(ctx, pull)).toContain('reduce the pull request size');
-});
-
-it('runs piece effects and reports refusals via effect()', async () => {
-  const { ctx } = fixture();
-  const plan: Plan = {
-    summary: 'Piece effect test.',
-    pieces: [{ id: 'p1', title: 'Task', scope: 'Do work.', acceptanceChecks: ['Done'], dependsOn: [] }],
-  };
-  ctx.store.createPieces(ctx.run.id, plan);
-  const piece = ctx.store.pieces(ctx.run.id)[0]!;
-  const refused = vi.fn();
-
-  const ok = await effect(ctx, piece, 'post_comment', 'comment:p1:ok', async () => 'ref-1', refused);
-  expect(ok).toBe('ref-1');
-  expect(refused).not.toHaveBeenCalled();
-
-  const denied = await effect(ctx, piece, 'post_comment', 'comment:p1:denied', async () => {
-    throw new ApiFailure('INVALID_REQUEST');
-  }, refused);
-  expect(denied).toBeNull();
-  expect(refused).toHaveBeenCalledWith(expect.stringContaining('INVALID_REQUEST'));
 });
 
 it('records, preserves, and clears approval gates in readChecks()', async () => {

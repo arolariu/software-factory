@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10  
 **Status:** Approved (2026-12-10)  
-**Relates to:** `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md`, ADRs 0004, 0005, 0011, 0015, 0018, 0020, 0021, 0022, 0023
+**Relates to:** [artifact storage](../../architecture/data-model.md#artifact-branch), ADRs 0004, 0005, 0011, 0015, 0018, 0020, 0021, 0022, 0023
 
 ---
 
@@ -15,7 +15,7 @@ Today, Software Factory persists all operational state for created work items an
 
 If the owner reinstalls Software Factory or runs it on multiple devices (for example, a desktop workstation and a laptop), connecting the same repository starts with an empty run history: Issues show *"No run"*, Pull Requests show *"No Software Factory run is associated with this pull request"*, Runs / Overview / Insights lose historical runs and usage metrics, and in-flight runs started elsewhere become invisible and risk duplicate launches.
 
-This design extends the existing owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) and its `manifest.json` contract (`2026-12-09-artifact-branch-storage-design.md`) to store durable, non-secret metadata for **created work items** and **runs** so every Software Factory instance owned by the user automatically reconstructs the same view of work items, assigned runs, run status, and full run details—without introducing an external sync service or cloud database (ADR 0004).
+This design extends the existing owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) and its `manifest.json` contract ([artifact storage](../../architecture/data-model.md#artifact-branch)) to store durable, non-secret metadata for **created work items** and **runs** so every Software Factory instance owned by the user automatically reconstructs the same view of work items, assigned runs, run status, and full run details—without introducing an external sync service or cloud database (ADR 0004).
 
 ---
 
@@ -82,105 +82,15 @@ This design extends the existing owner-scoped orphan artifact branch (`software-
 
 ### 5.1 Multi-Device Sync & Ownership Overview
 
-```mermaid
-flowchart TB
-  subgraph DeviceA["Device A (Owns Active Run R1)"]
-    UI_A["Portal UI"]
-    Runs_A["Runs Engine & Store<br/>(sync_mode='owned')"]
-    Outbox_A["Metadata Sync Outbox<br/>(coalesced milestones)"]
-    Art_A["ArtifactStore<br/>(multi-file CAS + safe fast-forward)"]
-    DB_A[("factory.sqlite A<br/>factory_instance (id=A)")]
-  end
-
-  subgraph GitHub["Connected Git Repository (Zone 9)"]
-    Branch["Orphan Branch: software-factory-artifacts-&lt;owner-alias&gt;<br/>├── manifest.json (v2)<br/>├── attachments/&lt;uuid&gt;.&lt;ext&gt;<br/>├── work-items/schema.json and &lt;key&gt;.json<br/>├── runs/schema.json and &lt;run-id&gt;.json<br/>├── jobs/ (strict drift gate)<br/>└── workers/ (strict drift gate)"]
-    IssuesPRs["GitHub Issues & Pull Requests"]
-  end
-
-  subgraph DeviceB["Device B / Fresh Reinstall (Mirrors R1)"]
-    Art_B["ArtifactStore<br/>(ETag ref + tree SHA diff)"]
-    Hydrate_B["Metadata Hydrator<br/>(work_item_metadata + runs)"]
-    Runs_B["Runs Store<br/>(sync_mode='mirrored')"]
-    UI_B["Portal UI<br/>(Read-only + 'Take over')"]
-    DB_B[("factory.sqlite B<br/>factory_instance (id=B)")]
-  end
-
-  UI_A --> Runs_A
-  Runs_A -->|"commit first (ADR 0005)"| DB_A
-  Runs_A -->|"mark dirty"| Outbox_A
-  Outbox_A -->|"batched multi-file commit"| Art_A
-  Art_A -->|"GraphQL createCommitOnBranch CAS"| Branch
-  Runs_A -->|"GitHub API"| IssuesPRs
-
-  Branch -->|"conditional GET ref + recursive tree diff"| Art_B
-  Art_B -->|"only changed blobs"| Hydrate_B
-  Hydrate_B -->|"atomic FK-ordered upsert"| DB_B
-  DB_B --> Runs_B
-  Runs_B --> UI_B
-  UI_B -.->|"Explicit 'Take over' (epoch+1 CAS)"| Art_B
-```
+[Artifact namespaces and ownership](../../architecture/data-model.md#artifact-branch)
 
 ### 5.2 Multi-Device Write, Safe Fast-Forward, and Drift Classification
 
-```mermaid
-sequenceDiagram
-  participant Pub as Metadata Publisher (Device A)
-  participant Art as ArtifactStore
-  participant DB as factory.sqlite A
-  participant GH as GitHub API
-
-  Pub->>DB: Claim pending dirty items for connection (work-items + runs)
-  Pub->>Art: putMetadataBatch(connectionId, files[])
-  Art->>GH: GraphQL createCommitOnBranch(expectedHeadOid=lastFactoryCommitSha, additions=files[])
-  alt 200 OK (no concurrent commit)
-    Art->>DB: Advance last_factory_commit_sha + observed_head_sha + synced_artifact_blobs
-    Pub->>DB: Mark queued items published
-  else CAS mismatch (remote HEAD moved)
-    Art->>GH: Inspect remote HEAD + compare commits since last_factory_commit_sha
-    alt Only valid manifest v1->v2 / attachments / work-items / runs touched (safe tree + orphan ancestry)
-      Art->>GH: Fetch changed remote blobs
-      Art->>DB: Hydrate remote changes (step down any local run with higher remote ownershipEpoch!)
-      Art->>Art: Drop superseded local run updates; rebuild remaining batch on new remote HEAD
-      Art->>GH: Retry createCommitOnBranch CAS (bounded max 3 attempts)
-    else Any change to jobs/, workers/, unknown paths, invalid schema, or non-orphan ancestry
-      Art->>DB: Mark artifact_branches state='drifted' (halt all writes; alert owner)
-      Pub->>DB: Keep outbox items queued until owner resolves drift
-    end
-  end
-```
+[S13 · Metadata writes, verification and drift](../../architecture/diagrams/s13-artifact-sync.md)
 
 ### 5.3 Explicit Run Takeover and Prior-Device Step-Down
 
-```mermaid
-sequenceDiagram
-  actor Owner
-  participant UI_B as Portal UI (Device B)
-  participant Runs_B as Runs Service (Device B)
-  participant Art_B as ArtifactStore (Device B)
-  participant GH as GitHub Artifact Branch
-  participant Dev_A as Device A (if still online)
-
-  Owner->>UI_B: Click "Take over run" on mirrored active run R1
-  UI_B->>Runs_B: GET /api/runs/:runId/takeover-preview
-  Runs_B->>GH: GET /commits?path=runs/R1.json&per_page=1 (verify signed owner commit + heartbeat)
-  UI_B->>Owner: Show confirmation (state, models, pending instructions/feedback, provenance & live-device check)
-  Owner->>UI_B: Confirm Take over (with requestId)
-  UI_B->>Runs_B: POST /api/runs/:runId/takeover { requestId, expectedEpoch, copilotAccountId, clearGuidance }
-  Runs_B->>Art_B: Fetch latest runs/R1.json from remote HEAD
-  alt Remote already terminal or epoch > expectedEpoch
-    Runs_B-->>UI_B: 409 CONFLICT (hydrate latest state; refresh UI)
-  else Remote active at expectedEpoch
-    Runs_B->>Art_B: createCommitOnBranch CAS runs/R1.json with owner={Device B, epoch: expectedEpoch + 1}
-    Art_B->>GH: GraphQL createCommitOnBranch(expectedHeadOid)
-    GH-->>Art_B: Confirmed commitSha
-    Runs_B->>Runs_B: Flip local runs row to sync_mode='owned', bind local copilotAccountId/connectionGeneration, mark prior unsettled effects 'uncertain', schedule immediate reconcile tick
-    Runs_B-->>UI_B: 200 OK (run now owned locally)
-  end
-  Note over Dev_A,GH: Before Device A's next mutating tick (engine.runNext / mergeRun)
-  Dev_A->>GH: Conditional GET /git/ref/heads/<branch> (If-None-Match: ETag)
-  GH-->>Dev_A: 200 OK (HEAD moved) -> delta-hydrate runs/R1.json (epoch = expectedEpoch + 1, owner = Device B)
-  Dev_A->>Dev_A: Immediately flip R1 to sync_mode='mirrored', abort pending write, stop polling R1, update UI
-```
+[S14 · Run takeover](../../architecture/diagrams/s14-run-takeover.md)
 
 ---
 
@@ -216,7 +126,7 @@ Each metadata file's schema is `schema.json` in the same directory; schema
 files are reserved artifacts, not metadata records. The authoritative TypeBox
 contracts in `src/shared/branch-metadata.ts` produce deterministic JSON Schema
 documents without changing metadata payloads
-([issue #124 decision](../../plans/issue-124/adr.md), proposed).
+([issue 124 decision](../../adr/issue-decisions.md#artifact-storage), proposed).
 
 **Root `manifest.json` (schema v2):**
 ```json

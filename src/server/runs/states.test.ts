@@ -335,3 +335,28 @@ it('offers retryPlanning or recheck after a factory_managed LOCAL_SESSION_TRANSF
     expect(actions.recheck, resumeState).toEqual({ available: true });
   }
 });
+
+it('offers retryPlanning or recheck when a factory_managed run is held with WORKSPACE_ERROR', () => {
+  const duringPlanning = runActions({
+    run: run({ state: 'needs_attention', attentionCode: 'WORKSPACE_ERROR', resumeState: 'planning' }),
+    revisions: [], pieces: [],
+  });
+  expect(duringPlanning.retryPlanning).toEqual({ available: true });
+  expect(duringPlanning.recheck).toEqual({ available: false, reasonCode: 'NOTHING_TO_RECHECK' });
+
+  const duringInitialNoResume = runActions({
+    run: run({ state: 'needs_attention', attentionCode: 'WORKSPACE_ERROR', resumeState: null, pull: null }),
+    revisions: [], pieces: [],
+  });
+  expect(duringInitialNoResume.retryPlanning).toEqual({ available: true });
+  expect(duringInitialNoResume.recheck).toEqual({ available: false, reasonCode: 'NOTHING_TO_RECHECK' });
+
+  for (const resumeState of ['working', 'resolving_conflicts', 'ready_for_review'] as const) {
+    const actions = runActions({
+      run: run({ state: 'needs_attention', attentionCode: 'WORKSPACE_ERROR', resumeState }),
+      revisions: [], pieces: [],
+    });
+    expect(actions.retryPlanning, resumeState).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+    expect(actions.recheck, resumeState).toEqual({ available: true });
+  }
+});

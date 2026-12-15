@@ -357,7 +357,7 @@ export function buildLoadoutPreview(
 
   for (const file of [...files].sort((a, b) => Number(a.path > b.path) - Number(a.path < b.path))) {
     if (file.partKind === 'mcp_server') {
-      excludedFiles.push({ sourcePath: file.path, reason: 'Served via factory MCP gateway (never mounted in container)' });
+      excludedFiles.push({ sourcePath: file.path, reason: 'MCP server definitions are stored separately from the loadout tree' });
     } else if (file.partKind === 'manifest') {
       excludedFiles.push({ sourcePath: file.path, reason: 'Kept for provenance only' });
     } else if (file.partKind === 'unsupported') {

@@ -1,6 +1,8 @@
 # S9 · MCP tool call
 
-**Question it answers:** how does a BYOC session's tool call travel through the runner's MCP shim, the runner link and the factory MCP gateway to a remote or local MCP server and back, and where is it refused?
+> **Live for remote HTTPS MCP servers** (`src/server/mcp-gateway/`). Local stdio MCP servers return `SANDBOX_UNAVAILABLE` until the ADR 0023 OS-sandbox proof passes.
+
+**Question it answers:** how does a BYOC session's tool call travel through the runner's MCP shim, the runner link and the factory MCP gateway to a remote HTTPS MCP server and back, and where is it refused?
 
 ```mermaid
 sequenceDiagram

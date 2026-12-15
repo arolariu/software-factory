@@ -1,6 +1,6 @@
 # Connectors and Azure DevOps
 
-**Status:** Proposed for review, 29 November 2026. Details [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed). Builds on [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md), the [runtime contract](2026-11-29-runtime-contract-design.md), the [factory-managed runtime and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) and [BYOC runner](2026-11-29-byoc-runner-design.md) designs.
+**Status:** Proposed for review, 29 November 2026. Details [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed). Builds on [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md), the [runtime contract](2026-11-29-runtime-contract-design.md), the [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) and [BYOC runner](2026-11-29-byoc-runner-design.md) designs.
 
 Factory-side names (modules, tables, routes, codes, fields) are proposed. Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md); event kinds and change notices are proposed in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md); grants, their states and the `GRANT_*` reasons are [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s (proposed); other reason codes are illustrative until the API spec fixes them.
 
@@ -26,7 +26,8 @@ Checked 29 November 2026, unless another source is named:
 - Microsoft Entra ID supports the OAuth 2.0 device authorization grant. Azure DevOps accepts Entra access tokens for the resource `499b84ac-1321-427f-aa17-267ca6975798`; they last about an hour and can't be revoked before they expire.
 - Refreshing an Entra token doesn't revoke the old one ([BYOC runner design](2026-11-29-byoc-runner-design.md)).
 - Git has shallow clones, `core.hooksPath`, credential helpers and HTTPS remotes.
-- GitHub has REST endpoints for sub-issues and `blocked_by` dependencies ([GitHub team runs design](2026-11-28-github-team-runs-design.md), checked 28 November 2026); its rate limits arrive as `retry-after`, `x-ratelimit-reset` and secondary limits (PR #22, ruling R28).
+- GitHub has REST endpoints for sub-issues and `blocked_by` dependencies. Today's
+  [issue runs](../../architecture/README.md#plan-implement-review-and-merge) use one PR.
 - `main` lists GitHub issues and pull requests with `state=all`, 100 per page, bounded; its checks are check runs and commit statuses on the verified head.
 
 **Assumptions**, each confirmed by its [spike](#proofs-and-spikes-before-building):
@@ -237,7 +238,7 @@ Migrations named as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-mi
 
 ## HTTP and protocol additions
 
-The [internal API](2026-11-26-internal-api-design.md)'s shared HTTP rules apply.
+Follow the existing [HTTP routes](../../../src/server/http/) and [wire schemas](../../../src/shared/api/).
 
 | Method and path | Contract |
 |---|---|
@@ -333,7 +334,7 @@ HTTP clients, backoff, pagination and batching within these rules; the Markdown-
 ## References
 
 - ADRs: [0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [0005](../../adr/0005-how-the-parts-connect.md) · [0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [identity and tokens](2026-11-29-identity-and-tokens-design.md) · [factory-managed runtime and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed runtime](2026-11-29-github-managed-runtime-design.md) · [plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md) · [BYOC runner](2026-11-29-byoc-runner-design.md#tokens-and-rotation) · [GitHub team runs](2026-11-28-github-team-runs-design.md) · [internal API](2026-11-26-internal-api-design.md)
+- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [identity and tokens](2026-11-29-identity-and-tokens-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed sequence](../../architecture/diagrams/s5-github-managed-run.md) · [plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md) · [BYOC runner](2026-11-29-byoc-runner-design.md#tokens-and-rotation) · [issue runs](../../architecture/README.md#plan-implement-review-and-merge) · [HTTP routes](../../../src/server/http/)
 - [Runtime capability matrix](../../architecture/runtime-capability-matrix.md) · [Glossary](../../../GLOSSARY.md)
 - `main` (d690a20): `src/server/repositories/`, `src/server/identity/`, and the research note `docs/superpowers/research/2026-11-27-interactive-management-plane.md` on Entra flows. PR #22's rulings R16, R28, R35, R78: https://github.com/arolariu/software-factory/pull/22
 - Checked 29 November 2026: Azure DevOps Services REST API 7.1; Microsoft Entra ID's OAuth 2.0 device authorization grant; the Azure DevOps resource ID.

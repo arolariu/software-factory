@@ -20,16 +20,82 @@ export type GitRunner = (
 
 export class GitExecError extends Error {
   readonly code: number | string | null;
+  readonly subcommand: string;
   readonly stdout: string;
   readonly stderr: string;
 
-  constructor(message: string, options: { code: number | string | null; stdout: string; stderr: string }) {
+  constructor(
+    message: string,
+    options: { code: number | string | null; subcommand?: string; stdout: string; stderr: string },
+  ) {
     super(message);
     this.name = 'GitExecError';
     this.code = options.code;
+    this.subcommand = options.subcommand ?? 'other';
     this.stdout = options.stdout;
     this.stderr = options.stderr;
   }
+}
+
+export interface GitErrorClassification {
+  scope: 'local' | 'remote';
+  lockedPaths: string[];
+}
+
+const REMOTE_GIT_SUBCOMMANDS = new Set(['fetch', 'clone', 'ls-remote', 'push', 'pull']);
+const FAILED_TO_REMOVE_PATTERN = /failed to remove ([^\r\n:]+):/gi;
+const UNABLE_TO_UNLINK_PATTERN = /unable to unlink(?: old)? '([^'\r\n]+)'/gi;
+const INDEX_LOCK_PATTERN = /unable to create '[^'\r\n]*?(\.git[/\\][^\r\n']+\.lock)'/gi;
+const LOCAL_LOCK_HINT_PATTERN =
+  /\b(?:invalid argument|permission denied|device or resource busy|operation not permitted|directory not empty|ebusy|eacces|eperm|enospc|index\.lock)\b/i;
+const MAX_LOCKED_PATHS = 3;
+
+function sanitizeRelativeLockedPath(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, '').replace(/\\/g, '/');
+  if (trimmed.length === 0) return null;
+  // Never leak absolute host paths (drive letters or leading slashes); keep only the trailing safe name.
+  const withoutAbs = /^[a-zA-Z]:\//.test(trimmed) || trimmed.startsWith('/')
+    ? trimmed.split('/').filter(Boolean).slice(-2).join('/')
+    : trimmed;
+  const clean = withoutAbs.replace(/[\u0000-\u001F\u007F]/g, '').slice(0, 120);
+  return clean.length > 0 ? clean : null;
+}
+
+export function classifyGitError(error: GitExecError): GitErrorClassification {
+  const combined = `${error.stderr}\n${error.message}`;
+  const seen = new Set<string>();
+  const lockedPaths: string[] = [];
+
+  for (const pattern of [FAILED_TO_REMOVE_PATTERN, UNABLE_TO_UNLINK_PATTERN, INDEX_LOCK_PATTERN]) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(combined)) !== null) {
+      const candidate = sanitizeRelativeLockedPath(match[1] ?? '');
+      if (candidate !== null && !seen.has(candidate)) {
+        seen.add(candidate);
+        lockedPaths.push(candidate);
+      }
+    }
+  }
+
+  const hasLocalLockHint = lockedPaths.length > 0 || LOCAL_LOCK_HINT_PATTERN.test(combined);
+  const scope: 'local' | 'remote' =
+    !hasLocalLockHint && REMOTE_GIT_SUBCOMMANDS.has(error.subcommand) ? 'remote' : 'local';
+
+  return { scope, lockedPaths };
+}
+
+export function formatLocalWorkspaceGitSummary(error: GitExecError, classification = classifyGitError(error)): string {
+  const sub = error.subcommand === 'other' ? 'git' : `git ${error.subcommand}`;
+  if (classification.lockedPaths.length > 0) {
+    const shown = classification.lockedPaths.slice(0, MAX_LOCKED_PATHS).join(', ');
+    const more = classification.lockedPaths.length > MAX_LOCKED_PATHS
+      ? ` (+${classification.lockedPaths.length - MAX_LOCKED_PATHS} more)`
+      : '';
+    return `Local workspace ${sub} failed because files are locked (${shown}${more})`;
+  }
+  const codeSuffix = error.code !== null ? ` (exit ${error.code})` : '';
+  return `Local workspace ${sub} failed${codeSuffix}`;
 }
 
 const GIT_SCOPE = 'software-factory.git';
@@ -289,6 +355,7 @@ export async function runGit(
 
         const gitError = new GitExecError(redactText(details.message, options.auth), {
           code: details.code,
+          subcommand,
           stdout: redactText(details.stdout, options.auth),
           stderr: redactText(details.stderr, options.auth),
         });

@@ -1,5 +1,10 @@
 ---
 status: accepted
+date: 2026-11-28
+supersedes: []
+superseded_by: []
+amends: []
+amended_by: []
 ---
 
 # Backend: one Node.js process running a Fastify modular monolith
@@ -20,7 +25,7 @@ The decision covers:
 - **Runtime.**
   - Node.js 24 LTS and npm, both pinned exactly.
   - ES modules and strict TypeScript, including `exactOptionalPropertyTypes` and `noUncheckedIndexedAccess`.
-  - Every dependency is pinned and installed from the approved feed. The [dependency baseline](../superpowers/specs/2026-11-26-npm-dependencies.md) decides what gets added.
+  - Every dependency is pinned and installed from the approved feed. The [dependency baseline](../../package.json) decides what gets added.
 - **HTTP edge.** Fastify:
   - validates every request and response against the TypeBox schemas shared with the portal, and rejects unknown fields;
   - resolves the requester from the session cookie;
@@ -84,4 +89,10 @@ The decision covers:
 - **The server supervises its SDK runtime children:** their readiness, crashes and stops, and the disk use of their temporary directories.
 - **Scaling** means a bigger host, or another instance with its own data directory. It doesn't mean replicas of one instance.
 
-For details, see the [backend system design](../superpowers/specs/2026-11-26-backend-system-design.md), the [internal API](../superpowers/specs/2026-11-26-internal-api-design.md), the [container image](../superpowers/specs/2026-11-26-docker-image-design.md) and the [diagrams](../architecture/software-factory/README.md).
+## Amendments
+
+- 2026-12-14, implementation reference: [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+  replaced the original GitHub-only execution assumption. See the [current module map](../architecture/README.md#building-blocks),
+  [HTTP routes](../../src/server/http/), [container image](../../Containerfile) and
+  [gateway bridge](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)
+  for the server's current responsibilities and child processes.

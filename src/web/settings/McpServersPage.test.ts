@@ -225,6 +225,7 @@ it('imports after a dry run and sends the values the owner keeps as plain text',
   });
   const root = mountServers();
   await vi.waitFor(() => expect(rowOf(root, 'software-factory')).toBeDefined());
+  await expect.element(page.getByText(/Keep only non-sensitive values as plain text/)).toBeVisible();
   await page.getByRole('button', { name: 'Import JSON…' }).click();
   await expect.element(page.getByRole('button', { name: 'Preview' })).toBeDisabled();
   await page.getByLabelText('Configuration JSON').fill(config);
@@ -656,7 +657,7 @@ it('keeps the built-in server read-only and shows the tools its release declares
   const root = mountServers();
   await open(root, 'software-factory');
   expect(chips(root.querySelector('.server-head')!)).toEqual(['built-in']);
-  await expect.element(page.getByText('The built-in server is read-only. The runner serves its tools to each session.')).toBeVisible();
+  await expect.element(page.getByText('The built-in server is read-only. The BYOC runner serves its tools to each session.')).toBeVisible();
   for (const action of ['Edit', 'Archive', 'Restore', 'Delete', 'List tools']) expect(buttons(root)).not.toContain(action);
   expect(group(root, 'Tools')?.textContent).toContain('Tools are declared, not listed.');
   const declared = listingBlock(root, 'Declared tools');
@@ -1106,7 +1107,8 @@ it('updates the telemetry ribbon and keeps the server index beside the detail in
   expect(ribbon.textContent).toContain('1 / 2');
   expect(ribbon.textContent).toContain('1 review');
   expect(ribbon.textContent).toContain('1 incomplete');
-  expect(ribbon.textContent).toContain('19 tools · 25/role cap');
+  expect(ribbon.textContent).toContain('19 tools · Warn above 25/role');
+  expect(ribbon.textContent).toContain('BYOC · iroh link');
   expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('fleet');
 
   // Quick-start rows open the matching flow directly (e.g. HTTPS pre-selected).

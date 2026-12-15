@@ -182,7 +182,7 @@
 </script>
 
 <div class="skills-page">
-  <PageHeader title={pageTitles.skills} context="Versioned playbooks agents load on BYOC runs. Every save adds a version, and built-in skills are read-only.">
+  <PageHeader title={pageTitles.skills} context="Versioned playbooks mounted read-only at /loadout/skills on BYOC runs. Every save adds a version, and built-in skills are read-only.">
     {#snippet actions()}
       {#if !creating}
         <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
@@ -244,7 +244,7 @@
           </span>
           <h3><span class="stage-num" data-numeric>04</span> BYOC loadout mount</h3>
         </div>
-        <p>Every save mints a SHA-256 version mounted inside runner microVMs — never committed to repositories.</p>
+        <p>Every save records a SHA-256 version mounted read-only at <code>/loadout/skills</code> inside runner containers — never committed to repositories.</p>
       </li>
     </ol>
   </section>
@@ -429,11 +429,11 @@
                   <div class="byoc-lanes">
                     <div class="lane lane-on">
                       <strong>BYOC Runner</strong>
-                      <span>Injects pinned skill folders per role inside each session microVM.</span>
+                      <span>Mounts pinned skill folders read-only at <code>/loadout/skills</code> inside each runner container.</span>
                     </div>
                     <div class="lane lane-off">
                       <strong>GitHub &amp; Factory runtimes</strong>
-                      <span>Bypass the skill store; no skill files are committed to target repos.</span>
+                      <span>Neither runtime loads your saved skills into issue runs; no skill files are committed to target repos.</span>
                     </div>
                   </div>
                 </div>

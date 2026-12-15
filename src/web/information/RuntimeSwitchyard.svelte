@@ -84,12 +84,12 @@
   <header class="switchyard-header">
     <div>
       <h2>The runtime switchyard</h2>
-      <p>Follow one scoped change to the platform pull request. Select any station to inspect its record.</p>
+      <p>Select a station to compare the three live run modes from issue to pull request.</p>
     </div>
     <div class="route-legend" aria-hidden="true">
       <span class="github" class:active={selectedRuntime === 'github'}>GitHub</span>
       <span class="factory" class:active={selectedRuntime === 'factory'}>Factory</span>
-      <span class="byoc" class:active={selectedRuntime === 'byoc'}>BYOC</span>
+      <span class="byoc" class:active={selectedRuntime === 'byoc'}>{runtimeNames.byoc}</span>
     </div>
   </header>
 

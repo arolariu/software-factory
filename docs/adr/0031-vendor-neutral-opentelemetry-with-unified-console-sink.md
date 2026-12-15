@@ -1,7 +1,7 @@
 ---
 status: proposed
 date: 2026-12-14
-supersedes: ["docs/plans/issue-122/adr.md"]
+supersedes: ["issue-decisions.md#runs-evidence-and-cost"]
 superseded_by: []
 amends: ["0023"]
 amended_by: []
@@ -9,12 +9,15 @@ amended_by: []
 
 # Emit vendor-neutral OpenTelemetry traces, metrics, and logs through one sanitized NDJSON telemetry sink
 
-Software Factory instruments both its Fastify server and its Svelte portal with vendor-neutral OpenTelemetry (`@opentelemetry/api`) using exact-pinned OTel JS v3 packages shared across Node and the browser (zero new npm dependencies; `15.77 kB` gzipped added to the Vite web bundle). Every trace, metric, and log record from both the server and the browser passes through one centralized sanitization gate (`src/server/telemetry/sanitize.ts`) and converges into a single always-on NDJSON telemetry sink (`stdout` for HTTP CLI runs, a bounded rolling `<dataDir>/telemetry/otel.ndjson` file, and an owner-authenticated live SSE + snapshot ring buffer at `GET /api/telemetry/{stream,recent}`), while optionally fanning out to any OTLP collector via standard `OTEL_EXPORTER_OTLP_*` variables. This decision supersedes the earlier proposed issue #122 decision (`docs/plans/issue-122/adr.md`).
+Software Factory correlates Fastify and Svelte traces, metrics and logs with OpenTelemetry.
+Sanitized records reach local NDJSON output and a bounded owner-only live view.
+Operators can also configure OTLP export without rebuilding the portal.
 
 ## Context
 
 - Software Factory runs as one Node 24 / Fastify 5 process and one same-origin Svelte 5 SPA backed by embedded SQLite and a separate credential vault ([ADR 0002](0002-frontend-svelte-static-app-on-the-factory-origin.md), [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md), [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md)).
-- The earlier proposed issue #122 decision (`docs/plans/issue-122/adr.md`) laid an initial backend foundation, but left four operational gaps: (1) no local console sink when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset, combined with 10% trace sampling that dropped 90% of local diagnostic traces; (2) overly aggressive scrubbing that collapsed span names and exception details to opaque codes without stack locations or correlation IDs; (3) no Svelte portal instrumentation and disconnected `console.*` / `emitLog` sites across backend subsystems; and (4) no browser-to-server convergence so operators and AI coding agents inspecting server output could follow a UI click into Fastify, SQLite, git, external providers, local Copilot sessions, scheduled jobs, and BYOC boundaries.
+- The [issue 122 proposal](issue-decisions.md#runs-evidence-and-cost) required
+  a collector, sampled only 10% of traces and lacked browser-to-server correlation.
 - [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) forbids opt-in feature flags; observability must work out of the box with no external observability stack and remain controllable solely through standard `OTEL_*` variables.
 - [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) and [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) require that tokens, vault secrets, cookies, authorization headers, prompts, transcripts, query strings, SQL parameters, and raw untrusted platform or agent text never leak into events, logs, or telemetry exports.
 - [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) requires exact version pins rather than ranges.
@@ -59,7 +62,7 @@ Software Factory instruments both its Fastify server and its Svelte portal with 
 - **Approach A: Full OTel on Fastify + lean OTel JS v3 browser SDK (no Zone.js) + unified NDJSON telemetry sink.** Reuses exact-pinned `@opentelemetry/api@1.10.0`, `@opentelemetry/sdk-trace@3.1.2`, and `@opentelemetry/resources@3.1.2` across Node and browser with zero new dependencies, converges all signals into `TelemetrySink` (`stdout` + rolling `otel.ndjson` + owner SSE/snapshot) plus optional OTLP fan-out, and instruments high-leverage boundaries (SQLite proxy, `git-exec`, `provider-http`, Fastify hooks, `tracedFetch`, navigation, SSE console, `trackAction`). **Chosen.**
 - **Approach B: Full auto-instrumentation (`auto-instrumentations-node` + `ZoneContextManager` + OTLP reverse proxy).** Rejected: floods the sink with `fs`/`dns`/`net` noise, adds dozens of pinned dependencies, inflates the Vite bundle, and risks Zone.js friction with Svelte 5 reactivity.
 - **Approach C: Full OTel on Fastify + custom zero-dependency browser W3C reporter.** Rejected: avoids browser OTel packages (~3 KB gzipped), but leaves `src/web/` off vendor-neutral `@opentelemetry/api`, preventing reuse of official OTel browser primitives and `InMemorySpanExporter` in browser tests.
-- **Keeping `docs/plans/issue-122/adr.md` as written (OTLP-only with 10% sampling and opaque error scrubbing).** Rejected: leaves local operators and AI coding agents without correlated traces, metrics, or actionable stack locations unless they deploy an external collector.
+- **Keeping the issue 122 proposal as written (OTLP-only with 10% sampling and opaque error scrubbing).** Rejected: leaves local operators and AI coding agents without correlated traces, metrics, or actionable stack locations unless they deploy an external collector.
 
 ## Consequences
 
@@ -68,20 +71,19 @@ Software Factory instruments both its Fastify server and its Svelte portal with 
 - **Good:** Zero new npm dependencies; desktop sidecar `stdout` IPC and CLI subcommands remain intact; Vitest output stays silent by default.
 - **Cost:** Shared OTel JS v3 browser modules add `15.77 kB` gzipped to the Vite web bundle.
 - **Cost:** New telemetry attributes must be added to the explicit allow-list in `src/server/telemetry/sanitize.ts` and covered by privacy canary tests before emission.
-- **Follow-ups:** Wave 4 CI ([ADR 0025](README.md#reserved-numbers)) will enforce the privacy canary suite, end-to-end Playwright correlation test, and 95% coverage gate on every pull request; future Rust instrumentation inside `src-byoc/` or `src-tauri/` remains out of scope and would require a separate ADR.
+- **Open work:** CI requirements are [reserved](README.md#reserved-numbers), not
+  enforced on every PR. Instrumenting the native processes requires a separate decision.
 
 ## Diagrams
 
-See the shared end-to-end telemetry data-flow diagram in [docs/architecture/diagrams/telemetry-flow.mmd](../architecture/diagrams/telemetry-flow.mmd).
+See the shared end-to-end telemetry data-flow diagram in [T2 · Telemetry flow](../architecture/diagrams/t2-telemetry-flow.md).
 
 ## Amendments
 
-- 2026-12-14: Initial proposed decision superseding `docs/plans/issue-122/adr.md`.
+- 2026-12-14: Initial proposed decision superseding the issue 122 proposal.
 
 ## References
 
-- [End-to-end OpenTelemetry design specification](../superpowers/specs/2026-12-13-otel-end-to-end-design.md)
-- [Telemetry data-flow diagram](../architecture/diagrams/telemetry-flow.mmd)
+- [Telemetry implementation](../../src/server/telemetry/)
 - [Threat model](../architecture/threat-model.md)
-- [Superseded issue #122 proposed ADR](../plans/issue-122/adr.md)
 - [ADR 0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) · [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md) · [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md)

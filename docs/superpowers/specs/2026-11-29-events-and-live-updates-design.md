@@ -276,7 +276,8 @@ Migrations are timestamped (ADR 0021).
 
 ## HTTP and protocol additions
 
-All proposed, under the [internal API](2026-11-26-internal-api-design.md)'s shared rules.
+All proposed. Compare the current [run activity stream](../../architecture/diagrams/s3-poll-event-log-live-update.md)
+and [HTTP routes](../../../src/server/http/).
 
 | Route | Contract |
 |---|---|
@@ -353,6 +354,6 @@ The hub's code; batch sizes; debounce timings within the rules above; the epoch'
 ## References
 
 - [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), and the ADRs linked where they decide a point.
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [connectors and Azure DevOps](2026-11-29-connectors-and-azure-devops-design.md) · [factory-managed runtime and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [run engine](2026-11-29-run-engine-design.md) · [BYOC runs and dispatch](2026-11-29-byoc-runs-and-dispatch-design.md) · [identity and tokens](2026-11-29-identity-and-tokens-design.md) · [internal API](2026-11-26-internal-api-design.md)
+- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [connectors and Azure DevOps](2026-11-29-connectors-and-azure-devops-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [run engine](2026-11-29-run-engine-design.md) · [BYOC runs and dispatch](2026-11-29-byoc-runs-and-dispatch-design.md) · [identity and tokens](2026-11-29-identity-and-tokens-design.md) · [HTTP routes](../../../src/server/http/)
 - Diagrams: [S2](../../architecture/diagrams/s2-connect-a-repository-and-sync.md) · [S3](../../architecture/diagrams/s3-poll-event-log-live-update.md) · [X1](../../architecture/diagrams/x1-portal-sitemap.md) · [C3a](../../architecture/diagrams/c3a-factory-server-components.md) · [Data model](../../architecture/data-model.md) · [Glossary](../../../GLOSSARY.md)
 - PRs: [#20](https://github.com/arolariu/software-factory/pull/20), the portal control room; [#22](https://github.com/arolariu/software-factory/pull/22), rulings R28 and R82. `main` (d690a20): `src/server/persistence/002-identity.sql` and `003-repository-sync.sql`.

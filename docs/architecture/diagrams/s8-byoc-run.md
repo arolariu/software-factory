@@ -1,6 +1,6 @@
 # S8 · BYOC run
 
-**Question it answers:** how do leases, pinned loadouts, planner/implementer/reviewer/conflict passes, `ask_owner` questions, and token rotation move a v1 single-PR BYOC run from Run launch to `ready_for_review`?
+**Question it answers:** how do leases, pinned loadouts, planner/implementer/reviewer/conflict passes, remote HTTPS MCP calls, `ask_owner` questions, and token rotation move a v1 single-PR BYOC run from launch to `ready_for_review`?
 
 ```mermaid
 sequenceDiagram
@@ -8,27 +8,27 @@ sequenceDiagram
   actor Owner
   participant Portal
   participant Engine as Run engine &amp; runs/byoc
-  participant Byoc as BYOC module<br/>leases, scheduler, token broker, MCP gw
+  participant Byoc as BYOC module<br/>leases, scheduler, token broker, mcp-gateway
   participant Runner as Runner<br/>factory-runner
   participant Session as Session container<br/>copilot-cli 1.0.117
   participant Platform as GitHub API &amp; Git
 
   Owner->>Portal: Launch run (workMode: byoc, runnerId defaulted to default online runner)
-  Portal->>Engine: POST /api/runs (runtime byoc, runnerId)
+  Portal->>Engine: POST /api/runs (workMode: byoc, runnerId)
   Engine->>Byoc: Check runner preconditions &amp; pin run loadouts (run_loadouts)
   Engine-->>Portal: 202, run planning
   Byoc->>Byoc: Scheduler checks runner room &amp; account_session_limit (default 3)
   Byoc->>Runner: lease.offer (planner_initial, epoch 1, allowedWritePrefixes: docs/plans/issue-&lt;N&gt;/)
   Runner-->>Byoc: { accepted: true }
   Runner->>Byoc: loadout.get + blob.get (SHA-256 verified) + token.get (copilot &amp; git clone)
-  Runner->>Session: Clone base branch, mount /workspace (rw) &amp; /loadout (ro), start SDK session
+  Runner->>Session: gitoxide clone, mount /workspace (rw) &amp; /loadout/plugin (ro), start copilot-sdk 2.0.4
   Session->>Runner: Writes docs/plans/issue-&lt;N&gt;/{adr,plan}.md (WriteScope enforced)
-  Runner->>Byoc: session.events (redacted &lt;=4 KiB console excerpts)
-  Byoc->>Portal: Live SessionConsole stream (run_local_session_events)
+  Runner->>Byoc: session.events (158 Copilot SDK event types)
+  Byoc->>Portal: Unified run_activity_events (runtime_source='byoc') -&gt; RunActivityTab
   Runner->>Byoc: token.get (repository push, branch, headSha)
   Byoc->>Engine: Reserve push_branch effect
   Byoc-->>Runner: Short-lived repository token
-  Runner->>Platform: Host git push factory/issue-&lt;N&gt;-&lt;runId8&gt; (never forced)
+  Runner->>Platform: Isolated host push.git -&gt; factory/issue-&lt;N&gt;-&lt;runId8&gt; (never forced)
   Runner->>Byoc: git.pushed + usage.report + session.state (ended)
   Engine->>Platform: GitHub compare + contents API (verify scoped paths &amp; validatePlanDocuments)
   Engine->>Platform: Open/update single draft PR via run_effects (create_pull)
@@ -39,13 +39,19 @@ sequenceDiagram
     Engine->>Byoc: Enqueue implement_piece lease
     Byoc->>Runner: lease.offer (implement_piece, headMustExist: true)
     Runner-->>Byoc: { accepted: true }
-    Runner->>Session: Checkout branch, run implementer container with pinned skills/plugins/MCP shim
+    Runner->>Session: Checkout branch, run implementer container with pinned /loadout/plugin &amp; MCP shim
+    opt Agent calls remote HTTPS MCP tool
+      Session->>Runner: &lt;server&gt;__&lt;tool&gt;
+      Runner->>Byoc: tool.call -&gt; src/server/mcp-gateway/ (schema-hash check, vault secrets)
+      Byoc-->>Runner: Tool result (metadata logged to byoc_tool_audit)
+      Runner-->>Session: Tool result
+    end
     opt Agent asks the owner
-      Session->>Runner: ask_owner
+      Session->>Runner: ask_owner (up to 64 choices)
       Runner->>Byoc: question.ask
       Byoc->>Portal: Open question card in RunDetailPage
       alt Owner answers within 10 minutes
-        Owner->>Portal: POST /api/runs/:id/questions/:qid/answer
+        Owner->>Portal: POST /api/runs/:id/questions/:questionId/answer
         Portal->>Byoc: answerQuestion
         Byoc->>Runner: question.answer
         Runner-->>Session: Fenced answer tool result
@@ -79,21 +85,13 @@ sequenceDiagram
   Engine->>Portal: Run ready_for_review (owner explicitly merges in portal or on GitHub)
 ```
 
-## Legend
-
-| Look | Meaning |
-|---|---|
-| Solid arrow | JSON-RPC message over iroh QUIC, HTTP API call, or GitHub API/Git operation |
-| Dashed arrow | Reply or tool result |
-| `loop`, `opt`, `alt` boxes | Sequential piece passes, `ask_owner` interaction, review rounds, and conflict resolution |
-
 ## Notes
 
-- **v1 single-PR runtime parity (2026-12-13 proposed amendment to ADR 0019):** Implemented in `src/server/runs/byoc/`, `src/server/byoc/`, and `src-byoc/runner/`. All passes for a run share one branch (`factory/issue-<N>-<8-char-runId>`) and one draft PR, while multiple runs on different issues execute in parallel across runner capacity up to `account_session_limit` (default `3`). Zero repository code or `git` runs on the Factory host: all path and plan/review validations read pushed commits via the GitHub API.
-- **Deferred multi-PR swarm & parking:** Sub-issue filing with `blocked_by`, parallel per-piece draft PRs, `waiting_for_merge`, Azure DevOps connectors, and cross-container session parking (ADR 0019) remain deferred to a follow-up slice; the `sessions.v1` / `mcp.shim.v1` lease/epoch wire protocol already supports them without redesign.
-- **Recovery & stop:** Transient QUIC drops readopt live sessions on `hello.heldSessions` with bumped epochs and replay unacknowledged `outbox.jsonl` events + undelivered `question.answer` replies. Stopping a run invokes `lease.revoke` and rotates the runner's Copilot token.
-- MCP tool calls during any pass are drawn in [S9](s9-mcp-tool-call.md); runner/lease state transitions are in [M4](m4-runner-and-lease-states.md).
+- **Live v1 single-PR runtime parity (2026-12-13 amendment to ADR 0019):** Implemented in `src/server/runs/byoc/`, `src/server/byoc/`, `src/server/mcp-gateway/`, and `src-byoc/runner/`. All passes for a run share one branch (`factory/issue-<N>-<8-char-runId>`) and one draft PR, while multiple runs on different issues execute in parallel across runner capacity up to `account_session_limit` (default `3`). Zero repository code or local `git` runs on the Factory host.
+- **Deferred multi-PR swarm &amp; parking:** Sub-issue filing with `blocked_by`, parallel per-piece draft PRs, `waiting_for_merge`, Azure DevOps connectors, visual evidence screenshots, BYOC scheduled jobs, and cross-container session parking (`parkedSessions: 0`) remain deferred; the `sessions.v1` / `mcp.shim.v1` wire contract supports them without redesign.
+- **Recovery &amp; stop:** Transient QUIC drops readopt live sessions on `hello.heldSessions` with bumped epochs and replay unacknowledged `outbox.jsonl` events and undelivered `question.answer` replies. Copilot grants refresh single-flight when under 70 minutes remain (`token.rotated`). Stopping a run sends `lease.revoke` and rotates the runner's Copilot token.
+- MCP tool calls are detailed in [S9](s9-mcp-tool-call.md); runner and lease states are in [M4](m4-runner-and-lease-states.md).
 
 ## Sources
 
-[ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (including 2026-12-13 v1 amendment) · [BYOC runner and Software Factory runtime integration](../../superpowers/specs/2026-12-13-byoc-runtime-integration-design.md) · [BYOC runs and dispatch design](../../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [S7](s7-pair-a-runner.md) · [S9](s9-mcp-tool-call.md)
+[ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [BYOC runner and Software Factory runtime integration](../../superpowers/specs/2026-12-13-byoc-runtime-integration-design.md) · [BYOC runs and dispatch design](../../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [S7](s7-pair-a-runner.md) · [S9](s9-mcp-tool-call.md)

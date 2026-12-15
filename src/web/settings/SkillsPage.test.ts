@@ -593,7 +593,7 @@ it('compares two versions and saves an edit against the latest version', async (
   expect(field(root, 'Compatibility')).toBe('Node 24');
   expect(field(root, 'Metadata: team')).toBe('platform');
   expect(field(root, 'Allowed tools')).toContain('Bash Read');
-  expect(root.textContent).toContain("Advisory: only a role's loadout grants tools.");
+  expect(field(root, 'Allowed tools')).toContain("Advisory: only a role's BYOC loadout grants tools.");
   expect(root.textContent).not.toContain('Compare v');
   expect(root.querySelector('del')).toBeNull();
 

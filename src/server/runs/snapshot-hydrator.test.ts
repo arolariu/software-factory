@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { RUN_SNAPSHOT_MAX_BYTES, type RunBranchSnapshot } from '../../shared/branch-metadata.js';
+import type { RunBranchSnapshot } from '../../shared/branch-metadata.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun } from '../persistence/run-store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
 import type { RunConnection } from './capabilities.js';
-import { hydrateRunBlob, hydrateRunSnapshot, type HydratorConnection } from './snapshot-hydrator.js';
+import { hydrateRunSnapshot, type HydratorConnection } from './snapshot-hydrator.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -29,6 +29,7 @@ const connection: RunConnection = {
 };
 
 const shaOf = (text: string) => createHash('sha1').update(text).digest('hex');
+const snapshotSha = (snapshot: RunBranchSnapshot) => shaOf(JSON.stringify(snapshot));
 
 function fixture() {
   const db = new SQLite(':memory:');
@@ -354,11 +355,10 @@ function makeSnapshot(overrides: Partial<RunBranchSnapshot> = {}): RunBranchSnap
 it('hydrates all 10 tables with local FK re-binding, neutralized free text, and in_flight effects mapped to uncertain', () => {
   const { store, effects } = fixture();
   const snapshot = makeSnapshot();
-  const rawText = JSON.stringify(snapshot);
-  const blobSha = shaOf(rawText);
+  const blobSha = snapshotSha(snapshot);
 
-  const outcome = hydrateRunBlob({
-    rawText,
+  const outcome = hydrateRunSnapshot({
+    snapshot,
     blobSha,
     connection,
     requesterId: 'alice',
@@ -430,8 +430,8 @@ it('hydrates all 10 tables with local FK re-binding, neutralized free text, and 
   expect(activity[0]?.label).toBe('Mentioned @\u200bcopilot &lt;!-- act -->');
 
   // Re-hydrating same version is ignored; strictly newer snapshotVersion updates atomically.
-  expect(hydrateRunBlob({
-    rawText,
+  expect(hydrateRunSnapshot({
+    snapshot,
     blobSha,
     connection,
     requesterId: 'alice',
@@ -440,10 +440,9 @@ it('hydrates all 10 tables with local FK re-binding, neutralized free text, and 
   })).toBe('ignored');
 
   const newer = makeSnapshot({ snapshotVersion: 5, status: { ...snapshot.status, state: 'ready_for_review' } });
-  const newerText = JSON.stringify(newer);
-  expect(hydrateRunBlob({
-    rawText: newerText,
-    blobSha: shaOf(newerText),
+  expect(hydrateRunSnapshot({
+    snapshot: newer,
+    blobSha: snapshotSha(newer),
     connection,
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
@@ -462,10 +461,9 @@ it('normalizes empty or whitespace-only nullable text fields to null so SQLite C
     pieces: [{ ...base.pieces[0]!, retryGuidance: '' }],
     conflictAttempts: [{ ...base.conflictAttempts[0]!, problemNote: '   ' }],
   };
-  const rawText = JSON.stringify(snapshot);
-  const outcome = hydrateRunBlob({
-    rawText,
-    blobSha: shaOf(rawText),
+  const outcome = hydrateRunSnapshot({
+    snapshot,
+    blobSha: snapshotSha(snapshot),
     connection,
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
@@ -481,71 +479,26 @@ it('normalizes empty or whitespace-only nullable text fields to null so SQLite C
   expect(store.conflictAttempts('run-remote-1')[0]?.problemNote).toBeNull();
 });
 
-it('returns invalid without touching SQLite for oversized, malformed, or wrong-repositoryId blobs (Review Focus #4)', () => {
+it('skips invalid or wrong-repository snapshots without blocking a valid sibling', () => {
   const { db, store } = fixture();
   const countRuns = () => (db.prepare('SELECT count(*) AS c FROM runs').get() as { c: number }).c;
-
-  // 1. Oversized (> 512 KiB)
-  const oversized = JSON.stringify({
-    ...makeSnapshot(),
-    workItem: { ...makeSnapshot().workItem, title: 'x'.repeat(RUN_SNAPSHOT_MAX_BYTES + 1024) },
+  const hydrate = (snapshot: RunBranchSnapshot) => hydrateRunSnapshot({
+    snapshot,
+    blobSha: snapshotSha(snapshot),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
   });
-  expect(hydrateRunBlob({
-    rawText: oversized,
-    blobSha: shaOf(oversized),
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('invalid');
-  expect(countRuns()).toBe(0);
 
-  // 2. Malformed JSON / invalid schema
-  expect(hydrateRunBlob({
-    rawText: '{not valid json',
-    blobSha: shaOf('{not valid json'),
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('invalid');
-  expect(hydrateRunBlob({
-    rawText: JSON.stringify({ schemaVersion: 1, kind: 'software-factory-run', runId: 'bad-run' }),
-    blobSha: shaOf('bad'),
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('invalid');
-  expect(countRuns()).toBe(0);
-
-  // 3. Wrong repositoryId
-  const wrongRepo = makeSnapshot({
+  expect(hydrate(makeSnapshot({ runId: '' }))).toBe('invalid');
+  expect(hydrate(makeSnapshot({
     runId: 'run-wrong-repo',
     repository: { repositoryId: '999', owner: 'other', name: 'repo', defaultBranch: 'main' },
-  });
-  const wrongRepoText = JSON.stringify(wrongRepo);
-  expect(hydrateRunBlob({
-    rawText: wrongRepoText,
-    blobSha: shaOf(wrongRepoText),
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('invalid');
+  }))).toBe('invalid');
   expect(countRuns()).toBe(0);
 
-  // 4. Sibling valid blob still hydrates cleanly after invalid blobs
-  const valid = makeSnapshot({ runId: 'run-valid-sibling' });
-  const validText = JSON.stringify(valid);
-  expect(hydrateRunBlob({
-    rawText: validText,
-    blobSha: shaOf(validText),
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('inserted');
+  expect(hydrate(makeSnapshot({ runId: 'run-valid-sibling' }))).toBe('inserted');
   expect(countRuns()).toBe(1);
   expect(store.run('run-valid-sibling')?.syncMode).toBe('mirrored');
 });
@@ -593,9 +546,9 @@ it('steps down a locally owned run when a newer remote ownershipEpoch arrives an
     snapshotVersion: 9,
   });
   const onSteppedDown = vi.fn();
-  expect(hydrateRunBlob({
-    rawText: JSON.stringify(sameEpoch),
-    blobSha: shaOf(JSON.stringify(sameEpoch)),
+  expect(hydrateRunSnapshot({
+    snapshot: sameEpoch,
+    blobSha: snapshotSha(sameEpoch),
     connection,
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
@@ -617,10 +570,9 @@ it('steps down a locally owned run when a newer remote ownershipEpoch arrives an
     },
     snapshotVersion: 2,
   });
-  const takeoverText = JSON.stringify(takeover);
-  expect(hydrateRunBlob({
-    rawText: takeoverText,
-    blobSha: shaOf(takeoverText),
+  expect(hydrateRunSnapshot({
+    snapshot: takeover,
+    blobSha: snapshotSha(takeover),
     connection,
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
@@ -695,10 +647,9 @@ it('binds repoOwner/repoName from verified connection, canonicalizes or verifies
     ],
   };
 
-  const rawText = JSON.stringify(spoofed);
-  expect(hydrateRunBlob({
-    rawText,
-    blobSha: shaOf(rawText),
+  expect(hydrateRunSnapshot({
+    snapshot: spoofed,
+    blobSha: snapshotSha(spoofed),
     connection,
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
@@ -957,16 +908,6 @@ it('rejects snapshots violating structural, referential, or SQLite constraint in
     effects: [{ ...base.effects[0]!, state: 'confirmed', providerRef: null }],
   })).toBe('invalid');
 
-  // Missing runId when expectedRunId is omitted in hydrateRunBlob
-  expect(hydrateRunBlob({
-    rawText: JSON.stringify({ kind: 'software-factory-run' }),
-    blobSha: validSha,
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('invalid');
-
   // SQLITE_CONSTRAINT error maps to invalid; non-constraint error rethrows
   const constraintErr = Object.assign(new Error('constraint'), { code: 'SQLITE_CONSTRAINT_CHECK' });
   const spy = vi.spyOn(store, 'hydrateMirroredRun').mockImplementationOnce(() => { throw constraintErr; });
@@ -1084,10 +1025,9 @@ it('reconciles a pending run_takeover_intents record automatically when backgrou
     },
     snapshotVersion: 2,
   });
-  const initialText = JSON.stringify(initial);
-  const initialSha = shaOf(initialText);
-  expect(hydrateRunBlob({
-    rawText: initialText,
+  const initialSha = snapshotSha(initial);
+  expect(hydrateRunSnapshot({
+    snapshot: initial,
     blobSha: initialSha,
     connection,
     requesterId: 'alice',
@@ -1108,8 +1048,7 @@ it('reconciles a pending run_takeover_intents record automatically when backgrou
     snapshotVersion: 3,
     activity: [{ pieceId: null, kind: 'note', label: 'Taken over by Desktop-A (epoch 2)', occurredAt: '2026-12-10T10:10:00.000Z' }],
   });
-  const committedText = JSON.stringify(committed);
-  const committedSha = shaOf(committedText);
+  const committedSha = snapshotSha(committed);
 
   store.saveTakeoverIntent({
     runId: 'run-reconcile-hydrate',
@@ -1128,8 +1067,8 @@ it('reconciles a pending run_takeover_intents record automatically when backgrou
   });
 
   // Background poll hydrates the committed blob -> finishes claiming local ownership atomically with zero extra epoch bump!
-  expect(hydrateRunBlob({
-    rawText: committedText,
+  expect(hydrateRunSnapshot({
+    snapshot: committed,
     blobSha: committedSha,
     connection,
     requesterId: 'alice',
@@ -1166,10 +1105,9 @@ it('prunes a superseded run_takeover_intents record when hydration observes anot
     },
     snapshotVersion: 2,
   });
-  const initialText = JSON.stringify(initial);
-  const initialSha = shaOf(initialText);
-  expect(hydrateRunBlob({
-    rawText: initialText,
+  const initialSha = snapshotSha(initial);
+  expect(hydrateRunSnapshot({
+    snapshot: initial,
     blobSha: initialSha,
     connection,
     requesterId: 'alice',
@@ -1198,10 +1136,9 @@ it('prunes a superseded run_takeover_intents record when hydration observes anot
     ...initial,
     snapshotVersion: 3,
   });
-  const epoch1UpdateText = JSON.stringify(epoch1Update);
-  expect(hydrateRunBlob({
-    rawText: epoch1UpdateText,
-    blobSha: shaOf(epoch1UpdateText),
+  expect(hydrateRunSnapshot({
+    snapshot: epoch1Update,
+    blobSha: snapshotSha(epoch1Update),
     connection,
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
@@ -1221,10 +1158,9 @@ it('prunes a superseded run_takeover_intents record when hydration observes anot
     },
     snapshotVersion: 4,
   });
-  const rivalText = JSON.stringify(rivalWon);
-  expect(hydrateRunBlob({
-    rawText: rivalText,
-    blobSha: shaOf(rivalText),
+  expect(hydrateRunSnapshot({
+    snapshot: rivalWon,
+    blobSha: snapshotSha(rivalWon),
     connection,
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
@@ -1252,10 +1188,9 @@ it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIV
     },
     snapshotVersion: 2,
   });
-  const baseText = JSON.stringify(baseRun);
-  const baseSha = shaOf(baseText);
-  expect(hydrateRunBlob({
-    rawText: baseText,
+  const baseSha = snapshotSha(baseRun);
+  expect(hydrateRunSnapshot({
+    snapshot: baseRun,
     blobSha: baseSha,
     connection,
     requesterId: 'alice',
@@ -1305,8 +1240,7 @@ it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIV
     },
     snapshotVersion: 3,
   });
-  const committedText = JSON.stringify(committed);
-  const committedSha = shaOf(committedText);
+  const committedSha = snapshotSha(committed);
 
   store.saveTakeoverIntent({
     runId: 'run-reconcile-collision',
@@ -1325,8 +1259,8 @@ it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIV
   });
 
   // RUN_ALREADY_ACTIVE deletes the stale takeover intent and keeps the hydrated run mirrored without failing hydration.
-  expect(hydrateRunBlob({
-    rawText: committedText,
+  expect(hydrateRunSnapshot({
+    snapshot: committed,
     blobSha: committedSha,
     connection,
     requesterId: 'alice',
@@ -1350,8 +1284,7 @@ it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIV
     snapshotVersion: 4,
     status: { ...committed.status, state: 'stopping' },
   });
-  const stopText = JSON.stringify(stopCommitted);
-  const stopSha = shaOf(stopText);
+  const stopSha = snapshotSha(stopCommitted);
   store.saveTakeoverIntent({
     runId: 'run-reconcile-collision',
     requesterId: 'alice',
@@ -1369,8 +1302,8 @@ it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIV
   });
   // If hydrateMirroredRun returns 'invalid' inside matchesPendingIntent, it propagates 'invalid'.
   const hydrateSpy = vi.spyOn(store, 'hydrateMirroredRun').mockReturnValueOnce('invalid');
-  expect(hydrateRunBlob({
-    rawText: stopText,
+  expect(hydrateRunSnapshot({
+    snapshot: stopCommitted,
     blobSha: stopSha,
     connection,
     requesterId: 'alice',
@@ -1383,8 +1316,8 @@ it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIV
   const claimSpy = vi.spyOn(store, 'claimTakeover').mockImplementationOnce(() => {
     throw new Error('disk full during claim');
   });
-  expect(() => hydrateRunBlob({
-    rawText: stopText,
+  expect(() => hydrateRunSnapshot({
+    snapshot: stopCommitted,
     blobSha: stopSha,
     connection,
     requesterId: 'alice',
@@ -1394,8 +1327,8 @@ it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIV
   claimSpy.mockRestore();
 
   // Succeeding stop reconciliation uses 'This device' fallback for blank ownerDeviceName.
-  expect(hydrateRunBlob({
-    rawText: stopText,
+  expect(hydrateRunSnapshot({
+    snapshot: stopCommitted,
     blobSha: stopSha,
     connection,
     requesterId: 'alice',
@@ -1502,15 +1435,6 @@ it('skips hydrating remote BYOC run snapshots without violating runner_id CHECK 
 
   expect(hydrateRunSnapshot({
     snapshot: byocSnap,
-    blobSha,
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('skipped');
-
-  expect(hydrateRunBlob({
-    rawText,
     blobSha,
     connection,
     requesterId: 'alice',

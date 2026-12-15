@@ -6,6 +6,7 @@
   } from '../../shared/api/plugin-schemas.js';
   import { skillNamePattern } from '../../shared/api/skill-name.js';
   import { problemCode, problemFields } from '../portal-read.js';
+  import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { pageTitles } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
@@ -21,6 +22,7 @@
   type IntakeMode = 'upload' | 'new' | null;
 
   const validName = new RegExp(skillNamePattern);
+  const previewTargetLabels = { byoc: 'BYOC', 'factory-managed': workModeLabel.factory_managed };
   const lifetime = new AbortController();
   const uid = $props.id();
 
@@ -327,7 +329,7 @@
   }
 </script>
 
-<PageHeader title={pageTitles.plugins} context="Package agents, skills, MCP servers, docs, and scripts into immutable SHA-256 versions for BYOC and factory-managed sessions.">
+<PageHeader title={pageTitles.plugins} context="Package agents, skills, rules, MCP servers, docs, and scripts into immutable SHA-256 versions materialized read-only at /loadout/plugin on BYOC runs.">
   {#snippet actions()}
     {#if intakeMode === null}
       <button type="button" onclick={() => (registerCollapsed = !registerCollapsed)}>
@@ -593,12 +595,13 @@
           </button>
           <div class="bp-runtime">
             <div class="bp-runtime-head">
-              <span class="bp-label">Runtime Injection</span>
+              <span class="bp-label">BYOC delivery</span>
               <button type="button" class="quiet-action inspect-btn" onclick={() => (activeTab = 'loadout')}>Inspect →</button>
             </div>
             <div class="bp-targets">
-              <span class="chip blue-chip">BYOC</span>
-              <span class="chip blue-chip">Factory-managed</span>
+              {#each detail.loadoutPreview.targets as target}
+                <span class="chip blue-chip">{previewTargetLabels[target]}</span>
+              {/each}
             </div>
           </div>
         </div>

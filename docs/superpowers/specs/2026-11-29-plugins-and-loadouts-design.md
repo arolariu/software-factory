@@ -1,6 +1,6 @@
 # Plugins and loadouts
 
-**Status:** Proposed for review, 29 November 2026. Details [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) (proposed). Builds on [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md), [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md), the [skill and MCP server stores design](2026-11-28-skill-and-mcp-server-stores-design.md) (PR #21, built in PR #23), the [BYOC runner design](2026-11-29-byoc-runner-design.md) and the [factory MCP gateway design](2026-11-29-factory-mcp-gateway-design.md) ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)). Diagrams: [L5](../../architecture/diagrams/l5-plugin-install-to-session.md), [M5](../../architecture/diagrams/m5-customization-versions.md).
+**Status:** Proposed for review, 29 November 2026. Details [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) (proposed). Builds on [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md), [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md), the [customization stores](../../../src/server/capabilities/) (PR #21, built in PR #23), the [BYOC runner design](2026-11-29-byoc-runner-design.md) and the [factory MCP gateway design](2026-11-29-factory-mcp-gateway-design.md) ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)). Diagrams: [L5](../../architecture/diagrams/l5-plugin-install-to-session.md), [M5](../../architecture/diagrams/m5-customization-versions.md).
 
 ## Intent
 
@@ -364,7 +364,7 @@ Terms follow PR #20's control room (https://github.com/arolariu/software-factory
 | P-3 Git sources | A pinned commit fetched from a public GitHub repository, a connected private one and a public repository on another host, with hooks off, no submodules, and the guard's address and redirect rules enforced on git's own connections | Archive upload only, for the hosts or rules that fail |
 | P-4 Materialization on every runner host | Case-insensitive file systems, long paths, read-only bind mounts and the cache on Windows, macOS and Linux, together with BYOC Proof 6 | Shorter paths; copies instead of links |
 
-The [BYOC proofs plan](../plans/2026-11-29-byoc-runner-proofs.md) gains P-1 and P-4 when it is next revised.
+The [BYOC proof harness](../../../src-byoc/proofs/) gains P-1 and P-4 when it is next revised.
 
 ## Acceptance
 
@@ -393,7 +393,7 @@ The [BYOC proofs plan](../plans/2026-11-29-byoc-runner-proofs.md) gains P-1 and 
 ## References
 
 - [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)
-- [Factory MCP gateway design](2026-11-29-factory-mcp-gateway-design.md) · [Runtime contract design](2026-11-29-runtime-contract-design.md) · [Skill and MCP server stores design](2026-11-28-skill-and-mcp-server-stores-design.md) · [BYOC runner design](2026-11-29-byoc-runner-design.md) · [BYOC runner proofs](../plans/2026-11-29-byoc-runner-proofs.md)
+- [Factory MCP gateway design](2026-11-29-factory-mcp-gateway-design.md) · [Runtime contract design](2026-11-29-runtime-contract-design.md) · [customization stores](../../../src/server/capabilities/) · [BYOC runner design](2026-11-29-byoc-runner-design.md) · [BYOC proof harness](../../../src-byoc/proofs/)
 - Diagrams: [L5 · Plugin install to session](../../architecture/diagrams/l5-plugin-install-to-session.md) · [M5 · Customization versions](../../architecture/diagrams/m5-customization-versions.md) · [S9 · MCP tool call](../../architecture/diagrams/s9-mcp-tool-call.md) · [C3b · Runner components](../../architecture/diagrams/c3b-runner-components.md)
 - [Glossary](../../../GLOSSARY.md) · [Runtime capability matrix](../../architecture/runtime-capability-matrix.md) · PR #20: https://github.com/arolariu/software-factory/pull/20 · PR #23: https://github.com/arolariu/software-factory/pull/23
 - GitHub Docs, checked 29 November 2026: [Plugin directories in the Copilot SDK](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/plugin-directories)

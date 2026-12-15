@@ -259,7 +259,7 @@ const errorMessages: Record<string, string> = {
   JOB_INVALID_YAML: 'A job YAML file on the artifact branch is invalid.',
   ARTIFACT_BRANCH_DRIFTED: 'The repository artifact branch has unreviewed drift. Review drift before making changes.',
   ARTIFACT_BRANCH_NEEDS_RECOVERY: 'The repository artifact branch needs recovery. Recheck the branch before continuing.',
-  CAPABILITY_UNAVAILABLE: 'This runtime or output policy is unavailable. Check preconditions (BYOC needs a connected runner; Factory-managed supports Report only or Draft issues; GitHub-managed supports Draft PR on github.com).',
+  CAPABILITY_UNAVAILABLE: 'Check the artifact branch and runtime. Use Factory-managed for Report only or Draft issues, or GitHub-managed for Draft PR on GitHub.com. BYOC jobs cannot run yet.',
   REQUEST_ID_REUSED: 'This request was already processed. Please try again.',
 };
 

@@ -359,7 +359,7 @@
               {/if}
             {/if}
           {:else}
-            <p>The built-in server is read-only. The runner serves its tools to each session.</p>
+            <p>The built-in server is read-only. The BYOC runner serves its tools to each session.</p>
           {/if}
           <span class="toolbar-meta" data-numeric>v{server.latestVersion} · {latest.timeoutMs / 1000} s timeout</span>
         </div>

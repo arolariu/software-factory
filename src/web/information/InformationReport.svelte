@@ -14,7 +14,7 @@
     type InformationSelection,
     type InformationStageId,
   } from './information-model.js';
-  import { runtimeInformation, type InformationRuntimeId } from './runtime-information.js';
+  import { runtimeIds, runtimeInformation, type InformationRuntimeId } from './runtime-information.js';
 
   const {
     selection,
@@ -254,7 +254,7 @@
   <div class="comparison-heading">
     <h3 id={`${uid}-runtime-comparison`}>Runtime comparison</h3>
     <span>
-      Original issue #44 facts, plus current runtime behavior
+      All three runtimes support GitHub.com issue runs under one contract.
       {#if tableCanScrollLeft || tableCanScrollRight}
         · Scroll table horizontally for all criteria
       {/if}
@@ -292,7 +292,7 @@
           <tr>
             <th scope="col">Runtime</th>
             <th scope="col">Repository support</th>
-            <th scope="col">Recommended task size</th>
+            <th scope="col">Best fit</th>
             <th scope="col">Session creation</th>
             <th scope="col">Compute location</th>
             <th scope="col">Communication</th>
@@ -304,30 +304,31 @@
           </tr>
         </thead>
         <tbody>
-          {#each runtimeInformation as runtime (runtime.id)}
+          {#each runtimeIds as id (id)}
+            {@const runtime = runtimeInformation[id]}
             <tr
-              class:selected={selectedRuntime === runtime.id}
+              class:selected={selectedRuntime === id}
               class:interactive={Boolean(onSelectRecord)}
-              data-runtime={runtime.id}
-              data-selected={selectedRuntime === runtime.id ? 'true' : 'false'}
-              onclick={() => handleRowClick(runtime.id)}
+              data-runtime={id}
+              data-selected={selectedRuntime === id ? 'true' : 'false'}
+              onclick={() => handleRowClick(id)}
             >
               <th scope="row">
                 {#if onSelectRecord}
                   <button
                     type="button"
-                    class={`runtime-row-trigger runtime-${runtime.id}`}
-                    aria-pressed={selectedRuntime === runtime.id}
+                    class={`runtime-row-trigger runtime-${id}`}
+                    aria-pressed={selectedRuntime === id}
                     onclick={(event) => {
                       event.stopPropagation();
-                      onSelectRecord(recordForRuntime(runtime.id));
+                      onSelectRecord(recordForRuntime(id));
                     }}
                   >
                     <span class="runtime-swatch" aria-hidden="true"></span>
                     <span>{runtime.name}</span>
                   </button>
                 {:else}
-                  <span class={`runtime-row-label runtime-${runtime.id}`}>
+                  <span class={`runtime-row-label runtime-${id}`}>
                     <span class="runtime-swatch" aria-hidden="true"></span>
                     <span>{runtime.name}</span>
                   </span>
