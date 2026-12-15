@@ -1,8 +1,18 @@
+<script module lang="ts">
+  class ContractDraft {
+    readonly contract: JobContract;
+    constructor(contract: JobContract) { this.contract = contract; }
+  }
+</script>
+
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { lineDiff } from '../../shared/line-diff.js';
-  import { safeMarkdown } from '../markdown.js';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { tabKeys } from '../shell/keys.js';
+  import { useShell } from '../shell/context.js';
+  import JobRunEvidence from './JobRunEvidence.svelte';
   import { readCopilotCatalog } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { icons } from '../shell/icons.js';
@@ -35,8 +45,8 @@
     canRecheckRepoBranch,
     canReviewRepoDrift,
     describeCron,
-    externalRefLinks,
     formatDuration,
+    formatRunCredits,
     formatShortDate,
     hasRunningExecution,
     hasUnloadedDriftFiles,
@@ -47,8 +57,6 @@
     jobMetricsText,
     loadFactoryCatalogs,
     nextScheduledRuns,
-    olderPendingRunLabel,
-    olderPendingRunsFor,
     outcomeLabel,
     outputPolicyHints,
     outputPolicyLabels,
@@ -59,7 +67,6 @@
     runAriaLabel,
     runNowTitle,
     runPendingDraftCount,
-    runSummaryHeading,
     runtimeLabels,
     runTileMetric,
     runTileTone,
@@ -79,7 +86,8 @@
 
   type RailMode = 'jobs' | 'templates';
   type FilterMode = 'all' | 'decision' | 'active' | 'paused' | 'failed';
-  type StudioTab = 'instructions' | 'diff' | 'output';
+  const studioTabs = ['instructions', 'diff', 'last-run', 'history'] as const;
+  type StudioTab = typeof studioTabs[number];
 
   interface DriftReviewState {
     connectionId: string;
@@ -88,6 +96,14 @@
   }
 
   const uid = $props.id();
+  const shell = useShell();
+  const drafts = shell.drafts;
+  let width = $state(0);
+  let register = $state(244);
+  let contractWidth = $state(252);
+  let outputHeight = $state(238);
+  let inspectorHeight = $state(720);
+  const split = $derived(width >= 780);
   const runtimes: readonly JobRuntime[] = ['byoc', 'factory_managed', 'github_managed'];
   const efforts: readonly ReasoningEffort[] = ['low', 'medium', 'high'];
   const policies: readonly OutputPolicy[] = ['report_only', 'draft_issues', 'draft_pr'];
@@ -97,12 +113,17 @@
   let railMode = $state<RailMode>('jobs');
   let filterText = $state('');
   let filterStatus = $state<FilterMode>('all');
+  let filterRepository = $state('');
+  const ledgerFilters = ['All', 'Pending', 'Failed'] as const;
+  let ledgerFilter = $state<typeof ledgerFilters[number]>('All');
   let selectedJobKey = $state<string | null>(null);
   let selectedTemplateId = $state<string>(starterTemplates[0]!.id);
   let templateConnectionId = $state('');
   let creating = $state(false);
+  let newJobEdited = $state(false);
   let studioTab = $state<StudioTab>('instructions');
   let editorExpanded = $state(false);
+  const contractSplit = $derived(!editorExpanded && split && width - register - 10 >= 528);
   let selectedRunNumber = $state<number | null>(null);
   let inspectedVersion = $state<number | null>(null);
   let diffBaseVersion = $state<number | null>(null);
@@ -133,7 +154,8 @@
   let newEffort = $state<ReasoningEffort>('medium');
   let newRuntime = $state<JobRuntime>('factory_managed');
   let newPolicy = $state<OutputPolicy>('draft_issues');
-  let newInstructions = $state('# Scheduled Copilot Job\n\n1. Inspect the target repository state.\n2. Summarize findings with file paths and evidence.\n3. Stage outputs according to the configured policy without pushing directly.');
+  const initialInstructions = '# Scheduled Copilot Job\n\n1. Inspect the target repository state.\n2. Summarize findings with file paths and evidence.\n3. Stage outputs according to the configured policy without pushing directly.';
+  let newInstructions = $state(initialInstructions);
   let createError = $state('');
 
   // Live catalogs loaded from the factory's own APIs
@@ -163,6 +185,7 @@
   const filteredJobs = $derived.by(() => {
     const q = filterText.trim().toLowerCase();
     return jobs.filter((job) => {
+      if (filterRepository && job.connectionId !== filterRepository) return false;
       const attn = jobAttention(job);
       if (filterStatus === 'decision' && attn.family !== 'decision') return false;
       if (filterStatus === 'active' && job.status !== 'active') return false;
@@ -208,8 +231,7 @@
     if (!selectedJob || selectedJob.executions.length === 0) return null;
     return selectedJob.executions.find((run) => run.number === selectedRunNumber) ?? selectedJob.executions.at(-1)!;
   });
-  const selectedRunPendingDrafts = $derived(selectedRun ? runPendingDraftCount(selectedRun) : 0);
-  const olderPendingRuns = $derived(selectedJob ? olderPendingRunsFor(selectedJob.executions) : []);
+  const latestRun = $derived(selectedJob?.executions.at(-1));
   const anyRunning = $derived(hasRunningExecution(jobs));
 
   const cronState = $derived(draftContract ? describeCron(draftContract.cron) : { valid: false, text: '' });
@@ -274,7 +296,42 @@
     syncedInstructions = latest?.instructions ?? '';
   }
 
+  function revisionKey(job: ScheduledJob) {
+    return `${jobKey(job)}:${job.updatedAt}:${job.currentVersion}`;
+  }
+
+  function savedContract(revision: string) {
+    return drafts.read(`job-contract:${revision}`, (item): item is ContractDraft => item instanceof ContractDraft);
+  }
+
+  function savedBuffer(key: string) {
+    return drafts.read(key, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && v.every((s) => typeof s === 'string'));
+  }
+
+  function saveBuffer() {
+    if (!syncedBaseKey || inspectedVersion === null) return;
+    const key = JSON.stringify(['instructions', syncedBaseKey, inspectedVersion]);
+    if (draftInstructions !== syncedInstructions || changeNote) drafts.put(key, [draftInstructions, changeNote]);
+    else drafts.drop(key);
+  }
+
+  function preserveJob() {
+    saveBuffer();
+    if (!syncedJobKey) return;
+    const key = `job-contract:${syncedJobKey}`;
+    if (draftContract && syncedContract && !contractsEqual(draftContract, syncedContract)) {
+      drafts.put(key, new ContractDraft(cloneContract(draftContract)));
+    } else drafts.drop(key);
+  }
+
+  function restoreBuffer() {
+    const key = JSON.stringify(['instructions', syncedBaseKey, inspectedVersion]);
+    const saved = savedBuffer(key);
+    if (saved) [draftInstructions, changeNote] = saved;
+  }
+
   function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
+    if (!preserveUnsaved) preserveJob();
     if (!job) {
       draftContract = null;
       draftInstructions = '';
@@ -307,12 +364,16 @@
       syncedInstructions = job.versions.at(-1)?.instructions ?? '';
     }
 
-    if (!preserveUnsaved || !job.executions.some((run) => run.number === selectedRunNumber)) {
-      selectedRunNumber = job.executions.at(-1)?.number ?? null;
-    }
+    if (!preserveUnsaved || !job.executions.some((run) => run.number === selectedRunNumber)) selectedRunNumber = null;
     confirmingDelete = false;
     syncedBaseKey = jobKey(job);
-    syncedJobKey = `${syncedBaseKey}:${job.updatedAt}:${job.currentVersion}`;
+    syncedJobKey = revisionKey(job);
+    if (!preserveUnsaved) {
+      ledgerFilter = 'All';
+      restoreBuffer();
+      const saved = savedContract(syncedJobKey);
+      if (saved) draftContract = cloneContract(saved.contract);
+    }
   }
 
   $effect(() => {
@@ -321,8 +382,7 @@
       return;
     }
     const baseKey = jobKey(selectedJob);
-    const nextKey = `${baseKey}:${selectedJob.updatedAt}:${selectedJob.currentVersion}`;
-    if (nextKey !== syncedJobKey) {
+    if (revisionKey(selectedJob) !== syncedJobKey) {
       syncDraftFromJob(selectedJob, syncedBaseKey === baseKey);
     }
   });
@@ -374,15 +434,41 @@
     jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   }
 
+  function applySavedEdit(original: ScheduledJob, updated: ScheduledJob, submitted?: JobContract) {
+    const before = revisionKey(original);
+    const after = revisionKey(updated);
+    // Leaving a job while saving parks any newer contract edits under the old revision.
+    const parked = savedContract(before);
+    if (parked) {
+      drafts.drop(`job-contract:${before}`);
+      if (!submitted || !contractsEqual(parked.contract, submitted)) drafts.put(`job-contract:${after}`, parked);
+    }
+    replaceJob(updated);
+    if (selectedJobKey !== jobKey(original) || syncedJobKey !== before) return false;
+    syncedJobKey = after;
+    syncedContract = cloneContract(updated.contract);
+    return true;
+  }
+
   async function refreshJobs(signal?: AbortSignal, traceContext?: Context) {
     const data = await listJobs(signal, traceContext);
     if (signal?.aborted) return;
     applySnapshot(data.items, data.repositories);
   }
 
-  function selectJob(key: string) {
-    railMode = 'jobs';
+  function leaveNewJob() {
+    if (creating && newJobEdited && !window.confirm('Discard the new job?')) return false;
     creating = false;
+    return true;
+  }
+
+  function chooseRegister(next: RailMode) {
+    if (next !== railMode && leaveNewJob()) railMode = next;
+  }
+
+  function selectJob(key: string) {
+    if (!leaveNewJob()) return;
+    railMode = 'jobs';
     selectedJobKey = key;
     studioTab = 'instructions';
     statusNotice = '';
@@ -418,25 +504,27 @@
   }
 
   function saveContract(job: ScheduledJob, contract: JobContract) {
+    const submitted = cloneContract(contract);
     return runAction(`Could not save execution contract for ${job.name}.`, () =>
       trackAction('ui.action.job.edit', {
         'ui.component': 'JobsPage',
         'connection.id': job.connectionId,
         'job.id': job.id,
-        'job.runtime': contract.runtime,
+        'job.runtime': submitted.runtime,
       }, async () => {
         const payloadContract: JobContract = {
-          ...contract,
-          targetBranch: contract.targetBranch.trim() || 'main',
-          skills: contract.runtime === 'byoc' ? [...contract.skills] : [],
-          mcpServers: contract.runtime === 'byoc' ? [...contract.mcpServers] : [],
+          ...submitted,
+          targetBranch: submitted.targetBranch.trim() || 'main',
+          skills: submitted.runtime === 'byoc' ? submitted.skills : [],
+          mcpServers: submitted.runtime === 'byoc' ? submitted.mcpServers : [],
         };
         const updated = await updateJobContract(job.connectionId, job.id, {
           expectedUpdatedAt: job.updatedAt,
           contract: payloadContract,
         });
-        syncContractFromJob(updated);
-        replaceJob(updated);
+        if (applySavedEdit(job, updated, submitted) && draftContract && contractsEqual(draftContract, submitted)) {
+          draftContract = cloneContract(updated.contract);
+        }
         statusNotice = `Saved execution contract for ${updated.name}.`;
       }),
     );
@@ -456,13 +544,20 @@
   function selectVersion(job: ScheduledJob, version: number) {
     const entry = job.versions.find((v) => v.version === version);
     if (!entry) return;
+    saveBuffer();
     inspectedVersion = version;
-    draftInstructions = entry.instructions;
+    syncedInstructions = draftInstructions = entry.instructions;
+    changeNote = '';
+    restoreBuffer();
     const latestVersion = job.versions.at(-1)?.version ?? 0;
     if (version < latestVersion) diffBaseVersion = version;
   }
 
   function saveNewVersion(job: ScheduledJob, latestVersion: number) {
+    const version = inspectedVersion;
+    const instructions = draftInstructions;
+    const submittedNote = changeNote;
+    const key = JSON.stringify(['instructions', jobKey(job), version]);
     return runAction(`Could not save new instruction version for ${job.name}.`, () =>
       trackAction('ui.action.job.edit_instructions', {
         'ui.component': 'JobsPage',
@@ -470,15 +565,17 @@
         'job.id': job.id,
       }, async () => {
         const nextNum = latestVersion + 1;
-        const note = changeNote.trim() || `Updated instructions (v${nextNum})`;
+        const note = submittedNote.trim() || `Updated instructions (v${nextNum})`;
         const updated = await saveJobVersion(job.connectionId, job.id, {
           expectedVersion: latestVersion,
           note,
-          instructions: draftInstructions,
+          instructions,
         });
-        syncInstructionsFromJob(updated);
-        diffBaseVersion = latestVersion;
-        replaceJob(updated);
+        const parked = savedBuffer(key);
+        if (parked && parked[0] === instructions && parked[1] === submittedNote) drafts.drop(key);
+        if (applySavedEdit(job, updated) && inspectedVersion === version && draftInstructions === instructions && changeNote === submittedNote) {
+          syncInstructionsFromJob(updated);
+        }
         statusNotice = `Saved ${updated.name} instructions as v${updated.currentVersion}.`;
       }),
     );
@@ -520,7 +617,6 @@
           ],
         };
         replaceJob(updated);
-        selectedRunNumber = execution.number;
         statusNotice = `Started run #${execution.number} for ${job.name}.`;
       }),
     );
@@ -589,8 +685,11 @@
   }
 
   function openNewJobForm() {
+    if (creating) return;
     creating = true;
     railMode = 'jobs';
+    newJobEdited = false;
+    newInstructions = initialInstructions;
     createError = '';
     newName = '';
     newDescription = '';
@@ -736,7 +835,7 @@
     if (event.key !== 'Escape') return;
     if (driftReview) driftReview = null;
     else if (confirmingDelete) confirmingDelete = false;
-    else if (creating) creating = false;
+    else if (creating) leaveNewJob();
     else if (editorExpanded) editorExpanded = false;
   }
 
@@ -756,13 +855,14 @@
       if (!newModel && loaded.models[0]) newModel = loaded.models[0];
       catalogsLoaded = true;
     });
-    return () => controller.abort();
+    const release = shell.guardLeave?.(() => creating && newJobEdited);
+    return () => { release?.(); preserveJob(); controller.abort(); };
   });
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} />
 
-<div class="jobs-page">
+<div class="jobs-page" class:docked={split && !creating && railMode === 'jobs' && !!selectedRun}>
   <PageHeader
     title={pageTitles.jobs}
     context={jobs.length === 0
@@ -774,7 +874,7 @@
         <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.refresh} vector-effect="non-scaling-stroke" /></svg>
         {syncing ? 'Syncing…' : 'Sync'}
       </button>
-      <button type="button" class="primary" data-primary-action onclick={openNewJobForm}>
+      <button type="button" class="primary" data-primary-action disabled={creating} onclick={openNewJobForm}>
         <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.plus} vector-effect="non-scaling-stroke" /></svg>
         New job
       </button>
@@ -918,16 +1018,17 @@
     </section>
   {/if}
 
-  <div class="workbench">
+  <div class="workbench" bind:clientWidth={width} style:grid-template-columns={split ? `${register}px 8px minmax(0, 1fr)` : undefined}>
     <section class="sheet register" aria-label="Jobs and starter templates">
-      <div class="mode-switch" role="tablist" aria-label="Register view">
+      <div class="mode-switch" role="tablist" aria-label="Register view" use:tabKeys={(i) => chooseRegister(i ? 'templates' : 'jobs')}>
         <button
           type="button"
           role="tab"
           aria-selected={railMode === 'jobs'}
+          tabindex={railMode === 'jobs' ? 0 : -1}
           class="mode-tab"
           class:active={railMode === 'jobs'}
-          onclick={() => { railMode = 'jobs'; }}
+          onclick={() => chooseRegister('jobs')}
         >
           {`My Jobs (${jobs.length})`}
         </button>
@@ -935,9 +1036,10 @@
           type="button"
           role="tab"
           aria-selected={railMode === 'templates'}
+          tabindex={railMode === 'templates' ? 0 : -1}
           class="mode-tab"
           class:active={railMode === 'templates'}
-          onclick={() => { railMode = 'templates'; creating = false; }}
+          onclick={() => chooseRegister('templates')}
         >
           {`Starter Templates (${starterTemplates.length})`}
         </button>
@@ -960,6 +1062,14 @@
             <option value="paused">{`Paused (${pausedCount})`}</option>
             <option value="failed">Failed</option>
           </select>
+          {#if repositories.length > 1 || filterRepository}
+            <select class="repo-filter" aria-label="Filter jobs by repository" bind:value={filterRepository}>
+              <option value="">All repositories</option>
+              {#each repositories as repo (repo.connectionId)}
+                <option value={repo.connectionId}>{repo.name}</option>
+              {/each}
+            </select>
+          {/if}
         </div>
 
         {#if jobs.length === 0}
@@ -975,7 +1085,7 @@
           <div class="state-panel empty-register">
             <p class="state-heading">No jobs match this filter</p>
             <p class="muted">Clear the search text or switch back to All jobs.</p>
-            <button type="button" onclick={() => { filterText = ''; filterStatus = 'all'; }}>Clear filters</button>
+            <button type="button" onclick={() => { filterText = filterRepository = ''; filterStatus = 'all'; }}>Clear filters</button>
           </div>
         {:else}
           <ul class="job-list">
@@ -988,6 +1098,8 @@
                   type="button"
                   class="job-row"
                   class:selected={current}
+                  aria-label={`${job.name} · ${job.targetRepo} · ${attn.label}`}
+                  aria-describedby={`${uid}-${key}-outcomes`}
                   aria-current={current ? 'true' : undefined}
                   onclick={() => selectJob(key)}
                 >
@@ -1003,6 +1115,14 @@
                     <span><span class="mono">{`v${job.versions.at(-1)?.version ?? 0}`}</span>{` · ${job.targetRepo}`}</span>
                     <span data-numeric>{jobMetricsText(job)}</span>
                   </div>
+                  <span class="pills" id={`${uid}-${key}-outcomes`}>
+                    {#each Array(10) as _, i}
+                      {@const execution = job.executions[job.executions.length - 10 + i]}
+                      <span role="img" data-tone={execution ? runTileTone(execution.outcome) : 'empty'}
+                        aria-label={execution ? runAriaLabel(execution) : 'No execution'}
+                        title={execution ? runAriaLabel(execution) : 'No execution'}></span>
+                    {/each}
+                  </span>
                 </button>
               </li>
             {/each}
@@ -1044,7 +1164,11 @@
       {/if}
     </section>
 
-    <section class="sheet inspector" aria-label="Job inspector">
+    {#if split}
+      <PaneDivider label="Job register width" axis="x" min={206} max={Math.min(440, width - 540)} initial={244}
+        value={register} onResize={(n) => { register = n; }} />
+    {/if}
+    <section class="sheet inspector" aria-label="Job inspector" bind:clientHeight={inspectorHeight}>
       {#if railMode === 'templates'}
         <div class="inspector-head">
           <div>
@@ -1133,7 +1257,7 @@
           </div>
         </div>
       {:else if creating}
-        <form class="create-form" onsubmit={submitNewJob}>
+        <form class="create-form" onsubmit={submitNewJob} oninput={() => { newJobEdited = true; }}>
           <div class="inspector-head">
             <div>
               <h2>New scheduled job</h2>
@@ -1216,7 +1340,7 @@
                 <span class="field-label">Runtime</span>
                 <div class="segmented" role="group" aria-label="New job runtime">
                   {#each runtimes as rt (rt)}
-                    <button type="button" class:on={newRuntime === rt} onclick={() => { newRuntime = rt; }}>{runtimeLabels[rt]}</button>
+                    <button type="button" class:on={newRuntime === rt} onclick={() => { newRuntime = rt; newJobEdited = true; }}>{runtimeLabels[rt]}</button>
                   {/each}
                 </div>
               </div>
@@ -1239,7 +1363,7 @@
                 <span class="field-label">Output policy</span>
                 <div class="segmented" role="group" aria-label="New job output policy">
                   {#each policies as pol (pol)}
-                    <button type="button" class:on={newPolicy === pol} onclick={() => { newPolicy = pol; }}>{outputPolicyLabels[pol]}</button>
+                    <button type="button" class:on={newPolicy === pol} onclick={() => { newPolicy = pol; newJobEdited = true; }}>{outputPolicyLabels[pol]}</button>
                   {/each}
                 </div>
                 <p class="field-hint">{outputPolicyHints[newPolicy]}</p>
@@ -1275,7 +1399,6 @@
         {@const latest = job.versions.at(-1) ?? null}
         {@const latestVersion = latest?.version ?? 0}
         {@const latestInstructions = latest?.instructions ?? ''}
-        {@const latestExecutions = job.executions.slice(-10)}
         {@const selectedJobRepo = repositories.find((repo) => repo.connectionId === job.connectionId) ?? null}
         {@const selectedJobBranchReady = selectedJobRepo ? isRepoReadyForJobs(selectedJobRepo) : false}
         {@const selectedJobRunning = job.executions.some((run) => run.outcome === 'running')}
@@ -1310,81 +1433,18 @@
           </div>
         </div>
 
-        <div class="health-header" aria-label="Recent execution history">
-          <div class="health-top">
-            <strong>{`Last ${latestExecutions.length > 0 ? latestExecutions.length : 10} executions`}</strong>
-            <span class="health-meta" data-numeric>{healthMetaText(job, upcomingRuns[0])}</span>
-          </div>
-
+        <div class="health-header">
+          <span class="health-meta" data-numeric>{healthMetaText(job, upcomingRuns[0])}</span>
           {#if job.lastScheduleProblem}
             <p class="schedule-problem" role="status">
               {`Last scheduled slot skipped (${job.lastScheduleProblem.code} · ${formatShortDate(job.lastScheduleProblem.at)})`}
             </p>
           {/if}
 
-          {#if latestExecutions.length > 0}
-            <div class="health-bars" role="group" aria-label="Execution runs">
-              {#each latestExecutions as run (run.runKey)}
-                {@const isSelected = selectedRun?.number === run.number}
-                <button
-                  type="button"
-                  class="run-tile"
-                  class:selected={isSelected}
-                  data-tone={runTileTone(run.outcome)}
-                  aria-pressed={isSelected}
-                  aria-label={runAriaLabel(run)}
-                  onclick={() => { selectedRunNumber = run.number; }}
-                >
-                  <span class="mono">{`#${run.number}`}</span>
-                  <span class="tile-metric" data-numeric>{runTileMetric(run)}</span>
-                </button>
-              {/each}
-            </div>
-
-            {#if olderPendingRuns.length > 0}
-              <div class="older-pending-strip" role="group" aria-label="Older runs awaiting decision">
-                <span class="muted">Older pending:</span>
-                {#each olderPendingRuns as run (run.runKey)}
-                  <button
-                    type="button"
-                    class="older-pending-btn"
-                    class:selected={selectedRun?.number === run.number}
-                    onclick={() => { selectedRunNumber = run.number; studioTab = 'output'; }}
-                  >
-                    {olderPendingRunLabel(run)}
-                  </button>
-                {/each}
-              </div>
-            {/if}
-
-            {@const activeRun = selectedRun!}
-            <div
-              class="run-summary-bar"
-              data-decision={selectedRunPendingDrafts > 0 ? 'true' : undefined}
-              data-failed={activeRun.outcome === 'failed' ? 'true' : undefined}
-            >
-              <div class="run-summary-copy">
-                <strong data-numeric>{runSummaryHeading(activeRun)}</strong>
-                <span>{activeRun.summary}</span>
-              </div>
-              <div class="run-summary-actions">
-                {#if selectedRunPendingDrafts > 0}
-                  <button type="button" class="primary" onclick={() => { studioTab = 'output'; }}>
-                    {`Review ${selectedRunPendingDrafts} ${selectedRunPendingDrafts === 1 ? 'draft' : 'drafts'}`}
-                  </button>
-                {:else}
-                  <button type="button" onclick={() => { studioTab = 'output'; }}>Inspect output</button>
-                {/if}
-              </div>
-            </div>
-          {:else}
-            <div class="run-summary-bar">
-              <span>No executions recorded yet. Click Run now or wait for the next scheduled slot.</span>
-            </div>
-          {/if}
         </div>
 
-        <div class="dual-body" class:expanded={editorExpanded}>
+        <div class="dual-body" class:expanded={editorExpanded} class:split={contractSplit}
+          style:grid-template-columns={contractSplit ? `${contractWidth}px 8px minmax(0, 1fr)` : undefined}>
           {#if !editorExpanded}
             <div class="contract-panel" aria-label="Execution contract">
               <div class="field">
@@ -1564,12 +1624,17 @@
             </div>
           {/if}
 
+          {#if contractSplit}
+            <PaneDivider label="Execution contract width" axis="x" value={contractWidth} min={210} initial={252}
+              max={Math.min(520, width - (split ? register + 8 : 0) - 300)} onResize={(n) => { contractWidth = n; }} />
+          {/if}
           <div class="studio-panel" aria-label="Instructions and execution output">
-            <div class="studio-tabs" role="tablist" aria-label="Job details">
+            <div class="studio-tabs" role="tablist" aria-label="Job details" use:tabKeys={(i) => { studioTab = studioTabs[i]!; }}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={studioTab === 'instructions'}
+                tabindex={studioTab === 'instructions' ? 0 : -1}
                 class="studio-tab"
                 class:on={studioTab === 'instructions'}
                 onclick={() => { studioTab = 'instructions'; }}
@@ -1580,6 +1645,7 @@
                 type="button"
                 role="tab"
                 aria-selected={studioTab === 'diff'}
+                tabindex={studioTab === 'diff' ? 0 : -1}
                 class="studio-tab"
                 class:on={studioTab === 'diff'}
                 disabled={job.versions.length < 2}
@@ -1590,15 +1656,16 @@
               <button
                 type="button"
                 role="tab"
-                aria-selected={studioTab === 'output'}
+                aria-selected={studioTab === 'last-run'} tabindex={studioTab === 'last-run' ? 0 : -1}
                 class="studio-tab"
-                class:on={studioTab === 'output'}
-                onclick={() => { studioTab = 'output'; }}
-              >
-                {selectedRun ? `Run #${selectedRun.number}` : 'Output'}
-                {#if selectedRunPendingDrafts > 0}
-                  <span class="tab-amber" data-numeric>{selectedRunPendingDrafts}</span>
-                {/if}
+                class:on={studioTab === 'last-run'}
+                onclick={() => { studioTab = 'last-run'; }}
+              >Last Run</button>
+              <button type="button" role="tab" class="studio-tab" class:on={studioTab === 'history'}
+                aria-selected={studioTab === 'history'} tabindex={studioTab === 'history' ? 0 : -1}
+                onclick={() => { studioTab = 'history'; }}>
+                Last job runs
+                {#if pendingDraftCount(job)}<span aria-hidden="true" class="tab-amber" data-numeric>{pendingDraftCount(job)}</span>{/if}
               </button>
               <button
                 type="button"
@@ -1651,7 +1718,7 @@
                   />
                   <div class="foot-actions">
                     {#if instructionsDirty}
-                      <button type="button" onclick={() => { draftInstructions = latestInstructions; changeNote = ''; }}>Discard</button>
+                      <button type="button" onclick={() => { draftInstructions = latestInstructions; changeNote = ''; saveBuffer(); }}>Discard edits</button>
                     {/if}
                     <button
                       type="button"
@@ -1689,48 +1756,47 @@
                   {/each}
                 </div>
               </div>
+            {:else if studioTab === 'last-run'}
+              <section class="studio-body" aria-label="Latest execution">
+                {#if latestRun}<JobRunEvidence {job} execution={latestRun} />
+                {:else}<p>No run output yet</p>{/if}
+              </section>
             {:else}
-              <div class="studio-body roomy">
-                {#if selectedRun}
-                  {@const refLinks = externalRefLinks(selectedRun.externalRef)}
-                  <div class="output-meta">
-                    <div>
-                      <strong>{`Execution #${selectedRun.number}`}</strong>
-                      <span class="muted">{` · ${formatShortDate(selectedRun.startedAt)} · ${formatDuration(selectedRun.durationSec)} · v${selectedRun.version}`}</span>
-                    </div>
-                    <StatusChip
-                      status={{
-                        family: runTileTone(selectedRun.outcome),
-                        label: outcomeLabel(selectedRun.outcome),
-                      }}
-                    />
-                  </div>
-                  <p class="output-summary">{selectedRun.summary}</p>
-                  {#if selectedRun.errorDetail}
-                    <p class="notice" role="alert">{selectedRun.errorDetail}</p>
-                  {/if}
-                  {#if selectedRun.inputSnapshot}
-                    <div class="run-context-box">
-                      <span class="meta-label">Input context</span>
-                      <span class="mono muted">{`branch ${selectedRun.inputSnapshot.targetBranch} · digest ${selectedRun.inputSnapshot.instructionsDigest.slice(0, 8)}`}</span>
-                      <p>{selectedRun.inputSnapshot.contextSummary}</p>
-                    </div>
-                  {/if}
-                  {#if refLinks.length > 0}
-                    <div class="external-links">
-                      {#each refLinks as link (link.url)}
-                        <a href={link.url} target="_blank" rel="noopener noreferrer">{link.label}</a>
-                      {/each}
-                    </div>
-                  {/if}
-                  {#if selectedRun.output?.reportMarkdown}
-                    <div class="report-markdown">
-                      {@html safeMarkdown(selectedRun.output.reportMarkdown)}
-                    </div>
-                    {#if selectedRun.output.truncated}
-                      <p class="field-hint">Report output was truncated to fit branch size limits.</p>
-                    {/if}
-                  {/if}
+              <section class="studio-body" aria-label="Execution ledger">
+                <div class="segmented ledger-filters" role="group" aria-label="Filter job runs">
+                  {#each ledgerFilters as result}
+                    <button type="button" class:on={ledgerFilter === result} aria-pressed={ledgerFilter === result}
+                      onclick={() => { ledgerFilter = result; }}>{result}</button>
+                  {/each}
+                </div>
+                {#each job.executions.toReversed().filter((run) => ledgerFilter === 'All' ||
+                  (ledgerFilter === 'Pending' ? runPendingDraftCount(run) > 0 : run.outcome === 'failed')) as execution (execution.runKey)}
+                  <button type="button" class="ledger-row" aria-pressed={selectedRunNumber === execution.number}
+                    aria-label={`Pin ${runAriaLabel(execution)}`} onclick={() => { selectedRunNumber = execution.number; }}>
+                    <strong>{`#${execution.number}`}</strong>
+                    <span>{`${formatShortDate(execution.startedAt)} · v${execution.version} · ${formatDuration(execution.durationSec)}`}</span>
+                    <span data-numeric>{formatRunCredits(execution)}</span>
+                    <StatusChip status={{ family: runTileTone(execution.outcome), label: outcomeLabel(execution.outcome) }} />
+                    {#if runPendingDraftCount(execution)}<span class="pending-count">{runTileMetric(execution)}</span>{/if}
+                  </button>
+                {:else}<p>{job.executions.length ? 'No job runs match this filter.' : 'No executions recorded yet.'}</p>{/each}
+              </section>
+            {/if}
+          </div>
+        </div>
+        {#if selectedRun}
+          {#if split}
+            <PaneDivider label="Output height" axis="y" value={outputHeight} initial={238} min={148} max={inspectorHeight - 332}
+              endPane={`${uid}-output`} onResize={(n) => { outputHeight = n; }} />
+          {/if}
+          <section class="pinned" id={`${uid}-output`} aria-label="Pinned output" style:block-size={split ? `${outputHeight}px` : undefined}>
+            <div class="pin-head">
+              <strong>{selectedRunNumber === null ? 'Following latest' : `Pinned #${selectedRun.number}`}</strong>
+              {#if selectedRunNumber !== null}
+                <button type="button" class="quiet-action" onclick={() => { selectedRunNumber = null; }}>Follow latest</button>
+              {/if}
+            </div>
+            <JobRunEvidence {job} execution={selectedRun} />
                   {#if selectedRun.drafts.length > 0}
                     <ul class="draft-list">
                       {#each selectedRun.drafts as draft (draft.id)}
@@ -1786,16 +1852,8 @@
                   {:else if !selectedRun.output?.reportMarkdown}
                     <p class="muted">No staged work items or pull requests were produced by this execution.</p>
                   {/if}
-                {:else}
-                  <div class="state-panel">
-                    <p class="state-heading">No run output yet</p>
-                    <p class="muted">Executions, measured credits, summaries, and staged drafts will appear here once this job runs.</p>
-                  </div>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        </div>
+          </section>
+        {/if}
       {:else}
         <div class="state-panel inspector-empty">
           <p class="state-heading">Select a scheduled job or start from a template</p>
@@ -1881,38 +1939,28 @@
     background: var(--quiet);
   }
   .readonly-repo { font-size: var(--text-label); font-weight: 600; color: var(--ink); }
-  .run-context-box {
-    padding: var(--space-3);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--canvas);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    font-size: var(--text-label);
-  }
-  .run-context-box p { margin: 0; }
-  .external-links { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-label); font-weight: 600; }
-  .report-markdown {
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface);
-  }
-  .report-markdown :global(:first-child) { margin-block-start: 0; }
-  .report-markdown :global(:last-child) { margin-block-end: 0; }
   .workbench {
     display: grid;
-    grid-template-columns: clamp(236px, 23vw, 320px) minmax(0, 1fr);
-    gap: var(--space-3);
-    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    row-gap: var(--space-3);
+    overflow-wrap: anywhere;
     flex: 1;
   }
   .register, .inspector {
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    min-inline-size: 0;
   }
+  .register { max-block-size: 76vh; overflow: auto; }
+  .jobs-page.docked { block-size: calc(100dvh - 76px); }
+  .docked .workbench { min-block-size: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .docked .register { max-block-size: none; }
+  .docked .inspector { min-block-size: 0; overflow: auto; }
+  .docked .inspector > :global(*) { flex-shrink: 0; }
+  .docked .inspector .dual-body { flex: 1 0 204px; min-block-size: 204px; block-size: auto; }
+  .docked .studio-panel { min-block-size: 0; }
+  .workbench > :global([role='separator']) { align-self: stretch; }
   .mode-switch {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1944,6 +1992,7 @@
     background: var(--quiet);
   }
   .filter-bar input { min-inline-size: 0; inline-size: 100%; }
+  .repo-filter { grid-column: 1 / -1; min-inline-size: 0; }
   .filter-bar input, .filter-bar select { min-height: var(--control); font-size: var(--text-label); }
   .template-intro {
     padding: var(--space-3) var(--space-4);
@@ -1972,6 +2021,12 @@
   }
   .job-row:hover { background: var(--quiet); }
   .job-row.selected { background: var(--selection); }
+  .pills { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; margin-top: 3px; }
+  .pills span { block-size: 6px; border-radius: 2px; background: var(--line); }
+  .pills [data-tone='ready'] { background: var(--green-mark); }
+  .pills [data-tone='failed'] { background: var(--red-mark); }
+  .pills [data-tone='working'] { background: var(--blue-mark); }
+  .pills [data-tone='decision'] { background: var(--amber-mark); }
   .row-top {
     display: flex;
     align-items: center;
@@ -2043,15 +2098,7 @@
     flex-direction: column;
     gap: var(--space-3);
   }
-  .health-top {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-label);
-  }
-  .health-meta { color: var(--muted); }
+  .health-meta { color: var(--muted); font-size: var(--text-label); }
   .schedule-problem {
     margin: 0;
     padding: var(--space-2) var(--space-3);
@@ -2061,85 +2108,19 @@
     color: var(--amber-ink);
     font-size: var(--text-label);
   }
-  .older-pending-strip {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-label);
-  }
-  .older-pending-btn {
-    min-height: var(--target);
-    padding: 0 var(--space-3);
-    border-radius: var(--radius);
-    border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent);
-    background: var(--amber-fill);
-    color: var(--amber-ink);
-    font-size: var(--text-label);
-    font-weight: 600;
-  }
-  .older-pending-btn.selected {
-    outline: 2px solid var(--action);
-    outline-offset: 1px;
-  }
-  .health-bars {
-    display: grid;
-    grid-template-columns: repeat(10, minmax(0, 1fr));
-    gap: var(--space-2);
-  }
-  .run-tile {
-    min-height: 36px;
-    padding: var(--space-1);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 1px;
-    white-space: nowrap;
-    border-radius: var(--radius);
-    border: 1px solid var(--line);
-    font-size: var(--text-label);
-    font-weight: 600;
-    line-height: 1.25;
-    transition: border-color var(--motion), background-color var(--motion);
-  }
-  .run-tile[data-tone='ready'] { background: var(--green-fill); color: var(--green-ink); border-color: color-mix(in srgb, var(--green-mark) 35%, transparent); }
-  .run-tile[data-tone='failed'] { background: var(--red-fill); color: var(--red-ink); border-color: color-mix(in srgb, var(--red-mark) 35%, transparent); }
-  .run-tile[data-tone='working'] { background: var(--blue-fill); color: var(--blue-ink); border-color: color-mix(in srgb, var(--blue-mark) 35%, transparent); }
-  .run-tile[data-tone='decision'] { background: var(--amber-fill); color: var(--amber-ink); border-color: color-mix(in srgb, var(--amber-mark) 45%, transparent); }
-  .run-tile.selected {
-    outline: 2px solid var(--action);
-    outline-offset: 1px;
-  }
-  .tile-metric { font-weight: 600; }
-  .run-summary-bar {
-    padding: var(--space-2) var(--space-4);
-    border-radius: var(--radius);
-    border: 1px solid var(--line);
-    background: var(--surface);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-  }
-  .run-summary-bar[data-decision='true'] {
-    background: var(--amber-fill);
-    color: var(--amber-ink);
-    border-color: color-mix(in srgb, var(--amber-mark) 45%, transparent);
-  }
-  .run-summary-bar[data-failed='true'] {
-    background: var(--red-fill);
-    color: var(--red-ink);
-    border-color: color-mix(in srgb, var(--red-mark) 35%, transparent);
-  }
-  .run-summary-copy { display: flex; flex-wrap: wrap; gap: var(--space-1); flex: 1; min-inline-size: 0; }
-  .run-summary-actions { display: flex; gap: var(--space-2); }
+  .ledger-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); text-align: start; font-size: var(--text-label); border-color: var(--line); }
+  .ledger-row[aria-pressed='true'] { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
+  .ledger-row .pending-count { grid-column: 2 / -1; color: var(--muted); }
+  .ledger-filters { align-self: start; flex-shrink: 0; }
+  .pinned { overflow: auto; display: grid; align-content: start; gap: var(--space-3); background: var(--canvas); padding: 0 var(--space-4) var(--space-3); }
+  .pin-head { position: sticky; top: 0; background: var(--canvas); display: flex; justify-content: space-between; align-items: center; min-block-size: 30px; border-bottom: 1px solid var(--line); }
   .dual-body {
     display: grid;
-    grid-template-columns: minmax(248px, 44%) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     flex: 1;
   }
+  .dual-body.split, .dual-body.expanded { block-size: clamp(310px, 45vh, 640px); flex: none; grid-template-rows: minmax(0, 1fr); }
+  .split .contract-panel, .studio-body { overflow: auto; min-inline-size: 0; }
   .dual-body.expanded { grid-template-columns: minmax(0, 1fr); }
   .contract-panel {
     padding: var(--space-3) var(--space-4);
@@ -2232,7 +2213,7 @@
   .studio-panel { display: flex; flex-direction: column; min-inline-size: 0; background: var(--surface); }
   .studio-tabs {
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1);
     padding: var(--space-2) var(--space-3) 0;
@@ -2300,7 +2281,7 @@
   .char-count { margin-inline-start: auto; }
   .instructions-area {
     flex: 1;
-    min-block-size: 220px;
+    min-block-size: 126px;
     inline-size: 100%;
     resize: vertical;
     font: var(--text-body)/1.5 var(--mono);
@@ -2337,14 +2318,6 @@
   .diff-line[data-kind='added'] { background: var(--green-fill); color: var(--green-ink); }
   .diff-line[data-kind='removed'] { background: var(--red-fill); color: var(--red-ink); }
   .diff-sign { user-select: none; font-weight: 700; }
-  .output-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-  .output-summary { margin: 0; }
   .draft-list {
     margin: 0;
     padding: 0;
@@ -2435,8 +2408,6 @@
     white-space: nowrap;
   }
   @media (max-width: 1260px) {
-    .health-bars { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    .run-tile { flex-direction: row; justify-content: space-between; padding: var(--space-1) var(--space-2); min-height: var(--control); }
     .field-pair { grid-template-columns: minmax(0, 1fr) 96px; }
     .studio-tabs { gap: 2px; padding-inline: var(--space-2); }
     .studio-tab { padding: var(--space-2) var(--space-1); }
@@ -2445,17 +2416,16 @@
   @media (max-width: 960px) {
     .dual-body, .create-body { grid-template-columns: minmax(0, 1fr); }
     .contract-panel { border-inline-end: 0; border-block-end: 1px solid var(--line); }
-    .expand-btn { display: none; }
     .template-meta-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 820px) {
     .workbench { grid-template-columns: minmax(0, 1fr); }
   }
   @media (max-width: 640px) {
-    .health-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .register { max-block-size: 38vh; }
     .note-input { flex: 1 1 100%; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .job-row, .run-tile { transition: none; }
+    .job-row { transition: none; }
   }
 </style>

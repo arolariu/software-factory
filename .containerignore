@@ -663,6 +663,7 @@ src/web/jobs/**
 !src/web/jobs/jobs-model.ts
 !src/web/jobs/jobs-model.test.ts
 !src/web/jobs/JobsPage.svelte
+!src/web/jobs/JobRunEvidence.svelte
 !src/web/jobs/JobsPage.test.ts
 !src/web/jobs/JobsPage.e2e.test.ts
 !src/web/telemetry/

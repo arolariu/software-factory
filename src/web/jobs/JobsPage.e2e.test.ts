@@ -558,6 +558,10 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
     // 4. Edit instructions, save v2, and inspect line diff.
     await page.getByLabel('Session instructions in Markdown').fill('# Nightly Audit\n\nCheck failed runs.\nGroup flaky suites.');
     await page.getByLabel('Version change note').fill('Add flake grouping');
+    await page.getByRole('tab', { name: 'Last job runs' }).click();
+    await page.getByRole('tab', { name: 'Instructions (v1)' }).click();
+    await expect(page.getByLabel('Version change note')).toHaveValue('Add flake grouping');
+    await expect(page.getByLabel('Session instructions in Markdown')).toHaveValue(/Group flaky suites\.$/);
     await page.getByRole('button', { name: 'Save as v2', exact: true }).click();
     await expect(page.getByRole('tab', { name: 'Instructions (v2)' })).toBeVisible();
     await page.getByRole('tab', { name: /Diff v1 → v2/ }).click();
@@ -614,8 +618,8 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
     // 6. Run now -> inspect neutralized output & publish staged draft issue.
     await page.getByRole('button', { name: /nightly-audit/ }).click();
     await page.getByRole('button', { name: 'Run now', exact: true }).click();
-    await expect(page.getByRole('tab', { name: /Run #1/ })).toBeVisible();
-    await page.getByRole('tab', { name: /Run #1/ }).click();
+    await page.getByRole('tab', { name: 'Last Run', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Latest execution' })).toContainText('Execution #1');
     await expect(page.getByRole('button', { name: 'Publish to GitHub', exact: true })).toBeVisible({ timeout: 15_000 });
     const inspector = page.getByRole('region', { name: 'Job inspector' });
     await expect(inspector).toContainText('Audit Report');
