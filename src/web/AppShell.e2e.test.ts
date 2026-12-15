@@ -221,6 +221,26 @@ test('returns to the chosen Overview range and stage', async ({ page }) => {
   await expect(trigger).toBeFocused();
 });
 
+for (const queue of ['issues', 'pull-requests']) {
+  test(`restores the filtered ${queue} disclosure and its run link on Back`, async ({ page }) => {
+    await reviewedQueue(page);
+    await page.goto(`/${queue}?repo=r1`);
+    const query = page.getByRole('searchbox');
+    await query.fill('manifest');
+    const title = page.getByRole('button', { name: /Check manifest/ });
+    await title.press('Enter');
+    const trigger = page.getByRole('link', { name: 'Open run', exact: true });
+    await trigger.press('Enter');
+    await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+    await page.goBack();
+    await expect(trigger).toBeFocused();
+    await expect(title).toHaveAttribute('aria-expanded', 'true');
+    if (queue === 'issues') await expect(page.getByRole('region', { name: 'Issue details' })).toContainText('Schema checks');
+    await expect(query).toHaveValue('manifest');
+    await fitsEachWidth(page, queue);
+  });
+}
+
 test('generates and edits a skill before explicitly saving it', async ({ page }) => {
   const proposal = '---\nname: review-helper\ndescription: Review changes\n---\nReview the diff.';
   const edited = `${proposal}\nCheck the tests.`;

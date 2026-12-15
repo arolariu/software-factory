@@ -8,6 +8,7 @@ import { shellContext } from '../shell/context.js';
 import AppShell from '../AppShell.svelte';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
+import '../portal.css';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -969,6 +970,98 @@ it('shows automatic Sync progress and re-reads until the repository becomes curr
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
 });
 
+async function pullQueue(title = 'Adjust page size') {
+  const repos = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' }];
+  const pulls = repos.map((repo) => Array.from({ length: 16 }, (_, i) => ({
+    ...samplePull, key: String(101 + i), title: `${title} ${i}`, url: `https://github.com/${repo.name}/pull/${101 + i}`,
+  })));
+  const runs = repos.flatMap((repo, index) => pulls[index]!.map((pull, i) => ({
+    runId: `${repo.id}-${pull.key}`, connectionId: repo.id, state: 'working', stage: 'build',
+    pull: { number: Number(pull.key), url: pull.url }, createdAt: '2026-11-30', updatedAt: '2026-12-02',
+    hasFailedChecks: i === index, pendingItems: [], usage: { measured: 2.3, unmeasuredSessions: 0 },
+    pieces: [{ id: 'p', ordinal: 1, title: 'Request', state: 'implementing', checks: i === index ? 'failed' : 'pending' }],
+  })));
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: repos });
+    if (url === '/api/runs?range=10y') return Response.json({ runs });
+    return Response.json({ freshness: 'current', fetchedAt: null, items: pulls[url.includes('/c1/') ? 0 : 1], nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/web#102' })).toBeVisible();
+}
+
+it('combines filters and closes a PR in place', async () => {
+  await pullQueue();
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Recorded checks' }).selectOptions('Failed');
+  expect(target.querySelectorAll('tbody tr')).toHaveLength(2);
+  await page.getByLabelText('Repository', { exact: true }).selectOptions('c2');
+  expect(target.querySelectorAll('tbody tr')).toHaveLength(1);
+  const toggle = page.getByRole('button', { name: 'Adjust page size 1', exact: true });
+  await toggle.click();
+  await expect.element(page.getByRole('link', { name: 'Open Copilot session' })).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(toggle).toHaveFocus();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  expect(target.querySelectorAll('tbody tr')).toHaveLength(32);
+});
+
+it('fits the laptop row budget at both desktop widths', async () => {
+  target.style.marginTop = '57px';
+  await pullQueue('Handle import pagination for PR');
+  for (const [width, height, minimum] of [[1080, 720, 18], [1440, 900, 24]] as const) {
+    await page.viewport(width, height);
+    target.style.width = `${width - 242}px`;
+    const wrap = page.getByRole('region', { name: 'Pull requests table' }).element();
+    expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth);
+    const rows = [...target.querySelectorAll('tbody tr')].map((row) => row.getBoundingClientRect());
+    expect(rows.filter((rect) => rect.top >= 0 && rect.bottom <= height).length).toBeGreaterThanOrEqual(minimum);
+  }
+});
+
+it('separates no run, awaiting approval, passed and missing checks when cross-filtering', async () => {
+  const pulls = ['Needs approval', 'Passed', 'Not checked', 'Only on GitHub'].map((title, index) => ({
+    ...samplePull, title, key: String(101 + index), url: `${connections[0]!.repositoryUrl}/pull/${101 + index}`,
+    draft: index === 0, origin: index === 3 ? 'other' : 'factory',
+  }));
+  const runs = pulls.slice(0, 3).map((pull, index) => ({
+    runId: `run-${pull.key}`, connectionId: 'c1', state: 'working', createdAt: '2026-12-11', updatedAt: '2026-12-12',
+    pull: { number: Number(pull.key), url: pull.url },
+    pendingItems: index === 0 ? [{ kind: 'decision', label: 'Plan', detail: 'Review revision two', id: 'plan' }] : [],
+    pieces: [{ state: index === 1 ? 'ready' : 'implementing', checks: ['awaiting_approval', 'passed', null][index] }],
+    usage: { measured: index === 2 ? null : 0, unmeasuredSessions: index === 2 ? 1 : 0 },
+  }));
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs });
+    return Response.json({ items: pulls, freshness: 'current', fetchedAt: null, nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  const association = page.getByLabelText('Run association');
+  const status = page.getByLabelText('PR status');
+  const checks = page.getByRole('combobox', { name: 'Recorded checks' });
+  await association.selectOptions('pending');
+  await status.selectOptions('Draft');
+  await page.getByRole('button', { name: 'Needs approval' }).click();
+  await expect.element(page.getByText('Plan: Review revision two')).toBeVisible();
+  await expect.element(page.getByText('Recorded piece checks: Pending')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).toHaveAttribute('href', '/runs/run-101');
+  await association.selectOptions('linked');
+  await status.selectOptions('Open');
+  await checks.selectOptions('Passed');
+  await expect.element(page.getByRole('button', { name: 'Passed', exact: true })).toBeVisible();
+  await checks.selectOptions('Unknown');
+  await expect.element(page.getByRole('row', { name: /Not checked/ })).toMatchTextContent('—');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await association.selectOptions('none');
+  await page.getByLabelText('Origin').selectOptions('other');
+  await page.getByRole('button', { name: 'Only on GitHub' }).click();
+  await expect.element(page.getByRole('row').last()).toMatchTextContent('No Software Factory run is associated with this pull request');
+  await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).not.toBeInTheDocument();
+});
+
 it('loads an optional ten-year runs overview without blocking pull requests', async () => {
   const stalledRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
@@ -998,6 +1091,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
+  await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
   expect(runsReads).toBe(2);
 });
 
@@ -2933,7 +3027,7 @@ it('opens the newest associated run and keeps unmatched pull requests disabled',
   expect(descriptionId && document.getElementById(descriptionId)?.textContent).toBe('No Software Factory run is associated with this pull request.');
   expect(target.querySelector('th')?.textContent).toBe('PR');
   expect(target.textContent).not.toContain('Failing checks');
-  expect([...target.querySelectorAll('th')].map((heading) => heading.textContent)).not.toContain('Checks');
+  await expect.element(page.getByRole('columnheader', { name: 'Recorded checks' })).toBeVisible();
   const anchor = link.element() as HTMLAnchorElement;
   const clicked = vi.fn((event: Event) => event.preventDefault());
   anchor.addEventListener('click', clicked);
