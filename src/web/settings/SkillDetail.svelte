@@ -1,16 +1,22 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
+  import { marked } from 'marked';
   import type { SkillDetail, SkillFile, SkillSaved, SkillVersionFiles } from '../../shared/api/capability-schemas.js';
   import { skillNamePattern } from '../../shared/api/skill-name.js';
-  import { safeMarkdown } from '../markdown.js';
+  import { sanitizeHtml } from '../markdown.js';
+  import { useShell } from '../shell/context.js';
+  import FileTree from '../shell/FileTree.svelte';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { tabKeys } from '../shell/keys.js';
+  import type { InspectionResult } from './skill-inspection.js';
   import { PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import SkillEditor from './SkillEditor.svelte';
   import {
-    analyzeSkillMarkdown,
+    analyzeSkillMarkdown, bundleLinks, localPath, type SkillDraft,
     formatBytes,
     shortHash,
     skillBudgetLimits,
@@ -19,7 +25,9 @@
 
   const { id, onback, onopen }: { id: string; onback: () => void; onopen: (id: string) => void } = $props();
 
-  type AcetateLayer = 'plate' | 'history' | 'files' | 'raw';
+  const layers = { plate: 'Playbook', files: 'Bundle files', references: 'References', history: 'History & Diffs',
+    raw: 'Raw SKILL.md', inspection: 'Inspection', edit: 'Edit' };
+  type Layer = keyof typeof layers;
   interface FileChange { path: string; lines: DiffLine[] | null | 'binary' | 'endings' }
   // A draft whose save found a newer version: the files and note it sent, and that latest version. While it's set the editor isn't
   // shown, so the comparison is exactly what saving on top sends. Keep editing mounts the editor again, which reads the draft afresh.
@@ -31,7 +39,8 @@
     SKILL_NAME_TAKEN: 'A skill with this name already exists. Choose another name.',
   };
   const meterBlocks = Array.from({ length: skillBudgetLimits.meterSegments }, (_, index) => index);
-  const layerOrder: readonly AcetateLayer[] = ['plate', 'history', 'files', 'raw'];
+  const drafts = useShell().drafts;
+  const draftKey = (version: number) => JSON.stringify(['skill', id, version]);
   const skillName = new RegExp(skillNamePattern);
   const lifetime = new AbortController();
   const uid = $props.id();
@@ -39,10 +48,21 @@
   let detail = $state<SkillDetail>();
   let shown = $state<SkillVersionFiles>();
   let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
-  let editing = $state<{ baseVersion: number; files: SkillFile[]; note: string }>();
+  let editing = $state<SkillDraft>();
   let conflict = $state<Conflict>();
-  let activeLayer = $state<AcetateLayer>('plate');
+  let activeLayer = $state<Layer>('plate');
+  const layerOrder = $derived((Object.keys(layers) as Layer[]).filter((key) => key !== 'edit' || detail?.skill.origin === 'owner'));
+  let treeWidth = $state(183);
+  let explorerWidth = $state(0);
+  let flat = $state(false);
+  let inspection = $state<InspectionResult[]>([]);
+  let inspectionState = $state<'running' | 'complete' | 'failed'>('running');
+  let inspectionRevision = $state(0);
   let inspectedFile = $state<string>('SKILL.md');
+  let opened = $state(['SKILL.md']);
+  let focused = $state(false);
+  let wrap = $state(true);
+  let larger = $state(false);
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
   let copyName = $state('');
@@ -60,7 +80,68 @@
     const file = shown?.files.find((entry) => entry.path === 'SKILL.md');
     return file && 'text' in file ? file.text : '';
   });
-  const selectedFileObj = $derived(shown?.files.find((entry) => entry.path === inspectedFile) ?? shown?.files[0]);
+  const activeDraft = $derived(editing?.baseVersion === shown?.version ? editing : undefined);
+  const workingFiles = $derived(activeDraft?.files ?? shown?.files ?? []);
+  const working = $derived(summarizeBundle(workingFiles));
+  const openFiles = $derived(opened.filter((path) => workingFiles.some((file) => file.path === path)));
+  const selectedFileObj = $derived(workingFiles.find((entry) => entry.path === inspectedFile) ?? workingFiles[0]);
+  const originalFile = $derived(shown?.files.find((file) => file.path === selectedFileObj?.path));
+  const references = $derived(workingFiles.flatMap((file) => bundleLinks(file).map((path) => ({ from: file.path, path }))));
+
+  $effect(() => {
+    if (activeLayer !== 'inspection' || !shown) return;
+    void inspectionRevision;
+    const files = $state.snapshot(workingFiles);
+    const controller = new AbortController();
+    const { signal } = controller;
+    inspection = [];
+    inspectionState = 'running';
+    void import('./skill-inspection.js').then(async ({ inspectBundle }) => {
+      if (signal.aborted) return;
+      await inspectBundle(files, signal, (result) => {
+        if (!signal.aborted) inspection.push(result);
+      });
+      if (!signal.aborted) inspectionState = 'complete';
+    }).catch(() => { if (!signal.aborted) inspectionState = 'failed'; });
+    return () => controller.abort();
+  });
+
+  function openFile(path: string) {
+    if (!opened.includes(path)) opened.push(path);
+    inspectedFile = path;
+    if (activeDraft) activeDraft.selectedPath = path;
+    activeLayer = 'files';
+  }
+
+  function playbook(node: HTMLElement, version: SkillVersionFiles) {
+    const tokens = marked.lexer(version.body);
+    const links: string[] = [];
+    marked.walkTokens(tokens, (token) => {
+      if (token.type !== 'link') return;
+      const target = localPath('SKILL.md', token.href);
+      if (target && version.files.some((file) => file.path === target)) {
+        token.title = `bundle:${links.push(target) - 1}`;
+      }
+    });
+    node.innerHTML = sanitizeHtml(marked.parser(tokens));
+    for (const link of node.querySelectorAll<HTMLAnchorElement>('a[title^="bundle:"]:not([href])')) {
+      const path = links[Number(link.title.slice(7))];
+      if (!path) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'quiet-action';
+      button.title = path;
+      button.textContent = link.textContent || path;
+      button.onclick = () => openFile(path);
+      link.replaceWith(button);
+    }
+  }
+
+  function updateFile(file: SkillFile) {
+    if (!shown || detail?.skill.origin !== 'owner' || shown.version !== detail.skill.latestVersion) return;
+    editing = { baseVersion: shown.version, note: editing?.note ?? '', selectedPath: file.path,
+      files: workingFiles.map((other) => other.path === file.path ? file : other) };
+  }
 
   async function perform(action: () => Promise<void>) {
     busy = true;
@@ -77,20 +158,37 @@
     }
   }
 
-  async function show(version: number, traceContext?: Context) {
-    shown = await readStore<SkillVersionFiles>(`${path}/versions/${version}`, lifetime.signal, traceContext);
+  function displayVersion(next: SkillVersionFiles) {
+    if (shown?.version !== next.version) opened = ['SKILL.md'];
+    shown = next;
     comparison = undefined;
-    inspectedFile = 'SKILL.md';
+    inspectedFile = activeDraft?.selectedPath ?? 'SKILL.md';
+    if (!opened.includes(inspectedFile)) opened.push(inspectedFile);
+  }
+
+  async function show(version: number, traceContext?: Context) {
+    const next = await readStore<SkillVersionFiles>(`${path}/versions/${version}`, lifetime.signal, traceContext);
+    if (!lifetime.signal.aborted) displayVersion(next);
   }
 
   async function load() {
     detail = await readStore<SkillDetail>(path, lifetime.signal);
     await show(detail.skill.latestVersion);
+    if (detail.skill.origin === 'owner') {
+      editing = drafts.read(draftKey(detail.skill.latestVersion), (value): value is SkillDraft =>
+        !!value && typeof value === 'object' && 'files' in value && Array.isArray(value.files) &&
+        'baseVersion' in value && value.baseVersion === detail?.skill.latestVersion &&
+        'note' in value && typeof value.note === 'string' && 'selectedPath' in value && typeof value.selectedPath === 'string');
+      if (editing) openFile(editing.selectedPath);
+    }
   }
 
   onMount(() => {
     void perform(load);
-    return () => lifetime.abort();
+    return () => {
+      lifetime.abort();
+      if (editing) drafts.put(draftKey(editing.baseVersion), $state.snapshot(editing));
+    };
   });
 
   // Each path whose content differs, in path order. Text is compared line by line; a binary file only shows that it changed. When
@@ -130,11 +228,15 @@
 
   // An edit starts from the latest version, whichever version is shown, and names it as the base of the save.
   function edit(latest: number) {
+    if (busy) return;
+    if (activeDraft) { activeLayer = 'edit'; return; }
     confirmingDelete = false;
     conflict = undefined;
     void perform(async () => {
-      const { files } = await readStore<SkillVersionFiles>(`${path}/versions/${latest}`, lifetime.signal);
-      editing = { baseVersion: latest, files, note: '' };
+      await show(editing?.baseVersion ?? latest);
+      if (lifetime.signal.aborted || !shown) return;
+      editing ??= { baseVersion: latest, files: shown.files, selectedPath: inspectedFile, note: '' };
+      activeLayer = 'edit';
     });
   }
 
@@ -152,16 +254,23 @@
           lifetime.signal, ctx))!;
       } catch (error) {
         if (problemCode(error) !== 'SKILL_CHANGED') throw error;
-        const { skill } = await readStore<SkillDetail>(path, lifetime.signal, ctx);
-        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${skill.latestVersion}`, lifetime.signal, ctx);
-        editing = { baseVersion: latest.version, files, note };
+        const fresh = await readStore<SkillDetail>(path, lifetime.signal, ctx);
+        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${fresh.skill.latestVersion}`, lifetime.signal, ctx);
+        if (lifetime.signal.aborted) return;
+        drafts.drop(draftKey(baseVersion));
+        detail = fresh;
+        editing = { baseVersion: latest.version, files, selectedPath: inspectedFile, note };
+        displayVersion(latest);
+        activeLayer = 'edit';
         conflict = { latest, files, note };
         alert = `A newer version (v${latest.version}) was saved.`;
         return;
       }
+      drafts.drop(draftKey(baseVersion));
       editing = undefined;
       activeLayer = 'plate';
       detail = saved.detail;
+      if (lifetime.signal.aborted) return;
       await show(saved.version, ctx);
       status = saved.created ? `Saved ${saved.detail.skill.name} v${saved.version}.`
         : `Nothing changed: ${saved.detail.skill.name} v${saved.version} already has these files.`;
@@ -170,7 +279,9 @@
 
   // Reloads, so that a version saved elsewhere meanwhile shows up and can be compared. Discarding a draft does the same.
   function cancelEdit() {
+    if (editing) drafts.drop(draftKey(editing.baseVersion));
     editing = undefined;
+    activeLayer = 'plate';
     conflict = undefined;
     void perform(load);
   }
@@ -224,21 +335,10 @@
     }));
   }
 
-  function handleLayerKeydown(event: KeyboardEvent, current: AcetateLayer) {
-    const index = layerOrder.indexOf(current);
-    let nextIndex = -1;
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % layerOrder.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + layerOrder.length) % layerOrder.length;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = layerOrder.length - 1;
-    if (nextIndex < 0) return;
-    event.preventDefault();
-    const next = layerOrder[nextIndex]!;
-    activeLayer = next;
-    const button = (event.currentTarget as HTMLElement)
-      .closest('[role="tablist"]')
-      ?.querySelector<HTMLButtonElement>(`#${uid}-tab-${next}`);
-    button?.focus();
+  function chooseLayer(next: Layer) {
+    focused = false;
+    if (next === 'edit' && detail) edit(detail.skill.latestVersion);
+    else activeLayer = next;
   }
 </script>
 
@@ -263,63 +363,22 @@
   {/each}
 {/snippet}
 
+<svelte:window onkeydown={(event) => { if (event.key === 'Escape') focused = false; }} />
+
 <div class="plate-shell">
-  {#if detail && shown && !editing}
-    <div class="layer-tabs" role="tablist" aria-label="Skill inspection layers">
-      <button
-        type="button"
-        role="tab"
-        id={`${uid}-tab-plate`}
-        class="layer-tab"
-        aria-selected={activeLayer === 'plate'}
-        aria-controls={`${uid}-panel-plate`}
-        tabindex={activeLayer === 'plate' ? 0 : -1}
-        onclick={() => (activeLayer = 'plate')}
-        onkeydown={(event) => handleLayerKeydown(event, 'plate')}
-      >
-        <span>Annotated Plate</span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        id={`${uid}-tab-history`}
-        class="layer-tab"
-        aria-selected={activeLayer === 'history'}
-        aria-controls={`${uid}-panel-history`}
-        tabindex={activeLayer === 'history' ? 0 : -1}
-        onclick={() => (activeLayer = 'history')}
-        onkeydown={(event) => handleLayerKeydown(event, 'history')}
-      >
-        <span>History &amp; Diffs</span>
-        <span class="tab-count" data-numeric>{detail.versions.length}</span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        id={`${uid}-tab-files`}
-        class="layer-tab"
-        aria-selected={activeLayer === 'files'}
-        aria-controls={`${uid}-panel-files`}
-        tabindex={activeLayer === 'files' ? 0 : -1}
-        onclick={() => (activeLayer = 'files')}
-        onkeydown={(event) => handleLayerKeydown(event, 'files')}
-      >
-        <span>Bundle Files</span>
-        <span class="tab-count" data-numeric>{shown.files.length}</span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        id={`${uid}-tab-raw`}
-        class="layer-tab"
-        aria-selected={activeLayer === 'raw'}
-        aria-controls={`${uid}-panel-raw`}
-        tabindex={activeLayer === 'raw' ? 0 : -1}
-        onclick={() => (activeLayer = 'raw')}
-        onkeydown={(event) => handleLayerKeydown(event, 'raw')}
-      >
-        <span>Raw SKILL.md</span>
-      </button>
+  {#if detail && shown && !conflict}
+    <div class="layer-tabs" role="tablist" aria-label="Skill inspection layers" use:tabKeys={(index) => chooseLayer(layerOrder[index]!)}>
+      {#each layerOrder as layer}
+        <button type="button" role="tab" class="layer-tab" id={`${uid}-tab-${layer}`}
+          aria-controls={activeLayer === layer ? `${uid}-panel-${layer}` : undefined}
+          aria-selected={activeLayer === layer} tabindex={activeLayer === layer ? 0 : -1}
+          onclick={() => chooseLayer(layer)}>
+          {layers[layer]}
+          {#if layer === 'files' || layer === 'history'}
+            <span class="tab-count" data-numeric aria-hidden="true">{layer === 'files' ? workingFiles.length : detail.versions.length}</span>
+          {/if}
+        </button>
+      {/each}
     </div>
   {:else if detail && editing}
     <div class="layer-tabs" aria-hidden="true">
@@ -337,6 +396,8 @@
           </button>
           <span class="head-sep" aria-hidden="true">/</span>
           <h2 class="sheet-title" id="skill-heading">{detail?.skill.name ?? 'Skill'}</h2>
+          {#if activeDraft}<span class="chip">{`Draft · base v${activeDraft.baseVersion}`}</span>
+          {:else if editing && shown}<span class="chip">{`Viewing v${shown.version} · read-only`}</span>{/if}
           {#if detail?.skill.origin === 'builtin'}<span class="chip origin-builtin">built-in</span>{/if}
           {#if detail?.skill.archived}<span class="chip">archived</span>{/if}
         </div>
@@ -387,9 +448,9 @@
       {@const versions = detail.versions}
       {@const hiddenCount = shownSummary?.hiddenCharacters ?? skill.hiddenCharacters}
 
-      {#if editing}
+      {#if editing && activeLayer === 'edit'}
         {@const base = editing.baseVersion}
-        <div class="group">
+        <div class="group" role="tabpanel" id={`${uid}-panel-edit`} aria-label="Edit">
           <h3>{`Edit ${skill.name}`}</h3>
           {#if conflict}
             {@const draft = conflict}
@@ -405,10 +466,12 @@
             </div>
           {:else}
             <SkillEditor files={editing.files} note={editing.note} saving={busy} onsave={(files, note) => save(base, files, note)}
+              onbuffer={(files, note) => { if (editing) editing = { ...editing, files, note }; }}
               oncancel={cancelEdit} />
           {/if}
         </div>
       {:else}
+        {#if !editing}
         <div class="group toolbar">
           <div class="action-cluster">
             {#if skill.origin === 'owner'}
@@ -434,6 +497,19 @@
           {/if}
         </div>
 
+        {:else if activeDraft}
+          {@const draft = activeDraft}
+          <div class="group controls">
+            <button type="button" class="primary" disabled={busy} onclick={() => save(draft.baseVersion, draft.files, draft.note)}>Save bundle</button>
+            <button type="button" disabled={busy} onclick={cancelEdit}>Discard draft</button>
+          </div>
+        {:else}
+          {@const base = editing.baseVersion}
+          <div class="group controls">
+            <button type="button" disabled={busy} onclick={() => void perform(() => show(base))}>Return to draft</button>
+            <span class="muted">{`Based on v${base}`}</span>
+          </div>
+        {/if}
         {#if activeLayer === 'plate'}
           <div class="plate-body" role="tabpanel" id={`${uid}-panel-plate`} aria-labelledby={`${uid}-tab-plate`}>
             <div class="doc-col">
@@ -461,7 +537,7 @@
                   <span class="muted" data-numeric>{formatBytes(bundle.skillMdBytes)}</span>
                 </div>
                 <div class="callout-grid">
-                  <div class="skill-body">{@html safeMarkdown(version.body)}</div>
+                  {#key version}<div class="skill-body" use:playbook={version}></div>{/key}
                   <aside class="callouts" aria-label="Playbook anatomy notes">
                     {#each anatomy.callouts as note (note.figure)}
                       <div class="callout-note">
@@ -620,44 +696,99 @@
               <p class="muted">Select any revision's diff action above to compare text, binary, and line-ending changes.</p>
             {/if}
           </div>
+        {:else if activeLayer === 'references'}
+          <div class="layer-panel" role="tabpanel" id={`${uid}-panel-references`} aria-labelledby={`${uid}-tab-references`}>
+            <h3>Local references</h3>
+            {#each references as ref}
+              <div class="section-line">
+                <code>{ref.from}</code>
+                {#if workingFiles.some((file) => file.path === ref.path)}
+                  <button type="button" class="quiet-action" onclick={() => openFile(ref.path)}>{ref.path}</button>
+                {:else}<span class="muted">Not found: {ref.path}</span>{/if}
+              </div>
+            {:else}<p>No local Markdown links in this bundle.</p>{/each}
+          </div>
+        {:else if activeLayer === 'inspection'}
+          <div class="layer-panel" role="tabpanel" id={`${uid}-panel-inspection`} aria-labelledby={`${uid}-tab-inspection`}>
+            <div class="section-line">
+              <h3>{activeDraft ? 'Draft' : `Version ${version.version}`} inspection</h3>
+              <button type="button" disabled={inspectionState === 'running'} onclick={() => { inspectionRevision++; }}>Inspect again</button>
+            </div>
+            <p class="muted">Local checks only. The server validates the bundle on save. Scripts never run here.</p>
+            {#each ['Size', 'Frontmatter', 'Paths', 'Encoding', 'Unicode', 'References', 'Complexity'] as check}
+              {@const result = inspection.find((item) => item.check === check)}
+              <div class="check" class:pending={!result && inspectionState === 'running'}>
+                <strong>{check}</strong>
+                {#if result}
+                  <span data-state={result.state}>{result.state}</span>
+                  <span>{result.summary} {result.paths.join(', ')}</span>
+                {:else}<span>{inspectionState === 'running' ? 'Checking…' : 'Not checked'}</span>{/if}
+              </div>
+            {/each}
+            {#if inspectionState === 'failed'}<p role="alert">Inspection unavailable. Retry or check the bundle on save.</p>
+            {:else if inspectionState === 'complete'}<p role="status">Inspection complete</p>{/if}
+          </div>
         {:else if activeLayer === 'files'}
-          <div class="layer-panel" role="tabpanel" id={`${uid}-panel-files`} aria-labelledby={`${uid}-tab-files`}>
+          <div class="layer-panel" class:focused role="tabpanel" id={`${uid}-panel-files`} aria-labelledby={`${uid}-tab-files`}>
             <div class="files-overview">
               <div class="section-line">
-                <h3>{`Bundle contents (${bundle.fileCount} / ${skillBudgetLimits.files} files · ${formatBytes(bundle.totalBytes)})`}</h3>
-                <span class="muted" data-numeric>{`UTF-8 text ${bundle.textPct}% · Binary ${bundle.binaryPct}%`}</span>
+                <h3>{`Bundle contents (${working.fileCount} / ${skillBudgetLimits.files} files · ${formatBytes(working.totalBytes)})`}</h3>
+                <div class="file-tools" role="group" aria-label="Bundle display">
+                  {#if working.fileCount > 1 && !focused}
+                    <button type="button" aria-pressed={!flat} onclick={() => { flat = false; }}>Tree</button>
+                    <button type="button" aria-pressed={flat} onclick={() => { flat = true; }}>List</button>
+                  {/if}
+                  {#if selectedFileObj && 'text' in selectedFileObj}
+                    <button type="button" aria-pressed={wrap} onclick={() => { wrap = !wrap; }}>Wrap lines</button>
+                    <button type="button" aria-pressed={larger} onclick={() => { larger = !larger; }}>Larger text</button>
+                  {/if}
+                  <button type="button" aria-pressed={focused} onclick={() => { focused = !focused; }}>
+                    {focused ? 'Exit focus' : 'Focus file'}
+                  </button>
+                </div>
               </div>
               <div class="mix-bar" aria-hidden="true">
-                {#if bundle.textPct > 0}<span class="mix-text" style={`inline-size: ${bundle.textPct}%`}></span>{/if}
-                {#if bundle.binaryPct > 0}<span class="mix-bin" style={`inline-size: ${bundle.binaryPct}%`}></span>{/if}
+                <span class="mix-text" style:width={`${working.textPct}%`}></span>
+                <span class="mix-bin" style:width={`${working.binaryPct}%`}></span>
               </div>
             </div>
-            <div class="files-inspector">
-              <ul class="file-manifest">
-                {#each bundle.entries as entry (entry.path)}
-                  <li>
-                    <button
-                      type="button"
-                      class="manifest-btn"
-                      class:selected={selectedFileObj?.path === entry.path}
-                      onclick={() => (inspectedFile = entry.path)}
-                    >
-                      <span class="mono-val manifest-path">{entry.path}</span>
-                      <span class="chip">{entry.encoding === 'text' ? 'UTF-8' : 'base64'}</span>
-                      <span class="manifest-size" data-numeric>{formatBytes(entry.bytes)}</span>
-                      <span class="share-track" aria-hidden="true"><span style={`inline-size: ${entry.sharePct}%`}></span></span>
-                    </button>
-                  </li>
-                {/each}
-              </ul>
+            <div class="files-inspector" bind:clientWidth={explorerWidth}
+              style:grid-template-columns={!focused && working.fileCount > 1 && explorerWidth >= 440 ? `${treeWidth}px 8px minmax(0, 1fr)` : undefined}>
+              {#if working.fileCount > 1 && !focused}
+                <FileTree paths={workingFiles.map((f) => f.path)} selected={selectedFileObj?.path ?? null} {flat} onSelect={openFile} />
+                {#if explorerWidth >= 440}
+                  <PaneDivider axis="x" label="Bundle tree width" min={148} max={explorerWidth - 248} initial={183}
+                    value={treeWidth} onResize={(n) => { treeWidth = n; }} />
+                {/if}
+              {/if}
               {#if selectedFileObj}
-                <div class="file-preview">
+                {@const file = selectedFileObj}
+                <div class="file-preview" class:wrap class:larger>
+                  {#if openFiles.length > 1}
+                    <div class="proof-tabs file-tabs" role="tablist" aria-label="Open bundle files" use:tabKeys={(index) => openFile(openFiles[index]!)}>
+                      {#each openFiles as path (path)}
+                        <button type="button" role="tab" aria-label={path} title={path} aria-selected={file.path === path}
+                          tabindex={file.path === path ? 0 : -1} onclick={() => openFile(path)}>{path}</button>
+                      {/each}
+                    </div>
+                  {/if}
                   <div class="section-line">
                     <h4 class="preview-title">{selectedFileObj.path}</h4>
                     <span class="chip">{'text' in selectedFileObj ? 'UTF-8 text' : 'Binary base64'}</span>
                   </div>
-                  {#if 'text' in selectedFileObj}
-                    <pre class="code-frame">{selectedFileObj.text}</pre>
+                  <span class="muted">{formatBytes(working.entries.find((entry) => entry.path === file.path)!.bytes)}</span>
+                  {#if 'text' in file && skill.origin === 'owner' && shown.version === skill.latestVersion}
+                    {#key file.path}
+                      <textarea class="code-frame" rows="17" wrap={wrap ? 'soft' : 'off'} spellcheck="false" aria-label={`Edit ${file.path}`} value={file.text}
+                        disabled={busy} oninput={(event) => updateFile({ path: file.path, text: event.currentTarget.value })}></textarea>
+                    {/key}
+                    {#if originalFile && 'text' in originalFile}
+                      <button type="button" class="quiet-action" disabled={busy || file.text === originalFile.text}
+                        onclick={() => updateFile(originalFile!)}>Revert file</button>
+                    {/if}
+                  {:else if 'text' in file}
+                    <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard-scrollable source) -->
+                    <pre class="code-frame" role="region" aria-label={file.path} tabindex="0">{file.text}</pre>
                   {:else}
                     <p class="muted">Binary companion asset stored with this skill version.</p>
                   {/if}
@@ -971,7 +1102,7 @@
   .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
 
   /* Full-width Acetate Layer Panels (History / Files / Raw) */
-  .layer-panel { display: grid; gap: var(--space-4); padding: var(--space-5); }
+  .layer-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); padding: var(--space-5); }
   .expanded-history li { padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); margin-block-end: var(--space-2); }
   .rev-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-inline-start: auto; }
   .comparison { display: grid; gap: var(--space-3); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
@@ -980,27 +1111,30 @@
   .diff ins { background: var(--selection); text-decoration: none; }
   .diff del { background: var(--danger-surface); color: var(--danger); text-decoration: none; }
   .files-overview { display: grid; gap: var(--space-2); }
+  .file-tools { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .file-tools button { font-size: var(--text-label); padding: 2px var(--space-2); min-block-size: var(--target); }
+  .file-tools [aria-pressed='true'] { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
+  .file-tabs { flex-wrap: nowrap; overflow-x: auto; }
+  .file-tabs button { flex: none; font: var(--text-label)/1.4 var(--mono); white-space: nowrap; max-inline-size: none; }
   .mix-bar { display: flex; block-size: 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--quiet); overflow: hidden; }
   .mix-text { background: var(--action); }
   .mix-bin { background: var(--blue-mark); }
-  .files-inspector { display: grid; grid-template-columns: minmax(240px, .9fr) minmax(0, 1.3fr); gap: var(--space-4); align-items: start; }
-  .file-manifest { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-  .manifest-btn {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: var(--space-1) var(--space-2);
-    inline-size: 100%;
-    padding: var(--space-2) var(--space-3);
-    text-align: start;
-    font-weight: 500;
+  .files-inspector { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-3); align-items: start; }
+  .files-inspector :global(nav) { max-block-size: 44vh; overflow: auto; }
+  .file-preview textarea { resize: vertical; inline-size: 100%; font-size: var(--text-body); }
+  .check { display: grid; grid-template-columns: 105px 72px minmax(0, 1fr); gap: var(--space-2); padding: var(--space-3); border-top: 1px solid var(--line); }
+  .check [data-state='clear'] { color: var(--green-ink); }
+  .check [data-state='error'] { color: var(--red-ink); }
+  .check [data-state='review'] { color: var(--amber-ink); }
+  .pending span { color: var(--muted); }
+  @media (prefers-reduced-motion: no-preference) {
+    .pending span { animation: checking 900ms ease-in-out infinite alternate; }
+    @keyframes checking { to { opacity: .65; } }
   }
-  .manifest-btn.selected { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
-  .manifest-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-label); font-weight: 650; }
-  .manifest-size { color: var(--muted); font-size: var(--text-label); }
-  .share-track { grid-column: 1 / -1; block-size: 4px; border-radius: 99px; background: var(--quiet); overflow: hidden; }
-  .share-track span { display: block; block-size: 100%; background: var(--action); }
-  .file-preview { display: grid; gap: var(--space-2); min-inline-size: 0; }
+  .file-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-inline-size: 0; }
+  .file-preview:not(.wrap) .code-frame { white-space: pre; overflow-wrap: normal; }
+  .file-preview.larger .code-frame { font-size: var(--text-roomy); }
+  .focused .code-frame { min-block-size: 54dvh; }
   .preview-title { margin: 0; }
   .code-frame {
     margin: 0;

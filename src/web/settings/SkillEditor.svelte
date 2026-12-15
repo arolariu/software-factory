@@ -1,17 +1,18 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import type { SkillFile } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { safeMarkdown } from '../markdown.js';
   import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
-  const { files, note: openedNote = '', saving, onsave, oncancel, allowGeneration = false }: {
+  const { files, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false }: {
     files: SkillFile[];
     note?: string;
     saving: boolean;
     onsave: (files: SkillFile[], note: string) => void;
     oncancel: () => void;
+    onbuffer?: (files: SkillFile[], note: string) => void;
     allowGeneration?: boolean;
   } = $props();
 
@@ -27,6 +28,7 @@
   const asLf = (text: string) => text.replace(/\r\n?/g, '\n');
   const count = (text: string, part: string) => text.split(part).length - 1;
   const crlf = 2 * count(opened, '\r\n') > count(opened, '\n');
+  const original = untrack(() => files);
   let skillMd = $state(opened);
   // svelte-ignore state_referenced_locally
   let others = $state(files.filter((file) => file.path !== 'SKILL.md'));
@@ -70,6 +72,19 @@
     if (asLf(skillMd) === asLf(opened)) return opened;
     return crlf ? asLf(skillMd).replaceAll('\n', '\r\n') : asLf(skillMd);
   }
+
+  function buffer(): SkillFile[] {
+    const result = [...others];
+    const index = original.findIndex((file) => file.path === 'SKILL.md');
+    result.splice(Math.max(0, index), 0, { path: 'SKILL.md', text: skillMdText() });
+    return result;
+  }
+
+  $effect(() => {
+    const next = buffer();
+    const changeNote = note;
+    untrack(() => onbuffer?.(next, changeNote));
+  });
 
   async function generate() {
     const controller = new AbortController();
@@ -118,7 +133,7 @@
 
 <form class="editor" onsubmit={(event) => {
   event.preventDefault();
-  onsave([{ path: 'SKILL.md', text: skillMdText() }, ...others], note);
+  onsave(buffer(), note);
 }}>
   {#if allowGeneration}
   <section class="generation" aria-label="Generate a skill with AI">
@@ -166,6 +181,13 @@
         <span>{file.path}</span>
         <button type="button" aria-label={`Remove ${file.path}`} onclick={() => (others = others.filter((other) => other.path !== file.path))}>Remove</button>
       </li>
+      {#if 'text' in file}
+        <li><textarea class="companion" aria-label={`Edit ${file.path}`} value={file.text} spellcheck="false"
+          disabled={saving} oninput={(event) => {
+            const text = event.currentTarget.value;
+            others = others.map((entry) => entry.path === file.path ? { path: file.path, text } : entry);
+          }}></textarea></li>
+      {/if}
     {:else}
       <li class="muted">No other files.</li>
     {/each}
@@ -206,6 +228,7 @@
     resize: vertical;
   }
   .prompt-area { min-block-size: 5.5rem; font: var(--text-body)/1.5 var(--font-ui); }
+  .companion { min-block-size: 7rem; }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
   .preview { padding: .65rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); overflow-wrap: anywhere; }
   h4 { margin: .5rem 0 0; font-size: var(--text-roomy); }

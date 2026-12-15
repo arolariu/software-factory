@@ -542,6 +542,8 @@ src/web/settings/**
 !src/web/settings/SkillEditor.svelte
 !src/web/settings/skills-infographic.ts
 !src/web/settings/skills-infographic.test.ts
+!src/web/settings/skill-inspection.ts
+!src/web/settings/skill-inspection.test.ts
 !src/web/settings/McpServersPage.svelte
 !src/web/settings/McpServersPage.test.ts
 !src/web/settings/plugin-client.ts

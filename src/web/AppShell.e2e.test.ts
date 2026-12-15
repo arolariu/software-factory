@@ -291,6 +291,7 @@ test('generates and edits a skill before explicitly saving it', async ({ page })
     const path = url.pathname;
     if (!path.startsWith('/api/')) return route.continue();
     if (path === '/api/build') return route.fulfill({ json: { revision: null, builtAt: null, runUrl: null } });
+    if (path === '/api/me') return route.fulfill({ json: { user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] } });
     if (path === '/api/auth/csrf') return route.fulfill({ json: { csrfToken: 'fixture' } });
     if (path === '/api/settings/skills' && request.method() === 'GET') {
       return route.fulfill({ json: { items: writes.some((write) => write.path === path) ? [row] : [], nextCursor: null } });
@@ -314,6 +315,10 @@ test('generates and edits a skill before explicitly saving it', async ({ page })
   await expect(page.getByLabel('SKILL.md')).toHaveValue(proposal);
   expect(writes).toEqual([{ path: '/api/settings/skills/generate', body: { description: 'Help review changes.' } }]);
   await page.getByLabel('SKILL.md').fill(edited);
+  const stay = page.waitForEvent('dialog').then((dialog) => dialog.dismiss());
+  await page.getByRole('link', { name: 'Information' }).click();
+  await stay;
+  await expect(page.getByLabel('SKILL.md')).toHaveValue(edited);
   expect(writes).toHaveLength(1);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('Saved review-helper v1.');
