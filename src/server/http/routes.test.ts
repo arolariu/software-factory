@@ -742,6 +742,20 @@ it('reads and saves run defaults', async () => {
   expect((await app.inject('/api/copilot/run-defaults')).statusCode).toBe(401);
 });
 
+it('serves listed file previews without caching or accepting paths', async () => {
+  const query = { headSha: 'a'.repeat(40), fileId: 'b'.repeat(64) };
+  const preview = { ...query, source: { state: 'text', text: '' }, diff: { state: 'binary' } } as const;
+  const pullFile = vi.fn(() => preview);
+  const app = await server({ ...fixtures(), runs: { ...runFixtures(), pullFile } });
+  const url = `/api/runs/run%3A1/pull/file?${new URLSearchParams(query)}`;
+  expect((await app.inject(url)).statusCode).toBe(401);
+  expect((await app.inject({ url: `${url}&path=x`, headers: { cookie } })).statusCode).toBe(400);
+  const result = await app.inject({ url, headers: { cookie } });
+  expect(result.json()).toEqual(preview);
+  expect(result.headers['cache-control']).toBe('no-store');
+  expect(pullFile).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', query);
+});
+
 it('serves run refresh, live PR details, and merge routes with auth and CSRF', async () => {
   const base = runFixtures();
   const detail = base.detail();

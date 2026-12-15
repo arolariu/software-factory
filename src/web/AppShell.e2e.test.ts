@@ -5,12 +5,14 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildArtifactManifest } from '../shared/artifacts.js';
+import { costBuckets } from '../shared/analytics.js';
 import { buildApp } from '../server/build-app.js';
 import { createConfiguredPortal } from '../server/identity/portal.js';
 import { openCredentialVault } from '../server/identity/credentials.js';
 import { createRegistry } from '../server/identity/github-hosts.js';
 import { migrate } from '../server/persistence/migrations.js';
 import { openDatabase } from '../server/persistence/open.js';
+import type { RunDetail, RunsOverview } from './runs/control-room-client.js';
 
 const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
 
@@ -76,6 +78,131 @@ test('keeps shortcuts, pairing and alternate entry points usable without signing
     await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
     await fitsEachWidth(page, name);
   }
+});
+
+async function reviewedQueue(page: Page) {
+  const head = 'a'.repeat(40);
+  const at = '2026-12-10T09:00:00.000Z';
+  const repositoryUrl = 'https://github.com/contoso/catalog-api';
+  const connection = {
+    id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', repositoryUrl, provider: 'github',
+    host: 'github.com', accountLabel: 'owner', access: 'checked', state: 'connected',
+  };
+  const pull = { number: 84, url: `${repositoryUrl}/pull/84` };
+  const run: RunsOverview['runs'][number] = {
+    runId: 'run-42', workItemKey: '42', issueUrl: `${repositoryUrl}/issues/42`,
+    title: `Check manifest ${'longIdentifier'.repeat(10)}`, repoId: 'r1', connectionId: 'c1', repoName: connection.name,
+    state: 'working', stage: 'build', workMode: 'github_managed', liveSessions: 1, attention: null, pendingItems: [],
+    plannerModel: 'gpt-5', pull: { ...pull, status: 'draft' }, pieces: [], createdAt: at, updatedAt: at,
+    usage: { measured: 0, unmeasuredSessions: 1, premiumRequests: null },
+    hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+  };
+  const overview: RunsOverview = {
+    days: 30, repositories: [{ id: 'r1', connectionId: 'c1', name: connection.name, provider: 'github' }],
+    unchecked: [], runs: [run], summary: {
+      runsInFlight: 1, activeSessions: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null,
+      prsOpened: 1, prsMerged: 0, prsClosedUnmerged: 0, credits: run.usage,
+      medianCreditsPerMergedPr: { value: null, sampleSize: 0 }, dailyCredits: [], dailyRunsInFlight: [], models: [],
+      friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+    },
+  };
+  const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
+  const model = { model: 'gpt-5', reasoningEffort: null };
+  const detail: RunDetail = {
+    run: { ...run, pieceCounts: {} }, pull, meta: { connectionId: 'c1', repoId: 'r1', repoName: connection.name, startedBy: 'owner', createdAt: at },
+    planner: model, implementer: model, reviewer: { ...model, sameFamily: true }, conflictStage: null,
+    attention: null, pendingItems: [], plan: null, previousPlan: null, revisions: [], revisionsLeft: 1,
+    pieces: [], sessions: [], actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: off },
+    activity: [], observedAt: at,
+  };
+  const issue = {
+    key: '42', title: run.title, url: run.issueUrl, state: 'open', createdAt: at, author: null,
+    assignees: [], revision: 'rev-1', taskId: null, linkedPr: null, run: { runId: run.runId, relation: 'parent' },
+    launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+  };
+  const path = `src/${'manifest-'.repeat(12)}check.ts`;
+  const aggregate = {
+    runs: 1, measuredRuns: 1, sessions: 2, credits: 0, averageCreditsPerRun: 0,
+    premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 1,
+  };
+  let headSha = head;
+  await page.route('**/api/**', (route) => {
+    const url = new URL(route.request().url());
+    const json = (body: unknown) => route.fulfill({ json: body });
+    const fileId = (headSha === head ? '1' : '2').repeat(64);
+    const snapshot = { fetchedAt: at, freshness: 'current', nextCursor: null };
+    switch (url.pathname) {
+      case '/api/me': return json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+      case '/api/auth/csrf': return json({ csrfToken: 'fixture' });
+      case '/api/connections': return json({ items: [connection] });
+      case '/api/connections/c1/issues': return json({ ...snapshot, items: [issue] });
+      case '/api/connections/c1/issues/42': return json({
+        issue, description: { format: 'markdown', content: 'Schema checks' }, comments: { items: [], nextCursor: null },
+      });
+      case '/api/connections/c1/pull-requests': return json({ ...snapshot, items: [{
+        key: '84', title: run.title, url: pull.url, state: 'active', draft: true, origin: 'factory',
+        sourceBranch: 'change', targetBranch: 'main', author: null, session: null,
+      }] });
+      case '/api/runs': return json(overview);
+      case '/api/insights': return json({
+        range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
+        models: [{ model: 'gpt-5', ...aggregate }], stages: [{ stage: 'implementation', ...aggregate }],
+        modelStages: [{ model: 'gpt-5', stage: 'implementation', ...aggregate }],
+        costBuckets: costBuckets.map((bucket, i) => ({ ...bucket, runs: i ? 0 : 1, credits: 0 })),
+      });
+      case '/api/insights/runs': return json({
+        items: [{
+          ...run, ...aggregate, models: ['gpt-5'], stages: ['implementation'], wholeRun: aggregate,
+          selection: { ...aggregate, byModelStage: [{ ...aggregate, model: 'gpt-5', stage: 'implementation' }] },
+        }], nextCursor: null,
+      });
+      case '/api/runs/run-42':
+      case '/api/runs/run-42/refresh': return json(detail);
+      case '/api/runs/run-42/pull': return json({ pull: {
+        ...pull, title: 'Schema checks', headSha, headRef: 'change', baseRef: 'main', draft: true, merged: false, state: 'open',
+        files: [{ path, previousPath: null, fileId }], filesComplete: true, additions: 1, deletions: 0, changedFiles: 1,
+        checks: { items: [], passed: 0, pending: 0, failed: 0, total: 0 }, documents: { plan: null, adr: null },
+      } });
+      case '/api/runs/run-42/pull/file':
+        if (url.searchParams.get('headSha') !== headSha || url.searchParams.get('fileId') !== fileId) {
+          return route.fulfill({ status: 409 });
+        }
+        return json({ headSha, fileId, source: { state: 'text', text: headSha === head ? 'First revision' : 'Second revision' },
+          diff: { state: 'unavailable' } });
+      default: return route.fulfill({ status: 401 });
+    }
+  });
+  return { path, advance: () => { headSha = 'b'.repeat(40); } };
+}
+
+test('returns from a reviewed file to the same scoped queue', async ({ page }) => {
+  const fixture = await reviewedQueue(page);
+  await page.goto('/runs?repo=r1');
+  const trigger = page.getByRole('link', { name: /#42 Check manifest/ });
+  const query = page.getByRole('searchbox', { name: 'Search runs' });
+  const checked = page.getByRole('checkbox', { name: 'Select run #42' });
+  await query.fill('manifest');
+  await page.getByLabel('Sort', { exact: true }).selectOption('updated');
+  await checked.check();
+  await fitsEachWidth(page, 'Runs');
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await trigger.press('Enter');
+  await page.getByRole('button', { name: fixture.path }).press('Enter');
+  const files = page.getByRole('region', { name: 'Changed files' });
+  await expect(files).toContainText('First revision');
+  await fitsEachWidth(page, 'Reviewed file');
+  fixture.advance();
+  await page.getByRole('button', { name: 'Check GitHub status' }).press('Enter');
+  await expect(files).toContainText('Second revision');
+  await expect(files).not.toContainText('First revision');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/runs\?repo=r1$/);
+  await expect(trigger).toBeFocused();
+  await expect(query).toHaveValue('manifest');
+  await expect(page.getByLabel('Sort', { exact: true })).toHaveValue('updated');
+  await expect(checked).toBeChecked();
+  expect(await page.evaluate(scrollsSideways)).toBe(false);
+  expect(await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))).not.toMatch(/manifest|revision/i);
 });
 
 test('generates and edits a skill before explicitly saving it', async ({ page }) => {

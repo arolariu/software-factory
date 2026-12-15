@@ -329,6 +329,11 @@ const insightsRun = object({
 // A repository a cross-repository read leaves out because its access is unchecked.
 const withheld = object({ id, connectionId: id, name: nonempty, provider });
 const gitSha = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
+const pullFileId = Type.String({ pattern: '^[0-9a-f]{64}$' });
+const pullFileContent = Type.Union([
+  object({ state: Type.Literal('text'), text: Type.String({ maxLength: 262144 }) }),
+  object({ state: Type.Union([Type.Literal('unavailable'), Type.Literal('too_large'), Type.Literal('binary'), Type.Literal('removed')]) }),
+]);
 const artifactBranchStatus = Type.Union([
   object({
     connectionId: id,
@@ -863,6 +868,8 @@ export const ApiSchemas = {
   runActivityQuery,
   runActivityEvent,
   runActivity,
+  runPullFileQuery: object({ headSha: gitSha, fileId: pullFileId }),
+  runPullFile: object({ headSha: gitSha, fileId: pullFileId, source: pullFileContent, diff: pullFileContent }),
   runPull: object({
     pull: nullable(object({
       number: count,
@@ -879,7 +886,7 @@ export const ApiSchemas = {
       additions: nullable(count),
       deletions: nullable(count),
       changedFiles: nullable(count),
-      files: Type.Array(object({ path: nonempty, previousPath: nullable(nonempty) })),
+      files: Type.Array(object({ path: nonempty, previousPath: nullable(nonempty), fileId: Type.Optional(pullFileId) })),
       filesComplete: Type.Boolean(),
       checks: object({
         passed: count,

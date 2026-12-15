@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { shellContext } from '../shell/context.js';
 import type { RunDetail } from './control-room-client.js';
 import RunDetailPage from './RunDetailPage.svelte';
@@ -398,7 +398,38 @@ it('displays the durable premium total without attributing unknown stage costs',
   expect(page.getByText('Premium requests', { exact: true }).element().parentElement?.textContent).toContain('3');
 });
 
-it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piece evidence, and actions', async () => {
+it('opens the exact ordinal in a piece deep link, not the first piece or the overview', async () => {
+  const url = location.href;
+  history.replaceState(null, '', '/runs/run-43#piece-2');
+  try {
+    vi.stubGlobal('fetch', async () => Response.json(sampleDetail));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByRole('tab', { name: /Pieces/, selected: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Timeout telemetry' })).toHaveAttribute('aria-expanded', 'true');
+    await expect.element(page.getByRole('button', { name: 'Stable retry scheduling' })).toHaveAttribute('aria-expanded', 'false');
+  } finally {
+    history.replaceState(null, '', url);
+  }
+});
+
+it('honors an explicit session destination without overwriting the selected tab on refresh', async () => {
+  const url = location.href;
+  history.replaceState(null, '', '/runs/run-43#session-s2');
+  try {
+    vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/csrf') ? { csrfToken: 'ok' } : sampleDetail));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByRole('tab', { name: /Sessions/, selected: true })).toBeVisible();
+    await page.getByRole('tab', { name: /Plan/ }).click();
+    const refresh = page.getByRole('button', { name: 'Check GitHub status' });
+    await refresh.click();
+    await expect.element(refresh).toBeEnabled();
+    await expect.element(page.getByRole('tab', { name: /Plan/, selected: true })).toBeVisible();
+  } finally {
+    history.replaceState(null, '', url);
+  }
+});
+
+it('opens on Overview without overwriting a deliberate tab and preserves review and piece actions', async () => {
   class StubEventSource {
     addEventListener() {}
     close() {}
@@ -457,13 +488,21 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
   await expect.element(page.getByText('Resolve conflicts', { exact: true })).toBeVisible();
   await expect.element(page.getByText(/This pull request also changes 1 file outside the plan documents/)).toBeVisible();
 
-  // No Console tab exists; tab bar has exactly 5 tabs: Pieces | Plan | Sessions | Activity | Cost
-  expect(page.getByRole('tab', { name: /Console/ }).query()).toBeNull();
-  expect(page.getByRole('tab').elements()).toHaveLength(5);
-
-  // Pieces tab still renders detail.activity.slice(0, 5) summary
+  const tabs = page.getByRole('tab');
+  expect(tabs.elements()).toHaveLength(7);
+  for (const [i, name] of ['Overview', 'Pieces', 'Plan', 'Files', 'Sessions', 'Activity', 'Cost'].entries()) {
+    await expect.element(tabs.nth(i)).toHaveAccessibleName(name);
+  }
+  await expect.element(tabs.first()).toHaveAttribute('aria-selected', 'true');
+  for (const name of ['Measured usage', 'Files in PR', 'Progress']) {
+    await expect.element(page.getByRole('region', { name, exact: true })).toBeVisible();
+  }
   await expect.element(page.getByRole('heading', { name: 'Latest activity' })).toBeVisible();
   await expect.element(page.getByText('Plan v2 ready')).toBeVisible();
+  await tabs.first().click();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(tabs.nth(1)).toHaveFocus();
+  await expect.element(page.getByRole('region', { name: 'Measured usage', exact: true })).not.toBeInTheDocument();
 
   // Expand piece 1 in place, then collapse, then expand piece 2 (dependsOn)
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
@@ -473,7 +512,7 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
   await page.getByRole('button', { name: 'Timeout telemetry' }).click();
   await expect.element(page.getByText('Depends on: p1')).toBeVisible();
 
-  // Switch across all 5 tabs
+  // Switch across the evidence views
   await page.getByRole('tab', { name: /Plan/ }).click();
   await expect.element(page.getByText(/Changes from v1:/)).toBeVisible();
   await page.getByRole('tab', { name: /Sessions/ }).click();
@@ -584,7 +623,7 @@ it('renders running and failed conflict-stage outcomes without offering merge', 
         problemCode: 'CONFLICT_CHECKS_FAILED',
       },
       attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed after conflict resolution.' },
-      fact: 'Failed · CONFLICT_CHECKS_FAILED',
+      fact: 'Conflict resolution failed',
     },
   ];
   for (const outcome of outcomes) {
@@ -704,6 +743,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Paused by owner')).toBeVisible();
+  await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await expect.element(page.getByText('No open findings.')).toBeVisible();
   await expect.element(page.getByText('#50')).toBeVisible();
@@ -734,6 +774,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
     actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: off },
   })));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await expect.element(page.getByText('Note without line')).toBeVisible();
   await unmount(instance);
@@ -755,6 +796,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
       });
     }));
     instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await page.getByRole('tab', { name: /Pieces/ }).click();
     await expect.element(page.getByRole('button', { name: 'Retry review' })).toBeVisible();
     await vi.advanceTimersByTimeAsync(8_500);
     await vi.waitFor(() => expect(fetches).toBeGreaterThanOrEqual(2));
@@ -860,6 +902,205 @@ it('shows signed-out and unavailable states cleanly', async () => {
   await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));
 });
 
+it('pages a long source locally, reports failed and mismatched reads, and forgets a removed selection', async () => {
+  const headSha = 'a'.repeat(40);
+  const files = ['src/long.ts', 'logo.png', 'archive', 'notes.md'].map((path, i) => ({
+    path, previousPath: null, fileId: String(i + 1).repeat(64),
+  }));
+  let current = files;
+  let attempts = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/pull')) return Response.json({ pull: {
+      ...sampleDetail.pull, title: 'Import changes', headSha, headRef: 'change', baseRef: 'main', filesComplete: true,
+      files: current, checks: { items: [], passed: 0, pending: 0, failed: 0, total: 0 }, documents: { plan: null, adr: null },
+    } });
+    if (!url.includes('/pull/file?')) return Response.json(sampleDetail);
+    const fileId = new URL(url, location.origin).searchParams.get('fileId')!;
+    const index = files.findIndex((row) => row.fileId === fileId);
+    if (index === 0) {
+      attempts++;
+      if (attempts === 1) return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
+      if (attempts === 2) return Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 });
+      if (attempts === 3) return Response.json({ headSha, fileId: files[1]!.fileId, source: { state: 'text', text: 'Wrong file' } });
+      return Response.json({ headSha, fileId,
+        source: { state: 'text', text: Array.from({ length: 501 }, (_, i) => `Record ${i + 1}`).join('\n') },
+        diff: { state: 'text', text: '+addition\n-old' } });
+    }
+    return Response.json({ headSha, fileId, source: { state: ['text', 'binary', 'too_large', 'unavailable'][index] },
+      diff: { state: 'text', text: '' } });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Browse files' }).click();
+  const explorer = page.getByRole('region', { name: 'Changed files' });
+  const retry = explorer.getByRole('button', { name: 'Retry' });
+  const check = page.getByRole('button', { name: 'Check GitHub status' });
+  await expect.element(explorer.getByRole('alert')).toMatchTextContent('File preview unavailable');
+  await retry.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent('revision changed');
+  await expect.element(explorer.getByText(/No file list available/)).toBeVisible();
+  await check.click();
+  await vi.waitFor(() => expect(attempts).toBe(3));
+  await expect.element(page.getByRole('alert')).toMatchTextContent('revision changed');
+  await expect.element(explorer.getByText(/No file list available/)).toBeVisible();
+  expect(target.textContent).not.toContain('Wrong file');
+  await check.click();
+  const preview = explorer.getByRole('region', { name: 'Read-only file preview' });
+  await expect.element(preview.getByText('Record 500', { exact: true })).toBeVisible();
+  await expect.element(preview.getByText('Record 501')).not.toBeInTheDocument();
+  await explorer.getByRole('button', { name: 'Next lines' }).click();
+  await expect.element(preview).toHaveTextContent('Record 501');
+  await explorer.getByRole('button', { name: 'Previous lines' }).click();
+  await explorer.getByRole('button', { name: 'Diff', exact: true }).click();
+  await expect.element(preview.getByText('+addition')).toBeVisible();
+  expect(attempts).toBe(4);
+  await explorer.getByRole('button', { name: 'logo.png' }).click();
+  await expect.element(explorer.getByText('Empty patch.')).toBeVisible();
+  await explorer.getByRole('button', { name: 'Source', exact: true }).click();
+  await expect.element(explorer.getByText(/Binary or non-UTF/)).toBeVisible();
+  await explorer.getByRole('button', { name: 'archive' }).click();
+  await expect.element(explorer.getByText(/256 KiB/)).toBeVisible();
+  await explorer.getByRole('button', { name: 'notes.md' }).click();
+  await expect.element(explorer.getByText(/Source unavailable/)).toBeVisible();
+  await explorer.getByRole('button', { name: 'List' }).click();
+  await explorer.getByRole('button', { name: 'Tree' }).click();
+  current = files.slice(0, 1);
+  await check.click();
+  await expect.element(explorer.getByText(/file is no longer listed/)).toBeVisible();
+  current = [];
+  await check.click();
+  await expect.element(explorer.getByText('No changed files.')).toBeVisible();
+});
+
+it('keeps the other evidence tabs usable when the pull cannot be read', async () => {
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull')
+    ? new Response(null, { status: 503 }) : Response.json(sampleDetail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: /Files/ }).click();
+  await expect.element(page.getByText(/No file list available/)).toBeVisible();
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  const delivery = page.getByRole('region', { name: 'Scope and delivery' });
+  await delivery.getByRole('button', { name: 'Review plan' }).click();
+  await expect.element(page.getByRole('region', { name: 'Plan revisions' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  await delivery.getByRole('button', { name: 'Timeout telemetry' }).click();
+  await expect.element(page.getByRole('button', { name: 'Timeout telemetry' })).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  await page.getByRole('button', { name: 'View pieces' }).click();
+  await expect.element(page.getByRole('tab', { name: /Pieces/, selected: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  await page.getByRole('button', { name: 'Cost details' }).click();
+  await expect.element(page.getByRole('tab', { name: 'Cost', selected: true })).toBeVisible();
+});
+
+it('opens the exact file and rejects late evidence on selection and head changes', async () => {
+  const old = Promise.withResolvers<Response>();
+  const delayed = Promise.withResolvers<Response>();
+  const signals: AbortSignal[] = [];
+  let headSha = 'a'.repeat(40);
+  const fileA = '1'.repeat(64);
+  const fileB = '2'.repeat(64);
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: {
+      ...sampleDetail.pull, title: 'Import changes', headSha, headRef: 'change', baseRef: 'main', filesComplete: false,
+      files: [{ path: 'a/item.ts', previousPath: null, fileId: fileA }, { path: 'b/item.ts', previousPath: 'old.ts', fileId: fileB },
+        { path: 'unknown', previousPath: null }],
+      checks: { items: [], passed: 0, pending: 0, failed: 0, total: 0 }, documents: { plan: null, adr: null },
+    } });
+    if (url.includes('/pull/file?')) {
+      signals.push(init!.signal!);
+      const fileId = new URL(url, location.origin).searchParams.get('fileId');
+      if (signals.length === 1) { expect(fileId).toBe(fileB); return old.promise; }
+      if (signals.length === 2) return delayed.promise;
+      return Response.json({ headSha, fileId, source: fileId === fileA ? { state: 'text', text: '' } : { state: 'removed' },
+        diff: fileId === fileA ? { state: 'unavailable' } : { state: 'text', text: '-<em>removed</em>' } });
+    }
+    return Response.json(sampleDetail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('b/item.ts')).toBeVisible();
+  await expect.element(page.getByText('Head aaaaaaaa', { exact: true })).toBeVisible();
+  expect(signals).toHaveLength(0);
+  await page.getByRole('button', { name: 'b/item.ts' }).click();
+  await expect.element(page.getByText(/Renamed from old.ts/)).toBeVisible();
+  await expect.element(page.getByText(/Partial file list/)).toBeVisible();
+  await page.getByRole('button', { name: 'Previous file' }).click();
+  await vi.waitFor(() => expect(signals).toHaveLength(2));
+  expect(signals[0]!.aborted).toBe(true);
+  const stale = { headSha, source: { state: 'text', text: 'stale text' }, diff: { state: 'unavailable' } };
+  headSha = 'f'.repeat(40);
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await vi.waitFor(() => expect(signals[1]!.aborted).toBe(true));
+  old.resolve(Response.json({ ...stale, fileId: fileB }));
+  delayed.resolve(Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 }));
+  await expect.element(page.getByText('Empty file.')).toBeVisible();
+  await expect.element(page.getByText('Head ffffffff', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/revision changed/)).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Diff', exact: true }).click();
+  await expect.element(page.getByText(/Patch unavailable/)).toBeVisible();
+  await page.getByRole('button', { name: 'Next file' }).click();
+  await expect.element(page.getByText('-<em>removed</em>')).toBeVisible();
+  await page.getByRole('button', { name: 'Wrap lines' }).click();
+  await page.getByRole('button', { name: 'Line numbers' }).click();
+  await page.getByRole('button', { name: 'Source', exact: true }).click();
+  await expect.element(page.getByText(/File removed/)).toBeVisible();
+  await page.getByRole('button', { name: 'List', exact: true }).click();
+  await page.getByRole('button', { name: 'unknown', exact: true }).click();
+  await expect.element(page.getByText(/Preview unavailable/)).toBeVisible();
+  expect(signals).toHaveLength(4);
+  expect(target.textContent).not.toContain('stale text');
+  expect(target.querySelector('[role="tabpanel"] textarea, [contenteditable="true"]')).toBeNull();
+});
+
+it('revokes the shared merge decision when a file reports a changed revision', async () => {
+  const preview = Promise.withResolvers<Response>();
+  const first = 'a'.repeat(40);
+  const second = 'b'.repeat(40);
+  let headSha = first;
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'ready_for_review' },
+    pendingItems: [{ ...sampleDetail.pendingItems![0]!, type: 'merge_ready' }],
+    pieces: [sampleDetail.pieces[0]!],
+    actions: { ...sampleDetail.actions, merge: ok },
+  };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: {
+      ...detail.pull, title: 'Ready pull request', headSha, headRef: 'branch', baseRef: 'main', filesComplete: true,
+      files: [{ path: 'index.ts', fileId: '1'.repeat(64) }], checks: { items: [], total: 0 }, documents: {},
+    } });
+    if (url.includes('/pull/file?')) return headSha === first ? preview.promise : Response.json({
+      headSha, fileId: '1'.repeat(64), source: { state: 'text', text: 'Updated source' }, diff: { state: 'unavailable' },
+    });
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const merge = page.getByRole('button', { name: 'Merge pull request' });
+  const confirm = page.getByRole('button', { name: 'Confirm merge' });
+  await merge.click();
+  const progress = page.getByRole('region', { name: 'Progress' });
+  await expect.element(progress.getByText('1 ready', { exact: true })).toBeVisible();
+  await expect.element(progress.getByText('Piece in progress')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Browse files' }).click();
+  await expect.element(page.getByText(/Loading preview/)).toBeVisible();
+  await expect.element(confirm).toBeVisible();
+  preview.resolve(Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 }));
+  await expect.element(page.getByRole('alert')).toMatchTextContent('revision changed');
+  await expect.element(confirm).not.toBeInTheDocument();
+  await expect.element(merge).not.toBeInTheDocument();
+  expect(target.textContent).not.toContain('Ready to merge');
+  expect(target.textContent).not.toContain('Changed files · 0');
+  expect(target.textContent).not.toContain('Head aaaaaaaa');
+  headSha = second;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText('Updated source')).toBeVisible();
+  await expect.element(confirm).not.toBeInTheDocument();
+  await merge.click();
+  await expect.element(page.getByText(/Merge PR #84 at bbbbbbb/)).toBeVisible();
+});
+
 it('loads live draft PR details, inline plan/ADR markdown, live refresh, degraded PR warning, and in-portal merge', async () => {
   const livePull = {
     pull: {
@@ -895,7 +1136,9 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
 
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
-    if (url === '/api/runs/run-43/pull') return Response.json(livePull);
+    if (url === '/api/runs/run-43/pull') return Response.json(staleOnce ? livePull : {
+      pull: { ...livePull.pull, headSha: 'b'.repeat(40) },
+    });
     if (url === '/api/runs/run-43/refresh' && init?.method === 'POST') {
       refreshed = true;
       return Response.json(readyDetail);
@@ -943,10 +1186,15 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('New commits landed on the pull request. Refresh and review before merging.');
+  expect(mergePayload).toMatchObject({ method: 'rebase', expectedHeadSha: 'a41c9e2123456' });
+  await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByText('Live plan markdown body.')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText('Head bbbbbbbb')).toBeVisible();
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
   await vi.waitFor(() => expect(merged).toBe(true));
-  expect(mergePayload).toMatchObject({ method: 'rebase', expectedHeadSha: 'a41c9e2123456' });
+  expect(mergePayload).toMatchObject({ method: 'rebase', expectedHeadSha: 'b'.repeat(40) });
   await unmount(instance);
 
   // Uncertain 202 merge response does NOT announce "Pull request merged.", and 409 GRANT_REAUTH_REQUIRED stays signed in
@@ -1011,7 +1259,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Live pull request details are temporarily unavailable.')).toBeVisible();
-  await expect.element(page.getByText('All planned pieces are ready. Review the live pull request checks and merge when ready.')).toBeVisible();
+  await expect.element(page.getByText(/Check the current revision on GitHub or refresh the run/)).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).not.toBeInTheDocument();
   await page.getByRole('tab', { name: /Plan/ }).click();
   await expect.element(page.getByRole('region', { name: 'Plan revisions' }).getByText('Split retry scheduler and telemetry.')).toBeVisible();
@@ -1092,6 +1340,7 @@ it('supports retrying a failed piece with additional context, skipping a failed 
   await expect.element(page.getByRole('status')).toHaveTextContent('Retrying piece 1 with your guidance.');
 
   // Skip button in the Pieces table opens confirmation in the recovery card and supports cancel
+  await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Skip', exact: true }).click();
   await expect.element(page.getByText(/Skip piece 1\?/)).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -1108,7 +1357,7 @@ it('supports retrying a failed piece with additional context, skipping a failed 
 });
 
 it('handles empty pieces, disabled/minimal pending cards, whitespace revision submit, live pull edge cases, and terminal polling', async () => {
-  // 1. Empty pieces defaults to Plan tab, Pieces tab shows empty state, plan_approval hides unavailable actions & docs,
+  // 1. Empty pieces still defaults to Overview, Pieces shows empty state, plan_approval hides unavailable actions & docs,
   //    identical revisions omit diff summary, and livePull without diffStats or docs renders cleanly
   const samePieces = [{ id: 'p1', title: 'Same', scope: 'same', acceptanceChecks: [], dependsOn: [] }];
   const emptyPiecesDetail: RunDetail = {
@@ -1141,7 +1390,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     return Response.json(emptyPiecesDetail);
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
-  await expect.element(page.getByRole('tab', { name: /Plan/ })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByRole('tab', { name: /Overview/ })).toHaveAttribute('aria-selected', 'true');
   await expect.element(page.getByText(/Minimal PR/)).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Inspect' })).toHaveClass('control-link');
   await page.getByRole('tab', { name: /Pieces/ }).click();
@@ -1174,6 +1423,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
   const form = target.querySelector('form.feedback-form') as HTMLFormElement;
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   expect(posts).toEqual([]);
+  await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await expect.element(page.getByText(/Scope:\s*same/)).toBeVisible();
   await unmount(instance);

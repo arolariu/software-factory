@@ -365,6 +365,8 @@ src/server/runs/**
 !src/server/runs/access.test.ts
 !src/server/runs/module.ts
 !src/server/runs/module.test.ts
+!src/server/runs/pull-file.ts
+!src/server/runs/pull-file.test.ts
 !src/server/runs/snapshot-codec.ts
 !src/server/runs/snapshot-codec.test.ts
 !src/server/runs/snapshot-hydrator.ts
@@ -506,6 +508,9 @@ src/web/shell/**
 !src/web/shell/icons.ts
 !src/web/shell/keys.test.ts
 !src/web/shell/keys.ts
+!src/web/shell/file-tree.ts
+!src/web/shell/file-tree.test.ts
+!src/web/shell/FileTree.svelte
 !src/web/shell/navigation.svelte.ts
 !src/web/shell/navigation.test.ts
 !src/web/shell/preferences.svelte.ts
@@ -597,6 +602,8 @@ src/web/runs/**
 !src/web/runs/RunsPage.test.ts
 !src/web/runs/RunDetailPage.svelte
 !src/web/runs/RunDetailPage.test.ts
+!src/web/runs/RunOverview.svelte
+!src/web/runs/RunFiles.svelte
 !src/web/runs/RunActivityTab.svelte
 !src/web/runs/RunActivityTab.test.ts
 !src/web/runs/activity-client.ts

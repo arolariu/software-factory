@@ -41,6 +41,18 @@ function collectAllKeys(nodes: readonly FoldedActivityNode[]): string[] {
 }
 
 describe('buildActivityTimeline', () => {
+  it('keeps the last meaningful title on a filtered completion and resolves a late subagent parent within its session', () => {
+    const timeline = buildActivityTimeline([
+      makeEvent(1, { eventId: 'tool:t', sdkType: 'tool.execution_start', title: 'Original check' }),
+      makeEvent(2, { eventId: 'tool:t', sdkType: 'tool.execution_progress', title: 'Intermediate progress' }),
+      makeEvent(3, { eventId: 'tool:t', sdkType: 'tool.execution_complete', title: '' }),
+      makeEvent(4, { parentEventId: 'subagent:t', title: 'Linked check' }),
+      makeEvent(5, { sessionRowId: 'sess-2', parentEventId: 'subagent:t', title: 'Other session' }),
+    ]);
+    expect(timeline.map((entry) => entry.title)).toEqual(['Original check', 'Other session']);
+    expect(timeline[0]?.children.map((entry) => entry.title)).toEqual(['Linked check']);
+  });
+
   it('returns an empty array for empty input without mutating input arrays', () => {
     const input: ApiDto<'runActivityEvent'>[] = [];
     expect(buildActivityTimeline(input)).toEqual([]);

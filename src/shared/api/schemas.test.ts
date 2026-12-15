@@ -4,6 +4,17 @@ import { ATTACHMENT_MAX_COUNT } from '../attachments.js';
 import { InstanceSettings, UpdateInstanceSettings } from './management-schemas.js';
 import { ApiSchemas as s, type ApiDto } from './schemas.js';
 
+it('limits a file evidence read to the reviewed head and opaque file identity', () => {
+  const query = { headSha: 'a'.repeat(40), fileId: 'b'.repeat(64) };
+  expect(Value.Check(s.runPullFileQuery, query)).toBe(true);
+  for (const invalid of [{ path: 'anything' }, { fileId: 'c'.repeat(40) }, { headSha: 'main' }, { ref: 'HEAD' }]) {
+    expect(Value.Check(s.runPullFileQuery, { ...query, ...invalid })).toBe(false);
+  }
+  const preview = { ...query, source: { state: 'text', text: '' }, diff: { state: 'unavailable' } };
+  expect(Value.Check(s.runPullFile, preview)).toBe(true);
+  expect(Value.Check(s.runPullFile, { ...preview, diff: { state: 'removed', text: '' } })).toBe(false);
+});
+
 it('bounds publication receipts by the shared attachment limit without changing legacy requests', () => {
   const receiptIds = Array.from({ length: ATTACHMENT_MAX_COUNT }, (_, index) => `receipt-${index}`);
   const issue = { title: 'Issue', attachmentBatchId: 'batch', attachmentReceiptIds: receiptIds };

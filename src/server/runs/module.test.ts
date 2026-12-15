@@ -569,6 +569,8 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   Object.assign(pull, { title: 'Add plan for #42', mergeable: true, mergeableState: 'clean', additions: 40, deletions: 2, changedFiles: 2 });
   ports.state.checkRuns.set(pull.headSha, [
     { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/org/repo/runs/1' },
+    { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
+    { name: 'analysis', status: 'completed', conclusion: 'neutral', url: null },
   ]);
   store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(runId, ['planning'], 'ready_for_review');
@@ -579,7 +581,7 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   expect(live.pull).toMatchObject({
     number: pullNumber, title: 'Add plan for #42', draft: true, mergeable: true, mergeableState: 'clean',
     additions: 40, deletions: 2, changedFiles: 2,
-    checks: { passed: 1, failed: 0, pending: 0, total: 1 },
+    checks: { passed: 1, failed: 0, pending: 0, total: 3 },
     documents: { plan: expect.stringContaining('# Plan'), adr: '# ADR\n\nDecision.' },
   });
 
@@ -683,8 +685,9 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   expect(openRepository).toHaveBeenCalledOnce();
 
   // Open a PR with no plan/adr files, optional metadata omitted, and pending/success/failure commit statuses.
-  const { pullNumber: prA } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '1' } });
+  const { pullNumber: prA } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '' } });
   const pullA = ports.state.pulls.find((p) => p.number === prA)!;
+  pullA.baseSha = fakeBaseMainSha;
   delete pullA.title;
   delete pullA.mergeable;
   delete pullA.mergeableState;
@@ -708,6 +711,43 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
     checks: { passed: 1, failed: 1, pending: 1, total: 3 },
     documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
   });
+
+  const query = { fileId: liveA.pull!.files[0]!.fileId!, headSha: pullA.headSha };
+  expect(query.fileId).toMatch(/^[a-f0-9]{64}$/);
+  await expect(runs.port.pullFile!(alice, runA, query)).resolves.toEqual({
+    ...query, source: { state: 'text', text: '' }, diff: { state: 'unavailable' },
+  });
+  await expect(runs.port.pullFile!(alice, runA, { ...query, fileId: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pullFile!(alice, runB, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'denied';
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'valid';
+  pullA.headRepoId = 'fork';
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  pullA.headRepoId = '7';
+  await expect(runs.port.pullFile!(alice, runA, { ...query, headSha: 'a'.repeat(40) })).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  const preview = ports.github.previewPullFile;
+  for (const [move, code] of [
+    [() => { pullA.baseSha = 'b'.repeat(40); }, 'SNAPSHOT_CHANGED'],
+    [() => { pullA.headSha = 'c'.repeat(40); }, 'SNAPSHOT_CHANGED'],
+    [() => { grantState = 'denied'; }, 'NOT_FOUND'],
+  ] as const) {
+    ports.github.previewPullFile = async (...args) => {
+      const data = await preview(...args);
+      move();
+      return data;
+    };
+    await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code });
+    if (code === 'SNAPSHOT_CHANGED') {
+      const fresh = await runs.port.pull!(alice, runA);
+      expect(fresh.pull?.headSha).toBe(pullA.headSha);
+      expect(fresh.pull?.files[0]?.fileId).not.toBe(query.fileId);
+    }
+    pullA.headSha = query.headSha;
+    pullA.baseSha = fakeBaseMainSha;
+    grantState = 'valid';
+  }
+  ports.github.previewPullFile = preview;
 
   // After TTL expires (without clearing run caches), filesBySha and docsBySha serve cached entries.
   clock.now += 20_000;

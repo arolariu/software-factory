@@ -1,6 +1,7 @@
 import { addAbortListener } from 'node:events';
 import type SQLite from 'better-sqlite3';
 import { ApiFailure } from '../http/problems.js';
+import { previewBytes, reviewedFile } from './pull-file.js';
 import type { NewRun, RunStore } from '../persistence/run-store.js';
 import { isCopilotLogin } from './evidence.js';
 import type {
@@ -269,6 +270,17 @@ export function createFakePorts(): FakePorts {
     pullFiles: (pullNumber) => call('github.pullFiles', () => {
       const { files, complete } = pullOf(pullNumber);
       return { files: structuredClone(files), complete };
+    }),
+    previewPullFile: (pull, fileId) => call('github.previewPullFile', () => {
+      if (pull.headRepoId !== state.repository.id || !pull.baseSha) throw new ApiFailure('NOT_FOUND');
+      const live = pullOf(pull.number);
+      if (pull.headSha !== live.headSha || pull.baseSha !== live.baseSha) throw new ApiFailure('SNAPSHOT_CHANGED');
+      const file = reviewedFile(pull, live.files, fileId);
+      const text = existing(state.files.get(pull.headSha)).get(file.path);
+      return {
+        fileId, headSha: pull.headSha, diff: { state: 'unavailable' } as const,
+        source: text === undefined ? { state: 'removed' } as const : previewBytes(Buffer.from(text)),
+      };
     }),
     closingIssueNumbers: (pullNumber) => call('github.closingIssueNumbers', () => [...pullOf(pullNumber).closingIssueNumbers]),
     markReadyForReview: (pullNumber) => call('github.markReadyForReview', () => { pullOf(pullNumber).draft = false; }),

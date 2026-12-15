@@ -58,6 +58,7 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
       closingIssueNumbers: forbiddenCall('github.closingIssueNumbers'),
       fileAt: forbiddenCall('github.fileAt'),
       fileForScan: forbiddenCall('github.fileForScan'),
+      previewPullFile: forbiddenCall('github.previewPullFile'),
       compare: forbiddenCall('github.compare'),
       installationPermissions: forbiddenCall('github.installationPermissions'),
     },

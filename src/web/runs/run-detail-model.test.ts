@@ -69,6 +69,19 @@ const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({
   ...patch,
 });
 
+it('never counts skipped pieces as delivered or shows work running after a stop', () => {
+  const pieces = [basePiece({ state: 'ready' }), basePiece({ id: 'skipped', ordinal: 2, state: 'skipped' })];
+  const ready = baseDetail({ run: { ...baseDetail().run, state: 'ready_for_review' }, pieces });
+  const [, , build, review] = buildStations(ready, [], []);
+  expect(build).toMatchObject({ fact: '1 of 2 ready · 1 skipped' });
+  expect(review?.fact).not.toMatch(/all pieces reviewed/i);
+  expect(activePieceProgress(pieces, ready.run.state)).toMatchObject({ active: false, label: '1 ready · 1 skipped' });
+  const stopped = baseDetail({ run: { ...baseDetail().run, state: 'stopped' } });
+  expect(buildStations(stopped, [], []).some((station) => station.state === 'active')).toBe(false);
+  expect(buildStations(ready, [], [])[3]?.state).not.toBe('done');
+  expect(buildStations(baseDetail({ pieces: [pieces[0]!] }), [], [])[3]?.fact).toBe('No review recorded');
+});
+
 it('builds stations across planning, planner waiting, awaiting approval, building, reviewing, ready, and completed', () => {
   // Planning with planner waiting
   const d1 = baseDetail({ attention: { code: 'PLANNER_WAITING', note: null } });
@@ -111,14 +124,14 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
   expect(buildStations(d4, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'future', 'active', 'future', 'future']);
 
   // Ready for review and completed
-  const readyPiece = basePiece({ state: 'ready' });
+  const readyPiece = basePiece({ state: 'ready', review: { verdict: 'approve', findings: [] } });
   const d5 = baseDetail({ ...d3, run: { ...d3.run, state: 'ready_for_review' }, pieces: [readyPiece], conflictStage: {
     outcome: 'skipped', attempts: 0, maxAttempts: 3, expectedBaseSha: null, expectedHeadSha: 'abc',
     startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
   }, pull: { ...d3.pull!, draft: true } });
-  expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'active']);
+  expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'skipped', 'active']);
   expect(buildStations(d5, [approved], []).find(({ id }) => id === 'merge')?.fact).toBe('PR #9 · draft');
-  const d6 = baseDetail({ ...d3, run: { ...d3.run, state: 'completed' }, pieces: [basePiece({ state: 'merged' })] });
+  const d6 = baseDetail({ ...d3, run: { ...d3.run, state: 'completed' }, pieces: [{ ...readyPiece, state: 'merged' }] });
   const completedStations = buildStations(d6, [approved], []);
   expect(completedStations.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'future', 'done']);
   expect(completedStations.find(({ id }) => id === 'resolve_conflicts')?.fact).toBe('Not recorded for this historical run');
@@ -225,8 +238,13 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   });
   expect(checksOnly.changed.map((p) => p.id)).toEqual(['p1']);
 
-  expect(activePieceProgress([])).toEqual({ label: '—', round: '—' });
-  expect(activePieceProgress([basePiece({ state: 'ready', ordinal: 1, round: 1 })])).toEqual({ label: '1 of 1', round: '1 of 2 used' });
+  expect(activePieceProgress([], 'planning')).toEqual({ active: false, label: '—', round: '—' });
+  expect(activePieceProgress([basePiece({ state: 'ready', ordinal: 1, round: 1 })], 'ready_for_review'))
+    .toEqual({ active: false, label: '1 ready', round: '—' });
+  const unfinished = [basePiece({ state: 'blocked' }), basePiece({ state: 'in_review', ordinal: 2, round: 1 })];
+  expect(activePieceProgress(unfinished, 'working'))
+    .toEqual({ active: true, label: '2 of 2', round: '1 of 2 used' });
+  expect(activePieceProgress(unfinished, 'stopped')).toMatchObject({ active: false, round: '—' });
 });
 
 it('shows skipped, running, resolved, and failed conflict-stage outcomes', () => {
@@ -238,13 +256,12 @@ it('shows skipped, running, resolved, and failed conflict-stage outcomes', () =>
   const station = (outcome: 'skipped' | 'running' | 'resolved' | 'failed', problemCode: string | null = null) =>
     buildStations(baseDetail({ conflictStage: stage(outcome, problemCode) }), [], []).find(({ id }) => id === 'resolve_conflicts')!;
 
-  expect(station('skipped')).toMatchObject({ state: 'done', fact: 'Skipped · no conflicts' });
+  expect(station('skipped')).toMatchObject({ state: 'skipped', fact: 'Skipped · no conflicts' });
   expect(station('running')).toMatchObject({ state: 'active', fact: 'Running · attempt 2 of 3' });
   expect(station('resolved')).toMatchObject({ state: 'done', fact: 'Resolved' });
-  expect(station('failed', 'CONFLICT_CHECKS_FAILED'))
-    .toMatchObject({ state: 'decision', fact: 'Failed · CONFLICT_CHECKS_FAILED' });
-  expect(station('failed', null))
-    .toMatchObject({ state: 'decision', fact: 'Failed · resolution failed' });
+  expect(station('failed', 'CONFLICT_CHECKS_FAILED')).toMatchObject({ state: 'failed', fact: 'Conflict resolution failed' });
+  const completed = baseDetail({ run: { ...baseDetail().run, state: 'completed' }, conflictStage: stage('failed') });
+  expect(buildStations(completed, [], []).find(({ id }) => id === 'resolve_conflicts')?.state).toBe('failed');
 });
 
 it('includes resolver usage in the role breakdown', () => {
@@ -275,6 +292,11 @@ it('describes live PR mergeability and reflects live checks on the Merge station
     checks: { passed: 4, failed: 0, pending: 0, total: 4, items: [] }, documents: { plan: 'P', adr: 'A' },
   };
   expect(mergeSummaryText(samplePull)).toBe('Ready to merge · 4/4 checks passed.');
+  expect(mergeSummaryText({ ...samplePull, checks: { passed: 2, failed: 0, pending: 0, total: 4, items: [
+    { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
+    { name: 'analysis', status: 'completed', conclusion: 'neutral', url: null },
+    ...['build', 'test'].map((name) => ({ name, status: 'completed', conclusion: 'success', url: null })),
+  ] } })).toContain('2/4 checks passed · 2 skipped or neutral');
   expect(mergeSummaryText({ ...samplePull, draft: true, checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] } }))
     .toBe('Draft PR · No checks reported · Will mark ready for review before merging.');
   expect(livePullDocText(samplePull, 'plan')).toBe('P');

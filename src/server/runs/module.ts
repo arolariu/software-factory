@@ -34,6 +34,7 @@ import {
 import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
 import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
 import { documentPaths } from './github-managed/documents.js';
+import { fileIdFor, maxLiveFiles } from './pull-file.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
 import {
@@ -451,11 +452,9 @@ export function createRuns(deps: {
   const insights = createInsightsReads({ store, cursorKey, access: identity.readGrant,
     connections: (requester) => identity.connections?.(requester) ?? { items: [] }, now });
 
-  const maxLiveFiles = 100;
   const maxLiveDocChars = 65_536;
   const maxCacheEntries = 64;
   const livePullTtlMs = 15_000;
-  const passConclusions = new Set(['success', 'neutral', 'skipped']);
   const clipDoc = (text: string | null) => text === null ? null : text.slice(0, maxLiveDocChars);
 
   type CachedFiles = { files: { path: string; previousPath: string | null }[]; complete: boolean };
@@ -472,8 +471,12 @@ export function createRuns(deps: {
     map.set(key, value);
   }
 
-  function clearRunCaches(runId: string) {
+  function invalidateLivePull(runId: string) {
     for (const key of livePullCache.keys()) if (key.includes(`:${runId}:`)) livePullCache.delete(key);
+  }
+
+  function clearRunCaches(runId: string) {
+    invalidateLivePull(runId);
     for (const key of filesBySha.keys()) if (key.startsWith(`${runId}:`)) filesBySha.delete(key);
   }
 
@@ -512,6 +515,16 @@ export function createRuns(deps: {
       throw new ApiFailure('NOT_FOUND');
     }
     return run;
+  }
+
+  function checkedPullRun(requester: Requester, runId: string) {
+    const run = visibleRun(requester, runId);
+    const connection = identity.repositoryContext(run.connectionId, requester);
+    if (!run.pull || !connection || connection.id !== run.connectionId || connection.repoId !== run.repoId ||
+        connection.identityId !== run.identityId || connection.repositoryId !== run.providerRepoId ||
+        connection.provider !== 'github') throw new ApiFailure('NOT_FOUND');
+    if (identity.readGrant(run.connectionId, requester) !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+    return { run, number: run.pull.number, generation: connection.generation };
   }
 
   const port: NonNullable<PortalModules['runs']> = {
@@ -654,7 +667,7 @@ export function createRuns(deps: {
       const paths = documentPaths(run.parentIssueNumber);
       // Read plan preview documents at the stored revision's SHA so the preview matches what Approve launches.
       const planSha = storedPlanSha || live.headSha;
-      const filesKey = `${runId}:${live.baseRef}:${live.headSha}`;
+      const filesKey = `${runId}:${live.number}:${live.baseRef}:${live.baseSha}:${live.headSha}`;
       const docsKey = `${runId}:${planSha}`;
       const cachedFiles = filesBySha.get(filesKey);
       const cachedDocs = docsBySha.get(docsKey);
@@ -693,8 +706,8 @@ export function createRuns(deps: {
       let pending = 0;
       for (const item of items) {
         if (item.status !== 'completed') pending += 1;
-        else if (item.conclusion && passConclusions.has(item.conclusion)) passed += 1;
-        else failed += 1;
+        else if (item.conclusion === 'success') passed += 1;
+        else if (item.conclusion !== 'neutral' && item.conclusion !== 'skipped') failed += 1;
       }
       const value: ApiDto<'runPull'> = {
         pull: {
@@ -712,7 +725,11 @@ export function createRuns(deps: {
           additions: live.additions ?? null,
           deletions: live.deletions ?? null,
           changedFiles: live.changedFiles ?? fileListing.files.length,
-          files: fileListing.files.slice(0, maxLiveFiles),
+          files: fileListing.files.slice(0, maxLiveFiles).map(({ path, previousPath }) => ({
+            path, previousPath,
+            ...(live.baseSha && live.headRepoId === run.providerRepoId && live.number === run.pull?.number &&
+              { fileId: fileIdFor(live, { path, previousPath }) }),
+          })),
           filesComplete: fileListing.complete && fileListing.files.length <= maxLiveFiles,
           checks: { passed, failed, pending, total: items.length, items },
           documents: docs,
@@ -720,6 +737,30 @@ export function createRuns(deps: {
       };
       cacheSet(livePullCache, cacheKey, { at: now(), value });
       return value;
+    },
+    async pullFile(requester, runId, { headSha, fileId }) {
+      const { run, number, generation } = checkedPullRun(requester, runId);
+      const github = await openForLivePull(run);
+      const changed = () => {
+        invalidateLivePull(runId);
+        return new ApiFailure('SNAPSHOT_CHANGED');
+      };
+      const readHead = async () => {
+        const live = await github.pull(number);
+        const current = checkedPullRun(requester, runId);
+        if (!live || live.number !== number || live.headRepoId !== run.providerRepoId ||
+            current.run.connectionId !== run.connectionId || current.run.identityId !== run.identityId ||
+            current.run.repoId !== run.repoId) throw new ApiFailure('NOT_FOUND');
+        if (current.number !== number || current.generation !== generation ||
+            !live.baseSha || live.headSha !== headSha) throw changed();
+        return live;
+      };
+      const before = await readHead();
+      const evidence = await github.previewPullFile(before, fileId);
+      const after = await readHead();
+      if (after.baseSha !== before.baseSha || after.baseRef !== before.baseRef ||
+          evidence.headSha !== headSha || evidence.fileId !== fileId) throw changed();
+      return evidence;
     },
     async refresh(requester, runId) {
       const run = visibleRun(requester, runId);

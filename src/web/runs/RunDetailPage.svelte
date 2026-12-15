@@ -5,6 +5,7 @@
   import { accessProblem, PortalReadError, problemCode, requestVersion } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
+  import { tabKeys } from '../shell/keys.js';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
@@ -18,18 +19,20 @@
     failureCategoryText, formatDurationMs, mergeReasonText, passKindText, pullStatus, reasonText, workModeText,
   } from './labels.js';
   import RunActivityTab from './RunActivityTab.svelte';
+  import RunOverview from './RunOverview.svelte';
+  import RunFiles from './RunFiles.svelte';
+  import { activityDefaults } from './activity-model.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
   import TakeoverDialog from './TakeoverDialog.svelte';
   import {
-    activePieceProgress, availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, livePullDocText,
+    availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
-    revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type LivePull, type Piece,
+    revisionDiff, revisionsOf, runDestination, runTabs, sortSessionsForRun, type LivePull, type Piece, type TabId,
   } from './run-detail-model.js';
 
   const { runId }: { runId: string } = $props();
 
-  type TabId = 'pieces' | 'plan' | 'sessions' | 'activity' | 'cost';
   type MergeMethod = 'squash' | 'merge' | 'rebase';
 
   const shell = useShell();
@@ -38,10 +41,11 @@
   const terminal = new Set(['completed', 'rejected', 'stopped', 'failed']);
   const pollMs = 8_000;
 
-  let activeTab = $state<TabId>('pieces');
-  let tabChosen = $state(false);
+  let activeTab = $state<TabId>(runDestination(new URL(location.href)));
+  let selectedPath = $state<string | null>(null);
+  const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
-  let expandedSessionId = $state<string | null>(null);
+  let expandedSessionId = $state<string | null>(location.hash.startsWith('#session-') ? location.hash.slice(9) : null);
   let activitySessionId = $state<string | null>(null);
   let livePull = $state<LivePull | null>(null);
   let pullError = $state('');
@@ -65,19 +69,33 @@
   let takeoverOpen = $state(false);
   const pullReads = requestVersion();
 
+  function invalidatePull() {
+    pullReads.next();
+    livePull = null;
+    if (confirming === 'merge') confirming = null;
+    confirmMergeSha = '';
+  }
+
+  function fileRevisionChanged() {
+    invalidatePull();
+    notice = '';
+    problem = 'The revision changed. Refresh the run and review the pull request before merging.';
+  }
+
   async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
-    const ticket = pullReads.next();
     if (!detail.pull) {
-      livePull = null;
+      invalidatePull();
       pullError = '';
       return;
     }
+    const ticket = pullReads.next();
     try {
       const result = await readRunPull(runId, signal);
       if (!pullReads.current(ticket)) return;
       const candidate = 'pull' in result ? result.pull : null;
       const nextPull = candidate && 'headSha' in candidate ? candidate : null;
-      if (confirming === 'merge' && confirmMergeSha && nextPull && nextPull.headSha !== confirmMergeSha) {
+      if (!nextPull) invalidatePull();
+      else if (confirming === 'merge' && nextPull.headSha !== confirmMergeSha) {
         confirming = null;
         confirmMergeSha = '';
         problem = reasonText('PULL_HEAD_CHANGED');
@@ -86,7 +104,7 @@
       pullError = '';
     } catch {
       if (signal.aborted || !pullReads.current(ticket)) return;
-      livePull = null;
+      invalidatePull();
       pullError = 'Live pull request details are temporarily unavailable.';
     }
   }
@@ -94,7 +112,6 @@
   const loader = createPageLoader<RunDetail>(
     async (signal) => {
       const next = await readRun(runId, signal);
-      if (!tabChosen) activeTab = next.pieces.length > 0 ? 'pieces' : 'plan';
       void loadLivePull(next, signal);
       return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
     },
@@ -118,7 +135,8 @@
     } catch (error) {
       if (accessProblem(error) === 'AUTH_REQUIRED') { loader.markSignedOut(); return; }
       const code = problemCode(error);
-      if (confirming === 'merge') { confirming = null; confirmMergeSha = ''; }
+      if (code === 'PULL_HEAD_CHANGED') invalidatePull();
+      else if (confirming === 'merge') { confirming = null; confirmMergeSha = ''; }
       problem = code ? describeError(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
       if (code === 'GRANT_REAUTH_REQUIRED') void loader.load();
     } finally {
@@ -307,14 +325,23 @@
   }
 
   function selectTab(tab: TabId) {
-    tabChosen = true;
     activeTab = tab;
   }
 
   function inspectSessionActivity(sessionRowId: string) {
     activitySessionId = sessionRowId;
+    activity.pieceFilter = null;
     selectTab('activity');
   }
+
+  let followed = false;
+  $effect(() => {
+    if (!loader.data || followed || !location.hash) return;
+    followed = true;
+    const piece = loader.data.pieces.find(({ ordinal }) => location.hash === `#piece-${ordinal}`);
+    if (piece) expandedPieceId = piece.id;
+    void tick().then(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'nearest' }));
+  });
 
   onMount(() => {
     const timer = setInterval(() => {
@@ -351,9 +378,7 @@
     {@const headerChip = runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })}
     {@const prState = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft)}
     {@const stations = buildStations(detail, revisions, pendingItems, livePull)}
-    {@const roleCosts = roleCostBreakdown(detail.sessions, detail.costs, detail.costTotals)}
     {@const sortedSessions = sortSessionsForRun(detail.sessions)}
-    {@const activePieceSummary = activePieceProgress(detail.pieces)}
     <nav class="breadcrumb" aria-label="Breadcrumb">
       <a href="/runs">Runs</a>
       <span aria-hidden="true">/</span>
@@ -386,6 +411,7 @@
             {#if livePull}
               {@const diffStats = pullDiffStats(livePull)}
               <span class="mono">{`${livePull.headRef} → ${livePull.baseRef}`}</span>
+              <span class="mono" title={livePull.headSha}>Head {livePull.headSha.slice(0, 8)}</span>
               {#if diffStats}
                 <span class="muted" data-numeric>{diffStats}</span>
               {/if}
@@ -506,7 +532,7 @@
         {#each pendingItems as item (item.id)}
           {#if item.type === 'plan_approval' && detail.plan}
             {@const currentPlan = detail.plan}
-            <article id={`pending-${item.id}`} class="sheet pending-card roomy" data-kind="decision">
+            <article id={`pending-${item.id}`} class="sheet pending-card roomy plan-decision" data-kind="decision">
               <div class="pending-top">
                 <div>
                   <StatusChip status={{ family: 'decision', label: `Plan approval · Revision ${currentPlan.revision} of 3` }} />
@@ -568,7 +594,7 @@
             <article id={`pending-${item.id}`} class="sheet pending-card roomy" data-kind="decision">
               <div class="pending-top">
                 <div>
-                  <StatusChip status={{ family: 'decision', label: `Ready to merge · PR #${detail.pull.number}` }} />
+                  <StatusChip status={{ family: 'decision', label: `${mergeSha ? 'Ready to merge' : 'Review required'} · PR #${detail.pull.number}` }} />
                   <p class="plan-summary">{livePull ? livePull.title : `Pull request #${detail.pull.number}`}</p>
                 </div>
                 <a class="control-link" href={detail.pull.url} target="_blank" rel="noreferrer">
@@ -765,27 +791,40 @@
       </div>
     {/if}
 
-    <div class="tabs-bar" role="tablist" aria-label="Run views">
-      <button type="button" role="tab" aria-selected={activeTab === 'pieces'} onclick={() => selectTab('pieces')}>
-        Pieces <span class="tab-count" data-numeric>{detail.pieces.length}</span>
-      </button>
-      <button type="button" role="tab" aria-selected={activeTab === 'plan'} onclick={() => selectTab('plan')}>
-        Plan {#if detail.plan}<span class="tab-count" data-numeric>{`v${detail.plan.revision}`}</span>{/if}
-      </button>
-      <button type="button" role="tab" aria-selected={activeTab === 'sessions'} onclick={() => selectTab('sessions')}>
-        Sessions <span class="tab-count" data-numeric>{detail.sessions.length}</span>
-      </button>
-      <button type="button" role="tab" aria-selected={activeTab === 'activity'} onclick={() => selectTab('activity')}>
-        Activity
-      </button>
-      <button type="button" role="tab" aria-selected={activeTab === 'cost'} onclick={() => selectTab('cost')}>
-        Cost
-      </button>
+    <div class="proof-tabs" role="tablist" aria-label="Run views" use:tabKeys={(index) => selectTab(runTabs[index]!)}>
+      {#each runTabs as tab (tab)}
+        {@const count = tab === 'pieces' ? detail.pieces.length : tab === 'plan' && detail.plan ? `v${detail.plan.revision}`
+          : tab === 'files' && livePull ? `${livePull.files.length}${livePull.filesComplete ? '' : '+'}`
+          : tab === 'sessions' ? detail.sessions.length : null}
+        <button type="button" role="tab" id={`${uid}-${tab}`} aria-controls={`${uid}-panel`}
+          tabindex={tab === activeTab ? 0 : -1} aria-selected={tab === activeTab} onclick={() => selectTab(tab)}>
+          {tab[0]!.toUpperCase() + tab.slice(1)}
+          {#if count !== null}<span class="tab-count" aria-hidden="true" data-numeric>{count}</span>{/if}
+        </button>
+      {/each}
     </div>
 
-    <div class="workspace-cols">
+    <div class="workspace-cols" class:summary={activeTab === 'overview'} role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-${activeTab}`}>
       <div class="tab-main">
-        {#if activeTab === 'pieces'}
+        {#if activeTab === 'overview' || activeTab === 'pieces'}
+          {#if activeTab === 'overview'}
+            <section class="sheet" aria-label="Scope and delivery">
+              <div class="card-head">
+                <h2>Scope and delivery</h2>
+                <button class="quiet-action" type="button" onclick={() => selectTab('plan')}>Review plan</button>
+              </div>
+              <div class="scope-summary">
+                <p>{detail.plan?.summary || 'No plan summary available yet.'}</p>
+                {#each detail.pieces as piece (piece.id)}
+                  <div class="piece-line">
+                    <span class="mono muted">{piece.ordinal}</span>
+                    <button class="quiet-action" type="button" onclick={() => { expandedPieceId = piece.id; selectTab('pieces'); }}>{piece.title}</button>
+                    <StatusChip status={pieceStatus(piece)} />
+                  </div>
+                {/each}
+              </div>
+            </section>
+          {:else}
           <section class="sheet" aria-label="Run pieces">
             {#if detail.pieces.length === 0}
               <div class="state-panel">
@@ -908,6 +947,7 @@
             {/if}
           </section>
 
+          {/if}
           {#if livePull && livePull.checks.items.length > 0}
             {@const groupedChecks = groupPullChecks(livePull.checks.items)}
             <section class="sheet" aria-label="Pull request checks">
@@ -1038,19 +1078,12 @@
                     {/if}
                   </p>
                 {/if}
-                {#if livePull.files.length > 0}
-                  <div class="pr-files">
-                    <strong>{`Files in PR #${livePull.number} (${livePull.files.length}${livePull.filesComplete ? '' : '+'})`}</strong>
-                    <ul class="plain-list mono">
-                      {#each livePull.files.slice(0, 20) as file (file.path)}
-                        <li>{file.path}</li>
-                      {/each}
-                    </ul>
-                  </div>
-                {/if}
               </section>
             {/if}
           {/if}
+        {:else if activeTab === 'files'}
+          <RunFiles {runId} pull={livePull} {selectedPath} onSelect={(path) => { selectedPath = path; }}
+            onRevisionChanged={fileRevisionChanged} />
         {:else if activeTab === 'sessions'}
           <section class="sheet" aria-label="Copilot sessions">
             {#if sortedSessions.length === 0}
@@ -1238,6 +1271,11 @@
             pieces={detail.pieces}
             sessions={sortedSessions}
             selectedSessionId={activitySessionId}
+            bind:minLevel={activity.minLevel}
+            bind:selectedCategories={activity.selectedCategories}
+            bind:pieceFilter={activity.pieceFilter}
+            bind:viewMode={activity.viewMode}
+            bind:collapsed={activity.collapsed}
             onSelectSession={(id) => { activitySessionId = id; }}
           />
         {:else}
@@ -1278,64 +1316,20 @@
         {/if}
       </div>
 
-      <aside class="side-column" aria-label="Run cost and progress">
-        <section class="sheet side-card" aria-labelledby={`${uid}-cost`}>
-          <div class="card-head">
-            <h2 id={`${uid}-cost`}>Cost</h2>
-            <span class="muted" data-numeric>{`${formatCreditsCompact(run.usage)} credits`}</span>
-          </div>
-          <div class="side-body" data-numeric>
-            {#each roleCosts.rows as row (row.role)}
-              <div class="role-row">
-                <div class="role-head">
-                  <span>{row.label} <span class="muted">{`· ${plural(row.sessions, 'session', 'sessions')}`}</span></span>
-                  <strong>{row.credits === null ? '—' : fmt.format(row.credits)}</strong>
-                </div>
-                <div class="role-track" aria-hidden="true">
-                  {#if row.credits !== null && row.credits > 0}
-                    <div class="role-fill" style:width={`${Math.max(4, Math.round((row.credits / roleCosts.max) * 100))}%`}></div>
-                  {/if}
-                </div>
-              </div>
-            {/each}
-            {#if run.usage.unmeasuredSessions > 0}
-              <div class="side-foot muted">
-                <span>{`${plural(run.usage.unmeasuredSessions, 'session', 'sessions')} not reporting yet`}</span>
-                <span>—</span>
-              </div>
-            {/if}
-            {#if roleCosts.premiumTotal !== null}
-              <div class="side-foot">
-                <span class="muted">Premium requests</span>
-                <strong>{fmt.format(roleCosts.premiumTotal)}</strong>
-              </div>
-            {/if}
-          </div>
-        </section>
-
-        <section class="sheet side-card" aria-labelledby={`${uid}-progress`}>
-          <div class="card-head">
-            <h2 id={`${uid}-progress`}>Progress</h2>
-          </div>
-          <dl class="progress-list" data-numeric>
-            <div><dt>Piece in progress</dt><dd>{activePieceSummary.label}</dd></div>
-            <div><dt>Review rounds</dt><dd>{activePieceSummary.round}</dd></div>
-            <div><dt>Plan revisions</dt><dd>{`${revisions.length} of 3 used`}</dd></div>
-            <div><dt>Planner model</dt><dd>{detail.planner.model}</dd></div>
-          </dl>
-        </section>
-      </aside>
+      {#if activeTab === 'overview'}
+        <RunOverview {detail} pull={livePull} onTab={selectTab} onFile={(path) => { selectedPath = path; selectTab('files'); }} />
+      {/if}
     </div>
   {/if}
 </div>
 
 <style>
-  .run-detail-page { display: grid; gap: var(--space-4); }
+  .run-detail-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); overflow-wrap: anywhere; }
   .breadcrumb { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-label); color: var(--muted); }
   .breadcrumb a { color: var(--muted); text-decoration: none; }
   .breadcrumb a:hover { color: var(--link); text-decoration: underline; }
   .run-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3) var(--space-5); }
-  .title-block { display: grid; gap: var(--space-1); min-inline-size: 0; }
+  .title-block { display: grid; gap: var(--space-1); min-inline-size: 0; flex: 1 1 490px; }
   .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
   h1 { margin: 0; font-size: var(--text-title); font-weight: 680; line-height: 1.25; letter-spacing: -0.02em; }
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
@@ -1370,7 +1364,7 @@
   .station {
     display: grid;
     gap: 2px;
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-3);
     border-inline-start: 1px solid var(--line);
   }
   .station:first-child { border-inline-start: 0; }
@@ -1380,10 +1374,12 @@
   .dot { inline-size: 8px; block-size: 8px; border-radius: 99px; border: 1.5px solid var(--slate-mark); flex: none; }
   .station[data-state='done'] .dot { border-color: var(--green-mark); background: var(--green-mark); }
   .station[data-state='active'] .dot { border-color: var(--blue-mark); background: var(--blue-mark); }
+  .station[data-state='failed'] .dot { border-color: var(--red-mark); background: var(--red-mark); }
+  .station[data-state='failed'] .station-name { color: var(--red-ink); }
   .station[data-state='decision'] .dot { border-color: var(--amber-mark); background: var(--amber-mark); }
   .station[data-state='decision'] .station-name { color: var(--amber-ink); }
   .station[data-state='active'] .station-name { color: var(--blue-ink); }
-  .station-fact { font-size: var(--text-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .station-fact { font-size: var(--text-label); }
 
   .pending-stack { display: grid; gap: var(--space-3); }
   .pending-card {
@@ -1401,7 +1397,14 @@
   .recovery-reason { margin: 2px 0 0; color: var(--red-ink); font-size: var(--text-body); font-weight: 500; white-space: pre-line; }
   .guidance-label { font-size: var(--text-label); font-weight: 650; color: var(--ink); }
   .check-repeat { margin-inline-start: 6px; font-weight: 500; font-size: var(--text-label); }
-  .pending-card.roomy { display: grid; justify-content: stretch; }
+  .pending-card.roomy { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
+  .plan-decision { gap: var(--space-2) var(--space-4); }
+  .plan-decision p { max-inline-size: 85ch; }
+  @media (min-width: 1180px) {
+    .pending-card.plan-decision { grid-template-columns: minmax(0, 1fr) auto; }
+    .plan-decision .pending-top, .plan-decision .feedback-form, .plan-decision .inline-confirm { grid-column: 1 / -1; }
+    .plan-decision .inline-actions { grid-column: 2; grid-row: 2 / span 2; justify-content: end; }
+  }
   .pending-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
   .doc-links { display: flex; gap: var(--space-2); }
   .plan-summary { margin: var(--space-2) 0 0; font-weight: 600; color: var(--ink); }
@@ -1416,24 +1419,13 @@
   .pending-copy { margin: 0; color: var(--ink); }
   .pending-action { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-2); }
 
-  .tabs-bar { display: flex; flex-wrap: wrap; gap: var(--space-1); border-block-end: 1px solid var(--line); }
-  .tabs-bar button {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    border: 0;
-    border-block-end: 2px solid transparent;
-    border-radius: 0;
-    background: transparent;
-    color: var(--muted);
-    padding: var(--space-2) var(--space-3);
-  }
-  .tabs-bar button:hover { background: var(--quiet); color: var(--ink); }
-  .tabs-bar button[aria-selected='true'] { border-block-end-color: var(--action); color: var(--action-hover); }
-  .tab-count { font-size: var(--text-label); }
-
-  .workspace-cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: var(--space-4); }
-  .tab-main, .side-column { display: grid; gap: var(--space-4); min-inline-size: 0; }
+  .tab-count { margin-inline-start: 4px; font-size: var(--text-label); }
+  .workspace-cols, .tab-main { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-3); }
+  @media (min-width: 970px) { .workspace-cols.summary { grid-template-columns: minmax(0, 1fr) minmax(276px, 29%); } }
+  .scope-summary { padding: var(--space-4); }
+  .scope-summary p { font-size: var(--text-roomy); margin: 0 0 var(--space-4); max-inline-size: 72ch; }
+  .piece-line { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; border-top: 1px solid var(--line); }
+  .piece-line button { justify-content: start; text-align: start; }
   .card-head {
     display: flex;
     flex-wrap: wrap;
@@ -1481,7 +1473,6 @@
   .md-preview { min-inline-size: 0; font-size: var(--text-body); line-height: 1.55; color: var(--ink); }
   .md-preview :global(h1), .md-preview :global(h2), .md-preview :global(h3) { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-section); }
   .md-preview :global(pre) { padding: var(--space-3); border-radius: var(--radius); background: var(--quiet); overflow-x: auto; font-size: var(--text-label); }
-  .pr-files { display: grid; gap: var(--space-1); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
 
   .activity-list { margin: 0; padding: 0; list-style: none; }
   .activity-list li {
@@ -1524,30 +1515,6 @@
   .plan-pieces { display: grid; gap: var(--space-3); margin: 0; padding-inline-start: 1.35rem; }
   .plan-pieces p { margin: 2px 0 0; }
 
-  .side-body { display: grid; gap: var(--space-3); padding: var(--space-4); }
-  .role-row { display: grid; gap: var(--space-1); }
-  .role-head { display: flex; justify-content: space-between; gap: var(--space-2); font-size: var(--text-label); }
-  .role-track { block-size: 6px; border-radius: 2px; background: var(--quiet); overflow: hidden; }
-  .role-fill { block-size: 100%; background: var(--chart-1); border-radius: 2px; }
-  .side-foot { display: flex; justify-content: space-between; gap: var(--space-2); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); font-size: var(--text-label); }
-
-  .progress-list { margin: 0; padding: 0; }
-  .progress-list > div {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--space-3);
-    padding: 7px var(--space-4);
-    border-block-start: 1px solid var(--line);
-    font-size: var(--text-body);
-  }
-  .progress-list > div:first-child { border-block-start: 0; }
-  .progress-list dt { color: var(--muted); }
-  .progress-list dd { margin: 0; font-weight: 650; }
-
-  @media (max-width: 1279.98px) {
-    .workspace-cols { grid-template-columns: minmax(0, 1fr); }
-    .side-column { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
-  }
   @media (max-width: 900px) {
     .station-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .station:nth-child(odd) { border-inline-start: 0; }
