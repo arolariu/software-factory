@@ -10,7 +10,7 @@ import type {
   JobsSyncResponse,
 } from '../../shared/api/job-schemas.js';
 import JobsPage from './JobsPage.svelte';
-import { shellContext } from '../shell/context.js';
+import { createDrafts, shellContext } from '../shell/context.js';
 import '../portal.css';
 
 let target: HTMLDivElement;
@@ -1273,6 +1273,73 @@ it('retains both draft panes when Sync discovers a new revision and a filtered e
   await expect.element(note).toHaveValue('Pending revision');
   await page.getByRole('button', { name: 'v2', exact: true }).click();
   await expect.element(instructions).toHaveValue('Different published digest');
+});
+
+it('does not park repository edits after losing checked access during teardown', async () => {
+  const drafts = createDrafts();
+  const context = shellContext({ drafts });
+  const job = makeSeededJobs()[0]!;
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target, context });
+  const branch = page.getByLabelText('Target branch');
+  const instructions = page.getByLabelText('Session instructions in Markdown');
+  await branch.fill('local');
+  await instructions.fill('Local edit');
+  drafts.retireConnection(job.connectionId);
+  await unmount(app);
+  app = mount(JobsPage, { target, context });
+  await expect.element(branch).toHaveValue('main');
+  await expect.element(instructions).toHaveValue(job.versions[1]!.instructions);
+});
+
+it('recovers a parked contract and requires review before replacing a newer saved contract', async () => {
+  const jobs = makeSeededJobs();
+  const job = jobs[0]!;
+  const { calls } = installMockApi({ jobs, repositories: [makeRepo()] });
+  const context = shellContext({});
+  app = mount(JobsPage, { target, context });
+  const branch = page.getByLabelText('Target branch');
+  const save = page.getByRole('button', { name: 'Save contract' });
+  await branch.fill('local-release');
+  await page.getByRole('button', { name: /pr-digest/ }).click();
+  job.updatedAt = '2026-12-15T10:00:00Z';
+  job.contract = { ...job.contract, targetBranch: 'published-elsewhere' };
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: /ci-triage/ }).click();
+  await expect.element(branch).toHaveValue('local-release');
+  await expect.element(save).toBeDisabled();
+  await expect.element(page.getByRole('alert')).toMatchTextContent('published-elsewhere');
+  await unmount(app);
+  app = mount(JobsPage, { target, context });
+  await expect.element(branch).toHaveValue('local-release');
+  await expect.element(save).toBeDisabled();
+  await page.getByRole('button', { name: 'Keep my contract' }).click();
+  expect(calls.filter(({ method }) => method === 'PATCH')).toHaveLength(0);
+  await save.click();
+  await expect.element(page.getByText('Saved execution contract for ci-triage.')).toBeVisible();
+  expect(calls.find(({ method }) => method === 'PATCH')?.body).toMatchObject({
+    expectedUpdatedAt: job.updatedAt, contract: { targetBranch: 'local-release' },
+  });
+});
+
+it('keeps a parked draft editable when only the job instructions advanced', async () => {
+  const jobs = makeSeededJobs();
+  const job = jobs[0]!;
+  installMockApi({ jobs, repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const branch = page.getByLabelText('Target branch');
+  await branch.fill('release');
+  await page.getByRole('button', { name: /pr-digest/ }).click();
+  job.updatedAt = '2026-12-15T10:00:00Z';
+  job.currentVersion = 3;
+  job.versions.push({ ...job.versions[1]!, version: 3, instructions: 'Updated instructions' });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: /ci-triage/ }).click();
+  await expect.element(page.getByLabelText('Session instructions in Markdown')).toHaveValue('Updated instructions');
+  await expect.element(branch).toHaveValue('release');
+  await expect.element(page.getByRole('button', { name: 'Save contract' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Revert' }).click();
+  await expect.element(branch).toHaveValue('main');
 });
 
 it('keeps a delayed contract save on its originating job without losing later changes on either job', async () => {

@@ -1,7 +1,11 @@
 <script module lang="ts">
   class ContractDraft {
     readonly contract: JobContract;
-    constructor(contract: JobContract) { this.contract = contract; }
+    readonly baseline: JobContract;
+    constructor(contract: JobContract, baseline: JobContract) {
+      this.contract = contract;
+      this.baseline = baseline;
+    }
   }
 </script>
 
@@ -97,7 +101,9 @@
 
   const uid = $props.id();
   const shell = useShell();
-  const drafts = shell.drafts;
+  const ownerDrafts = shell.drafts;
+  type JobDrafts = ReturnType<typeof ownerDrafts.forConnection>;
+  let drafts: JobDrafts;
   let width = $state(0);
   let register = $state(244);
   let contractWidth = $state(252);
@@ -140,7 +146,7 @@
   let changeNote = $state('');
   let syncedBaseKey = '';
   let syncedJobKey = '';
-  let syncedContract: JobContract | null = null;
+  let syncedContract = $state.raw<JobContract | null>(null);
   let syncedInstructions = '';
 
   // New blank job form state
@@ -210,19 +216,21 @@
     };
   }
 
-  function contractsEqual(a: JobContract, b: JobContract): boolean {
-    return (
-      a.cron === b.cron &&
-      a.timezone === b.timezone &&
-      a.targetBranch === b.targetBranch &&
-      a.model === b.model &&
-      a.reasoningEffort === b.reasoningEffort &&
-      a.runtime === b.runtime &&
-      a.outputPolicy === b.outputPolicy &&
-      a.skills.join(',') === b.skills.join(',') &&
-      a.mcpServers.join(',') === b.mcpServers.join(',')
-    );
+  function contractChanges(a: JobContract, b: JobContract) {
+    return [
+      ['Schedule', a.cron, b.cron],
+      ['Timezone', a.timezone, b.timezone],
+      ['Target branch', a.targetBranch, b.targetBranch],
+      ['Model', a.model, b.model],
+      ['Reasoning effort', a.reasoningEffort, b.reasoningEffort],
+      ['Runtime', runtimeLabels[a.runtime], runtimeLabels[b.runtime]],
+      ['Output policy', outputPolicyLabels[a.outputPolicy], outputPolicyLabels[b.outputPolicy]],
+      ['Skills', a.skills.join(', '), b.skills.join(', ')],
+      ['MCP servers', a.mcpServers.join(', '), b.mcpServers.join(', ')],
+    ].filter(([, before, after]) => before !== after);
   }
+
+  const contractsEqual = (a: JobContract, b: JobContract) => contractChanges(a, b).length === 0;
 
   const selectedJob = $derived(jobs.find((job) => jobKey(job) === selectedJobKey) ?? null);
   const selectedTemplate = $derived<JobTemplate>(starterTemplates.find((tpl) => tpl.id === selectedTemplateId)!);
@@ -245,6 +253,8 @@
     if (!selectedJob || !draftContract) return false;
     return !contractsEqual(draftContract, selectedJob.contract);
   });
+  const savedChanges = $derived(contractDirty && syncedContract && selectedJob
+    ? contractChanges(syncedContract, selectedJob.contract) : []);
 
   const activeDiff = $derived.by(() => {
     if (!selectedJob || selectedJob.versions.length < 2) return null;
@@ -300,12 +310,12 @@
     return `${jobKey(job)}:${job.updatedAt}:${job.currentVersion}`;
   }
 
-  function savedContract(revision: string) {
-    return drafts.read(`job-contract:${revision}`, (item): item is ContractDraft => item instanceof ContractDraft);
+  function savedContract(key: string, store = drafts) {
+    return store.read(`job-contract:${key}`, (item): item is ContractDraft => item instanceof ContractDraft);
   }
 
-  function savedBuffer(key: string) {
-    return drafts.read(key, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && v.every((s) => typeof s === 'string'));
+  function savedBuffer(key: string, store = drafts) {
+    return store.read(key, (v): v is [string, string] => Array.isArray(v) && v.length === 2 && v.every((s) => typeof s === 'string'));
   }
 
   function saveBuffer() {
@@ -317,10 +327,10 @@
 
   function preserveJob() {
     saveBuffer();
-    if (!syncedJobKey) return;
-    const key = `job-contract:${syncedJobKey}`;
+    if (!syncedBaseKey) return;
+    const key = `job-contract:${syncedBaseKey}`;
     if (draftContract && syncedContract && !contractsEqual(draftContract, syncedContract)) {
-      drafts.put(key, new ContractDraft(cloneContract(draftContract)));
+      drafts.put(key, new ContractDraft(cloneContract(draftContract), syncedContract));
     } else drafts.drop(key);
   }
 
@@ -350,11 +360,7 @@
       && draftContract !== null
       && syncedContract !== null
       && !contractsEqual(draftContract, syncedContract);
-    if (!contractUnsaved) {
-      syncContractFromJob(job);
-    } else {
-      syncedContract = cloneContract(job.contract);
-    }
+    if (!contractUnsaved || (draftContract && contractsEqual(draftContract, job.contract))) syncContractFromJob(job);
 
     const instructionsUnsaved = preserveUnsaved
       && (draftInstructions !== syncedInstructions || changeNote !== '');
@@ -369,10 +375,17 @@
     syncedBaseKey = jobKey(job);
     syncedJobKey = revisionKey(job);
     if (!preserveUnsaved) {
+      drafts = ownerDrafts.forConnection(job.connectionId);
       ledgerFilter = 'All';
       restoreBuffer();
-      const saved = savedContract(syncedJobKey);
-      if (saved) draftContract = cloneContract(saved.contract);
+      const saved = savedContract(syncedBaseKey);
+      if (saved) {
+        drafts.drop(`job-contract:${syncedBaseKey}`);
+        if (!contractsEqual(saved.contract, job.contract)) {
+          draftContract = cloneContract(saved.contract);
+          syncedContract = saved.baseline;
+        }
+      }
     }
   }
 
@@ -434,19 +447,18 @@
     jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   }
 
-  function applySavedEdit(original: ScheduledJob, updated: ScheduledJob, submitted?: JobContract) {
+  function applySavedEdit(original: ScheduledJob, updated: ScheduledJob, store: JobDrafts, submitted?: JobContract) {
     const before = revisionKey(original);
-    const after = revisionKey(updated);
-    // Leaving a job while saving parks any newer contract edits under the old revision.
-    const parked = savedContract(before);
-    if (parked) {
-      drafts.drop(`job-contract:${before}`);
-      if (!submitted || !contractsEqual(parked.contract, submitted)) drafts.put(`job-contract:${after}`, parked);
+    const key = jobKey(original);
+    const parked = savedContract(key, store);
+    if (submitted && parked && contractsEqual(parked.baseline, original.contract)) {
+      if (contractsEqual(parked.contract, submitted)) store.drop(`job-contract:${key}`);
+      else store.put(`job-contract:${key}`, new ContractDraft(parked.contract, cloneContract(updated.contract)));
     }
     replaceJob(updated);
-    if (selectedJobKey !== jobKey(original) || syncedJobKey !== before) return false;
-    syncedJobKey = after;
-    syncedContract = cloneContract(updated.contract);
+    if (selectedJobKey !== key || syncedJobKey !== before) return false;
+    syncedJobKey = revisionKey(updated);
+    if (submitted) syncedContract = cloneContract(updated.contract);
     return true;
   }
 
@@ -504,6 +516,8 @@
   }
 
   function saveContract(job: ScheduledJob, contract: JobContract) {
+    if (savedChanges.length) return;
+    const store = drafts;
     const submitted = cloneContract(contract);
     return runAction(`Could not save execution contract for ${job.name}.`, () =>
       trackAction('ui.action.job.edit', {
@@ -522,7 +536,7 @@
           expectedUpdatedAt: job.updatedAt,
           contract: payloadContract,
         });
-        if (applySavedEdit(job, updated, submitted) && draftContract && contractsEqual(draftContract, submitted)) {
+        if (applySavedEdit(job, updated, store, submitted) && draftContract && contractsEqual(draftContract, submitted)) {
           draftContract = cloneContract(updated.contract);
         }
         statusNotice = `Saved execution contract for ${updated.name}.`;
@@ -554,6 +568,7 @@
   }
 
   function saveNewVersion(job: ScheduledJob, latestVersion: number) {
+    const store = drafts;
     const version = inspectedVersion;
     const instructions = draftInstructions;
     const submittedNote = changeNote;
@@ -571,9 +586,9 @@
           note,
           instructions,
         });
-        const parked = savedBuffer(key);
-        if (parked && parked[0] === instructions && parked[1] === submittedNote) drafts.drop(key);
-        if (applySavedEdit(job, updated) && inspectedVersion === version && draftInstructions === instructions && changeNote === submittedNote) {
+        const parked = savedBuffer(key, store);
+        if (parked && parked[0] === instructions && parked[1] === submittedNote) store.drop(key);
+        if (applySavedEdit(job, updated, store) && inspectedVersion === version && draftInstructions === instructions && changeNote === submittedNote) {
           syncInstructionsFromJob(updated);
         }
         statusNotice = `Saved ${updated.name} instructions as v${updated.currentVersion}.`;
@@ -1447,6 +1462,16 @@
           style:grid-template-columns={contractSplit ? `${contractWidth}px 8px minmax(0, 1fr)` : undefined}>
           {#if !editorExpanded}
             <div class="contract-panel" aria-label="Execution contract">
+              {#if savedChanges.length}
+                <div class="notice field" role="alert">
+                  <strong>The saved contract changed.</strong>
+                  {#each savedChanges as [label, before, after]}
+                    <span>{label}: {before || 'None'} → {after || 'None'}</span>
+                  {/each}
+                  <span>Revert to the saved contract or keep your draft and review it before saving.</span>
+                  <button type="button" disabled={busy} onclick={() => { syncedContract = cloneContract(job.contract); }}>Keep my contract</button>
+                </div>
+              {/if}
               <div class="field">
                 <div class="field-top">
                   <label for={`${uid}-cron`}>Schedule &amp; timezone</label>
@@ -1614,7 +1639,7 @@
                   <button
                     type="button"
                     class="primary"
-                    disabled={!contractDirty || !cronState.valid || busy}
+                    disabled={!contractDirty || savedChanges.length > 0 || !cronState.valid || busy}
                     onclick={() => saveContract(job, contract)}
                   >
                     Save contract

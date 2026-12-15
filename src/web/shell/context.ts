@@ -2,7 +2,7 @@ import { getContext, setContext } from 'svelte';
 import type { Freshness } from './freshness.js';
 import type { ToastNotification } from './toast.js';
 
-export function createDrafts(canUse = () => true) {
+function draftStore(canUse: () => boolean) {
   const slots = new Map<string, unknown>();
   let active = true;
   return {
@@ -15,6 +15,37 @@ export function createDrafts(canUse = () => true) {
     },
     drop(key: string) { slots.delete(key); },
     retire() { active = false; slots.clear(); },
+  };
+}
+
+export function createDrafts(canUse = () => true) {
+  const owner = draftStore(canUse);
+  const repositories = new Map<string, ReturnType<typeof draftStore>>();
+  let queues = draftStore(canUse);
+  return {
+    ...owner,
+    get queues() { return queues; },
+    forConnection(id: string) {
+      let store = repositories.get(id);
+      if (!store) {
+        store = draftStore(canUse);
+        repositories.set(id, store);
+      }
+      return store;
+    },
+    retireConnection(id: string) {
+      repositories.get(id)?.retire();
+      repositories.delete(id);
+      // A queue can contain results from several repositories.
+      queues.retire();
+      queues = draftStore(canUse);
+    },
+    retire() {
+      owner.retire();
+      queues.retire();
+      for (const store of repositories.values()) store.retire();
+      repositories.clear();
+    },
   };
 }
 
@@ -67,7 +98,7 @@ export function defineQueue<T>() {
     const { drafts, locationChanged } = useShell();
     const id: unknown = history.state?.queue;
     const saved = typeof id === 'string'
-      ? drafts.read(`queue:${id}`, (item): item is Position => item instanceof Position)
+      ? drafts.queues.read(`queue:${id}`, (item): item is Position => item instanceof Position)
       : undefined;
     let pending = saved;
 
@@ -81,7 +112,7 @@ export function defineQueue<T>() {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || link.target) return;
         const entry: unknown = history.state?.queue;
         const queue = typeof entry === 'string' ? entry : crypto.randomUUID();
-        drafts.put(`queue:${queue}`, new Position(link, control, capture()));
+        drafts.queues.put(`queue:${queue}`, new Position(link, control, capture()));
         history.replaceState({ ...history.state, queue }, '');
         locationChanged();
       }
