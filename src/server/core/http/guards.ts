@@ -1,5 +1,5 @@
-import type {} from '@fastify/cookie';
-import type { FastifyReply, FastifyRequest } from 'fastify';
+import cookiePlugin from '@fastify/cookie';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import {
   CSRF_HEADER_NAME,
@@ -8,6 +8,19 @@ import {
   SESSION_ID_PATTERN,
 } from './constants.js';
 import { ApiFailure } from './problems.js';
+
+const registeredCookieApps = new WeakSet<FastifyInstance>();
+
+/**
+ * Idempotently registers `@fastify/cookie` at most once on `app`, even when multiple slice route
+ * modules mount synchronously before `await app.ready()`.
+ */
+export function ensureCookiePlugin(app: FastifyInstance): void {
+  if (!registeredCookieApps.has(app) && !app.hasReplyDecorator('setCookie')) {
+    registeredCookieApps.add(app);
+    app.register(cookiePlugin);
+  }
+}
 
 /** Dependencies required to construct {@link HttpSessionGuards}. */
 export interface SessionGuardsDeps {
@@ -58,6 +71,12 @@ export function readSessionId(req: FastifyRequest): string | undefined {
   return raw && SESSION_ID_PATTERN.test(raw) ? raw : undefined;
 }
 
+/** Writes the `HttpOnly; SameSite=Lax; Path=/` session cookie (`Secure` when `secure` is `true`). */
+export function writeSessionCookie(reply: FastifyReply, sid: string, secure: boolean): void {
+  if (!SESSION_ID_PATTERN.test(sid)) throw new ApiFailure('INTERNAL_ERROR');
+  reply.setCookie(SESSION_COOKIE_NAME, sid, sessionCookieOptions(secure));
+}
+
 /** Builds unified session cookie and Origin/CSRF request guards bound to `deps.origin`. */
 export function createSessionGuards(deps: SessionGuardsDeps): HttpSessionGuards {
   const secure = deps.origin.startsWith('https:');
@@ -84,8 +103,7 @@ export function createSessionGuards(deps: SessionGuardsDeps): HttpSessionGuards 
   }
 
   function setSessionCookie(reply: FastifyReply, sid: string): void {
-    if (!SESSION_ID_PATTERN.test(sid)) throw new ApiFailure('INTERNAL_ERROR');
-    reply.setCookie(SESSION_COOKIE_NAME, sid, cookieOpts);
+    writeSessionCookie(reply, sid, secure);
   }
 
   function clearSessionCookie(reply: FastifyReply): void {

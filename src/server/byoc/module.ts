@@ -22,7 +22,7 @@ import {
   type RunnerCopilotGrantState,
   type RunnerCopilotGrantStore,
 } from '../slices/identity/runner-grants.js';
-import { sessionHash, type SetupStore } from '../management/setup.js';
+import { sessionHash, type SetupStore } from '../slices/settings/setup.js';
 import type { ToolAuditEntry } from '../mcp-gateway/audit.js';
 import type { McpGateway } from '../mcp-gateway/module.js';
 import type { ArtifactBranchStore } from '../repositories/artifact-branch-store.js';

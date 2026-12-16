@@ -10,8 +10,8 @@ import { openDatabase } from '../../../server/core/persistence/open.js';
 import { openCredentialVault } from '../../../server/slices/identity/credentials.js';
 import { createRegistry } from '../../../server/slices/identity/github-hosts.js';
 import { createConfiguredPortal } from '../../../server/identity/portal.js';
-import { createSetupStore } from '../../../server/management/setup.js';
-import { loadOrInitializeVaultKey } from '../../../server/management/vault-key.js';
+import { createSetupStore } from '../../../server/slices/settings/setup.js';
+import { loadOrInitializeVaultKey } from '../../../server/slices/settings/vault-key.js';
 import {
   TelemetryRecordSchema,
   type TelemetryRecentResponse,

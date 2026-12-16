@@ -5,7 +5,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Tokens } from '../slices/identity/credentials.js';
 import { githubDeviceApproval, type createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
-import { sessionHash, type SetupStore } from '../management/setup.js';
+import { sessionHash, type SetupStore } from '../slices/settings/setup.js';
 import { domainOperation, domainSyncOperation, recordAuthFlow } from '../telemetry/domain.js';
 import { logEvent } from '../telemetry/logger.js';
 import type { ByocStore, RunnerCopilotFlowRecord, RunnerRecord } from './store.js';

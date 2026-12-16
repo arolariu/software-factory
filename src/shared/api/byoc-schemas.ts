@@ -1,5 +1,5 @@
 import Type, { type Static } from 'typebox';
-import { FlowStart, FlowStatus } from './management-schemas.js';
+import { FlowStart, FlowStatus } from '../slices/settings/schemas.js';
 
 export { FlowStart, FlowStatus };
 

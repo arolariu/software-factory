@@ -15,35 +15,23 @@ import { createRunnerCopilotGrantStore } from '../slices/identity/runner-grants.
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
 import { createMcpGateway, type McpGateway } from '../mcp-gateway/module.js';
-import { createAuthorizationService } from './authorization.js';
-import { createManagementSettings } from './settings.js';
-import { createSetupStore } from './setup.js';
-import { loadOrInitializeVaultKey } from './vault-key.js';
+import { rescheduleVisualEvidenceHeldRuns } from '../persistence/run-store.js';
+import {
+  assertManagementData,
+  createAuthorizationService,
+  createManagementSettings,
+  loadOrInitializeVaultKey,
+  managementOrigin,
+  ManagementVaultError,
+  OwnerAppError,
+} from '../slices/settings/module.js';
 import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import type { TrialTarget } from '../tasks/github-cloud-admission.js';
 import {
   defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
 } from '../repositories/sync.js';
 
-export class OwnerAppError extends Error {}
-export class ManagementVaultError extends Error {}
-
-export function managementOrigin(value: string): string {
-  const parsed = URL.parse(value);
-  const loopback = parsed?.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
-  if (!parsed || (parsed.protocol !== 'https:' && !loopback) || parsed.origin !== value) {
-    throw new Error('Management mode requires a canonical HTTPS public origin.');
-  }
-  return parsed.origin;
-}
-
-export function assertManagementData(db: SQLite.Database) {
-  const setup = createSetupStore(db);
-  if (!setup.owner() && db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
-    throw new Error('Management setup cannot claim a populated legacy instance.');
-  }
-  return setup;
-}
+export { assertManagementData, managementOrigin, ManagementVaultError, OwnerAppError };
 
 export interface ManagementOptions {
   publicOrigin: string;
@@ -99,7 +87,11 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     const fetchWhileOpen: typeof fetch = (input, options) => fetcher(input, {
       ...options, signal: AbortSignal.any([lifecycle.signal, ...(options?.signal ? [options.signal] : [])]),
     });
-    const settings = githubClientId ? createManagementSettings(db, githubClientId, copilotEnabled) : undefined;
+    const settings = githubClientId
+      ? createManagementSettings(db, githubClientId, copilotEnabled, {
+          onVisualEvidenceDisabled: (at) => rescheduleVisualEvidenceHeldRuns(db, at),
+        })
+      : undefined;
     const stores = githubClientId
       ? createCapabilityStores({
         db, vault, release: options.release ?? 'development', agentsGitDir: join(dataDir, 'agents-git'),

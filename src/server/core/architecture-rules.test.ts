@@ -206,7 +206,7 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('enforces zero violations on live migrated paths src/shared/core, src/server/core, src/web/shell, and identity slice', () => {
+  it('enforces zero violations on live migrated paths src/shared/core, src/server/core, src/web/shell, and Wave 2 slices', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/http/client.ts'))).toBe(true);
@@ -221,8 +221,26 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/module.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/settings/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/settings/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/desktop-sidecar.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/settings/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/settings/SettingsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/overview/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/overview/OverviewPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/information/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/information/InformationPage.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/module.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/credentials.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/api/management-schemas.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/management/setup.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/management/desktop-sidecar.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/Management.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/overview'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/information'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/format'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/status'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/telemetry'))).toBe(false);
@@ -234,6 +252,11 @@ describe('scanArchitectureViolations', () => {
         'src/web/shell',
         'src/shared/slices/identity',
         'src/server/slices/identity',
+        'src/shared/slices/settings',
+        'src/server/slices/settings',
+        'src/web/slices/settings',
+        'src/web/slices/overview',
+        'src/web/slices/information',
       ],
     })).toEqual([]);
   });

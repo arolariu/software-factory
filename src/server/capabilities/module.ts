@@ -3,7 +3,7 @@ import type { ToolListing } from '../../shared/api/capability-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../slices/identity/credentials.js';
-import { assertInstanceOwner } from '../management/owner.js';
+import { assertInstanceOwner } from '../slices/settings/owner.js';
 import { createAgentGitMirror, type AgentGitMirror } from './agent-git.js';
 import { createAgentStore, type AgentStore } from './agent-store.js';
 import { builtInAgents, builtInSkills } from './builtins.js';

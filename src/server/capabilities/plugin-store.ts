@@ -9,7 +9,7 @@ import type {
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../slices/identity/credentials.js';
-import { assertInstanceOwner } from '../management/owner.js';
+import { assertInstanceOwner } from '../slices/settings/owner.js';
 import { recordAudit, runCapabilityOp } from './audit.js';
 import type { McpServerStore } from './mcp-store.js';
 import { buildLoadoutPreview, parsePlugin, PluginInvalid, pluginLimits, type ParsedPlugin } from './plugin-format.js';

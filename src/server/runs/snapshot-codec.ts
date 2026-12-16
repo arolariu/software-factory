@@ -4,7 +4,7 @@ import {
   RUN_SNAPSHOT_MAX_BYTES,
   type RunBranchSnapshot,
 } from '../../shared/branch-metadata.js';
-import type { FactoryInstanceIdentity } from '../management/instance.js';
+import type { FactoryInstanceIdentity } from '../slices/settings/types.js';
 import type { ClosedPr } from '../persistence/run-store.js';
 import type {
   ActivityRecord,

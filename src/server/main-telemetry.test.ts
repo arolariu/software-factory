@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TelemetryRecordSchema } from '../shared/core/telemetry-schemas.js';
 import { classifyStartupFailureCode, DataDirectoryUnavailableError, runCli, startServer, StartupAssetsError } from './main.js';
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
-import { ManagementVaultError, OwnerAppError } from './management/runtime.js';
+import { ManagementVaultError, OwnerAppError } from './slices/settings/types.js';
 import { openDatabase } from './core/persistence/open.js';
 import { startBackendTelemetry } from './core/telemetry/sdk.js';
 

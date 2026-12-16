@@ -4,7 +4,7 @@ import type { LoadoutPreview } from '../../shared/api/capability-schemas.js';
 import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import type { ByocRunOptionRunner } from '../byoc/module.js';
 import { ApiFailure } from '../http/problems.js';
-import type { TeamRunSettings } from '../management/settings.js';
+import type { TeamRunSettings } from '../slices/settings/types.js';
 import type { RunDefaults } from '../persistence/run-store.js';
 import { createRunCapabilities, type ActivePiece, type CatalogModel, type RunConnection } from './capabilities.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';

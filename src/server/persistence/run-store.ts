@@ -444,6 +444,13 @@ const toActivityEvent = (row: ActivityEventRow): ActivityEventRecord => ({
   occurredAt: row.occurred_at,
 });
 
+/** Immediately reschedules `needs_attention` runs held on `VISUAL_EVIDENCE_INVALID` when the visual-evidence gate is disabled. */
+export function rescheduleVisualEvidenceHeldRuns(db: SQLite.Database, at: number): void {
+  db.prepare(
+    "UPDATE runs SET next_poll_at=? WHERE state='needs_attention' AND attention_code='VISUAL_EVIDENCE_INVALID'",
+  ).run(at);
+}
+
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
 // resume_state: entering a blocked state remembers the state to return to, and leaving one forgets it.
 export function createRunStore(db: SQLite.Database, now: () => number = Date.now) {

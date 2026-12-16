@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../main.js';
-import { issueOperatorCode } from '../management/operator.js';
+import { issueOperatorCode } from '../slices/settings/operator.js';
 import { inspectCatalogWithSdk } from '../slices/identity/copilot-catalog.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
 import { cloudTrialOrigin } from './github-cloud-admission.js';

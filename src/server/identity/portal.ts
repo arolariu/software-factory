@@ -9,7 +9,7 @@ import type { AttachmentMimeType } from '../../shared/attachments.js';
 import { JOBS_TICK_INTERVAL_MS, WORKER_TICK_INTERVAL_MS } from '../core/constants.js';
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import { createFactoryInstanceStore } from '../management/instance.js';
+import { createFactoryInstanceStore } from '../slices/settings/instance.js';
 import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { parseIdentityConfig } from '../slices/identity/github-hosts.js';
 import { createIdentity } from '../slices/identity/module.js';

@@ -90,6 +90,24 @@ export interface OwnerAliasResolution {
   source: 'stored' | 'backfilled' | 'fallback';
 }
 
+/**
+ * Synchronous SQLite port over `portal_sessions` consumed by `settings` setup and owner-rebind
+ * transactions so only the `identity` slice executes mutations on `portal_sessions`.
+ */
+export interface IdentitySessionPort {
+  /** Returns the CSRF token for an active anonymous session or creates a fresh pre-auth session. */
+  issuePreSession(sessionId?: string): { csrfToken: string; sessionId?: string };
+  /** Verifies that `sessionId` and `csrfToken` match a live anonymous `portal_sessions` row. */
+  validateAnonymousCsrf(sessionId: string, csrfToken: string): boolean;
+  /** Extends an active anonymous `portal_sessions` row to `expiresAt`, returning `true` when updated. */
+  extendAnonymousSession(sessionHash: string, now: number, expiresAt: number): boolean;
+  /** Deletes sessions bound to `registrationBinding` and anonymous sessions matching `anonymousSessionHashes`. */
+  revokeSessionsForRebind(
+    registrationBinding: string,
+    anonymousSessionHashes: readonly string[],
+  ): void;
+}
+
 /** HTTP-facing port consumed by `registerIdentityRoutes` for auth, session, `/api/me`, and Copilot account endpoints. */
 export interface IdentityPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;

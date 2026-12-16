@@ -7,7 +7,7 @@ import type {
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../slices/identity/credentials.js';
-import { assertInstanceOwner } from '../management/owner.js';
+import { assertInstanceOwner } from '../slices/settings/owner.js';
 import { recordAudit, runCapabilityOp } from './audit.js';
 import { builtInServer } from './builtins.js';
 import {

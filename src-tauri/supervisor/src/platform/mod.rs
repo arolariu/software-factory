@@ -38,7 +38,8 @@ impl RuntimePaths {
             &stage,
             Path::new("dist")
                 .join("server")
-                .join("management")
+                .join("slices")
+                .join("settings")
                 .join("desktop-sidecar.js")
                 .as_path(),
         )?;

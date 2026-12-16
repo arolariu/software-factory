@@ -7,7 +7,7 @@ import { sha256Hex } from '../digest.js';
 import { ApiFailure } from '../http/problems.js';
 import { openCredentialVault, type CredentialVault, type Tokens } from '../slices/identity/credentials.js';
 import { githubDeviceApproval, type createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
-import { createSetupStore, sessionHash, type SetupStore } from '../management/setup.js';
+import { createSetupStore, sessionHash, type SetupStore } from '../slices/settings/setup.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { createByocStore, type ByocStore, type RunnerRecord } from './store.js';

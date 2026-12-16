@@ -305,7 +305,7 @@ chmod +x "$stage/$node_executable" 2>/dev/null || true
 printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   "$target" "$revision" "$node_version" > "$stage/runtime.json"
 
-[[ -f $stage/dist/server/management/desktop-sidecar.js ]] ||
+[[ -f $stage/dist/server/slices/settings/desktop-sidecar.js ]] ||
   fail 'The staged product is missing the desktop sidecar'
 [[ -f $stage/dist/agents/factory-planner/com.github.copilot/agents/planner.agent.md ]] ||
   fail 'The staged product is missing dist/agents'

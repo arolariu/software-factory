@@ -15,7 +15,66 @@ import {
   type Person,
   type Session,
 } from './records.js';
-import type { AuthorizationProvider, Registration } from './types.js';
+import type { AuthorizationProvider, IdentitySessionPort, Registration } from './types.js';
+
+/**
+ * Creates a synchronous SQLite port over `portal_sessions` for anonymous setup admission
+ * and atomic session revocation during owner GitHub App rebind transactions.
+ */
+export function createIdentitySessionPort(
+  db: SQLite.Database,
+  now: () => number = Date.now,
+): IdentitySessionPort {
+  const selectAnonymousCsrf = db.prepare<[string, number], { csrf_token: string }>(
+    'SELECT csrf_token FROM portal_sessions WHERE session_hash=? AND user_id IS NULL AND expires_at>?',
+  );
+  const purgeExpired = db.prepare<[number]>('DELETE FROM portal_sessions WHERE expires_at<=?');
+  const insertAnonymous = db.prepare<[string, string, number]>(
+    'INSERT INTO portal_sessions (session_hash,csrf_token,expires_at) VALUES (?,?,?)',
+  );
+  const verifyAnonymous = db.prepare<[string, string, number], { 1: number }>(
+    'SELECT 1 FROM portal_sessions WHERE session_hash=? AND csrf_token=? AND user_id IS NULL AND expires_at>?',
+  );
+  const extendAnonymous = db.prepare<[number, string, number]>(
+    'UPDATE portal_sessions SET expires_at=? WHERE session_hash=? AND user_id IS NULL AND expires_at>?',
+  );
+  const deleteByBinding = db.prepare<[string]>(
+    'DELETE FROM portal_sessions WHERE registration_binding=?',
+  );
+  const deleteAnonymousByHash = db.prepare<[string]>(
+    'DELETE FROM portal_sessions WHERE user_id IS NULL AND session_hash=?',
+  );
+
+  return {
+    issuePreSession(sessionId?: string): { csrfToken: string; sessionId?: string } {
+      const existing = sessionId ? selectAnonymousCsrf.get(sha256Hex(sessionId), now()) : undefined;
+      if (existing) return { csrfToken: existing.csrf_token };
+      const csrfToken = token();
+      const id = token();
+      db.transaction(() => {
+        const at = now();
+        purgeExpired.run(at);
+        insertAnonymous.run(sha256Hex(id), csrfToken, at + PRE_AUTH_SESSION_TTL_MS);
+      }).immediate();
+      return { csrfToken, sessionId: id };
+    },
+    validateAnonymousCsrf(sessionId: string, csrfToken: string): boolean {
+      return verifyAnonymous.get(sha256Hex(sessionId), csrfToken, now()) !== undefined;
+    },
+    extendAnonymousSession(sessionHash: string, at: number, expiresAt: number): boolean {
+      return extendAnonymous.run(expiresAt, sessionHash, at).changes === 1;
+    },
+    revokeSessionsForRebind(
+      registrationBinding: string,
+      anonymousSessionHashes: readonly string[],
+    ): void {
+      deleteByBinding.run(registrationBinding);
+      for (const hash of anonymousSessionHashes) {
+        deleteAnonymousByHash.run(hash);
+      }
+    },
+  };
+}
 
 /** Configuration dependencies for {@link createIdentityStore}. */
 export interface IdentityStoreOptions {

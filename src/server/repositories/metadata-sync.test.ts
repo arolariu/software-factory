@@ -10,7 +10,7 @@ import { ARTIFACT_MANIFEST_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../sh
 import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITEM_METADATA_MAX_BYTES, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
 import * as branchMetadata from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
-import { createFactoryInstanceStore } from '../management/instance.js';
+import { createFactoryInstanceStore } from '../slices/settings/instance.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { createArtifactBranchStore } from './artifact-branch-store.js';

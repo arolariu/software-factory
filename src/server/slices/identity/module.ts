@@ -34,17 +34,20 @@ import {
   type Pending,
   type Person,
 } from './records.js';
-import { createIdentityStore } from './store.js';
+import { createIdentitySessionPort, createIdentityStore } from './store.js';
 import type {
   CopilotLaunchAccount,
   IdentityConnectionSummary,
   IdentityPort,
   IdentityRepositoryContext,
+  IdentitySessionPort,
   OwnerAliasResolution,
   Registration,
   RepoTarget,
   Tokens,
 } from './types.js';
+
+export { createIdentitySessionPort, type IdentitySessionPort };
 
 type Transport = Pick<
   ReturnType<typeof createOAuthTransport>,

@@ -7,8 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseGatewayPort, runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
-import { createSetupStore } from './management/setup.js';
-import * as ownerRebind from './management/owner-rebind.js';
+import { createSetupStore } from './slices/settings/setup.js';
+import * as ownerRebind from './slices/settings/owner-rebind.js';
 import { startBackendTelemetry } from './core/telemetry/sdk.js';
 
 function createTestTelemetry() {

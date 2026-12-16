@@ -14,7 +14,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { openCredentialVault } from '../slices/identity/credentials.js';
 import { createRegistry } from '../slices/identity/github-hosts.js';
 import { openManagementRuntime } from '../management/runtime.js';
-import type { TeamRunSettings } from '../management/settings.js';
+import type { TeamRunSettings } from '../slices/settings/types.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import { createArtifactEffectStore } from '../repositories/artifact-effects.js';

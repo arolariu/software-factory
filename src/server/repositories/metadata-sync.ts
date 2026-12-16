@@ -20,7 +20,7 @@ import {
 } from '../../shared/branch-metadata.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { FactoryInstanceStore } from '../management/instance.js';
+import type { FactoryInstanceStore } from '../slices/settings/instance.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import type { ArtifactBranchStore } from './artifact-branch-store.js';
 import type {

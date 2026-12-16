@@ -21,7 +21,7 @@ import type {
 } from '../../shared/api/capability-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import { assertInstanceOwner } from '../management/owner.js';
+import { assertInstanceOwner } from '../slices/settings/owner.js';
 import { logEvent } from '../telemetry/logger.js';
 import type { AgentGitMirror } from './agent-git.js';
 import { recordAudit, runCapabilityOp } from './audit.js';

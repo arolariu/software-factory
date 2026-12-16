@@ -4,7 +4,7 @@ import {
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RUN_SNAPSHOT_MAX_BYTES,
 } from '../../shared/branch-metadata.js';
-import type { FactoryInstanceIdentity } from '../management/instance.js';
+import type { FactoryInstanceIdentity } from '../slices/settings/types.js';
 import { serializeRunSnapshot, type SerializablePiece } from './snapshot-codec.js';
 import type {
   ActivityRecord,

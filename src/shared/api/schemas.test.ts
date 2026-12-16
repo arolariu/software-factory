@@ -1,7 +1,7 @@
 import Value from 'typebox/value';
 import { expect, expectTypeOf, it } from 'vitest';
 import { ATTACHMENT_MAX_COUNT } from '../attachments.js';
-import { InstanceSettings, UpdateInstanceSettings } from './management-schemas.js';
+import { InstanceSettings, UpdateInstanceSettings } from '../slices/settings/schemas.js';
 import { ApiSchemas as s, type ApiDto } from './schemas.js';
 
 it('requires the reviewed head and opaque base and file identities, never a path or branch', () => {

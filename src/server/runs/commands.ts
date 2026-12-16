@@ -6,7 +6,7 @@ import {
 } from '../../shared/branch-metadata.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { FactoryInstanceIdentity } from '../management/instance.js';
+import type { FactoryInstanceIdentity } from '../slices/settings/types.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persistence/run-store.js';
 import type { FileCommitProvenanceReason } from '../repositories/artifact-github.js';

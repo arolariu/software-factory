@@ -1,4 +1,3 @@
-import cookiePlugin from '@fastify/cookie';
 import type { FastifyInstance } from 'fastify';
 import { ByIdParams, EmptySchema } from '../../../shared/core/schemas.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
@@ -14,7 +13,7 @@ import {
   MeResponse,
   ProviderPathParams,
 } from '../../../shared/slices/identity/schemas.js';
-import type { HttpSessionGuards } from '../../core/http/guards.js';
+import { ensureCookiePlugin, type HttpSessionGuards } from '../../core/http/guards.js';
 import { isPortalPath } from '../../core/http/navigation.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
@@ -37,15 +36,6 @@ export interface IdentityRoutesOptions {
   readonly onRepositoryConnected?:
     | ((requester: Requester, connectionId: string) => MaybePromise<void>)
     | undefined;
-}
-
-const registeredCookieApps = new WeakSet<FastifyInstance>();
-
-function ensureCookiePlugin(app: FastifyInstance): void {
-  if (!registeredCookieApps.has(app) && !app.hasReplyDecorator('setCookie')) {
-    registeredCookieApps.add(app);
-    app.register(cookiePlugin);
-  }
 }
 
 /**

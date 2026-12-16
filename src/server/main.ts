@@ -30,16 +30,18 @@ import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
 import { inspectCatalogWithSdk } from './slices/identity/copilot-catalog.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
-import { createFactoryInstanceStore } from './management/instance.js';
-import { issueOperatorCode } from './management/operator.js';
-import { rebindManagedOwner } from './management/owner-rebind.js';
 import {
-  ManagementVaultError,
   openManagementRuntime,
-  OwnerAppError,
   type ManagementOptions,
 } from './management/runtime.js';
-import { createSetupStore } from './management/setup.js';
+import {
+  createFactoryInstanceStore,
+  createSetupStore,
+  issueOperatorCode,
+  ManagementVaultError,
+  OwnerAppError,
+  rebindManagedOwner,
+} from './slices/settings/module.js';
 import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
 import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
 
