@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import type { AgentPage, McpServerPage, SkillPage } from '../../shared/api/capability-schemas.js';
-  import type { PluginPage } from '../../shared/api/plugin-schemas.js';
+  import type { McpServerPage } from '../../shared/api/capability-schemas.js';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import type { AgentPage } from '../../shared/slices/agents/schemas.js';
+  import type { PluginPage } from '../../shared/slices/plugins/schemas.js';
+  import type { SkillPage } from '../../shared/slices/skills/schemas.js';
   import ActiveSessions from '../ActiveSessions.svelte';
   import OverviewPage from '../slices/overview/OverviewPage.svelte';
   import { formatCreditsCompact, type RunsOverview } from '../runs/control-room-client.js';
@@ -106,10 +108,10 @@
   let InsightsPage = $state<typeof import('../insights/InsightsPage.svelte').default | null>(null);
   let InformationPage = $state<typeof import('../slices/information/InformationPage.svelte').default | null>(null);
   let JobsPage = $state<typeof import('../jobs/JobsPage.svelte').default | null>(null);
-  let PluginsPage = $state<typeof import('../settings/PluginsPage.svelte').default | null>(null);
+  let PluginsPage = $state<typeof import('../slices/plugins/PluginsPage.svelte').default | null>(null);
   let SettingsPage = $state<typeof import('../slices/settings/SettingsPage.svelte').default | null>(null);
-  let AgentsPage = $state<typeof import('../settings/AgentsPage.svelte').default | null>(null);
-  let SkillsPage = $state<typeof import('../settings/SkillsPage.svelte').default | null>(null);
+  let AgentsPage = $state<typeof import('../slices/agents/AgentsPage.svelte').default | null>(null);
+  let SkillsPage = $state<typeof import('../slices/skills/SkillsPage.svelte').default | null>(null);
   let McpServersPage = $state<typeof import('../settings/McpServersPage.svelte').default | null>(null);
   let RunnersPage = $state<typeof import('../settings/RunnersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
@@ -528,10 +530,10 @@
     if (route.page === 'insights' && !InsightsPage) void import('../insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
     if (route.page === 'information' && !InformationPage) void import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
     if (route.page === 'jobs' && !JobsPage) void import('../jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
-    if (route.page === 'plugins' && !PluginsPage) void import('../settings/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
+    if (route.page === 'plugins' && !PluginsPage) void import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
     if (route.page === 'settings' && !SettingsPage) void import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
-    if (route.page === 'agents' && !AgentsPage) void import('../settings/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
-    if (route.page === 'skills' && !SkillsPage) void import('../settings/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
+    if (route.page === 'agents' && !AgentsPage) void import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
+    if (route.page === 'skills' && !SkillsPage) void import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
     if (route.page === 'mcp-servers' && !McpServersPage) void import('../settings/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
     if (route.page === 'runners' && !RunnersPage) void import('../settings/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
   });

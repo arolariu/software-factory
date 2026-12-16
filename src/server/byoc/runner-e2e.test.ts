@@ -17,17 +17,17 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type SQLite from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
-import { builtInSkills } from '../capabilities/builtins.js';
 import { createLoadoutStore } from '../capabilities/loadouts.js';
 import type { HttpReply, HttpTransport } from '../capabilities/mcp-listing.js';
 import { createMcpServerStore } from '../capabilities/mcp-store.js';
-import { createPluginStore } from '../capabilities/plugin-store.js';
 import { createRunLoadoutStore } from '../capabilities/run-loadouts.js';
-import { createSkillStore } from '../capabilities/skill-store.js';
 import { canonicalJson, type ListedToolInput } from '../capabilities/tool-definitions.js';
 import { openCredentialVault, type CredentialVault, type Tokens } from '../slices/identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
+import { createPluginStore } from '../slices/plugins/module.js';
+import { assertInstanceOwner } from '../slices/settings/module.js';
 import { createSetupStore } from '../slices/settings/setup.js';
+import { builtInSkills, createSkillStore } from '../slices/skills/module.js';
 import { createMcpGateway } from '../mcp-gateway/module.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
@@ -1001,9 +1001,10 @@ describe('BYOC full integrated Factory pipeline & secret-hygiene audit', () => {
     const CONSOLE_LEAK_SECRET = 'ghu_console_leak_should_be_redacted_77';
 
     // 1. Seed real Skills, Plugins, MCP Server (with real vault secret), and Loadouts.
-    const skillStore = createSkillStore(db);
+    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const skillStore = createSkillStore(db, { assertOwner });
     const serverStore = createMcpServerStore(db, vault);
-    const pluginStore = createPluginStore(db, vault, serverStore);
+    const pluginStore = createPluginStore(db, vault, serverStore, { assertOwner });
     skillStore.seedBuiltIns(builtInSkills, 'rev-e2e');
     serverStore.seedBuiltIn('rev-e2e');
     const loadoutStore = createLoadoutStore(db, skillStore, serverStore, pluginStore);

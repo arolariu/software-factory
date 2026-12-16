@@ -4,9 +4,11 @@ import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseAgentMd } from '../../shared/agent-format.js';
+import { parseAgentMd } from '../../shared/slices/agents/format.js';
 import { migrate } from '../persistence/migrations.js';
-import { createAgentStore } from './agent-store.js';
+import { createAgentStore } from '../slices/agents/module.js';
+import { assertInstanceOwner } from '../slices/settings/module.js';
+import { createSkillStore, parseSkill } from '../slices/skills/module.js';
 import {
   builtInAgentPackages,
   builtInAgents,
@@ -16,8 +18,6 @@ import {
   requiredTools,
   resolveBuiltInAgentsRoot,
 } from './builtins.js';
-import { parseSkill } from './skill-format.js';
-import { createSkillStore } from './skill-store.js';
 
 const owner = { id: 'owner' };
 const tempDirs: string[] = [];
@@ -253,8 +253,9 @@ describe('builtins disk-backed package loader', () => {
   it('seeds all 5 built-in skills with their scripts into SkillStore and all 4 agents into AgentStore idempotently', () => {
     const db = setupDb();
     try {
-      const skillStore = createSkillStore(db, { clock: () => 1_700_000_000_000 });
-      const agentStore = createAgentStore(db, { clock: () => 1_700_000_000_000 });
+      const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+      const skillStore = createSkillStore(db, { assertOwner, clock: () => 1_700_000_000_000 });
+      const agentStore = createAgentStore(db, { assertOwner, clock: () => 1_700_000_000_000 });
 
       skillStore.seedBuiltIns(builtInSkills, 'rel-1');
       skillStore.seedBuiltIns(builtInSkills, 'rel-1');

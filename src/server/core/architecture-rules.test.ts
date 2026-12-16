@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -233,12 +233,54 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/slices/overview/OverviewPage.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/information/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/information/InformationPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/agents/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/agents/format.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/agents/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/agents/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/agents/builtins.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/agents/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/agents/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/agents/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/agents/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/agents/AgentsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/skills/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/skills/skill-name.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/skills/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/skills/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/skills/builtins.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/skills/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/skills/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/skills/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/skills/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/skills/SkillsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/skills/SkillDetail.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/skills/components/SkillFileBrowser.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/skills/components/SkillInfographicPanel.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/skills/components/SkillVersionDiff.svelte'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/web/slices/skills/SkillDetail.svelte'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(600);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/plugins/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/plugins/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/plugins/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/plugins/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/plugins/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/plugins/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/plugins/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/plugins/PluginsPage.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/module.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/credentials.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/shared/api/management-schemas.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/management/setup.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/management/desktop-sidecar.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/settings/Management.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/capabilities/agent-store.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/capabilities/skill-store.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/capabilities/plugin-store.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/AgentsPage.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/SkillsPage.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/SkillDetail.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/PluginsPage.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/overview'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/information'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/format'))).toBe(false);
@@ -257,6 +299,15 @@ describe('scanArchitectureViolations', () => {
         'src/web/slices/settings',
         'src/web/slices/overview',
         'src/web/slices/information',
+        'src/shared/slices/agents',
+        'src/server/slices/agents',
+        'src/web/slices/agents',
+        'src/shared/slices/skills',
+        'src/server/slices/skills',
+        'src/web/slices/skills',
+        'src/shared/slices/plugins',
+        'src/server/slices/plugins',
+        'src/web/slices/plugins',
       ],
     })).toEqual([]);
   });

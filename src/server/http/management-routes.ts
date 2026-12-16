@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import type { ByocModule } from '../byoc/module.js';
-import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import type { CapabilityStores } from '../capabilities/module.js';
-import type { SkillGenerator } from '../capabilities/skill-generation.js';
 import { createSessionGuards } from '../core/http/guards.js';
+import type { AgentGenerator } from '../slices/agents/module.js';
 import type { AuthorizationService } from '../slices/settings/authorization.js';
 import { registerSettingsRoutes } from '../slices/settings/routes.js';
 import type { ManagementSettings } from '../slices/settings/settings.js';
 import type { SetupStore } from '../slices/settings/setup.js';
+import type { SkillGenerator } from '../slices/skills/module.js';
 import { registerByocRoutes } from './byoc-routes.js';
 import { registerCapabilityRoutes } from './capability-routes.js';
 import type { PortalModules, Requester } from './portal-modules.js';

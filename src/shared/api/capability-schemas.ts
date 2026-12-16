@@ -1,80 +1,17 @@
 import Type, { type Static, type TSchema } from 'typebox';
-import { at, id, page, pagination, strictObject } from './schemas.js';
-import { skillNamePattern } from './skill-name.js';
+import { SkillListQuery } from '../slices/skills/schemas.js';
+import { SKILL_NAME_PATTERN } from '../slices/skills/skill-name.js';
+import { at, id, page, strictObject } from './schemas.js';
+
+export * from '../slices/agents/schemas.js';
+export * from '../slices/skills/schemas.js';
 
 const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
 const count = Type.Integer({ minimum: 0 });
 const version = Type.Integer({ minimum: 1 });
 const sha256 = Type.String({ pattern: '^[0-9a-f]{64}$' });
-const skillName = Type.String({ pattern: skillNamePattern, maxLength: 64 });
-// Server names follow the skill-name rule.
-const serverName = skillName;
+const serverName = Type.String({ pattern: SKILL_NAME_PATTERN, maxLength: 64 });
 const note = Type.String({ maxLength: 500, pattern: '^[^\\u0000]*$' });
-// Path lengths, file counts and sizes are left to the skill parser, which reports them as field codes.
-const path = Type.String({ minLength: 1 });
-
-export const SkillFile = Type.Union([strictObject({ path, text: Type.String() }), strictObject({ path, base64: Type.String() })]);
-export type SkillFile = Static<typeof SkillFile>;
-const files = Type.Array(SkillFile, { minItems: 1 });
-
-export const SkillFrontmatter = strictObject({
-  name: skillName,
-  description: Type.String(),
-  license: Type.Optional(Type.String()),
-  compatibility: Type.Optional(Type.String()),
-  metadata: Type.Optional(Type.Record(Type.String(), Type.String())),
-  allowedTools: Type.Optional(Type.String()),
-});
-export type SkillFrontmatter = Static<typeof SkillFrontmatter>;
-
-export const SkillRow = strictObject({
-  id, name: skillName, origin: Type.Enum(['builtin', 'owner']), archived: Type.Boolean(), latestVersion: version,
-  description: Type.String(), sourceRelease: nullable(Type.String()), hiddenCharacters: count, updatedAt: at,
-});
-export type SkillRow = Static<typeof SkillRow>;
-
-export const SkillPage = page(SkillRow);
-export type SkillPage = Static<typeof SkillPage>;
-
-export const SkillListQuery = strictObject({ archived: Type.Optional(Type.Enum(['true', 'false'])), ...pagination });
-export type SkillListQuery = Static<typeof SkillListQuery>;
-
-export const SkillVersionSummary = strictObject({
-  version, contentHash: sha256, author: Type.Enum(['release', 'owner']),
-  note: nullable(Type.String()), createdAt: at, sourceRelease: nullable(Type.String()), hiddenCharacters: count,
-  files: Type.Array(strictObject({ path: Type.String(), encoding: Type.Enum(['text', 'base64']), bytes: count })),
-});
-export type SkillVersionSummary = Static<typeof SkillVersionSummary>;
-
-export const SkillDetail = strictObject({
-  skill: SkillRow, versions: Type.Array(SkillVersionSummary), references: strictObject({ defaultLoadouts: count }),
-});
-export type SkillDetail = Static<typeof SkillDetail>;
-
-export const SkillVersionFiles = strictObject({
-  version, files: Type.Array(SkillFile), frontmatter: SkillFrontmatter, body: Type.String(),
-});
-export type SkillVersionFiles = Static<typeof SkillVersionFiles>;
-
-export const CreateSkill = strictObject({ files, note: Type.Optional(note) });
-export type CreateSkill = Static<typeof CreateSkill>;
-
-export const GenerateSkill = strictObject({
-  description: Type.String({ minLength: 1, maxLength: 8_000, pattern: '^[\\s\\S]*\\S[\\s\\S]*$' }),
-});
-export type GenerateSkill = Static<typeof GenerateSkill>;
-
-export const GeneratedSkill = strictObject({ skillMd: Type.String({ minLength: 1, maxLength: 262_144 }) });
-export type GeneratedSkill = Static<typeof GeneratedSkill>;
-
-export const AddSkillVersion = strictObject({ baseVersion: version, files, note: Type.Optional(note) });
-export type AddSkillVersion = Static<typeof AddSkillVersion>;
-
-export const DuplicateSkill = strictObject({ name: skillName });
-export type DuplicateSkill = Static<typeof DuplicateSkill>;
-
-export const SkillSaved = strictObject({ detail: SkillDetail, version, created: Type.Boolean() });
-export type SkillSaved = Static<typeof SkillSaved>;
 
 const transport = Type.Enum(['local', 'http', 'sse', 'builtin']);
 const ownTransport = Type.Enum(['local', 'http', 'sse']);
@@ -222,108 +159,3 @@ export type RolePreview = Static<typeof RolePreview>;
 
 export const LoadoutPreview = strictObject({ roles: perRole(RolePreview) });
 export type LoadoutPreview = Static<typeof LoadoutPreview>;
-
-export const AgentPhase = Type.Enum(['planning', 'implementation', 'review', 'merging', 'general']);
-export type AgentPhase = Static<typeof AgentPhase>;
-
-const agentName = skillName;
-const gitSha = Type.String({ pattern: '^[0-9a-f]{40}$' });
-
-export const AgentFrontmatter = strictObject({
-  name: agentName,
-  description: Type.String(),
-  phase: AgentPhase,
-  model: nullable(Type.String()),
-  skills: Type.Array(Type.String()),
-  tools: Type.Array(Type.String()),
-});
-export type AgentFrontmatter = Static<typeof AgentFrontmatter>;
-
-export const AgentRow = strictObject({
-  id,
-  name: agentName,
-  origin: Type.Enum(['builtin', 'owner']),
-  phase: AgentPhase,
-  model: nullable(Type.String()),
-  skills: Type.Array(Type.String()),
-  tools: Type.Array(Type.String()),
-  latestVersion: version,
-  description: Type.String(),
-  sourceAgent: nullable(Type.String()),
-  sourceRelease: nullable(Type.String()),
-  hiddenCharacters: count,
-  gitBranch: Type.String({ minLength: 1 }),
-  gitPath: Type.String({ minLength: 1 }),
-  gitCommitSha: nullable(gitSha),
-  updatedAt: at,
-});
-export type AgentRow = Static<typeof AgentRow>;
-
-export const AgentPage = page(AgentRow);
-export type AgentPage = Static<typeof AgentPage>;
-
-export const AgentListQuery = strictObject({ ...pagination });
-export type AgentListQuery = Static<typeof AgentListQuery>;
-
-export const AgentVersionSummary = strictObject({
-  version,
-  contentHash: sha256,
-  author: Type.Enum(['release', 'owner']),
-  note: nullable(Type.String()),
-  createdAt: at,
-  sourceRelease: nullable(Type.String()),
-  hiddenCharacters: count,
-  gitBranch: Type.String({ minLength: 1 }),
-  gitCommitSha: nullable(gitSha),
-});
-export type AgentVersionSummary = Static<typeof AgentVersionSummary>;
-
-export const AgentDetail = strictObject({
-  agent: AgentRow,
-  versions: Type.Array(AgentVersionSummary),
-});
-export type AgentDetail = Static<typeof AgentDetail>;
-
-export const AgentVersionContent = strictObject({
-  version,
-  agentMd: Type.String(),
-  frontmatter: AgentFrontmatter,
-  body: Type.String(),
-  gitBranch: Type.String({ minLength: 1 }),
-  gitPath: Type.String({ minLength: 1 }),
-  gitCommitSha: nullable(gitSha),
-});
-export type AgentVersionContent = Static<typeof AgentVersionContent>;
-
-export const CreateAgent = strictObject({
-  agentMd: Type.String({ minLength: 1 }),
-  note: Type.Optional(note),
-});
-export type CreateAgent = Static<typeof CreateAgent>;
-
-export const AddAgentVersion = strictObject({
-  baseVersion: version,
-  agentMd: Type.String({ minLength: 1 }),
-  note: Type.Optional(note),
-});
-export type AddAgentVersion = Static<typeof AddAgentVersion>;
-
-export const DuplicateAgent = strictObject({ name: agentName });
-export type DuplicateAgent = Static<typeof DuplicateAgent>;
-
-export const GenerateAgent = strictObject({
-  description: Type.String({ minLength: 1, maxLength: 8_000, pattern: '^[\\s\\S]*\\S[\\s\\S]*$' }),
-});
-export type GenerateAgent = Static<typeof GenerateAgent>;
-
-export const GeneratedAgent = strictObject({
-  agentMd: Type.String({ minLength: 1, maxLength: 262_144 }),
-});
-export type GeneratedAgent = Static<typeof GeneratedAgent>;
-
-export const AgentSaved = strictObject({
-  detail: AgentDetail,
-  version,
-  created: Type.Boolean(),
-});
-export type AgentSaved = Static<typeof AgentSaved>;

@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLoadoutStore } from '../capabilities/loadouts.js';
 import { ListingFailure, type HttpReply, type HttpTransport } from '../capabilities/mcp-listing.js';
 import { createMcpServerStore, type McpServerStore } from '../capabilities/mcp-store.js';
-import { createPluginStore } from '../capabilities/plugin-store.js';
 import { createRunLoadoutStore, type RunLoadoutStore } from '../capabilities/run-loadouts.js';
-import { createSkillStore } from '../capabilities/skill-store.js';
 import { toToolDefinition, type ListedToolInput } from '../capabilities/tool-definitions.js';
 import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
+import { createPluginStore } from '../slices/plugins/module.js';
+import { assertInstanceOwner } from '../slices/settings/module.js';
+import { createSkillStore } from '../slices/skills/module.js';
 import { migrate } from '../persistence/migrations.js';
 import type { ToolAuditEntry, ToolAuditSink } from './audit.js';
 import { createMcpGateway, type ToolChangeDiff } from './module.js';
@@ -66,10 +67,11 @@ function setupFixture(): Fixture {
              ('sess-2', 'run-1', NULL, 'resolver', 'factory_managed', 'gpt-5', 1, 1, 1);
   `);
 
-  const skills = createSkillStore(db);
+  const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+  const skills = createSkillStore(db, { assertOwner });
   const servers = createMcpServerStore(db, vault);
   servers.seedBuiltIn('rev-1');
-  const plugins = createPluginStore(db, vault, servers);
+  const plugins = createPluginStore(db, vault, servers, { assertOwner });
   const loadouts = createLoadoutStore(db, skills, servers, plugins);
   const runLoadouts = createRunLoadoutStore(db, { skills, plugins, servers, loadouts });
 

@@ -1,4 +1,4 @@
-import { skillNamePattern } from './skill-format.js';
+import { skillNameRegex as skillNamePattern } from '../../shared/slices/skills/skill-name.js';
 
 export type Role = 'planner' | 'implementer' | 'reviewer';
 export type Transport = 'local' | 'http' | 'sse' | 'builtin';

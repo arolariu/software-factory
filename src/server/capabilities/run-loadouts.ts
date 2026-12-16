@@ -7,9 +7,8 @@ import { builtInServer } from './builtins.js';
 import type { LoadoutStore } from './loadouts.js';
 import type { Role } from './mcp-format.js';
 import type { McpServerStore, ServerSnapshot } from './mcp-store.js';
-import { mapPluginLoadoutFile } from './plugin-format.js';
-import type { PluginStore } from './plugin-store.js';
-import type { SkillStore } from './skill-store.js';
+import { mapPluginLoadoutFile, type PluginStore } from '../slices/plugins/module.js';
+import type { SkillStore } from '../slices/skills/module.js';
 import { canonicalJson, toToolDefinition } from './tool-definitions.js';
 
 export type RunLoadoutRole = Role | 'resolver';

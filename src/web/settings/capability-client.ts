@@ -58,37 +58,8 @@ export async function sendStore<T>(
   return response.status === 204 ? undefined : await response.json() as T;
 }
 
-export async function generateSkill(description: string, signal: AbortSignal, traceContext?: Context): Promise<string> {
-  const parentCtx = traceContext ?? context.active();
-  const result = await sendStore<unknown>('/api/settings/skills/generate', 'POST', { description }, signal, parentCtx);
-  if (typeof result !== 'object' || result === null || Object.keys(result).length !== 1 || !('skillMd' in result) ||
-    typeof result.skillMd !== 'string' || !result.skillMd.trim() || result.skillMd.length > 262_144) {
-    throw new PortalReadError('GENERATION_RESPONSE_INVALID', 502);
-  }
-  return result.skillMd;
-}
-
-export async function generateAgent(description: string, signal: AbortSignal, traceContext?: Context): Promise<string> {
-  const parentCtx = traceContext ?? context.active();
-  const result = await sendStore<unknown>('/api/settings/agents/generate', 'POST', { description }, signal, parentCtx);
-  if (typeof result !== 'object' || result === null || Object.keys(result).length !== 1 || !('agentMd' in result) ||
-    typeof result.agentMd !== 'string' || !result.agentMd.trim() || result.agentMd.length > 262_144) {
-    throw new PortalReadError('GENERATION_RESPONSE_INVALID', 502);
-  }
-  return result.agentMd;
-}
-
-export function downloadTextFile(filename: string, text: string): void {
-  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
+export { downloadTextFile, generateAgent } from '../slices/agents/api.js';
+export { generateSkill } from '../slices/skills/api.js';
 
 // What operating systems and version control leave in a folder. None of it belongs to a skill.
 const clutter = new Set(['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini', '__MACOSX']);

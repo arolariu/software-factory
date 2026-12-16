@@ -3,17 +3,25 @@ import type { ToolListing } from '../../shared/api/capability-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../slices/identity/credentials.js';
-import { assertInstanceOwner } from '../slices/settings/owner.js';
-import { createAgentGitMirror, type AgentGitMirror } from './agent-git.js';
-import { createAgentStore, type AgentStore } from './agent-store.js';
-import { builtInAgents, builtInSkills } from './builtins.js';
+import {
+  builtInAgents,
+  createAgentGitMirror,
+  createAgentStore,
+  type AgentGitMirror,
+  type AgentStore,
+} from '../slices/agents/module.js';
+import { createPluginStore, type PluginStore } from '../slices/plugins/module.js';
+import { assertInstanceOwner } from '../slices/settings/module.js';
+import {
+  builtInSkills,
+  createSkillStore,
+  type SkillStore,
+} from '../slices/skills/module.js';
 import { createLoadoutStore, type LoadoutStore } from './loadouts.js';
 import { listRemoteTools, ListingFailure, type HttpTransport, type ListingReason } from './mcp-listing.js';
 import { createMcpServerStore, type McpServerStore } from './mcp-store.js';
 import { createGuardedTransport } from './network-guard.js';
-import { createPluginStore, type PluginStore } from './plugin-store.js';
 import { createRunLoadoutStore, type RunLoadoutStore } from './run-loadouts.js';
-import { createSkillStore, type SkillStore } from './skill-store.js';
 
 export interface CapabilityStores {
   assertOwner(requester: Requester): void;
@@ -45,18 +53,19 @@ export function createCapabilityStores(options: {
   agentsGit?: AgentGitMirror;
 }): CapabilityStores {
   const { db, vault, release, clock = Date.now, transport = createGuardedTransport(), agentsGitDir, agentsGit } = options;
-  const skills = createSkillStore(db, { clock });
+  const assertOwner = (requester: Requester) => assertInstanceOwner(db, requester);
+  const skills = createSkillStore(db, { assertOwner, clock });
   const git = agentsGit ?? (agentsGitDir ? createAgentGitMirror(agentsGitDir) : undefined);
-  const agents = createAgentStore(db, { clock, ...(git ? { git } : {}) });
+  const agents = createAgentStore(db, { assertOwner, clock, ...(git ? { git } : {}) });
   const servers = createMcpServerStore(db, vault, { clock });
-  const plugins = createPluginStore(db, vault, servers, { clock });
+  const plugins = createPluginStore(db, vault, servers, { assertOwner, clock });
   const loadouts = createLoadoutStore(db, skills, servers, plugins, { clock });
   const runLoadouts = createRunLoadoutStore(db, { skills, plugins, servers, loadouts, now: clock });
   skills.seedBuiltIns(builtInSkills, release);
   agents.seedBuiltIns(builtInAgents, release);
   servers.seedBuiltIn(release);
   return {
-    assertOwner: (requester) => assertInstanceOwner(db, requester),
+    assertOwner,
     skills,
     agents,
     servers,

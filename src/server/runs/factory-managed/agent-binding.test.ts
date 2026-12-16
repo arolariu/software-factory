@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { builtInAgentPackages, type BuiltInAgentPackage } from '../../capabilities/builtins.js';
+import { builtInAgentPackages, type BuiltInAgentPackage } from '../../slices/agents/module.js';
 import { localPassKinds, type LocalPassKind } from '../types.js';
 import { buildPhaseSessionAgentConfig, resolvePhaseAgent } from './agent-binding.js';
 

@@ -7,8 +7,8 @@ import { recordAudit } from './audit.js';
 import { builtInServer, requiredTools } from './builtins.js';
 import type { Role } from './mcp-format.js';
 import type { McpServerStore, ServerSnapshot } from './mcp-store.js';
-import type { PluginStore } from './plugin-store.js';
-import type { SkillStore } from './skill-store.js';
+import type { PluginStore } from '../slices/plugins/module.js';
+import type { SkillStore } from '../slices/skills/module.js';
 
 type SkillVersions = ReturnType<SkillStore['latestVersions']>;
 type PluginVersions = ReturnType<PluginStore['latestVersions']>;

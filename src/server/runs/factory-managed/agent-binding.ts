@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { parseAgentMd } from '../../../shared/agent-format.js';
-import { builtInAgentPackages, type BuiltInAgentPackage } from '../../capabilities/builtins.js';
+import { parseAgentMd } from '../../../shared/slices/agents/format.js';
+import { builtInAgentPackages, type BuiltInAgentPackage } from '../../slices/agents/module.js';
 import type { LocalPassKind } from '../types.js';
 
 export interface PhaseScript {
