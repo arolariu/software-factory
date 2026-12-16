@@ -11,14 +11,14 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../portal-read.js';
+  import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../shell/http/client.js';
   import { timeRangeLabel, timeRanges } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import Coverage from '../shell/Coverage.svelte';
+  import Coverage from '../shell/ui/Coverage.svelte';
   import { useShell } from '../shell/context.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import SignedOutPanel from '../shell/SignedOutPanel.svelte';
-  import { trackAction } from '../telemetry/actions.js';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { scopeContextLabel } from '../work/scope-sync.js';
   import InsightsAnalytics from './InsightsAnalytics.svelte';
   import InsightsRunsDrawer from './InsightsRunsDrawer.svelte';

@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import AppShell from '../AppShell.svelte';
+import AppShell from '../shell/AppShell.svelte';
 import { shellContext } from '../shell/context.js';
 import type { RunsOverview } from './control-room-client.js';
 import RunsPage from './RunsPage.svelte';

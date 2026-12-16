@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -206,11 +206,22 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('enforces zero violations on live migrated paths src/shared/core and src/server/core', () => {
+  it('enforces zero violations on live migrated paths src/shared/core, src/server/core, and src/web/shell', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/http/client.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/AppShell.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/instrumentation.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/transport.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/bootstrap.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/ui/ReportFrame.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/format'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/status'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/telemetry'))).toBe(false);
     expect(scanArchitectureViolations({
       rootDir: repoRoot,
-      scopedDirs: ['src/shared/core', 'src/server/core'],
+      scopedDirs: ['src/shared/core', 'src/server/core', 'src/web/shell'],
     })).toEqual([]);
   });
 });

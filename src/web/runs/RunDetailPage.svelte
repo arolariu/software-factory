@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import MarkdownPreview from '../format/MarkdownPreview.svelte';
-  import When from '../format/When.svelte';
-  import { accessProblem, PortalReadError, problemCode, requestVersion } from '../portal-read.js';
+  import MarkdownPreview from '../shell/ui/MarkdownPreview.svelte';
+  import When from '../shell/ui/When.svelte';
+  import { accessProblem, PortalReadError, problemCode, requestVersion } from '../shell/http/client.js';
   import { useShell } from '../shell/context.js';
-  import { icons } from '../shell/icons.js';
-  import { tabKeys } from '../shell/keys.js';
-  import SignedOutPanel from '../shell/SignedOutPanel.svelte';
-  import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../status/families.js';
-  import StatusChip from '../status/StatusChip.svelte';
-  import { trackAction } from '../telemetry/actions.js';
+  import { icons } from '../shell/ui/icons.js';
+  import { tabKeys } from '../shell/ui/keys.js';
+  import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
+  import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../shell/ui/status-families.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { plural } from '../work/scope-sync.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
   import {

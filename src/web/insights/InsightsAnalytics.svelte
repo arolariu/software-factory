@@ -1,8 +1,8 @@
 <script lang="ts">
   import { modelProvider, modelProviders } from '../../shared/analytics.js';
-  import { formatAiCreditsUsdEstimate } from '../format/units.js';
-  import { keyboardScroll } from '../shell/keys.js';
-  import ShareRing from '../shell/ShareRing.svelte';
+  import { formatAiCreditsUsdEstimate } from '../shell/ui/units.js';
+  import { keyboardScroll } from '../shell/ui/keys.js';
+  import ShareRing from '../shell/ui/ShareRing.svelte';
   import { plural } from '../work/scope-sync.js';
   import InsightsDistribution from './InsightsDistribution.svelte';
   import InsightsSankey from './InsightsSankey.svelte';

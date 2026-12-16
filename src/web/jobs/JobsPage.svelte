@@ -13,16 +13,16 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { lineDiff } from '../../shared/line-diff.js';
-  import PaneDivider from '../shell/PaneDivider.svelte';
-  import { tabKeys } from '../shell/keys.js';
+  import PaneDivider from '../shell/layout/PaneDivider.svelte';
+  import { tabKeys } from '../shell/ui/keys.js';
   import { useShell } from '../shell/context.js';
   import JobRunEvidence from './JobRunEvidence.svelte';
-  import { readCopilotCatalog } from '../portal-read.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import { icons } from '../shell/icons.js';
-  import { pageTitles } from '../shell/routes.js';
-  import StatusChip from '../status/StatusChip.svelte';
-  import { trackAction } from '../telemetry/actions.js';
+  import { readCopilotCatalog } from '../shell/http/client.js';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import { icons } from '../shell/ui/icons.js';
+  import { pageTitles } from '../shell/routing/routes.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import {
     acknowledgeBranchDrift,
     createJob,

@@ -2,10 +2,10 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { accessProblem } from '../portal-read.js';
+import { accessProblem } from '../shell/http/client.js';
 import { shellContext } from '../shell/context.js';
-import ToastHost from '../shell/ToastHost.svelte';
-import { createToastQueue } from '../shell/toasts.svelte.js';
+import ToastHost from '../shell/feedback/ToastHost.svelte';
+import { createToastQueue } from '../shell/feedback/toasts.svelte.js';
 import RunLaunch from './RunLaunch.svelte';
 
 type Options = ApiDto<'runOptions'>;

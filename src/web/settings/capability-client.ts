@@ -1,8 +1,8 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { SkillFile } from '../../shared/api/capability-schemas.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { PortalReadError, readPortal } from '../portal-read.js';
-import { tracedFetch } from '../telemetry/fetch.js';
+import { PortalReadError, readPortal } from '../shell/http/client.js';
+import { tracedFetch } from '../shell/telemetry/fetch.js';
 
 export interface SelectedFile {
   path: string;

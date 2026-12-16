@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pieceStatus, type PieceLike } from '../status/families.js';
+  import { pieceStatus, type PieceLike } from '../shell/ui/status-families.js';
 
   type PieceSegment = PieceLike & { id: string; ordinal: number; title: string };
   const { pieces }: { pieces: readonly PieceSegment[] } = $props();

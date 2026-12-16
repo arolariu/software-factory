@@ -1,6 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
-import { tracedFetch } from '../telemetry/fetch.js';
+import { tracedFetch } from '../shell/telemetry/fetch.js';
 import type {
   ArtifactBranchDriftResponse,
   CreateJobRequest,

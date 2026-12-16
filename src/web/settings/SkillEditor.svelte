@@ -16,9 +16,9 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import type { SkillFile } from '../../shared/api/capability-schemas.js';
-  import { problemCode, problemFields } from '../portal-read.js';
-  import { safeMarkdown } from '../markdown.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { problemCode, problemFields } from '../shell/http/client.js';
+  import { safeMarkdown } from '../shell/ui/markdown.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
   const { files, originals, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false, submitLabel = 'Save' }: {

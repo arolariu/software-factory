@@ -2,8 +2,8 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { accessProblem } from '../portal-read.js';
-import type { Family } from '../status/families.js';
+import { accessProblem } from '../shell/http/client.js';
+import type { Family } from '../shell/ui/status-families.js';
 import ActiveRuns from './ActiveRuns.svelte';
 
 type Row = ApiDto<'runs'>['items'][number];

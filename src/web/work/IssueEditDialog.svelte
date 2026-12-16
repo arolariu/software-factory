@@ -2,10 +2,10 @@
   import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { safeMarkdown } from '../markdown.js';
-  import { PortalReadError, problemCode, readPortal } from '../portal-read.js';
+  import { safeMarkdown } from '../shell/ui/markdown.js';
+  import { PortalReadError, problemCode, readPortal } from '../shell/http/client.js';
   import { useShell } from '../shell/context.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
 

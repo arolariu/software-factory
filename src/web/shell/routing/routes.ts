@@ -1,0 +1,202 @@
+import { OPAQUE_ID_PATTERN } from '../../../shared/core/constants.js';
+import type { IconName } from '../ui/icons.js';
+
+/** Identifier for every top-level portal page resolved by {@link routeOf}. */
+export type PageId =
+  | 'overview' | 'runs' | 'run-detail' | 'issues' | 'pull-requests' | 'insights'
+  | 'workbench' | 'active-sessions' | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'runners' | 'not-found';
+
+/** Identifier for every primary navigation link rendered in the left rail. */
+export type RailId = 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings';
+
+/** Sub-view identifier for `/connections/:connectionId/:view` workbench routes. */
+export type WorkbenchView = 'issues' | 'pull-requests' | 'runs';
+
+/** Normalized route descriptor computed from a portal `URL`. */
+export interface Route {
+  page: PageId;
+  rail: RailId | null;
+  title: string;                 // the page's h1, and the document title before " · Software Factory"
+  scoped: boolean;               // the page narrows by ?repo=
+  connectionId: string | null;   // a workbench path's connection, decoded
+  view: WorkbenchView | null;    // a workbench path's view
+  runId: string | null;          // a /runs/:runId path's run id, decoded
+}
+
+/** Metadata for a single navigation link in the shell rail. */
+export interface RailEntry { id: RailId; label: string; icon: IconName; group: 'work' | 'factory' }
+
+/** Scope and connection state used to compute canonical rail `href` targets. */
+export interface RailTargets {
+  scope: string | null;                                        // a repository ID; null for all repositories
+  connections: readonly { id: string; repoId: string }[];
+  lastConnectionId: string | null;
+}
+
+/** Ordered list of all work and factory navigation items in the portal rail. */
+export const railEntries: readonly RailEntry[] = [
+  { id: 'overview', label: 'Overview', icon: 'overview', group: 'work' },
+  { id: 'runs', label: 'Runs', icon: 'runs', group: 'work' },
+  { id: 'issues', label: 'Issues', icon: 'issues', group: 'work' },
+  { id: 'pull-requests', label: 'Pull requests', icon: 'pull-requests', group: 'work' },
+  { id: 'insights', label: 'Insights', icon: 'insights', group: 'work' },
+  { id: 'information', label: 'Information', icon: 'information', group: 'factory' },
+  { id: 'jobs', label: 'Jobs', icon: 'jobs', group: 'factory' },
+  { id: 'agents', label: 'Agents', icon: 'agents', group: 'factory' },
+  { id: 'plugins', label: 'Plugins', icon: 'plugins', group: 'factory' },
+  { id: 'skills', label: 'Skills', icon: 'skills', group: 'factory' },
+  { id: 'mcp-servers', label: 'MCP servers', icon: 'mcp-servers', group: 'factory' },
+  { id: 'runners', label: 'Runners', icon: 'runners', group: 'factory' },
+  { id: 'settings', label: 'Settings', icon: 'settings', group: 'factory' },
+];
+
+/** Canonical `<h1>` and document title prefix for each non-workbench page. */
+export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> = {
+  overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
+  insights: 'Insights', 'active-sessions': 'Active Sessions', information: 'Information', jobs: 'Jobs', settings: 'Settings',
+  agents: 'Agents', plugins: 'Plugins', skills: 'Skills', 'mcp-servers': 'MCP servers', runners: 'Runners', 'not-found': 'Page not found',
+};
+
+/** Canonical `<h1>` and document title prefix for each workbench sub-view. */
+export const viewTitles: Readonly<Record<WorkbenchView, string>> = { issues: 'Issues', 'pull-requests': 'Pull requests', runs: 'Active runs' };
+
+const page = (id: Exclude<PageId, 'workbench'>, rail: RailId | null, scoped = false, runId: string | null = null): Route =>
+  ({ page: id, rail, title: pageTitles[id], scoped, connectionId: null, view: null, runId });
+const settings = page('settings', 'settings');
+
+/** Tab identifiers inside the Settings page. */
+export type SettingsTab = 'connections' | 'agentic' | 'runtimes';
+
+const settingsLinks = new Map<string, SettingsTab | 'shortcuts'>([
+  ['connections', 'connections'], ['agentic', 'agentic'], ['crew', 'agentic'], ['loadouts', 'agentic'],
+  ['runtimes', 'runtimes'], ['compute', 'runtimes'], ['team-runs', 'runtimes'], ['runners', 'runtimes'],
+  ['preferences', 'shortcuts'], ['keyboard-shortcuts', 'shortcuts'],
+]);
+
+/** Maps a URL hash fragment on `/settings` to its target {@link SettingsTab} or `'shortcuts'` dialog. */
+export function settingsSection(hash: string) {
+  return settingsLinks.get(hash.replace(/^#/, '').toLowerCase()) ?? null;
+}
+
+const overview = page('overview', 'overview', true);
+const insights = page('insights', 'insights', true);
+const pages = new Map<string, Route>([
+  ['/', overview],
+  ['/overview', overview],
+  ['/runs', page('runs', 'runs', true)],
+  ['/issues', page('issues', 'issues', true)],
+  ['/pull-requests', page('pull-requests', 'pull-requests', true)],
+  ['/insights', insights],
+  ['/statistics', insights],
+  ['/active-sessions', page('active-sessions', 'runs', true)],
+  ['/information', page('information', 'information')],
+  ['/jobs', page('jobs', 'jobs')],
+  ['/settings/jobs', page('jobs', 'jobs')],
+  ['/plugins', page('plugins', 'plugins')],
+  ['/settings/plugins', page('plugins', 'plugins')],
+  ['/setup', settings],
+  ['/settings', settings],
+  ['/settings/factory', settings],
+  ['/settings/copilot', settings],
+  ['/settings/repository', settings],
+  ['/settings/agents', page('agents', 'agents')],
+  ['/settings/skills', page('skills', 'skills')],
+  ['/settings/mcp-servers', page('mcp-servers', 'mcp-servers')],
+  ['/settings/runners', page('runners', 'runners')],
+]);
+const notFound = page('not-found', null);
+const views = new Map<string, Pick<Route, 'rail'> & { view: WorkbenchView }>([
+  ['issues', { view: 'issues', rail: 'issues' }],
+  ['tasks', { view: 'issues', rail: 'issues' }],
+  ['pull-requests', { view: 'pull-requests', rail: 'pull-requests' }],
+  ['runs', { view: 'runs', rail: 'runs' }],
+]);
+const runDetailPath = /^\/runs\/([^/]+)$/;
+const workbenchPath = /^\/connections(?:\/([^/]+)(?:\/([^/]+))?)?$/;
+const opaquePattern = new RegExp(OPAQUE_ID_PATTERN);
+
+function decodeOpaque(segment: string): string | null {
+  try {
+    const id = decodeURIComponent(segment);
+    return opaquePattern.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolves a portal `URL` into its normalized {@link Route} descriptor. */
+export function routeOf(url: URL): Route {
+  const path = url.pathname.length > 1 ? url.pathname.replace(/\/$/, '') : url.pathname;
+  const fixed = pages.get(path);
+  if (fixed) return { ...fixed };
+  const runMatch = runDetailPath.exec(path);
+  if (runMatch) {
+    const runId = decodeOpaque(runMatch[1]!);
+    return runId ? page('run-detail', 'runs', false, runId) : { ...notFound };
+  }
+  const match = workbenchPath.exec(path);
+  const [, segment, name = 'issues'] = match ?? [];
+  const view = match && views.get(name);
+  const connectionId = segment === undefined ? null : decodeOpaque(segment);
+  if (!view || (segment !== undefined && connectionId === null)) return { ...notFound };
+  return { page: 'workbench', rail: view.rail, title: viewTitles[view.view], scoped: false, connectionId, view: view.view, runId: null };
+}
+
+const narrowed = (path: string, scope: string | null) => scope === null ? path : `${path}?repo=${encodeURIComponent(scope)}`;
+
+/** Computes the canonical destination `href` for a rail link given the active repository scope. */
+export function railHref(id: RailId, { scope }: RailTargets): string {
+  switch (id) {
+    case 'overview': return narrowed('/overview', scope);
+    case 'runs': return narrowed('/runs', scope);
+    case 'issues': return narrowed('/issues', scope);
+    case 'pull-requests': return narrowed('/pull-requests', scope);
+    case 'insights': return narrowed('/insights', scope);
+    case 'information': return '/information';
+    case 'jobs': return '/jobs';
+    case 'agents': return '/settings/agents';
+    case 'plugins': return '/settings/plugins';
+    case 'skills': return '/settings/skills';
+    case 'mcp-servers': return '/settings/mcp-servers';
+    case 'runners': return '/settings/runners';
+    case 'settings': return '/settings';
+  }
+}
+
+/** Builds an encoded `/connections/:connectionId/:view` path with an optional `?state=` filter. */
+export function workbenchHref(connectionId: string, view: WorkbenchView, state?: string): string {
+  const path = `/connections/${encodeURIComponent(connectionId)}/${view}`;
+  return state === undefined ? path : `${path}?state=${encodeURIComponent(state)}`;
+}
+
+/** Extracts the decoded `connectionId` from a stored `factory.last-workbench` path, or `null` if invalid. */
+export function lastConnectionOf(saved: string | null): string | null {
+  return saved?.startsWith('/connections/') ? routeOf(new URL(saved, location.origin)).connectionId : null;
+}
+
+/** Maps a portal `URL` to a low-cardinality route template suitable for telemetry attributes. */
+export function routeTemplateOf(url: URL): string {
+  const route = routeOf(url);
+  switch (route.page) {
+    case 'overview': return '/overview';
+    case 'runs': return '/runs';
+    case 'run-detail': return '/runs/:runId';
+    case 'issues': return '/issues';
+    case 'pull-requests': return '/pull-requests';
+    case 'insights': return '/insights';
+    case 'active-sessions': return '/active-sessions';
+    case 'information': return '/information';
+    case 'jobs': return '/jobs';
+    case 'agents': return '/settings/agents';
+    case 'plugins': return '/settings/plugins';
+    case 'skills': return '/settings/skills';
+    case 'mcp-servers': return '/settings/mcp-servers';
+    case 'runners': return '/settings/runners';
+    case 'settings': return '/settings';
+    case 'workbench':
+      return route.connectionId !== null
+        ? `/connections/:connectionId/${route.view ?? 'issues'}`
+        : '/connections';
+    case 'not-found': return '/not-found';
+  }
+}

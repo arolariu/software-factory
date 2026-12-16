@@ -2,10 +2,10 @@
   import type {
     PluginDetail, PluginFile, PluginPartKind, PluginVersionFiles,
   } from '../../shared/api/plugin-schemas.js';
-  import { safeMarkdown } from '../markdown.js';
-  import FileTree from '../shell/FileTree.svelte';
-  import PaneDivider from '../shell/PaneDivider.svelte';
-  import { tabKeys } from '../shell/keys.js';
+  import { safeMarkdown } from '../shell/ui/markdown.js';
+  import FileTree from '../shell/ui/FileTree.svelte';
+  import PaneDivider from '../shell/layout/PaneDivider.svelte';
+  import { tabKeys } from '../shell/ui/keys.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import { formatByteCount, starterFileStub } from './plugin-client.js';
   import { estimateFileBytes } from './skills-infographic.js';

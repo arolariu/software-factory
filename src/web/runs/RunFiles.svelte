@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { problemCode } from '../portal-read.js';
-  import FileTree from '../shell/FileTree.svelte';
+  import { problemCode } from '../shell/http/client.js';
+  import FileTree from '../shell/ui/FileTree.svelte';
   import { readRunPullFile } from './run-api.js';
   import type { LivePull } from './run-detail-model.js';
 

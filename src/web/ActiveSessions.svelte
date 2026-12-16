@@ -1,16 +1,16 @@
 <script lang="ts">
   import type { ActiveSessionSummary, ApiDto } from '../shared/api/schemas.js';
-  import { formatAiCredits, formatUsage } from './format/units.js';
-  import When from './format/When.svelte';
-  import { readPortal, requestVersion } from './portal-read.js';
+  import { formatAiCredits, formatUsage } from './shell/ui/units.js';
+  import When from './shell/ui/When.svelte';
+  import { readPortal, requestVersion } from './shell/http/client.js';
   import { readActiveSessions } from './report-read.svelte.js';
-  import ReportFrame from './ReportFrame.svelte';
-  import Coverage from './shell/Coverage.svelte';
+  import ReportFrame from './shell/ui/ReportFrame.svelte';
+  import Coverage from './shell/ui/Coverage.svelte';
   import { useShell } from './shell/context.js';
-  import { listKeys } from './shell/keys.js';
-  import { pageTitles } from './shell/routes.js';
-  import { agentStatus, taskStatus } from './status/families.js';
-  import StatusChip from './status/StatusChip.svelte';
+  import { listKeys } from './shell/ui/keys.js';
+  import { pageTitles } from './shell/routing/routes.js';
+  import { agentStatus, taskStatus } from './shell/ui/status-families.js';
+  import StatusChip from './shell/ui/StatusChip.svelte';
 
   const shell = useShell();
 

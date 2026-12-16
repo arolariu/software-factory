@@ -8,15 +8,15 @@
     RunnersResponseDto,
     RunnerSummaryDto,
   } from '../../shared/api/byoc-schemas.js';
-  import When from '../format/When.svelte';
-  import { requestVersion } from '../portal-read.js';
+  import When from '../shell/ui/When.svelte';
+  import { requestVersion } from '../shell/http/client.js';
   import { useShell } from '../shell/context.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import { pageTitles } from '../shell/routes.js';
-  import type { Status } from '../status/families.js';
-  import StatusChip from '../status/StatusChip.svelte';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import { pageTitles } from '../shell/routing/routes.js';
+  import type { Status } from '../shell/ui/status-families.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
   import RelaySettings from './RelaySettings.svelte';
-  import { trackAction } from '../telemetry/actions.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import {
     cancelRunnerCopilotGrant,
     cancelRunnerPairing,

@@ -1,7 +1,7 @@
 import { tick, unmount } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import { mountPortal } from './main.js';
-import { getBrowserTelemetry } from './telemetry/bootstrap.js';
+import { getBrowserTelemetry } from './shell/telemetry/bootstrap/bootstrap.js';
 
 function stubFetch() {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {

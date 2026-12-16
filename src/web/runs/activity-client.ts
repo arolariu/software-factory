@@ -1,8 +1,8 @@
 import { context, SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { PortalReadError, readPortal } from '../portal-read.js';
-import { BROWSER_TRACER_NAME, getBrowserTelemetry, setSpanSafeError } from '../telemetry/bootstrap.js';
-import { logUiEvent } from '../telemetry/logger.js';
+import { PortalReadError, readPortal } from '../shell/http/client.js';
+import { BROWSER_TRACER_NAME, getBrowserTelemetry, setSpanSafeError } from '../shell/telemetry/bootstrap/bootstrap.js';
+import { logUiEvent } from '../shell/telemetry/logger.js';
 
 export type ActivityConnectionState = 'connecting' | 'live' | 'reconnecting' | 'polling' | 'closed';
 

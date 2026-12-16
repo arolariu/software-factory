@@ -27,10 +27,10 @@
     sanitizeAttachmentDisplayName, type AttachmentUploadResponse,
   } from '../../shared/attachments.js';
   import { classifyDraftFailure, draftFailureMessage, type DraftFailureCategory } from '../../shared/work-item-draft.js';
-  import MarkdownPreview from '../format/MarkdownPreview.svelte';
-  import When from '../format/When.svelte';
-  import { sanitizeHtml } from '../markdown.js';
-  import { problemCode, readPortal, requestVersion } from '../portal-read.js';
+  import MarkdownPreview from '../shell/ui/MarkdownPreview.svelte';
+  import When from '../shell/ui/When.svelte';
+  import { sanitizeHtml } from '../shell/ui/markdown.js';
+  import { problemCode, readPortal, requestVersion } from '../shell/http/client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import {
     isRunTerminal, mirroredDeviceLabel, readRunsOverview, type ControlRoomRun,
@@ -40,16 +40,16 @@
   } from '../runs/run-api.js';
   import RunLaunch from '../runs/RunLaunch.svelte';
   import { reasonText } from '../runs/labels.js';
-  import Coverage from '../shell/Coverage.svelte';
+  import Coverage from '../shell/ui/Coverage.svelte';
   import { useShell } from '../shell/context.js';
-  import { icons } from '../shell/icons.js';
-  import { listKeys } from '../shell/keys.js';
-  import { trackAction } from '../telemetry/actions.js';
-  import { tracedFetch } from '../telemetry/fetch.js';
-  import { logUiEvent } from '../telemetry/logger.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import SignedOutPanel from '../shell/SignedOutPanel.svelte';
-  import StatusChip from '../status/StatusChip.svelte';
+  import { icons } from '../shell/ui/icons.js';
+  import { listKeys } from '../shell/ui/keys.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
+  import { tracedFetch } from '../shell/telemetry/fetch.js';
+  import { logUiEvent } from '../shell/telemetry/logger.js';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
   import CustomRunDialog from './CustomRunDialog.svelte';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';

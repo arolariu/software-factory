@@ -12,7 +12,7 @@ import type {
   UpdateRunnerBody,
 } from '../../shared/api/byoc-schemas.js';
 import type { ApiDto, ApiProblem } from '../../shared/api/schemas.js';
-import { tracedFetch } from '../telemetry/fetch.js';
+import { tracedFetch } from '../shell/telemetry/fetch.js';
 
 export interface RunnerFieldProblem {
   field: string;

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { PortalReadError, problemFields } from '../portal-read.js';
+import { PortalReadError, problemFields } from '../shell/http/client.js';
 import {
   downloadTextFile, fieldMessage, generateAgent, listingMessage, pickSkillFiles, readSelection, readStore, selectionProblem,
   sendStore, toSkillFiles, type PickedFile,

@@ -4,7 +4,7 @@ import { page } from 'vitest/browser';
 import type {
   ImportResult, McpServerDetail, McpServerRow, McpServerVersion, SecretStatus, ToolDto, ToolListing,
 } from '../../shared/api/capability-schemas.js';
-import AppShell from '../AppShell.svelte';
+import AppShell from '../shell/AppShell.svelte';
 import { fieldMessage } from './capability-client.js';
 
 let cleanup: (() => Promise<void>) | undefined;

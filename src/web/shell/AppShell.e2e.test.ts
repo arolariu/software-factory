@@ -1,0 +1,934 @@
+import { expect, test, type Page } from '@playwright/test';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { buildArtifactManifest } from '../../shared/artifacts.js';
+import { costBuckets } from '../../shared/analytics.js';
+import { buildApp } from '../../server/core/app.js';
+import { createConfiguredPortal } from '../../server/identity/portal.js';
+import { openCredentialVault } from '../../server/identity/credentials.js';
+import { createRegistry } from '../../server/identity/github-hosts.js';
+import { migrate } from '../../server/core/persistence/migrations.js';
+import { openDatabase } from '../../server/core/persistence/open.js';
+import type { RunDetail, RunsOverview } from '../runs/control-room-client.js';
+
+const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
+
+async function fitsEachWidth(page: Page, name: string) {
+  for (const width of [1440, 1080, 616, 390, 320]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 720 });
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(await page.evaluate(scrollsSideways), `${name} at ${width} CSS px`).toBe(false);
+  }
+}
+
+test('serves the signed-out shell at a direct link without fixtures or horizontal overflow', async ({ page }) => {
+  const response = await page.goto('/connections/example/issues');
+  expect(response?.status()).toBe(200);
+  const rail = page.getByRole('navigation', { name: 'Factory' });
+  await expect(rail.getByRole('link', { name: 'Issues', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('heading', { level: 1, name: 'Issues', exact: true })).toBeVisible();
+  await expect(page.getByText('Signed out. Use Settings to sign in.')).toBeVisible();
+  await expect(page.getByRole('banner')).toBeVisible();
+  await expect(page.getByRole('contentinfo')).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to workspace' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('main')).toBeFocused();
+  await fitsEachWidth(page, 'The workbench');
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await rail.getByRole('link', { name: 'Insights', exact: true }).click();
+  await expect(page).toHaveURL(/\/insights$/);
+  await expect(page).toHaveTitle('Insights · Software Factory');
+  await expect(page.locator('body')).not.toContainText('Welcome to Vite');
+  await fitsEachWidth(page, 'Insights');
+  await page.setViewportSize({ width: 390, height: 720 });
+  const menu = page.getByRole('button', { name: 'Menu' });
+  await menu.click();
+  await expect(rail.getByRole('link', { name: 'Overview', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(rail).toBeHidden();
+  await expect(menu).toBeFocused();
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.goto('/overview');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview', exact: true })).toBeVisible();
+  await fitsEachWidth(page, 'Overview');
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('combobox', { name: 'Go to a page or repository' })).toBeFocused();
+  await page.keyboard.type('ins');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/insights$/);
+});
+
+test('keeps shortcuts, pairing and alternate entry points usable without signing in', async ({ page }) => {
+  await page.goto('/setup');
+  await expect(page.getByLabel('Host pairing code')).toBeVisible();
+  const shortcuts = page.getByRole('contentinfo').getByRole('button', { name: 'Keyboard shortcuts' });
+  await shortcuts.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(shortcuts).toBeFocused();
+  await fitsEachWidth(page, 'Setup');
+  for (const [url, name] of [['/active-sessions', 'Active Sessions'], ['/missing', 'Page not found']] as const) {
+    await page.goto(url);
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+    await fitsEachWidth(page, name);
+  }
+});
+
+async function reviewedQueue(page: Page) {
+  const head = 'a'.repeat(40);
+  const at = '2026-12-10T09:00:00.000Z';
+  const repositoryUrl = 'https://github.com/contoso/catalog-api';
+  const connection = {
+    id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', repositoryUrl, provider: 'github',
+    host: 'github.com', accountLabel: 'owner', access: 'checked', state: 'connected',
+  };
+  const pull = { number: 84, url: `${repositoryUrl}/pull/84` };
+  const run: RunsOverview['runs'][number] = {
+    runId: 'run-42', workItemKey: '42', issueUrl: `${repositoryUrl}/issues/42`,
+    title: `Check manifest ${'longIdentifier'.repeat(10)}`, repoId: 'r1', connectionId: 'c1', repoName: connection.name,
+    state: 'working', stage: 'build', workMode: 'github_managed', liveSessions: 1, attention: null, pendingItems: [],
+    plannerModel: 'gpt-5', pull: { ...pull, status: 'draft' }, pieces: [], createdAt: at, updatedAt: at,
+    usage: { measured: 0, unmeasuredSessions: 1, premiumRequests: null },
+    hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+  };
+  const overview: RunsOverview = {
+    days: 30, repositories: [{ id: 'r1', connectionId: 'c1', name: connection.name, provider: 'github' }],
+    unchecked: [], runs: [run], summary: {
+      runsInFlight: 1, activeSessions: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null,
+      prsOpened: 1, prsMerged: 0, prsClosedUnmerged: 0, credits: run.usage,
+      medianCreditsPerMergedPr: { value: null, sampleSize: 0 }, dailyCredits: [], dailyRunsInFlight: [], models: [],
+      friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+    },
+  };
+  const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
+  const model = { model: 'gpt-5', reasoningEffort: null };
+  const detail: RunDetail = {
+    run: { ...run, pieceCounts: {} }, pull, meta: { connectionId: 'c1', repoId: 'r1', repoName: connection.name, startedBy: 'owner', createdAt: at },
+    planner: model, implementer: model, reviewer: { ...model, sameFamily: true }, conflictStage: null,
+    attention: null, pendingItems: [], plan: null, previousPlan: null, revisions: [], revisionsLeft: 1,
+    pieces: [], sessions: [], actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: off },
+    activity: [], observedAt: at,
+  };
+  const issue = {
+    key: '42', title: run.title, url: run.issueUrl, state: 'open', createdAt: at, author: null,
+    assignees: [], revision: 'rev-1', taskId: null, linkedPr: null, run: { runId: run.runId, relation: 'parent' },
+    launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+  };
+  const path = `src/${'manifest-'.repeat(12)}check.ts`;
+  const aggregate = {
+    runs: 1, measuredRuns: 1, sessions: 2, credits: 0, averageCreditsPerRun: 0,
+    premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 1,
+  };
+  let headSha = head;
+  await page.route('**/api/**', (route) => {
+    const url = new URL(route.request().url());
+    const json = (body: unknown) => route.fulfill({ json: body });
+    const fileId = (headSha === head ? '1' : '2').repeat(64);
+    const baseSnapshot = 'c'.repeat(64);
+    const fileProof = (headSha === head ? '3' : '4').repeat(64);
+    const snapshot = { fetchedAt: at, freshness: 'current', nextCursor: null };
+    switch (url.pathname) {
+      case '/api/me': return json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+      case '/api/auth/csrf': return json({ csrfToken: 'fixture' });
+      case '/api/connections': return json({ items: [connection] });
+      case '/api/connections/c1/issues': return json({ ...snapshot, items: [issue] });
+      case '/api/connections/c1/issues/42': return json({
+        issue, description: { format: 'markdown', content: 'Schema checks' }, comments: { items: [], nextCursor: null },
+      });
+      case '/api/connections/c1/pull-requests': return json({ ...snapshot, items: [{
+        key: '84', title: run.title, url: pull.url, state: 'active', draft: true, origin: 'factory',
+        sourceBranch: 'change', targetBranch: 'main', author: null, session: null,
+      }] });
+      case '/api/runs': return json(overview);
+      case '/api/insights': return json({
+        range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
+        models: [{ model: 'gpt-5', ...aggregate }], stages: [{ stage: 'implementation', ...aggregate }],
+        modelStages: [{ model: 'gpt-5', stage: 'implementation', ...aggregate }],
+        costBuckets: costBuckets.map((bucket, i) => ({ ...bucket, runs: i ? 0 : 1, credits: 0 })),
+      });
+      case '/api/insights/runs': return json({
+        items: [{
+          ...run, ...aggregate, models: ['gpt-5'], stages: ['implementation'], wholeRun: aggregate,
+          selection: { ...aggregate, byModelStage: [{ ...aggregate, model: 'gpt-5', stage: 'implementation' }] },
+        }], nextCursor: null,
+      });
+      case '/api/runs/run-42':
+      case '/api/runs/run-42/refresh': return json(detail);
+      case '/api/runs/run-42/pull': return json({ pull: {
+        ...pull, title: 'Schema checks', headSha, headRef: 'change', baseRef: 'main', draft: true, merged: false, state: 'open',
+        baseSnapshot, files: [{ path, previousPath: null, fileId, fileProof }], filesComplete: true, additions: 1, deletions: 0, changedFiles: 1,
+        checks: { items: [], passed: 0, pending: 0, failed: 0, total: 0 }, documents: { plan: null, adr: null },
+      } });
+      case '/api/runs/run-42/pull/file':
+        if (url.searchParams.get('headSha') !== headSha || url.searchParams.get('fileId') !== fileId ||
+            url.searchParams.get('baseSnapshot') !== baseSnapshot || url.searchParams.get('fileProof') !== fileProof) {
+          return route.fulfill({ status: 409 });
+        }
+        return json({ headSha, fileId, source: { state: 'text', text: headSha === head ? 'First revision' : 'Second revision' },
+          diff: { state: 'unavailable' } });
+      default: return route.fulfill({ status: 401 });
+    }
+  });
+  return { path, advance: () => { headSha = 'b'.repeat(40); } };
+}
+
+test('returns from a reviewed file to the same scoped queue', async ({ page }) => {
+  const fixture = await reviewedQueue(page);
+  await page.goto('/runs?repo=r1');
+  const trigger = page.getByRole('link', { name: /#42 Check manifest/ });
+  const query = page.getByRole('searchbox', { name: 'Search runs' });
+  const checked = page.getByRole('checkbox', { name: 'Select run #42' });
+  await query.fill('manifest');
+  await page.getByLabel('Sort', { exact: true }).selectOption('updated');
+  await checked.check();
+  await fitsEachWidth(page, 'Runs');
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await trigger.press('Enter');
+  await page.getByRole('button', { name: fixture.path }).press('Enter');
+  const files = page.getByRole('region', { name: 'Changed files' });
+  await expect(files).toContainText('First revision');
+  await fitsEachWidth(page, 'Reviewed file');
+  fixture.advance();
+  await page.getByRole('button', { name: 'Check GitHub status' }).press('Enter');
+  await expect(files).toContainText('Second revision');
+  await expect(files).not.toContainText('First revision');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/runs\?repo=r1$/);
+  await expect(trigger).toBeFocused();
+  await expect(query).toHaveValue('manifest');
+  await expect(page.getByLabel('Sort', { exact: true })).toHaveValue('updated');
+  await expect(checked).toBeChecked();
+  expect(await page.evaluate(scrollsSideways)).toBe(false);
+  expect(await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))).not.toMatch(/manifest|revision/i);
+});
+
+test('returns to the chosen Overview range and stage', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.goto('/overview?repo=r1');
+  const range = page.getByLabel('Date range');
+  await range.selectOption('30d');
+  const stage = page.getByRole('button', { name: /^Build 1/ });
+  await stage.click();
+  const trigger = page.getByRole('link', { name: /Check manifest/ });
+  await trigger.press('Enter');
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.goBack();
+  await expect(range).toHaveValue('30d');
+  await expect(stage).toHaveAttribute('aria-pressed', 'true');
+  await expect(trigger).toBeFocused();
+});
+
+test('reopens the selected Insights contributions when returning from a run', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.goto('/insights?repo=r1');
+  await page.getByRole('button', { name: 'Drill into model gpt-5' }).click();
+  const trigger = page.getByRole('link', { name: /Check manifest/ });
+  await trigger.press('Enter');
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('button', { name: 'Remove model filter gpt-5' })).toBeVisible();
+  await expect(trigger).toBeFocused();
+  await fitsEachWidth(page, 'Insights evidence');
+});
+
+test('keeps the focused report control visible above the evidence grid at high zoom', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/insights?repo=r1');
+  await page.getByRole('button', { name: 'Inspect runs (1)' }).click();
+  const dock = page.getByRole('complementary', { name: /Matching runs/ });
+  await expect(dock.getByRole('table', { name: 'Run contributions' })).toBeVisible();
+  for (const [width, height] of [[1080, 720], [540, 360]] as const) {
+    await page.setViewportSize({ width, height });
+    const target = page.getByRole('button', { name: 'Drill into model gpt-5' });
+    await target.evaluate((button) => {
+      button.scrollIntoView({ block: 'end' });
+      button.focus();
+    });
+    await expect(target).toBeFocused();
+    await expect.poll(() => target.evaluate((button) => {
+      const bounds = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(bounds.left + 12, bounds.top + 10));
+    })).toBe(true);
+    await dock.getByRole('button', { name: 'Fold evidence' }).focus();
+  }
+});
+
+for (const queue of ['issues', 'pull-requests']) {
+  test(`restores the filtered ${queue} disclosure and its run link on Back`, async ({ page }) => {
+    await reviewedQueue(page);
+    await page.goto(`/${queue}?repo=r1`);
+    const query = page.getByRole('searchbox');
+    await query.fill('manifest');
+    const title = page.getByRole('button', { name: /Check manifest/ });
+    await title.press('Enter');
+    const trigger = page.getByRole('link', { name: 'Open run', exact: true });
+    await trigger.press('Enter');
+    await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+    await page.goBack();
+    await expect(trigger).toBeFocused();
+    await expect(title).toHaveAttribute('aria-expanded', 'true');
+    if (queue === 'issues') await expect(page.getByRole('region', { name: 'Issue details' })).toContainText('Schema checks');
+    await expect(query).toHaveValue('manifest');
+    await fitsEachWidth(page, queue);
+  });
+}
+
+test('generates and edits a skill before explicitly saving it', async ({ page }) => {
+  const proposal = '---\nname: review-helper\ndescription: Review changes\n---\nReview the diff.';
+  const edited = `${proposal}\nCheck the tests.`;
+  const writes: { path: string; body: unknown }[] = [];
+  const row = {
+    id: 'review-helper-id', name: 'review-helper', origin: 'owner', archived: false, latestVersion: 1,
+    description: 'Review changes', sourceRelease: null, hiddenCharacters: 0, updatedAt: '2026-11-28T09:30:00.000Z',
+  };
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    if (!path.startsWith('/api/')) return route.continue();
+    if (path === '/api/build') return route.fulfill({ json: { revision: null, builtAt: null, runUrl: null } });
+    if (path === '/api/me') return route.fulfill({ json: { user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] } });
+    if (path === '/api/auth/csrf') return route.fulfill({ json: { csrfToken: 'fixture' } });
+    if (path === '/api/settings/skills' && request.method() === 'GET') {
+      return route.fulfill({ json: { items: writes.some((write) => write.path === path) ? [row] : [], nextCursor: null } });
+    }
+    if (path === '/api/settings/skills/generate' && request.method() === 'POST') {
+      writes.push({ path, body: request.postDataJSON() });
+      return route.fulfill({ json: { skillMd: proposal } });
+    }
+    if (path === '/api/settings/skills' && request.method() === 'POST') {
+      writes.push({ path, body: request.postDataJSON() });
+      return route.fulfill({ status: 201, json: {
+        detail: { skill: row, versions: [], references: { defaultLoadouts: 0 } }, version: 1, created: true,
+      } });
+    }
+    return route.fulfill({ status: 401 });
+  });
+  await page.goto('/settings/skills');
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabel('Describe the skill you want Copilot to create').fill('Help review changes.');
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect(page.getByLabel('SKILL.md')).toHaveValue(proposal);
+  expect(writes).toEqual([{ path: '/api/settings/skills/generate', body: { description: 'Help review changes.' } }]);
+  await page.getByLabel('SKILL.md').fill(edited);
+  const stay = page.waitForEvent('dialog').then((dialog) => dialog.dismiss());
+  await page.getByRole('link', { name: 'Information' }).click();
+  await stay;
+  await expect(page.getByLabel('SKILL.md')).toHaveValue(edited);
+  expect(writes).toHaveLength(1);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Saved review-helper v1.');
+  expect(writes).toEqual([
+    { path: '/api/settings/skills/generate', body: { description: 'Help review changes.' } },
+    { path: '/api/settings/skills', body: { files: [{ path: 'SKILL.md', text: edited }] } },
+  ]);
+});
+
+test('publishes the composer through real factory routes and a mocked private GitHub', async ({ page, context }) => {
+      const listener = createServer();
+      await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
+      const port = (listener.address() as { port: number }).port;
+      await new Promise<void>((done, reject) => listener.close((error) => error ? reject(error) : done()));
+      const origin = `http://127.0.0.1:${port}`;
+      const root = mkdtempSync(join(tmpdir(), 'factory-attachment-e2e-'));
+      const db = openDatabase(join(root, 'factory.sqlite'));
+      migrate(db);
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const blob = createHash('sha1').update(`blob ${image.length}\0`).update(image).digest('hex');
+      const files = new Map<string, string>();
+      const commits = ['a'.repeat(40), 'b'.repeat(40)];
+      const baseCommit = 'c'.repeat(40);
+      let headSha = baseCommit;
+      const manifestBytes = Buffer.from(`${JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-artifacts',
+        ownerAlias: 'me',
+        provider: 'github',
+        repositoryId: '91',
+        namespaces: {
+          attachments: { path: 'attachments', immutability: 'append-only' },
+          jobs: { path: 'jobs', immutability: 'versioned-reviewed' },
+          workers: { path: 'workers', immutability: 'versioned-hash-pinned' },
+        },
+        createdAt: '2026-12-09T00:00:00.000Z',
+      }, null, 2)}\n`, 'utf8');
+      const manifestBlobSha = createHash('sha1').update(`blob ${manifestBytes.length}\0`).update(manifestBytes).digest('hex');
+      let pendingPath: string | undefined;
+      let pendingCommit: string | undefined;
+      let published: unknown;
+      const github: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? 'GET';
+        expect(url.origin).toBe('https://api.github.com');
+        expect(new Headers(init?.headers).has('authorization')).toBe(true);
+        if (url.pathname === '/user' && method === 'GET') {
+          return Response.json({ id: 42, login: 'me' });
+        }
+        if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+          return Response.json({ id: 91, node_id: 'R_kgDO91', private: true, name: 'disposable', default_branch: 'main', owner: { id: 42, login: 'me' }, permissions: { push: true } });
+        }
+        if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+          return Response.json({ object: { sha: headSha } });
+        }
+        if (url.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+          expect(JSON.parse(String(init?.body)).content).toBe(image.toString('base64'));
+          return Response.json({ sha: blob }, { status: 201 });
+        }
+        if (url.pathname === '/repos/me/disposable/git/trees' && method === 'POST') {
+          const body = JSON.parse(String(init?.body)) as { tree: { path: string }[] };
+          pendingPath = body.tree[0]!.path;
+          return Response.json({ sha: 'e'.repeat(40) }, { status: 201 });
+        }
+        if (url.pathname === '/repos/me/disposable/git/commits' && method === 'POST') {
+          pendingCommit = commits[files.size]!;
+          return Response.json({ sha: pendingCommit }, { status: 201 });
+        }
+        if (url.pathname === '/graphql' && method === 'POST') {
+          const body = JSON.parse(String(init?.body)) as {
+            variables: {
+              input?: {
+                expectedHeadOid: string;
+                fileChanges: { additions: Array<{ path: string; contents: string }> };
+              };
+              beforeOid?: string;
+              afterOid?: string;
+            };
+          };
+          if (body.variables.input) {
+            expect(body.variables.input.expectedHeadOid).toBe(headSha);
+            const addition = body.variables.input.fileChanges.additions[0]!;
+            expect(addition.contents).toBe(image.toString('base64'));
+            const nextCommit = commits[files.size]!;
+            headSha = nextCommit;
+            files.set(addition.path, nextCommit);
+            return Response.json({ data: { createCommitOnBranch: { commit: { oid: nextCommit } } } });
+          }
+          expect(body.variables.beforeOid).toBe(headSha);
+          headSha = body.variables.afterOid!;
+          if (pendingPath && pendingCommit) files.set(pendingPath, pendingCommit);
+          return Response.json({ data: { updateRefs: { clientMutationId: null } } });
+        }
+        if (url.pathname.endsWith('/git/refs/heads/software-factory-artifacts-me') && method === 'PATCH') {
+          const body = JSON.parse(String(init?.body)) as { sha: string; force: boolean };
+          expect(body.force).toBe(false);
+          headSha = body.sha;
+          if (pendingPath && pendingCommit) files.set(pendingPath, pendingCommit);
+          return Response.json({ object: { sha: headSha } });
+        }
+        const prefix = '/repos/me/disposable/contents/';
+        if (url.pathname.startsWith(prefix) && method === 'GET') {
+          const path = decodeURIComponent(url.pathname.slice(prefix.length));
+          if (path === 'manifest.json') return Response.json({ type: 'file', sha: manifestBlobSha });
+          if (files.get(path) === url.searchParams.get('ref')) return Response.json({ type: 'file', sha: blob });
+          return new Response('', { status: 404 });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+          const cSha = url.pathname.slice('/repos/me/disposable/git/commits/'.length);
+          return Response.json({ sha: cSha, tree: { sha: 'd'.repeat(40) }, parents: [] });
+        }
+        if (url.pathname === `/repos/me/disposable/git/trees/${'d'.repeat(40)}` && method === 'GET') {
+          return Response.json({
+            sha: 'd'.repeat(40),
+            truncated: false,
+            tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }],
+          });
+        }
+        if (url.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}`) {
+          return Response.json({ sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64') });
+        }
+        if (url.pathname === `/repos/me/disposable/git/blobs/${blob}`) {
+          return Response.json({ sha: blob, size: image.length, encoding: 'base64', content: image.toString('base64') });
+        }
+        if (url.pathname === '/repos/me/disposable/issues' && method === 'POST') {
+          published = JSON.parse(String(init?.body));
+          return Response.json({ number: 42, title: 'Document screenshot', created_at: '2026-12-03T22:00:00Z' }, { status: 201 });
+        }
+        if (url.pathname === '/user/installations') {
+          return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+        }
+        if (url.pathname === '/user/installations/13/repositories') return Response.json({ repositories: [{ id: 91 }] });
+        return new Response('', { status: 404 });
+      };
+      const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture-app' }]);
+      const auth = createConfiguredPortal(db, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+        randomBytes(32), github);
+      const server = await buildApp({ db, staticRoot: resolve('dist/web'), build: { revision: null, builtAt: null, runUrl: null },
+        portal: auth.portal });
+      try {
+        const { identity } = auth;
+        const pre = identity.csrf(undefined).sessionId!;
+        const person = { subject: '42', label: 'me', avatarUrl: null,
+          tokens: { accessToken: 'fixture-access', refreshToken: null, expiresAt: null } };
+        const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+        const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person).sessionId!;
+        const principal = identity.resolveRequester(signed)!;
+        const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: 'https://github.com/me/disposable' }, signed, principal);
+        identity.persistAuthorization(signed, connect.pending, connect.registration, {
+          ...person, repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: 'https://github.com/me/disposable' },
+        });
+        const connection = identity.connections(principal).items[0]!;
+        await server.listen({ host: '127.0.0.1', port });
+        await context.addCookies([{ name: 'factory_session', value: signed, url: origin, httpOnly: true, sameSite: 'Lax' }]);
+        const accessCheck = page.waitForResponse((response) => response.url() === `${origin}/api/access-checks`);
+        await page.goto(`${origin}/issues`);
+        await accessCheck;
+        await page.getByRole('button', { name: 'New work item' }).click();
+        await page.getByLabel('Title').fill('Document screenshot');
+        const description = page.getByLabel('Description (Markdown)');
+        await description.fill('Before after');
+        const urls: string[] = [];
+        const receipts: { id: string; url: string; previewUrl: string }[] = [];
+        for (let index = 0; index < 2; index++) {
+          await description.evaluate((element: HTMLTextAreaElement) => {
+            const position = element.value.indexOf('after');
+            element.setSelectionRange(position, position);
+          });
+          const response = page.waitForResponse((result) =>
+            result.url() === `${origin}/api/connections/${connection.id}/attachments` && result.request().method() === 'POST');
+          const chooser = page.waitForEvent('filechooser');
+          await page.getByRole('button', { name: 'Attach screenshot' }).click();
+          await (await chooser).setFiles({ name: 'screen.png', mimeType: 'image/png', buffer: image });
+          const upload = await response;
+          expect(upload.status()).toBe(201);
+          const receipt = await upload.json() as { id: string; url: string; previewUrl: string };
+          receipts.push(receipt);
+          urls.push(receipt.url);
+          await expect.poll(async () => (await description.inputValue()).includes(receipt.url)).toBe(true);
+        }
+        const current = await description.inputValue();
+        await description.fill(current.replace(`![screenshot](${urls[0]})`, ''));
+        const previewResponse = page.waitForResponse((response) => response.url().includes('/preview'));
+        await page.getByRole('button', { name: 'Preview', exact: true }).click();
+        const preview = page.getByRole('img', { name: 'screenshot' });
+        await expect(preview).toHaveAttribute('src', receipts[1]!.previewUrl);
+        await expect.poll(() => preview.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
+        const response = await previewResponse;
+        expect(response.status()).toBe(200);
+        expect(response.headers()).toMatchObject({ 'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        expect((await server.inject({ url: receipts[1]!.previewUrl })).statusCode).toBe(401);
+        const submit = page.waitForRequest((request) =>
+          request.url() === `${origin}/api/connections/${connection.id}/issues` && request.method() === 'POST');
+        const created = page.waitForResponse((response) =>
+          response.url() === `${origin}/api/connections/${connection.id}/issues` && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+        expect((await submit).postDataJSON()).toMatchObject({ attachmentReceiptIds: [receipts[1]!.id] });
+        expect((await created).status()).toBe(201);
+        await expect.poll(() => published).toEqual({ title: 'Document screenshot', body: `Before ![screenshot](${urls[1]})after` });
+        const paths = [...files.keys()];
+        expect(paths).toHaveLength(2);
+        for (const path of paths) {
+          expect(path).toMatch(/^attachments\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/);
+        }
+        expect(headSha).toBe(commits[1]);
+        expect(urls).toEqual(paths.map((path, index) => `https://github.com/me/disposable/raw/${commits[index]}/${path}`));
+        expect(JSON.stringify(published)).not.toContain('fixture-access');
+      } finally {
+        await server.close();
+        await auth.close();
+        db.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+});
+
+test('hydrates a Factory-created work item and mirrored active run across devices, then takes over locally', async ({ page, context }) => {
+      const listener = createServer();
+      await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
+      const port = (listener.address() as { port: number }).port;
+      await new Promise<void>((done, reject) => listener.close((error) => error ? reject(error) : done()));
+      const origin = `http://127.0.0.1:${port}`;
+      const root = mkdtempSync(join(tmpdir(), 'factory-metadata-sync-e2e-'));
+      const db = openDatabase(join(root, 'factory.sqlite'));
+      migrate(db);
+
+      const gitBlobSha = (buf: Buffer) => createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+      const initialCommitSha = '1'.repeat(40);
+      const takeoverCommitSha = '2'.repeat(40);
+      const rootTreeSha = '3'.repeat(40);
+      const runId = 'run-cross-42';
+
+      const manifestBytes = Buffer.from(`${JSON.stringify(buildArtifactManifest({
+        ownerAlias: 'me',
+        provider: 'github',
+        repositoryId: '91',
+        createdAt: '2026-12-10T00:00:00.000Z',
+      }), null, 2)}\n`, 'utf8');
+      const manifestBlobSha = gitBlobSha(manifestBytes);
+
+      const workItemBytes = Buffer.from(`${JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-work-item',
+        provider: 'github',
+        repositoryId: '91',
+        workItemKey: '42',
+        issueUrl: 'https://github.com/me/disposable/issues/42',
+        title: 'Cross-device hydrated work item',
+        createdInFactory: true,
+        origin: 'composer',
+        createdAt: '2026-12-10T09:00:00.000Z',
+        updatedAt: '2026-12-10T09:05:00.000Z',
+        createdBy: {
+          ownerAlias: 'me',
+          deviceId: 'remote-work-laptop',
+          deviceName: 'Work-Laptop',
+        },
+        draft: {
+          enhancedWithCopilot: true,
+          visualEvidenceIncluded: false,
+        },
+        attachments: [],
+        runs: [{
+          runId,
+          relation: 'parent',
+          state: 'working',
+          startedAt: '2026-12-10T09:05:00.000Z',
+        }],
+      }, null, 2)}\n`, 'utf8');
+      const workItemBlobSha = gitBlobSha(workItemBytes);
+
+      const initialRunBytes = Buffer.from(`${JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: {
+          repositoryId: '91',
+          owner: 'me',
+          name: 'disposable',
+          defaultBranch: 'main',
+        },
+        ownership: {
+          deviceId: 'remote-work-laptop',
+          deviceName: 'Work-Laptop',
+          epoch: 1,
+          claimedAt: '2026-12-10T09:05:00.000Z',
+          lastHeartbeatAt: '2026-12-10T09:10:00.000Z',
+        },
+        snapshotVersion: 3,
+        updatedAt: '2026-12-10T09:10:00.000Z',
+        createdAt: '2026-12-10T09:05:00.000Z',
+        requester: {
+          login: 'me',
+          githubId: '42',
+        },
+        workItem: {
+          key: '42',
+          parentIssueNumber: 42,
+          title: 'Cross-device hydrated work item',
+          issueUrl: 'https://github.com/me/disposable/issues/42',
+        },
+        config: {
+          workMode: 'github_managed',
+          customInstructions: 'Verify cross-device takeover flow.',
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state: 'working',
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: null,
+          planCorrectionUsed: false,
+          pull: {
+            number: 118,
+            url: 'https://github.com/me/disposable/pull/118',
+            headSha: 'a'.repeat(40),
+            draft: true,
+          },
+        },
+        revisions: [],
+        pieces: [{
+          pieceId: 'p1',
+          ordinal: 1,
+          title: 'Hydrate branch snapshots',
+          scope: 'Implement metadata sync.',
+          acceptanceChecks: ['Tests pass'],
+          dependsOn: [],
+          state: 'implementing',
+          blocker: null,
+          issueNumber: null,
+          issueId: null,
+          issueUrl: null,
+          prNumber: 118,
+          prUrl: 'https://github.com/me/disposable/pull/118',
+          headSha: 'a'.repeat(40),
+          headRef: 'copilot/hydrate-branch-snapshots',
+          roundsUsed: 0,
+          openFindings: 0,
+          checks: 'pending',
+          checksPassed: 0,
+          checksTotal: 1,
+          checksWaitStartedAt: null,
+          assignedAt: '2026-12-10T09:05:00.000Z',
+          attempts: 1,
+          retryGuidance: null,
+          closedPrs: [],
+          updatedAt: '2026-12-10T09:10:00.000Z',
+        }],
+        sessions: [],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [{
+          pieceId: null,
+          kind: 'state',
+          label: 'Run started on Work-Laptop',
+          occurredAt: '2026-12-10T09:05:00.000Z',
+        }],
+      }, null, 2)}\n`, 'utf8');
+      const blobs = new Map<string, Buffer>([
+        [manifestBlobSha, manifestBytes],
+        [workItemBlobSha, workItemBytes],
+        [gitBlobSha(initialRunBytes), initialRunBytes],
+      ]);
+      const treeFiles = new Map<string, string>([
+        ['manifest.json', manifestBlobSha],
+        ['work-items/42.json', workItemBlobSha],
+        [`runs/${runId}.json`, gitBlobSha(initialRunBytes)],
+      ]);
+
+      let headSha = initialCommitSha;
+      let committedTakeoverSnapshot: Record<string, unknown> | null = null;
+
+      const github: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? 'GET';
+        if (url.pathname === '/user' && method === 'GET') {
+          return Response.json({ id: 42, login: 'me' });
+        }
+        if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+          return Response.json({
+            id: 91,
+            node_id: 'R_kgDO91',
+            private: true,
+            name: 'disposable',
+            default_branch: 'main',
+            owner: { id: 42, login: 'me' },
+            permissions: { push: true },
+          });
+        }
+        if (url.pathname === '/user/installations') {
+          return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+        }
+        if (url.pathname === '/user/installations/13/repositories') {
+          return Response.json({ repositories: [{ id: 91 }] });
+        }
+        if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+          return Response.json({ object: { sha: headSha } }, { headers: { etag: `"etag-${headSha.slice(0, 8)}"` } });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+          const sha = url.pathname.slice('/repos/me/disposable/git/commits/'.length);
+          return Response.json({
+            sha,
+            tree: { sha: rootTreeSha },
+            parents: sha === initialCommitSha ? [] : [{ sha: initialCommitSha }],
+          });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && method === 'GET') {
+          if (url.searchParams.get('recursive') === '1') {
+            return Response.json({
+              sha: rootTreeSha,
+              truncated: false,
+              tree: [...treeFiles.entries()].map(([path, sha]) => ({
+                path,
+                type: 'blob',
+                sha,
+                size: blobs.get(sha)?.length ?? 0,
+              })),
+            });
+          }
+          return Response.json({
+            sha: rootTreeSha,
+            truncated: false,
+            tree: [
+              { path: 'manifest.json', type: 'blob', sha: manifestBlobSha },
+              { path: 'work-items', type: 'tree', sha: '4'.repeat(40) },
+              { path: 'runs', type: 'tree', sha: '5'.repeat(40) },
+            ],
+          });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+          const sha = url.pathname.slice('/repos/me/disposable/git/blobs/'.length);
+          const content = blobs.get(sha);
+          if (!content) return new Response('', { status: 404 });
+          return Response.json({
+            sha,
+            size: content.length,
+            encoding: 'base64',
+            content: content.toString('base64'),
+          });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/contents/') && method === 'GET') {
+          const path = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+          const sha = treeFiles.get(path);
+          if (!sha) return new Response('', { status: 404 });
+          return Response.json({ type: 'file', sha });
+        }
+        if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+          return Response.json([{
+            sha: headSha,
+            author: { id: 42, login: 'me' },
+            commit: { verification: { verified: true, reason: 'valid' } },
+          }]);
+        }
+        if (url.pathname === '/graphql' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            query?: string;
+            variables?: {
+              input?: {
+                expectedHeadOid?: string;
+                fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+              };
+            };
+          };
+          if (body.query?.includes('createCommitOnBranch')) {
+            const inputData = body.variables?.input;
+            expect(inputData?.expectedHeadOid).toBe(headSha);
+            for (const addition of inputData?.fileChanges?.additions ?? []) {
+              const raw = Buffer.from(addition.contents, 'base64');
+              const blobSha = gitBlobSha(raw);
+              blobs.set(blobSha, raw);
+              treeFiles.set(addition.path, blobSha);
+              if (addition.path === `runs/${runId}.json`) {
+                committedTakeoverSnapshot = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+              }
+            }
+            headSha = takeoverCommitSha;
+            return Response.json({
+              data: { createCommitOnBranch: { commit: { oid: takeoverCommitSha } } },
+            });
+          }
+          return Response.json({ data: {} });
+        }
+        return new Response('', { status: 404 });
+      };
+
+      const registry = createRegistry([{
+        hostname: 'github.com',
+        label: 'GitHub',
+        deviceClientId: 'fixture-app',
+        copilotEnabled: true,
+      }]);
+      const auth = createConfiguredPortal(
+        db,
+        { origin, registry },
+        openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+        randomBytes(32),
+        github,
+        async () => ({ models: [], quota: [], credits: null }),
+        undefined,
+        { settings: () => ({ mode: 'all' }) },
+      );
+      const server = await buildApp({
+        db,
+        staticRoot: resolve('dist/web'),
+        build: { revision: null, builtAt: null, runUrl: null },
+        portal: auth.portal,
+      });
+
+      try {
+        const { identity } = auth;
+        const pre = identity.csrf(undefined).sessionId!;
+        const person = {
+          subject: '42',
+          label: 'me',
+          avatarUrl: null,
+          tokens: { accessToken: 'fixture-access', refreshToken: null, expiresAt: null },
+        };
+        const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+        const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person).sessionId!;
+        const principal = identity.resolveRequester(signed)!;
+        const connect = identity.selectAuthorization(
+          'github',
+          { intent: 'connect', repositoryUrl: 'https://github.com/me/disposable' },
+          signed,
+          principal,
+        );
+        identity.persistAuthorization(signed, connect.pending, connect.registration, {
+          ...person,
+          repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: 'https://github.com/me/disposable' },
+        });
+        const copilotAuth = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
+        identity.persistAuthorization(signed, copilotAuth.pending, copilotAuth.registration, person);
+
+        const connection = identity.connections(principal).items[0]!;
+        const now = Date.now();
+        db.prepare(`INSERT OR REPLACE INTO repository_sources
+          (connection_id, source, generation, revision, fetched_at, failed)
+          VALUES (?, 'work_items', ?, 'rev-1', ?, 0)`).run(connection.id, 1, now);
+        db.prepare(`INSERT OR REPLACE INTO repository_rows
+          (connection_id, source, view_state, ordinal, payload)
+          VALUES (?, 'work_items', 'open', 0, ?)`).run(
+          connection.id,
+          JSON.stringify({
+            key: '42',
+            title: 'Cross-device hydrated work item',
+            url: 'https://github.com/me/disposable/issues/42',
+            state: 'open',
+            author: { id: '42', displayName: 'me' },
+            createdAt: '2026-12-10T09:00:00.000Z',
+            assignees: [],
+            revision: 'rev-1',
+            taskId: null,
+            linkedPr: null,
+            launch: { available: false, reasonCode: 'NOT_APPLICABLE' },
+          }),
+        );
+
+        await auth.initializeArtifactBranch(principal, connection.id);
+        await auth.metadataSync.hydrateConnection(principal, connection.id, initialCommitSha);
+
+        await server.listen({ host: '127.0.0.1', port });
+        await context.addCookies([{ name: 'factory_session', value: signed, url: origin, httpOnly: true, sameSite: 'Lax' }]);
+
+        await page.goto(`${origin}/issues`);
+        await expect(page.getByText('Cross-device hydrated work item')).toBeVisible();
+        await expect(page.locator('.factory-badge', { hasText: 'Created in Factory' })).toBeVisible();
+        await page.getByRole('link', { name: 'Run in flight' }).click();
+        await expect(page).toHaveURL(new RegExp(`/runs/${runId}$`));
+        await expect(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+        await expect(page.getByText('Active on Work-Laptop — read-only on this device', { exact: true })).toBeVisible();
+
+        const previewResponse = page.waitForResponse((response) =>
+          response.url() === `${origin}/api/runs/${runId}/takeover-preview` && response.request().method() === 'GET');
+        await page.getByRole('button', { name: 'Take over on this device' }).click();
+        expect((await previewResponse).status()).toBe(200);
+
+        await expect(page.getByRole('heading', { name: 'Take over run on this device' })).toBeVisible();
+        await expect(page.getByText('Work-Laptop (epoch 1)')).toBeVisible();
+        await expect(page.getByText('Verify cross-device takeover flow.')).toBeVisible();
+
+        const takeoverResponse = page.waitForResponse((response) =>
+          response.url() === `${origin}/api/runs/${runId}/takeover` && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Take over run' }).click();
+        expect((await takeoverResponse).status()).toBe(200);
+
+        await expect(page.getByRole('heading', { name: 'Take over run on this device' })).toBeHidden();
+        await expect(page.getByRole('button', { name: 'Take over on this device' })).toBeHidden();
+        await expect(page.getByText('Active on Work-Laptop — read-only on this device', { exact: true })).toBeHidden();
+
+        const runRow = db.prepare('SELECT sync_mode, ownership_epoch FROM runs WHERE id = ?').get(runId) as {
+          sync_mode: string;
+          ownership_epoch: number;
+        };
+        expect(runRow).toEqual({ sync_mode: 'owned', ownership_epoch: 2 });
+        expect(committedTakeoverSnapshot?.['ownership']).toMatchObject({ epoch: 2 });
+      } finally {
+        await server.close();
+        await auth.close();
+        db.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+});

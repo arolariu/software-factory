@@ -3,7 +3,7 @@
   import type { Context } from '@opentelemetry/api';
   import type { ByocSettingsDto, RelayMode } from '../../shared/api/byoc-schemas.js';
   import { useShell } from '../shell/context.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { RunnerApiError, updateByocSettings } from './runners-client.js';
 
   const { settings, onSaved, stale, component = 'RunnersPage' }: {

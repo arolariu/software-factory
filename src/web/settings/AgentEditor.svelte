@@ -22,9 +22,9 @@
     serializeAgentMd,
     type AgentPhase,
   } from '../../shared/agent-format.js';
-  import { safeMarkdown } from '../markdown.js';
-  import { problemCode, problemFields } from '../portal-read.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { safeMarkdown } from '../shell/ui/markdown.js';
+  import { problemCode, problemFields } from '../shell/http/client.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { fieldMessage, generateAgent } from './capability-client.js';
 
   const {

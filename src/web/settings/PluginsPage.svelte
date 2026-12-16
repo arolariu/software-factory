@@ -20,13 +20,13 @@
     PluginDetail, PluginFile, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
   } from '../../shared/api/plugin-schemas.js';
   import { skillNamePattern } from '../../shared/api/skill-name.js';
-  import { problemCode, problemFields } from '../portal-read.js';
+  import { problemCode, problemFields } from '../shell/http/client.js';
   import { workModeLabel } from '../runs/labels.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import PaneDivider from '../shell/PaneDivider.svelte';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import PaneDivider from '../shell/layout/PaneDivider.svelte';
   import { useShell } from '../shell/context.js';
-  import { pageTitles } from '../shell/routes.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { pageTitles } from '../shell/routing/routes.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import {
     acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
     createPlugin, deletePlugin, deletePluginServerSecret, exportPluginUrl, formatByteCount, getPluginDetail,

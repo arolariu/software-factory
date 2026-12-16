@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { modelProvider, type CostBucketId } from '../../shared/analytics.js';
-  import PaneDivider from '../shell/PaneDivider.svelte';
-  import { keyboardScroll } from '../shell/keys.js';
+  import PaneDivider from '../shell/layout/PaneDivider.svelte';
+  import { keyboardScroll } from '../shell/ui/keys.js';
   import { plural } from '../work/scope-sync.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import {
     formatCredits,
     formatCreditsCompact,

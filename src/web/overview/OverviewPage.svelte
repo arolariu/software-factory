@@ -6,7 +6,7 @@
 </script>
 
 <script lang="ts">
-  import When from '../format/When.svelte';
+  import When from '../shell/ui/When.svelte';
   import {
     activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
     stageLabel, stageOccupancy, timeRangeLabel, timeRanges, type ControlRoomRun, type RunDetail, type RunsOverview,
@@ -14,17 +14,17 @@
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { readRun } from '../runs/run-api.js';
   import { workModeText } from '../runs/labels.js';
-  import { listKeys } from '../shell/keys.js';
+  import { listKeys } from '../shell/ui/keys.js';
   import PiecesBar from '../runs/PiecesBar.svelte';
   import { plural, scopeContextLabel } from '../work/scope-sync.js';
-  import Coverage from '../shell/Coverage.svelte';
+  import Coverage from '../shell/ui/Coverage.svelte';
   import { useShell } from '../shell/context.js';
-  import { icons } from '../shell/icons.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import ShareRing from '../shell/ShareRing.svelte';
-  import SignedOutPanel from '../shell/SignedOutPanel.svelte';
-  import { runStatus } from '../status/families.js';
-  import StatusChip from '../status/StatusChip.svelte';
+  import { icons } from '../shell/ui/icons.js';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import ShareRing from '../shell/ui/ShareRing.svelte';
+  import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
+  import { runStatus } from '../shell/ui/status-families.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
   import CreditsChart from './CreditsChart.svelte';
 
   const {

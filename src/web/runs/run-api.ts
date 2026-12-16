@@ -1,7 +1,7 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
-import { PortalReadError, readPortal } from '../portal-read.js';
+import { PortalReadError, readPortal } from '../shell/http/client.js';
 
 const connectionPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
 const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;

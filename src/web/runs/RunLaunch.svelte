@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { problemCode, requestVersion } from '../portal-read.js';
+  import { problemCode, requestVersion } from '../shell/http/client.js';
   import { useShell } from '../shell/context.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { reasonText, workModeLabel } from './labels.js';
   import { byocRunnerOptionLabel, defaultByocRunnerId, defaultRunLaunch, readRunOptions, safeRunId, startRun } from './run-api.js';
 

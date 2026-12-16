@@ -4,7 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import type {
   SkillDetail, SkillFile, SkillFrontmatter, SkillRow, SkillVersionFiles, SkillVersionSummary,
 } from '../../shared/api/capability-schemas.js';
-import AppShell from '../AppShell.svelte';
+import AppShell from '../shell/AppShell.svelte';
 import { fieldMessage } from './capability-client.js';
 
 vi.mock('./skill-inspection.js', { spy: true });

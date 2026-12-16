@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import When from '../format/When.svelte';
-  import { PortalReadError, problemCode, requestVersion } from '../portal-read.js';
-  import { pieceStatus, reasonStatus, runStatus } from '../status/families.js';
-  import StatusChip from '../status/StatusChip.svelte';
-  import { trackAction } from '../telemetry/actions.js';
+  import When from '../shell/ui/When.svelte';
+  import { PortalReadError, problemCode, requestVersion } from '../shell/http/client.js';
+  import { pieceStatus, reasonStatus, runStatus } from '../shell/ui/status-families.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';

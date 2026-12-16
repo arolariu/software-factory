@@ -3,19 +3,19 @@
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { ApiDto } from '../shared/api/schemas.js';
-  import { safeMarkdown, sanitizeHtml } from './markdown.js';
-  import { accessProblem, problemCode, readPortal, requestVersion } from './portal-read.js';
-  import When from './format/When.svelte';
+  import { safeMarkdown, sanitizeHtml } from './shell/ui/markdown.js';
+  import { accessProblem, problemCode, readPortal, requestVersion } from './shell/http/client.js';
+  import When from './shell/ui/When.svelte';
   import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
   import ActiveRuns from './runs/ActiveRuns.svelte';
   import { reasonText } from './runs/labels.js';
   import RunLaunch from './runs/RunLaunch.svelte';
   import { readRuns } from './runs/run-api.js';
   import { useShell } from './shell/context.js';
-  import { listKeys } from './shell/keys.js';
-  import PageHeader from './shell/PageHeader.svelte';
-  import { viewTitles } from './shell/routes.js';
-  import { trackAction } from './telemetry/actions.js';
+  import { listKeys } from './shell/ui/keys.js';
+  import PageHeader from './shell/layout/PageHeader.svelte';
+  import { viewTitles } from './shell/routing/routes.js';
+  import { trackAction } from './shell/telemetry/actions.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;

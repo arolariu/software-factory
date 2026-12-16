@@ -4,12 +4,12 @@
   import type {
     McpServerDetail, McpServerRow, McpServerSaved, McpServerVersion, ToolDto, ToolListing,
   } from '../../shared/api/capability-schemas.js';
-  import { problemCode, problemFields } from '../portal-read.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { problemCode, problemFields } from '../shell/http/client.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import { rolePips } from './mcp-infographic.js';
-  import { tabKeys } from '../shell/keys.js';
+  import { tabKeys } from '../shell/ui/keys.js';
   import { useShell } from '../shell/context.js';
   import McpServerEditor from './McpServerEditor.svelte';
 

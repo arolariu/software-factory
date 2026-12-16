@@ -1,6 +1,6 @@
 import { onMount } from 'svelte';
 import type { ActiveSessionSummary } from '../shared/api/schemas.js';
-import { accessProblem, readPortal, requestVersion } from './portal-read.js';
+import { accessProblem, readPortal, requestVersion } from './shell/http/client.js';
 import { useShell } from './shell/context.js';
 
 export function readActiveSessions(onRefresh: () => void) {

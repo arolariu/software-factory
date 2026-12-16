@@ -5,8 +5,8 @@ import type {
   DefaultLoadouts, LoadoutPreview, McpServerDetail, McpServerRow, McpServerVersion, RolePreview, SkillRow, ToolDto, ToolListing,
 } from '../../shared/api/capability-schemas.js';
 import type { PluginRow } from '../../shared/api/plugin-schemas.js';
-import AppShell from '../AppShell.svelte';
-import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
+import AppShell from '../shell/AppShell.svelte';
+import { getBrowserTelemetry, initBrowserTelemetry } from '../shell/telemetry/bootstrap/bootstrap.js';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];

@@ -1,0 +1,315 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
+import { initBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
+import { createNavigation, type Navigation } from './navigation.svelte.js';
+import { routeTemplateOf } from './routes.js';
+
+let originalUrl: string;
+let navigation: Navigation;
+const where = () => `${location.pathname}${location.search}`;
+
+function traverse(delta: number) {
+  const popped = new Promise<void>((resolve) => addEventListener('popstate', () => resolve(), { once: true }));
+  history.go(delta);
+  return popped;
+}
+
+const back = () => traverse(-1);
+
+beforeEach(() => {
+  originalUrl = location.href;
+  history.replaceState(null, '', '/start');
+  navigation = createNavigation();
+});
+
+afterEach(() => {
+  navigation.dispose();
+  history.replaceState(null, '', originalUrl);
+});
+
+it('pushes an entry, and remounts the page', async () => {
+  navigation.go('/one?state=open');
+  expect(where()).toBe('/one?state=open');
+  expect(`${navigation.url.pathname}${navigation.url.search}`).toBe('/one?state=open');
+  expect(navigation.visit).toBe(1);
+  await back();
+  expect(where()).toBe('/start');
+});
+
+it('replaces the entry when asked', async () => {
+  navigation.go('/one');
+  navigation.go('/two', { replace: true });
+  expect(navigation.url.pathname).toBe('/two');
+  expect(navigation.visit).toBe(2);
+  await back();
+  expect(where()).toBe('/start');
+});
+
+it('replaces the entry when going to the address it is already at', async () => {
+  navigation.go('/one');
+  navigation.go('/one');
+  expect(navigation.visit).toBe(2);
+  await back();
+  expect(where()).toBe('/start');
+});
+
+it('keeps the page mounted with remount: false', () => {
+  navigation.go('/one', { remount: false });
+  expect(navigation.url.pathname).toBe('/one');
+  expect(navigation.visit).toBe(0);
+});
+
+it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {
+  navigation.go('/editing');
+  const release = navigation.guardLeave(() => true);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    navigation.go('/other');
+    expect(where()).toBe('/editing');
+    history.replaceState(null, '', '/editing#section');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(navigation.url.hash).toBe('#section');
+    await back();
+    await expect.poll(where).toBe('/editing');
+    confirm.mockReturnValue(true);
+    navigation.go('/other');
+    expect(where()).toBe('/other');
+    release();
+    confirm.mockReturnValue(false);
+    navigation.go('/free');
+    expect(where()).toBe('/free');
+  } finally { confirm.mockRestore(); }
+});
+
+it.each(['Back', 'Forward'] as const)('restores the original history entry after cancelling %s without truncating either side', async (direction) => {
+  navigation.go('/queue', { state: { queue: 'first' } });
+  navigation.go('/editing', { state: { scope: 'repo' } });
+  navigation.go('/later');
+  navigation.go('/end');
+  await traverse(-2);
+  const size = history.length;
+  const release = navigation.guardLeave(() => true);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    await traverse(direction === 'Back' ? -2 : 1);
+    await expect.poll(where).toBe('/editing');
+    expect(history.state.scope).toBe('repo');
+    expect(history.length).toBe(size);
+    expect(navigation.visit).toBe(4);
+    expect(confirm).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    confirm.mockRestore();
+  }
+  await back();
+  expect(where()).toBe('/queue');
+  expect(history.state.queue).toBe('first');
+  await traverse(3);
+  expect(where()).toBe('/end');
+});
+
+it('reads the address and state a page pushed itself', () => {
+  history.pushState({ scope: 'ra' }, '', '/pushed?view=x');
+  expect(navigation.url.pathname).toBe('/start');
+  expect(navigation.state).toBeNull();
+  navigation.sync();
+  expect(`${navigation.url.pathname}${navigation.url.search}`).toBe('/pushed?view=x');
+  expect(navigation.state).toEqual({ scope: 'ra' });
+  expect(navigation.visit).toBe(0);
+});
+
+it('reverses a cancelled multi-entry traversal without the Navigation API, including a workbench push and a replacement', async () => {
+  navigation.dispose();
+  vi.stubGlobal('navigation', undefined);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    navigation = createNavigation();
+    history.pushState({ scope: 'ra' }, '', '/connections/a/issues');
+    navigation.sync();
+    navigation.go('/settings');
+    navigation.go('/settings#connections', { replace: true, state: { scope: 'rb' } });
+    const release = navigation.guardLeave(() => true);
+    await traverse(-2);
+    await expect.poll(() => location.hash).toBe('#connections');
+    expect(history.state.scope).toBe('rb');
+    release();
+    await back();
+    expect(where()).toBe('/connections/a/issues');
+    expect(history.state.scope).toBe('ra');
+  } finally {
+    confirm.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('writes the state it is given to the entry, and exposes it', () => {
+  navigation.go('/one', { state: { scope: 'rb' } });
+  expect(history.state).toEqual({ scope: 'rb' });
+  expect(navigation.state).toEqual({ scope: 'rb' });
+  navigation.go('/one', { replace: true, remount: false, state: { scope: null } });
+  expect(history.state).toEqual({ scope: null });
+  expect(navigation.state).toEqual({ scope: null });
+});
+
+it('writes a null state when given none', () => {
+  navigation.go('/one', { state: { scope: 'rb' } });
+  navigation.go('/one', { remount: false });
+  expect(history.state).toBeNull();
+  expect(navigation.state).toBeNull();
+});
+
+it("starts from the entry's state, and exposes the earlier entry's after Back", async () => {
+  navigation.dispose();
+  history.replaceState({ scope: null }, '', '/start');
+  navigation = createNavigation();
+  expect(navigation.state).toEqual({ scope: null });
+  navigation.go('/one', { state: { scope: 'rb' } });
+  await back();
+  expect(navigation.state).toEqual({ scope: null });
+});
+
+it('follows Back without remounting the page by itself', async () => {
+  navigation.go('/one');
+  navigation.go('/two');
+  await back();
+  expect(navigation.url.pathname).toBe('/one');
+  expect(navigation.visit).toBe(2);
+});
+
+it('stops following Back once disposed', async () => {
+  navigation.go('/one');
+  navigation.dispose();
+  await back();
+  expect(where()).toBe('/start');
+  expect(navigation.url.pathname).toBe('/one');
+});
+
+it('records ui.navigate metrics with normalized route templates when telemetry is active', async () => {
+  const telemetry = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      return new Response(null, { status: 204 });
+    }),
+  });
+  const metricSpy = vi.spyOn(telemetry, 'recordMetric');
+  try {
+    await telemetry.ready;
+    navigation.go('/runs/run-42?tab=console');
+    navigation.go('/issues?state=open', { replace: true });
+    await back();
+    expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'ui.navigation.count',
+      attrs: { 'ui.route.from': '/not-found', 'ui.route.to': '/runs/:runId', 'ui.nav.trigger': 'push' },
+    }));
+    expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'ui.navigation.count',
+      attrs: { 'ui.route.from': '/runs/:runId', 'ui.route.to': '/issues', 'ui.nav.trigger': 'replace' },
+    }));
+    expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'ui.navigation.count',
+      attrs: { 'ui.route.from': '/issues', 'ui.route.to': '/not-found', 'ui.nav.trigger': 'popstate' },
+    }));
+    // Cover all routeTemplateOf page variants
+    const samples: [string, string][] = [
+      ['/overview', '/overview'],
+      ['/runs', '/runs'],
+      ['/pull-requests', '/pull-requests'],
+      ['/insights', '/insights'],
+      ['/active-sessions', '/active-sessions'],
+      ['/information', '/information'],
+      ['/jobs', '/jobs'],
+      ['/settings', '/settings'],
+      ['/settings/agents', '/settings/agents'],
+      ['/settings/plugins', '/settings/plugins'],
+      ['/settings/skills', '/settings/skills'],
+      ['/settings/mcp-servers', '/settings/mcp-servers'],
+      ['/settings/runners', '/settings/runners'],
+      ['/connections', '/connections'],
+      ['/connections/conn-1/runs', '/connections/:connectionId/runs'],
+    ];
+    for (const [path, expected] of samples) {
+      expect(routeTemplateOf(new URL(path, location.origin))).toBe(expected);
+    }
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('skips ui.navigate telemetry for same-route remount:false bookkeeping while recording route changes and remounts', async () => {
+  const ingested: BrowserIngestRecord[] = [];
+  const telemetry = initBrowserTelemetry({
+    flushIntervalMs: 60_000,
+    fetchFn: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: '0.1.0',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-nav-skip' });
+      if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { records?: BrowserIngestRecord[] };
+        ingested.push(...(body.records ?? []));
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 204 });
+    }),
+  });
+  const metricSpy = vi.spyOn(telemetry, 'recordMetric');
+  try {
+    await telemetry.ready;
+    history.replaceState(null, '', '/issues?state=open');
+    navigation.sync();
+
+    // Same-route bookkeeping with remount: false -> must emit ZERO spans and ZERO metrics
+    navigation.go('/issues?state=closed', { replace: true, remount: false, state: { scope: 'r1' } });
+    expect(navigation.state).toEqual({ scope: 'r1' });
+    expect(metricSpy).not.toHaveBeenCalled();
+
+    await telemetry.flush();
+    expect(ingested.filter((r) => r.signal === 'trace' && r.name === 'ui.navigate')).toHaveLength(0);
+    expect(ingested.filter((r) => r.signal === 'metric' && r.name === 'ui.navigation.count')).toHaveLength(0);
+
+    // Route-changing go (even with remount: false) -> MUST record navigation
+    navigation.go('/runs/run-1', { replace: true, remount: false });
+    // Same-route remounting go (remount: true) -> MUST record navigation
+    navigation.go('/runs/run-2');
+
+    await telemetry.flush();
+    const navSpans = ingested.filter((r) => r.signal === 'trace' && r.name === 'ui.navigate');
+    const navMetrics = ingested.filter((r) => r.signal === 'metric' && r.name === 'ui.navigation.count');
+    expect(navSpans).toHaveLength(2);
+    expect(navMetrics).toHaveLength(2);
+    expect(navSpans[0]?.attrs).toEqual({
+      'ui.route.from': '/issues',
+      'ui.route.to': '/runs/:runId',
+      'ui.nav.trigger': 'replace',
+    });
+    expect(navSpans[1]?.attrs).toEqual({
+      'ui.route.from': '/runs/:runId',
+      'ui.route.to': '/runs/:runId',
+      'ui.nav.trigger': 'push',
+    });
+  } finally {
+    await telemetry.shutdown();
+  }
+});

@@ -13,13 +13,13 @@
     AgentSaved,
     AgentVersionContent,
   } from '../../shared/api/capability-schemas.js';
-  import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import PaneDivider from '../shell/PaneDivider.svelte';
-  import { tabKeys } from '../shell/keys.js';
+  import { type PortalReadError, problemCode, problemFields } from '../shell/http/client.js';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import PaneDivider from '../shell/layout/PaneDivider.svelte';
+  import { tabKeys } from '../shell/ui/keys.js';
   import { useShell } from '../shell/context.js';
-  import { pageTitles } from '../shell/routes.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { pageTitles } from '../shell/routing/routes.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import {
     downloadTextFile,
     fieldMessage,

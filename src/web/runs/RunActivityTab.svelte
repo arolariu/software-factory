@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import When from '../format/When.svelte';
-  import { trackAction } from '../telemetry/actions.js';
+  import When from '../shell/ui/When.svelte';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import {
     openRunActivityStream,
     readRunActivity,

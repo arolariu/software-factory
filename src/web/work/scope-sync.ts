@@ -1,8 +1,8 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { accessProblem, problemCode, readPortal } from '../portal-read.js';
-import type { Freshness } from '../shell/freshness.js';
-import { logUiEvent } from '../telemetry/logger.js';
+import { accessProblem, problemCode, readPortal } from '../shell/http/client.js';
+import type { Freshness } from '../shell/layout/freshness.js';
+import { logUiEvent } from '../shell/telemetry/logger.js';
 
 export type Connection = ApiDto<'connections'>['items'][number];
 export type WithheldRepo = { id: string; connectionId: string; name: string; provider: Connection['provider'] };

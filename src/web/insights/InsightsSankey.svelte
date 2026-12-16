@@ -1,6 +1,6 @@
 <script lang="ts">
   import { modelProviders } from '../../shared/analytics.js';
-  import { keyboardScroll } from '../shell/keys.js';
+  import { keyboardScroll } from '../shell/ui/keys.js';
   import {
     buildSankeyLayout,
     providerFlows, providerNames,

@@ -2,8 +2,8 @@ import { mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import AppShell from '../AppShell.svelte';
-import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
+import AppShell from '../shell/AppShell.svelte';
+import { getBrowserTelemetry, initBrowserTelemetry } from '../shell/telemetry/bootstrap/bootstrap.js';
 
 type Accounts = ApiDto<'copilotAccounts'>;
 type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];

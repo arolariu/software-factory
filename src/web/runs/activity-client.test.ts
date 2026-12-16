@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { BrowserIngestRecord } from '../../shared/api/telemetry-schemas.js';
-import { initBrowserTelemetry } from '../telemetry/bootstrap.js';
+import { initBrowserTelemetry } from '../shell/telemetry/bootstrap/bootstrap.js';
 import {
   openRunActivityStream,
   readRunActivity,

@@ -5,7 +5,7 @@ import { cdp, page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../shared/attachments.js';
 import { shellContext } from '../shell/context.js';
-import AppShell from '../AppShell.svelte';
+import AppShell from '../shell/AppShell.svelte';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
 import '../portal.css';

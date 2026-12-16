@@ -3,7 +3,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import {
   analyticsTimeWindowLabel, analyticsTimeWindows, type AnalyticsTimeRange,
 } from '../../shared/analytics.js';
-import { readPortal } from '../portal-read.js';
+import { readPortal } from '../shell/http/client.js';
 
 export type RunsOverview = ApiDto<'runsOverview'>;
 export type TimeRange = AnalyticsTimeRange;

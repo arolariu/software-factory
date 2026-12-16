@@ -27,10 +27,10 @@
   } from '../../shared/api/capability-schemas.js';
   import type { PluginRow } from '../../shared/api/plugin-schemas.js';
   import { toolWarningThreshold } from '../../shared/loadout-limits.js';
-  import { problemCode, problemFields } from '../portal-read.js';
+  import { problemCode, problemFields } from '../shell/http/client.js';
   import { useShell } from '../shell/context.js';
-  import { trackAction } from '../telemetry/actions.js';
-  import { logUiEvent } from '../telemetry/logger.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
+  import { logUiEvent } from '../shell/telemetry/logger.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
 
   const {

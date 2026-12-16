@@ -11,15 +11,15 @@
 
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
-  import When from '../format/When.svelte';
-  import Coverage from '../shell/Coverage.svelte';
+  import When from '../shell/ui/When.svelte';
+  import Coverage from '../shell/ui/Coverage.svelte';
   import { useShell } from '../shell/context.js';
-  import { icons } from '../shell/icons.js';
-  import { listKeys } from '../shell/keys.js';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import SignedOutPanel from '../shell/SignedOutPanel.svelte';
-  import { runStatus } from '../status/families.js';
-  import StatusChip from '../status/StatusChip.svelte';
+  import { icons } from '../shell/ui/icons.js';
+  import { listKeys } from '../shell/ui/keys.js';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
+  import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
+  import { runStatus } from '../shell/ui/status-families.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
   import {
     conflictStageLabel, formatCreditsCompact, isMirroredRun, isRunTerminal, mirroredDeviceLabel, pendingFamily,
     activeStages, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref, runProgressRank, scopeOverview, stageOccupancy,

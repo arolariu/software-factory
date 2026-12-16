@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { PortalReadError, problemCode } from '../portal-read.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { PortalReadError, problemCode } from '../shell/http/client.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { reasonText, workModeText } from './labels.js';
   import { readCopilotAccounts, readTakeoverPreview, takeoverRun } from './run-api.js';
 

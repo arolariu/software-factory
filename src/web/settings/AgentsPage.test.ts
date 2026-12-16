@@ -8,7 +8,7 @@ import type {
   AgentVersionContent,
   AgentVersionSummary,
 } from '../../shared/api/capability-schemas.js';
-import AppShell from '../AppShell.svelte';
+import AppShell from '../shell/AppShell.svelte';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];

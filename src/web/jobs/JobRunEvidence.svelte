@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { safeMarkdown } from '../markdown.js';
-  import StatusChip from '../status/StatusChip.svelte';
+  import { safeMarkdown } from '../shell/ui/markdown.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
   import {
     externalRefLinks, formatDuration, formatRunCredits, formatShortDate, outcomeLabel, runTileTone, runtimeLabels,
     type JobExecution, type ScheduledJob,

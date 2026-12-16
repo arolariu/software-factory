@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { accessProblem, problemCode } from '../portal-read.js';
+import { accessProblem, problemCode } from '../shell/http/client.js';
 import {
   answerRunQuestion, byocRunnerOptionLabel, confirmedRunId, customRunLaunch, defaultByocRunnerId, defaultRunLaunch, decidePlan,
   readRun, readRunOptions, readRunPullFile, readRuns, runAction, startRun, stopRun,

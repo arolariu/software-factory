@@ -5,7 +5,7 @@ import type { McpServerDetail } from '../../shared/api/capability-schemas.js';
 import type {
   PluginDetail, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
 } from '../../shared/api/plugin-schemas.js';
-import AppShell from '../AppShell.svelte';
+import AppShell from '../shell/AppShell.svelte';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];

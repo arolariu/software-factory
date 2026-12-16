@@ -5,8 +5,8 @@
   import { agentNameRegex, type AgentPhase } from '../../shared/agent-format.js';
   import type { AgentDetail, AgentSaved, AgentVersionContent } from '../../shared/api/capability-schemas.js';
   import AgentSource from './AgentSource.svelte';
-  import { PortalReadError, problemCode, problemFields } from '../portal-read.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { PortalReadError, problemCode, problemFields } from '../shell/http/client.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import { downloadTextFile, fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import AgentEditor, { AgentBuffer } from './AgentEditor.svelte';

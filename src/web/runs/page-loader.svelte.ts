@@ -1,7 +1,7 @@
 import { onMount } from 'svelte';
-import { accessProblem, requestVersion } from '../portal-read.js';
+import { accessProblem, requestVersion } from '../shell/http/client.js';
 import { useShell } from '../shell/context.js';
-import type { Freshness } from '../shell/freshness.js';
+import type { Freshness } from '../shell/layout/freshness.js';
 
 export interface LoadResult<T> {
   data: T;

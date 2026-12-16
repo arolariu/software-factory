@@ -10,21 +10,21 @@
 </script>
 
 <script lang="ts">
-  import { readPortal, requestVersion } from '../portal-read.js';
+  import { readPortal, requestVersion } from '../shell/http/client.js';
   import {
     formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import Coverage from '../shell/Coverage.svelte';
+  import Coverage from '../shell/ui/Coverage.svelte';
   import { useShell } from '../shell/context.js';
-  import { icons } from '../shell/icons.js';
-  import When from '../format/When.svelte';
-  import { listKeys } from '../shell/keys.js';
-  import { runStatus } from '../status/families.js';
-  import SignedOutPanel from '../shell/SignedOutPanel.svelte';
-  import StatusChip from '../status/StatusChip.svelte';
-  import type { Status } from '../status/families.js';
-  import { trackAction } from '../telemetry/actions.js';
+  import { icons } from '../shell/ui/icons.js';
+  import When from '../shell/ui/When.svelte';
+  import { listKeys } from '../shell/ui/keys.js';
+  import { runStatus } from '../shell/ui/status-families.js';
+  import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
+  import type { Status } from '../shell/ui/status-families.js';
+  import { trackAction } from '../shell/telemetry/actions.js';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,

@@ -9,7 +9,7 @@ import type {
 } from '../../shared/api/job-schemas.js';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { JobContractDocument, JobRunDraft } from '../../shared/jobs-schema.js';
-import { tracedFetch } from '../telemetry/fetch.js';
+import { tracedFetch } from '../shell/telemetry/fetch.js';
 import type { CreateJobInput } from './jobs-client.js';
 
 export {

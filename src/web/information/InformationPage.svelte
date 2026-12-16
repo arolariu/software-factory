@@ -1,5 +1,5 @@
 <script lang="ts">
-  import PageHeader from '../shell/PageHeader.svelte';
+  import PageHeader from '../shell/layout/PageHeader.svelte';
   import InformationReport from './InformationReport.svelte';
   import RuntimeSwitchyard from './RuntimeSwitchyard.svelte';
   import type { InformationRecordId, InformationSectionId } from './information-content.js';

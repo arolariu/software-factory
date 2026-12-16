@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
-  import { runStatus } from '../status/families.js';
-  import StatusChip from '../status/StatusChip.svelte';
+  import { runStatus } from '../shell/ui/status-families.js';
+  import StatusChip from '../shell/ui/StatusChip.svelte';
   import { isMirroredRun, mirroredDeviceLabel } from './control-room-client.js';
   import { usageText, workModeText } from './labels.js';
   import { readRuns } from './run-api.js';
   import RunView from './RunView.svelte';
-  import { listKeys } from '../shell/keys.js';
+  import { listKeys } from '../shell/ui/keys.js';
 
   type Row = ApiDto<'runs'>['items'][number];
 

@@ -14,8 +14,8 @@
   import { onMount } from 'svelte';
   import type { SvelteMap } from 'svelte/reactivity';
   import { opaqueIdSegment } from '../shared/api/opaque-id.js';
-  import { problemCode, readPortal } from './portal-read.js';
-  import { trackAction } from './telemetry/actions.js';
+  import { problemCode, readPortal } from './shell/http/client.js';
+  import { trackAction } from './shell/telemetry/actions.js';
 
   let { issue, connectionId, attempts, lifetime, onAccessLost }: {
     issue: ApiDto<'issue'>['issue'];

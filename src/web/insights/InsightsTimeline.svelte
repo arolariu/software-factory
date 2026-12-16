@@ -2,7 +2,7 @@
   import { max } from 'd3-array';
   import { scaleBand, scaleLinear } from 'd3-scale';
   import { curveMonotoneX, line as d3Line } from 'd3-shape';
-  import { keyboardScroll } from '../shell/keys.js';
+  import { keyboardScroll } from '../shell/ui/keys.js';
   import {
     formatCredits,
     formatMetricCompact,

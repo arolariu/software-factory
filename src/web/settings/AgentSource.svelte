@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { AgentVersionContent } from '../../shared/api/capability-schemas.js';
-  import { safeMarkdown } from '../markdown.js';
+  import { safeMarkdown } from '../shell/ui/markdown.js';
 
   const { version }: { version: AgentVersionContent } = $props();
   const lines = $derived(version.agentMd.split(/\r?\n/));
