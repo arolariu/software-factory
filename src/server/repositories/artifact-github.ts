@@ -38,7 +38,7 @@ import {
 import { formatLineDiff } from '../../shared/line-diff.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
-import { isGitHubName } from '../identity/github-hosts.js';
+import { isGitHubName } from '../slices/identity/github-hosts.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { domainScope } from '../telemetry/domain.js';
 import { recordSafeFailure } from '../telemetry/errors.js';

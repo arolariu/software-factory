@@ -6,7 +6,7 @@ import type {
 } from '../../shared/api/capability-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { CredentialVault } from '../identity/credentials.js';
+import type { CredentialVault } from '../slices/identity/credentials.js';
 import { assertInstanceOwner } from '../management/owner.js';
 import { recordAudit, runCapabilityOp } from './audit.js';
 import { builtInServer } from './builtins.js';

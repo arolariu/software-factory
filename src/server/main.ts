@@ -28,7 +28,7 @@ import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
-import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
+import { inspectCatalogWithSdk } from './slices/identity/copilot-catalog.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
 import { createFactoryInstanceStore } from './management/instance.js';
 import { issueOperatorCode } from './management/operator.js';

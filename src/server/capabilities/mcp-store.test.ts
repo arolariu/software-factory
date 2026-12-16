@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   type CreateServer, ImportResult, McpServerDetail, McpServerPage, McpServerSaved, ToolListing,
 } from '../../shared/api/capability-schemas.js';
-import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { builtInServer, requiredTools } from './builtins.js';
 import { createMcpServerStore, type McpServerStore } from './mcp-store.js';

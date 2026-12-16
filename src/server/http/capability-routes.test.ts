@@ -11,7 +11,7 @@ import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import { createCapabilityStores } from '../capabilities/module.js';
 import { createSkillGenerator, type SkillGenerator } from '../capabilities/skill-generation.js';
 import { readZipArchive, writeZipArchive } from '../capabilities/zip-archive.js';
-import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import type { CloudEvent } from '../tasks/cloud-launch.js';

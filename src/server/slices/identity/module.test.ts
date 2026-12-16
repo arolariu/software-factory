@@ -3,11 +3,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { sha256Hex } from '../digest.js';
-import { fallbackOwnerAliasFromHash } from '../../shared/artifacts.js';
-import { migrate } from '../persistence/migrations.js';
-import { openDatabase } from '../persistence/open.js';
-import { ApiFailure } from '../http/problems.js';
+import { sha256Hex } from '../../core/security/digest.js';
+import { fallbackOwnerAliasFromHash } from '../../../shared/artifacts.js';
+import { migrate } from '../../core/persistence/migrations.js';
+import { openDatabase } from '../../core/persistence/open.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import { openCredentialVault } from './credentials.js';
 import { createIdentity } from './module.js';
 import { createRegistry } from './github-hosts.js';
@@ -376,7 +376,7 @@ it('invalidates a reconnect denial only for the verified bound account and gener
 it('preserves v1 connection ownership after exact portal proof without adopting later delegated links', async () => {
   const legacyDb = openDatabase(join(directory, 'legacy.sqlite'));
   try {
-    migrate(legacyDb, [{ version: 1, sql: readFileSync(new URL('../core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8') }]);
+    migrate(legacyDb, [{ version: 1, sql: readFileSync(new URL('../../core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8') }]);
     legacyDb.exec(`
       INSERT INTO users VALUES ('legacy-owner');
       INSERT INTO identities VALUES ('legacy-identity','legacy-owner','github','github.com','42');

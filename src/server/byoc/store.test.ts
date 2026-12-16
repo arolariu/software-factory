@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
-import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
+import { openCredentialVault, type CredentialVault, type Tokens } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { createByocStore, type ByocStore } from './store.js';

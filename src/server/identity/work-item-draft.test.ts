@@ -6,7 +6,7 @@ import {
   createWorkItemFieldDrafter, draftWorkItemFieldWithClient, draftWorkItemWithClient, parseDraftResponse, parseFieldDraftResponse,
   type DraftContext, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter, type WorkItemFieldDrafter,
 } from './work-item-draft.js';
-import { withCopilotRuntime } from './copilot-runtime.js';
+import { withCopilotRuntime } from '../core/copilot/runtime.js';
 
 const requester = { id: 'owner-1' };
 

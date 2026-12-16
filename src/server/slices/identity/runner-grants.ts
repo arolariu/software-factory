@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
-import type { CredentialVault, Tokens } from './credentials.js';
+import { RUNNER_COPILOT_GRANT_PURPOSE } from './constants.js';
+import { withVaultCompensation, type CredentialVault } from './credentials.js';
+import type { Tokens } from './types.js';
 
+/** Lifecycle state of a BYOC runner's dedicated GitHub Copilot credential grant. */
 export type RunnerCopilotGrantState = 'active' | 'needs_reauth' | 'revoked';
 
+/** Input required to stage a vault-backed Copilot grant upsert for a BYOC runner. */
 export interface RunnerCopilotGrantUpsertInput {
   runnerId: string;
   userId: string;
@@ -13,18 +17,21 @@ export interface RunnerCopilotGrantUpsertInput {
   tokens: Tokens;
 }
 
+/** Staged runner Copilot grant upsert supporting transactional SQLite commit and rollback compensation. */
 export interface PreparedGrantUpsert {
   applyInTransaction(at?: number): void;
   cleanupAfterCommit(): void;
   compensate(): void;
 }
 
+/** Staged runner Copilot grant revocation supporting transactional SQLite update and post-commit vault deletion. */
 export interface PreparedGrantRevoke {
   priorTokens: Tokens | null;
   applyInTransaction(at?: number): void;
   cleanupAfterCommit(): void;
 }
 
+/** Hydrated active BYOC runner Copilot grant and decrypted token bundle. */
 export interface ActiveRunnerGrant {
   grantId: string;
   userId: string;
@@ -35,6 +42,7 @@ export interface ActiveRunnerGrant {
   tokens: Tokens;
 }
 
+/** Persistence port managing `runner_copilot_grants` and paired vault entries. */
 export interface RunnerCopilotGrantStore {
   getState(runnerId: string): RunnerCopilotGrantState | null;
   listStatesForUser(userId: string): Map<string, RunnerCopilotGrantState>;
@@ -61,8 +69,17 @@ const copilotGrantBinding = (
   identityId: string,
   registrationBinding: string,
   grantId: string,
-) => JSON.stringify([userId, 'runner_copilot', hostId, identityId, registrationBinding, grantId]);
+) =>
+  JSON.stringify([
+    userId,
+    RUNNER_COPILOT_GRANT_PURPOSE,
+    hostId,
+    identityId,
+    registrationBinding,
+    grantId,
+  ]);
 
+/** Creates the `runner_copilot_grants` store enforcing vault-first write discipline and rollback compensation. */
 export function createRunnerCopilotGrantStore(
   db: SQLite.Database,
   vault: CredentialVault,
@@ -71,9 +88,10 @@ export function createRunnerCopilotGrantStore(
   const selectStateByRunner = db.prepare<[string], { state: RunnerCopilotGrantState }>(
     'SELECT state FROM runner_copilot_grants WHERE runner_id = ?',
   );
-  const selectStatesByUser = db.prepare<[string], { runner_id: string; state: RunnerCopilotGrantState }>(
-    'SELECT runner_id, state FROM runner_copilot_grants WHERE user_id = ?',
-  );
+  const selectStatesByUser = db.prepare<
+    [string],
+    { runner_id: string; state: RunnerCopilotGrantState }
+  >('SELECT runner_id, state FROM runner_copilot_grants WHERE user_id = ?');
   const selectCredentialRefByRunner = db.prepare<[string], { credential_ref: string | null }>(
     'SELECT credential_ref FROM runner_copilot_grants WHERE runner_id = ?',
   );
@@ -137,7 +155,13 @@ export function createRunnerCopilotGrantStore(
     prepareUpsert(input: RunnerCopilotGrantUpsertInput): PreparedGrantUpsert {
       const grantId = randomUUID();
       const newRef = vault.put(
-        copilotGrantBinding(input.userId, input.hostId, input.identityId, input.registrationBinding, grantId),
+        copilotGrantBinding(
+          input.userId,
+          input.hostId,
+          input.identityId,
+          input.registrationBinding,
+          grantId,
+        ),
         input.tokens,
       );
       let replacedRef: string | null = null;
@@ -213,7 +237,13 @@ export function createRunnerCopilotGrantStore(
       if (!row?.credential_ref) return null;
       const tokens = vault.get<Tokens>(
         row.credential_ref,
-        copilotGrantBinding(row.user_id, row.host_id, row.identity_id, row.registration_binding, row.id),
+        copilotGrantBinding(
+          row.user_id,
+          row.host_id,
+          row.identity_id,
+          row.registration_binding,
+          row.id,
+        ),
       );
       if (!tokens) return null;
       return {
@@ -233,38 +263,36 @@ export function createRunnerCopilotGrantStore(
 
       // ADR 0022 vault-first write discipline: store new secret before SQLite update,
       // compensate on rollback/no-op, and delete prior secret only after commit.
-      const newRef = vault.put(
-        copilotGrantBinding(
-          existing.user_id,
-          existing.host_id,
-          existing.identity_id,
-          existing.registration_binding,
-          existing.id,
-        ),
-        tokens,
-      );
-
-      let priorRef: string | null;
       try {
-        priorRef = db.transaction(() => {
-          const current = selectActiveGrantByRunnerAndId.get(runnerId, expectedGrantId);
-          if (!current?.credential_ref) {
-            return null;
-          }
-          updateGrantCredentialRef.run(newRef, now(), runnerId, expectedGrantId);
-          return current.credential_ref;
-        }).immediate();
-      } catch {
-        vault.delete(newRef);
-        return false;
-      }
+        return withVaultCompensation(vault, (staged) => {
+          const newRef = staged.put(
+            copilotGrantBinding(
+              existing.user_id,
+              existing.host_id,
+              existing.identity_id,
+              existing.registration_binding,
+              existing.id,
+            ),
+            tokens,
+          );
+          const priorRef = db.transaction(() => {
+            const current = selectActiveGrantByRunnerAndId.get(runnerId, expectedGrantId);
+            if (!current?.credential_ref) {
+              return null;
+            }
+            updateGrantCredentialRef.run(newRef, now(), runnerId, expectedGrantId);
+            return current.credential_ref;
+          }).immediate();
 
-      if (priorRef === null) {
-        vault.delete(newRef);
+          if (priorRef === null) {
+            throw new Error('grant_inactive');
+          }
+          staged.deleteAfterCommit(priorRef);
+          return true;
+        });
+      } catch {
         return false;
       }
-      vault.delete(priorRef);
-      return true;
     },
 
     markNeedsReauth(runnerId: string, expectedGrantId: string): void {

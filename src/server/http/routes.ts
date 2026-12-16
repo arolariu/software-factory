@@ -1,12 +1,12 @@
 import { trace } from '@opentelemetry/api';
-import cookiePlugin from '@fastify/cookie';
 import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 'fastify';
 import Type, { type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
 import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
 import { classifyDraftFailure, type DraftFailureCategory } from '../../shared/work-item-draft.js';
-import { isPortalPath } from './navigation.js';
+import { createSessionGuards } from '../core/http/guards.js';
+import { createSseSessionRegistry, type SseSessionRegistry } from '../core/http/sse-registry.js';
 import { registerJobRoutes } from './job-routes.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
@@ -17,6 +17,7 @@ import {
   type ActivityCategory,
   type ActivityLevelName,
 } from '../runs/activity/types.js';
+import { registerIdentityRoutes } from '../slices/identity/routes.js';
 import { logEvent } from '../telemetry/logger.js';
 
 const cookieName = 'factory_session';
@@ -87,10 +88,31 @@ export function setSession(reply: FastifyReply, session: string, secure = true) 
   reply.setCookie(cookieName, session, cookieOptionsFor(secure));
 }
 
-export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptions,
-  preSession?: PortalModules['identity']['csrf']): void {
-  const secureCookies = !options || options.publicOrigin.startsWith('https:');
-  app.register(cookiePlugin);
+export function registerPortalRoutes(
+  app: FastifyInstance,
+  options?: PortalOptions,
+  preSession?: PortalModules['identity']['csrf'],
+  sseRegistry: SseSessionRegistry = createSseSessionRegistry(),
+): void {
+  app.addHook('preClose', async () => {
+    sseRegistry.closeAll();
+  });
+  const guards = createSessionGuards({
+    origin: options?.publicOrigin ?? 'https://unconfigured.invalid',
+    resolveRequester: options
+      ? (sid) => options.modules.identity.resolveRequester(sid)
+      : () => null,
+    verifyCsrf: options
+      ? (sid, token) => options.modules.identity.verifyCsrf(sid, token)
+      : () => false,
+  });
+  registerIdentityRoutes(app, {
+    identity: options?.modules.identity,
+    guards,
+    sseRegistry,
+    preSession,
+    onRepositoryConnected: options?.modules.repositories.initializeArtifactBranch,
+  });
   function modules(): PortalModules {
     if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
     return options.modules;
@@ -159,68 +181,6 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     });
   }
 
-  route('GET', '/api/auth/csrf', {}, async (request, reply) => {
-    const csrf = await (preSession ?? modules().identity.csrf)(sessionId(request));
-    if (csrf.sessionId !== undefined) setSession(reply, csrf.sessionId, secureCookies);
-    return json(reply, s.csrf, { csrfToken: csrf.csrfToken });
-  });
-  route('GET', '/api/auth/github/hosts', {}, async (_request, reply) =>
-    json(reply, s.hosts, { items: await modules().identity.githubHosts() }));
-  route('POST', '/api/auth/:provider/start', { params: 'providerPath', body: 'authorizationIntent' }, async (request, reply) => {
-    const identity = modules().identity;
-    const { provider } = request.params;
-    const intent = request.body;
-    if (provider === 'azure-devops' && (intent.intent === 'sign_in' || intent.intent === 'link_copilot' || intent.intent === 'reconnect_copilot')) {
-      throw new ApiFailure('INVALID_REQUEST');
-    }
-    const session = await verifyUnsafe(request);
-    const principal = intent.intent === 'sign_in' ? await optionalRequester(request) : await requester(request);
-    if ('hostId' in intent && !(await identity.githubHosts()).some(({ id }) => id === intent.hostId)) {
-      throw new ApiFailure('INVALID_REQUEST');
-    }
-    return json(reply, s.authorizationStarted, await identity.beginAuthorization(provider, intent, session, principal));
-  });
-  route('GET', '/auth/:provider/callback', { params: 'providerPath', querystring: 'callbackQuery' }, async (request, reply) => {
-    const session = sessionId(request);
-    if (!session) throw new ApiFailure('AUTH_REQUIRED');
-    const ports = modules();
-    const result = await ports.identity.completeAuthorization(request.params.provider, session, {
-      state: request.query.state, code: request.query.code ?? null,
-    });
-    const target = result.redirectTo;
-    if (!isPortalPath(target)) throw new ApiFailure('INTERNAL_ERROR');
-    if (result.sessionId !== undefined) setSession(reply, result.sessionId, secureCookies);
-    if (result.connectionId && ports.repositories.initializeArtifactBranch) {
-      const principal = await ports.identity.resolveRequester(result.sessionId ?? session);
-      if (principal) void Promise.resolve(ports.repositories.initializeArtifactBranch(principal, result.connectionId)).catch(() => {});
-    }
-    return reply.redirect(target, 303);
-  });
-  const activeActivityStreams = new Set<{ sessionId: string | undefined; close: () => void }>();
-  app.addHook('preClose', async () => {
-    for (const entry of [...activeActivityStreams]) entry.close();
-  });
-
-  route('POST', '/api/auth/logout', { body: 'empty' }, async (request, reply) => {
-    const principal = await requester(request);
-    const sid = await verifyUnsafe(request);
-    await modules().identity.logout(principal, sid);
-    for (const entry of [...activeActivityStreams]) {
-      if (entry.sessionId === sid) entry.close();
-    }
-    reply.clearCookie(cookieName, cookieOptionsFor(secureCookies));
-    return reply.code(204).send();
-  });
-
-  read('/api/me', {}, 'me', (m, p) => m.identity.me(p));
-  read('/api/copilot/accounts', {}, 'copilotAccounts', (m, p) => m.identity.copilotAccounts(p));
-  route('POST', '/api/copilot/accounts/:id/catalog', { params: 'byId', body: 'empty' }, async (request, reply) => {
-    const principal = await requester(request);
-    await verifyUnsafe(request);
-    const catalog = modules().identity.copilotCatalog;
-    if (!catalog) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.copilotCatalog, await catalog(principal, request.params.id));
-  });
   read('/api/connections', {}, 'connections', (m, p) => m.repositories.connections(p));
   read('/api/connections/:id/issues', { params: 'byId', querystring: 'issueQuery' }, 'issues',
     (m, p, r) => m.repositories.issues(p, r.params.id, r.query));
@@ -306,13 +266,14 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     let replayedCount = 0;
     let unsubscribe = () => {};
     let untrack = () => {};
+    let untrackSession = () => {};
     let keepalive: ReturnType<typeof setInterval> | undefined;
     const drainWaiters = new Set<() => void>();
 
     const closeStream = (): void => {
       if (closed) return;
       closed = true;
-      activeActivityStreams.delete(streamEntry);
+      untrackSession();
       request.raw.off('close', closeStream);
       raw.off('close', closeStream);
       raw.off('error', closeStream);
@@ -328,7 +289,6 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       sseSpan.addEvent('sse.closed', { 'run.id': request.params.id, 'sse.replayed_count': replayedCount });
       sseSpan.end();
     };
-    const streamEntry = { sessionId: streamSessionId, close: closeStream };
 
     const writeChunk = async (chunk: string): Promise<boolean> => {
       if (closed || raw.writableEnded || raw.destroyed) return false;
@@ -409,7 +369,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       closeStream();
     };
 
-    activeActivityStreams.add(streamEntry);
+    untrackSession = sseRegistry.track(streamSessionId, closeStream);
     request.raw.on('close', closeStream);
     raw.on('close', closeStream);
     raw.on('error', closeStream);
@@ -573,11 +533,6 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     },
   });
 
-  route('PUT', '/api/copilot/accounts/default', { body: 'copilotDefault' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    await ports.identity.setDefaultCopilotAccount(principal, request.body.accountId);
-    return reply.code(204).send();
-  });
   route('POST', '/api/connections/:id/sync', { params: 'byId', body: 'syncRequest' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     const result = request.body.trigger === 'automatic'

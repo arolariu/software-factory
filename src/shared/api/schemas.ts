@@ -48,10 +48,24 @@ import {
   TriggerJobRunRequest,
   UpdateJobContractRequest,
 } from './job-schemas.js';
+import {
+  AuthorizationIntentSchema,
+  AuthorizationStartedResponse,
+  CallbackQuery,
+  CopilotAccountsResponse,
+  CopilotCatalogResponse,
+  CopilotDefaultRequest,
+  CsrfResponse,
+  GitHubHostsResponse,
+  IdentityPersonSchema,
+  MeResponse,
+  ProviderPathParams,
+} from '../slices/identity/schemas.js';
 
 export { OPAQUE_ID_SEGMENT, opaqueIdSegment } from '../core/opaque-id.js';
 export * from '../core/schemas.js';
 export * from '../core/telemetry-schemas.js';
+export * from '../slices/identity/schemas.js';
 export * from './job-schemas.js';
 
 const object = strictObject;
@@ -64,11 +78,7 @@ const runtime = names('github_cloud', 'ado_worktree');
 const runningStates = ['queued', 'starting', 'running', 'waiting_input', 'publishing', 'stopping', 'needs_auth', 'needs_recovery'] as const;
 const sessionState = names(...runningStates, 'unverified');
 const taskState = names(...runningStates, 'completed', 'stopped', 'failed');
-const account = object({
-  id, host: nonempty, accountLabel: nonempty,
-  state: names('connected', 'needs_auth'), entitlement: names('verified', 'unavailable', 'unverified'),
-});
-const person = object({ id, displayName: text });
+const person = IdentityPersonSchema;
 // The nonterminal run an issue belongs to, as its parent issue or as one of its pieces' sub-issues.
 const issueRun = object({ runId: id, relation: names('parent', 'piece') });
 const issueRow = object({
@@ -501,7 +511,7 @@ export const ApiSchemas = {
   byId: ByIdParams,
   byKey: ByKeyParams,
   byRunQuestion: object({ id, questionId: id }),
-  providerPath: object({ provider: names('github', 'azure-devops') }),
+  providerPath: ProviderPathParams,
   paging: PagingQuery,
   issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
@@ -509,52 +519,17 @@ export const ApiSchemas = {
   prQuery: object({ state: names('active', 'closed'), ...pagination }),
   taskQuery: object({ state: Type.Literal('active'), ...pagination }),
   optionsQuery: object({ copilotAccountId: Type.Optional(id), includeModels: Type.Optional(Type.Literal('1')) }),
-  callbackQuery: Type.Union([
-    Type.Object({ state: cursor, code: nonempty, error: Type.Optional(Type.Never()) }),
-    Type.Object({ state: cursor, error: nonempty, code: Type.Optional(Type.Never()) }),
-  ]),
+  callbackQuery: CallbackQuery,
   health: HealthSchema,
   build: BuildSchema,
-  csrf: object({ csrfToken: nonempty }),
-  me: object({
-    user: object({ ...person.properties, avatarUrl: nullable(url) }),
-    accounts: Type.Array(object({ id, provider, host: nonempty, accountLabel: nonempty, avatarUrl: nullable(url) })),
-  }),
-  hosts: list(object({ id, label: nonempty, hostname: nonempty })),
-  authorizationIntent: Type.Union([
-    object({ intent: Type.Literal('sign_in'), hostId: id }),
-    object({ intent: Type.Literal('connect'), repositoryUrl: url }),
-    object({ intent: Type.Literal('reconnect'), connectionId: id }),
-    object({ intent: Type.Literal('link_copilot'), hostId: id }),
-    object({ intent: Type.Literal('reconnect_copilot'), copilotAccountId: id }),
-  ]),
-  authorizationStarted: object({ authorizationUrl: url }),
-  copilotAccounts: object({ items: Type.Array(account), defaultAccountId: nullable(id) }),
-  copilotCatalog: object({
-    models: nullable(Type.Array(object({
-      id: nonempty, name: nonempty, policy: names('enabled', 'disabled', 'unconfigured', 'unknown'),
-      reasoning: Type.Array(nonempty), defaultReasoning: nullable(nonempty),
-      tokenPricing: Type.Optional(object({
-        unit: names('ai_credits', 'nano_aiu'), batchSize: Type.Integer({ minimum: 1 }),
-        inputPrice: nullable(credits), outputPrice: nullable(credits),
-      })),
-    }))),
-    quota: nullable(Type.Array(object({
-      kind: names('chat', 'completions', 'premium_interactions'), unit: Type.Literal('requests'),
-      used: credits, limit: nullable(credits), unlimited: Type.Boolean(), resetsAt: nullable(at),
-    }))),
-    credits: nullable(Type.Union([
-      object({
-        unit: Type.Literal('ai_credits'), used: credits, limit: nullable(credits),
-        unlimited: Type.Literal(false), resetsAt: nullable(at),
-      }),
-      object({
-        unit: Type.Literal('ai_credits'), used: credits, limit: Type.Null(),
-        unlimited: Type.Literal(true), resetsAt: nullable(at),
-      }),
-    ])),
-  }),
-  copilotDefault: object({ accountId: nullable(id) }),
+  csrf: CsrfResponse,
+  me: MeResponse,
+  hosts: GitHubHostsResponse,
+  authorizationIntent: AuthorizationIntentSchema,
+  authorizationStarted: AuthorizationStartedResponse,
+  copilotAccounts: CopilotAccountsResponse,
+  copilotCatalog: CopilotCatalogResponse,
+  copilotDefault: CopilotDefaultRequest,
   artifactBranchStatus,
   connections: list(object({
     id, repoId: id, name: nonempty, provider, host: nonempty, repositoryUrl: url, accountLabel: nonempty,
@@ -993,5 +968,4 @@ export type ApiDto<K extends keyof typeof ApiSchemas> = Static<(typeof ApiSchema
 export type ActiveSessionSummary = ApiDto<'activeSessions'>;
 export type StartTask = ApiDto<'startTask'>;
 export type OperationView = ApiDto<'operation'>;
-export type AuthorizationIntent = ApiDto<'authorizationIntent'>;
 export type ArtifactBranchStatus = ApiDto<'artifactBranchStatus'>;

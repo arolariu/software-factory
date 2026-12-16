@@ -123,6 +123,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     app,
     options.portal,
     options.portal ? undefined : options.management?.setup.preSession,
+    sseRegistry,
   );
   if (options.management) {
     registerManagementRoutes(app, options.management, options.portal?.modules.identity);

@@ -3,12 +3,12 @@ import type SQLite from 'better-sqlite3';
 import type { AuthorizationIntent } from '../../shared/api/schemas.js';
 import type { FlowStatus } from '../../shared/api/management-schemas.js';
 import { ApiFailure } from '../http/problems.js';
-import type { CredentialVault, Tokens } from '../identity/credentials.js';
-import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
-import type { createIdentity } from '../identity/module.js';
-import { purposeOf, type Intent } from '../identity/records.js';
-import type { Registry } from '../identity/github-hosts.js';
-import { RepositoryAuthorizationDenied, type createOAuthTransport, type VerifiedAuthorization } from '../identity/oauth.js';
+import type { CredentialVault, Tokens } from '../slices/identity/credentials.js';
+import { githubDeviceApproval, type createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
+import type { createIdentity } from '../slices/identity/module.js';
+import { purposeOf, type Intent } from '../slices/identity/records.js';
+import type { Registry } from '../slices/identity/github-hosts.js';
+import { RepositoryAuthorizationDenied, type createOAuthTransport, type VerifiedAuthorization } from '../slices/identity/oauth.js';
 import { sessionHash, type SetupStore, type VerifiedPortalAccount } from './setup.js';
 import { logEvent } from '../telemetry/logger.js';
 

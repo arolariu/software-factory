@@ -1,7 +1,7 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { shutdownBackendTelemetry } from '../bootstrap.js';
-import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
+import { inspectCatalogWithSdk } from '../slices/identity/copilot-catalog.js';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';

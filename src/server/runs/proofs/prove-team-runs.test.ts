@@ -3,14 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
-import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
+import { inspectCatalogWithSdk } from '../../slices/identity/copilot-catalog.js';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
 import { createGitHubRest } from '../github/rest.js';
 import type { ProofReceipt, TaskArtifact } from './proof-steps.js';
 import { agentTaskReader, runProofCli, sdkSessionTools, terminalIo } from './prove-team-runs.js';
 
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => {} }));
-vi.mock('../../identity/copilot-catalog.js', () => ({ inspectCatalogWithSdk: vi.fn() }));
+vi.mock('../../slices/identity/copilot-catalog.js', () => ({ inspectCatalogWithSdk: vi.fn() }));
 
 afterEach(() => {
   vi.unstubAllGlobals();

@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
-import { createRunnerCopilotGrantStore, type RunnerCopilotGrantStore } from '../identity/runner-grants.js';
+import { openCredentialVault, type CredentialVault, type Tokens } from '../slices/identity/credentials.js';
+import { createRunnerCopilotGrantStore, type RunnerCopilotGrantStore } from '../slices/identity/runner-grants.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import {

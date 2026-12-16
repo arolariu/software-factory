@@ -15,13 +15,13 @@ import type { RunLoadoutStore } from '../capabilities/run-loadouts.js';
 import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { CredentialVault, Tokens } from '../identity/credentials.js';
-import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
+import type { CredentialVault, Tokens } from '../slices/identity/credentials.js';
+import { githubDeviceApproval, type createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
 import {
   createRunnerCopilotGrantStore,
   type RunnerCopilotGrantState,
   type RunnerCopilotGrantStore,
-} from '../identity/runner-grants.js';
+} from '../slices/identity/runner-grants.js';
 import { sessionHash, type SetupStore } from '../management/setup.js';
 import type { ToolAuditEntry } from '../mcp-gateway/audit.js';
 import type { McpGateway } from '../mcp-gateway/module.js';

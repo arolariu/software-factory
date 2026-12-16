@@ -11,7 +11,7 @@ import { createPluginStore } from '../capabilities/plugin-store.js';
 import { createRunLoadoutStore, type RunLoadoutStore } from '../capabilities/run-loadouts.js';
 import { createSkillStore } from '../capabilities/skill-store.js';
 import { toToolDefinition, type ListedToolInput } from '../capabilities/tool-definitions.js';
-import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import type { ToolAuditEntry, ToolAuditSink } from './audit.js';
 import { createMcpGateway, type ToolChangeDiff } from './module.js';

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as wait } from 'node:timers/promises';
-import { authorizeCopilotCheck } from '../identity/copilot-access.js';
-import { createGitHubDeviceFlow, githubDeviceApproval } from '../identity/device-flow.js';
-import { createRegistry } from '../identity/github-hosts.js';
-import { createOAuthTransport } from '../identity/oauth.js';
+import { authorizeCopilotCheck } from '../slices/identity/copilot-access.js';
+import { createGitHubDeviceFlow, githubDeviceApproval } from '../slices/identity/device-flow.js';
+import { createRegistry } from '../slices/identity/github-hosts.js';
+import { createOAuthTransport } from '../slices/identity/oauth.js';
 import { probeCloudTaskWithSdk } from './cloud-launch.js';
 
 type TrialInput = {

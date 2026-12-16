@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { CloudEvent } from '../tasks/cloud-launch.js';
 import {
   createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory,
-} from '../identity/copilot-runtime.js';
+} from '../core/copilot/runtime.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { domainOperation, recordCapabilityOperation } from '../telemetry/domain.js';

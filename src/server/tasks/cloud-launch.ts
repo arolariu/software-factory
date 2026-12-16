@@ -1,5 +1,5 @@
 import { addAbortListener } from 'node:events';
-import { createSdk, withCopilotRuntime } from '../identity/copilot-runtime.js';
+import { createSdk, withCopilotRuntime } from '../core/copilot/runtime.js';
 import { ApiFailure } from '../http/problems.js';
 import { readCopilotUsage } from '../persistence/task-usage.js';
 import { verifiedCloudSessionUrl } from './cloud-session-link.js';

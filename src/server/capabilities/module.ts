@@ -2,7 +2,7 @@ import type SQLite from 'better-sqlite3';
 import type { ToolListing } from '../../shared/api/capability-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { CredentialVault } from '../identity/credentials.js';
+import type { CredentialVault } from '../slices/identity/credentials.js';
 import { assertInstanceOwner } from '../management/owner.js';
 import { createAgentGitMirror, type AgentGitMirror } from './agent-git.js';
 import { createAgentStore, type AgentStore } from './agent-store.js';

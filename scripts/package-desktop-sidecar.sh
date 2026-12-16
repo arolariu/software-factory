@@ -213,7 +213,7 @@ rm -rf -- "$stage"
 mkdir -p -- "$stage"
 cp -R -- "$repo/dist" "$stage/"
 rm -f -- \
-  "$stage/dist/server/identity/copilot-access.js" \
+  "$stage/dist/server/slices/identity/copilot-access.js" \
   "$stage/dist/server/tasks/copilot-cloud-trial.js" \
   "$stage/dist/server/tasks/copilot-portal-trial.js" \
   "$stage/dist/server/runs/proofs/prove-team-runs.js" \

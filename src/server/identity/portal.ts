@@ -10,10 +10,10 @@ import { JOBS_TICK_INTERVAL_MS, WORKER_TICK_INTERVAL_MS } from '../core/constant
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../management/instance.js';
-import { openCredentialVault, type CredentialVault } from './credentials.js';
-import { parseIdentityConfig } from './github-hosts.js';
-import { createIdentity } from './module.js';
-import { createOAuthTransport } from './oauth.js';
+import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
+import { parseIdentityConfig } from '../slices/identity/github-hosts.js';
+import { createIdentity } from '../slices/identity/module.js';
+import { createOAuthTransport } from '../slices/identity/oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import { createArtifactAttachmentService } from '../repositories/artifact-attachments.js';
@@ -29,7 +29,7 @@ import {
 import { createGitHubDocumentation } from '../repositories/github-documentation.js';
 import { selectRepositoryDocumentation } from '../repositories/documentation-selection.js';
 import { createTaskReads } from '../persistence/task-reads.js';
-import { createCopilotCatalog, type CatalogInspection } from './copilot-catalog.js';
+import { createCopilotCatalog, type CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import { appendVisualEvidenceBonus } from './visual-evidence-policy.js';
 import {
   createWorkItemDrafter, createWorkItemFieldDrafter, type FieldDraftContext,

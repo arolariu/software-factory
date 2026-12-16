@@ -3,7 +3,7 @@ import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { authorizeCopilotCheck, inspectCopilotAccess, inspectWithSdk, runCopilotAccessCheck } from './copilot-access.js';
-import { createSdk, withCopilotRuntime } from './copilot-runtime.js';
+import { createSdk, withCopilotRuntime } from '../../core/copilot/runtime.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();

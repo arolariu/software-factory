@@ -8,7 +8,7 @@ import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ToolListing } from '../../shared/api/capability-schemas.js';
 import { ApiFailure, sendProblem } from '../http/problems.js';
-import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { ListingFailure, supportedProtocolVersions, type HttpTransport, type ListingReason } from './mcp-listing.js';
 import { createCapabilityStores } from './module.js';

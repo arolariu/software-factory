@@ -13,7 +13,7 @@ import * as bootstrap from '../bootstrap.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
-import { openCredentialVault } from '../identity/credentials.js';
+import { openCredentialVault } from '../slices/identity/credentials.js';
 import { startBackendTelemetry } from '../telemetry/sdk.js';
 
 let root: string;

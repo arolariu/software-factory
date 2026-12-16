@@ -1,4 +1,4 @@
-import type { RunnerCopilotGrantState } from '../identity/runner-grants.js';
+import type { RunnerCopilotGrantState } from '../slices/identity/runner-grants.js';
 import {
   LAPSE_WINDOW_MS,
   OFFER_TIMEOUT_MS,

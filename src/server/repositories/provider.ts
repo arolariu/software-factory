@@ -1,5 +1,5 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
-import type { IdentityProvider, RepoTarget } from '../identity/github-hosts.js';
+import type { IdentityProvider, RepoTarget } from '../slices/identity/github-hosts.js';
 
 export interface RepositoryAccess {
   id: string;

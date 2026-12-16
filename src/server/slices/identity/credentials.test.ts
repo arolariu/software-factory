@@ -1,0 +1,100 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { openDatabase } from '../../core/persistence/open.js';
+import { openCredentialVault, withVaultCompensation } from './credentials.js';
+
+describe('openCredentialVault and withVaultCompensation', () => {
+  it('reads only the encrypted credential under its original key and binding', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'factory-credentials-'));
+    const path = join(directory, 'credentials.sqlite');
+    const key = randomBytes(32);
+    const value = { accessToken: 'fixture', refreshToken: null, expiresAt: null };
+    try {
+      expect(() => openCredentialVault(path, Buffer.alloc(31))).toThrow('32-byte key');
+      const original = openCredentialVault(path, key);
+      const ref = original.put('repository:account-one', value);
+      original.close();
+      const differentKey = randomBytes(32);
+      expect(() => {
+        const wrongKey = openCredentialVault(path, differentKey);
+        wrongKey.close();
+      }).toThrow('Credential encryption key does not match');
+      const reopened = openCredentialVault(path, key);
+      try {
+        expect(reopened.get(ref, 'repository:account-one')).toEqual(value);
+        expect(() => reopened.get(ref, 'copilot:account-one')).toThrow();
+        reopened.delete(ref);
+        expect(reopened.get(ref, 'repository:account-one')).toBeNull();
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it('compensates newly written vault entries on SQLite rollback and deletes replaced entries only after commit', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'factory-vault-comp-'));
+    const appDb = openDatabase(join(directory, 'app.sqlite'));
+    const vaultPath = join(directory, 'credentials.sqlite');
+    const vault = openCredentialVault(vaultPath, randomBytes(32));
+    appDb.exec('CREATE TABLE grant_refs (id TEXT PRIMARY KEY NOT NULL, credential_ref TEXT NOT NULL)');
+
+    const countVaultEntries = (): number => {
+      const reader = openDatabase(vaultPath);
+      try {
+        return reader.prepare<[], { n: number }>('SELECT COUNT(*) AS n FROM credential_entries').get()!.n;
+      } finally {
+        reader.close();
+      }
+    };
+
+    try {
+      const initialRef = withVaultCompensation(vault, (staged) =>
+        appDb.transaction(() => {
+          const ref = staged.put('grant:1', { accessToken: 'v1', refreshToken: null, expiresAt: null });
+          staged.deleteAfterCommit(null);
+          appDb.prepare('INSERT INTO grant_refs VALUES (?, ?)').run('g1', ref);
+          return ref;
+        }).immediate(),
+      );
+      expect(countVaultEntries()).toBe(1);
+      expect(vault.get(initialRef, 'grant:1')).toEqual({ accessToken: 'v1', refreshToken: null, expiresAt: null });
+
+      // Failed SQLite transaction compensates the new vault entry and preserves initialRef
+      expect(() =>
+        withVaultCompensation(vault, (staged) =>
+          appDb.transaction(() => {
+            const doomedRef = staged.put('grant:1', { accessToken: 'v2-failed', refreshToken: null, expiresAt: null });
+            staged.deleteAfterCommit(initialRef);
+            appDb.prepare('INSERT INTO grant_refs VALUES (?, ?)').run('g1', doomedRef);
+          }).immediate(),
+        ),
+      ).toThrow(/UNIQUE/);
+
+      expect(countVaultEntries()).toBe(1);
+      expect(vault.get(initialRef, 'grant:1')).toEqual({ accessToken: 'v1', refreshToken: null, expiresAt: null });
+
+      // Successful replacement commits SQLite update and purges initialRef post-commit
+      const rotatedRef = withVaultCompensation(vault, (staged) =>
+        appDb.transaction(() => {
+          const nextRef = staged.put('grant:1', { accessToken: 'v2-ok', refreshToken: 'r2', expiresAt: 5_000 });
+          staged.deleteAfterCommit(initialRef);
+          appDb.prepare('UPDATE grant_refs SET credential_ref = ? WHERE id = ?').run(nextRef, 'g1');
+          return nextRef;
+        }).immediate(),
+      );
+
+      expect(countVaultEntries()).toBe(1);
+      expect(vault.get(initialRef, 'grant:1')).toBeNull();
+      expect(vault.get(rotatedRef, 'grant:1')).toEqual({ accessToken: 'v2-ok', refreshToken: 'r2', expiresAt: 5_000 });
+    } finally {
+      vault.close();
+      appDb.close();
+      rmSync(directory, { recursive: true });
+    }
+  });
+});

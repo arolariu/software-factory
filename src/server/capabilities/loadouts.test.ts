@@ -6,7 +6,7 @@ import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { DefaultLoadouts, LoadoutPreview, RolePreview, type RoleLoadout } from '../../shared/api/capability-schemas.js';
-import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { builtInServer, builtInSkills } from './builtins.js';
 import { createLoadoutStore, resolveRole, type LoadoutStore } from './loadouts.js';

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
 import { sha256Hex } from '../digest.js';
-import { createRegistry } from '../identity/github-hosts.js';
+import { createRegistry } from '../slices/identity/github-hosts.js';
 import { issueOperatorCode } from '../management/operator.js';
 import { openManagementRuntime, type ManagementOptions } from '../management/runtime.js';
 import { migrate } from '../persistence/migrations.js';

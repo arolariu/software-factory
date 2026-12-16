@@ -8,18 +8,18 @@ import { parseAdvertiseAddresses, type GatewaySpawnFn } from '../byoc/gateway-su
 import { createAgentGenerator } from '../capabilities/agent-generation.js';
 import { createCapabilityStores } from '../capabilities/module.js';
 import { createSkillGenerator } from '../capabilities/skill-generation.js';
-import { openCredentialVault } from '../identity/credentials.js';
-import { createRegistry } from '../identity/github-hosts.js';
+import { openCredentialVault } from '../slices/identity/credentials.js';
+import { createRegistry } from '../slices/identity/github-hosts.js';
 import { createConfiguredPortal } from '../identity/portal.js';
-import { createRunnerCopilotGrantStore } from '../identity/runner-grants.js';
+import { createRunnerCopilotGrantStore } from '../slices/identity/runner-grants.js';
 import { ApiFailure } from '../http/problems.js';
-import { createGitHubDeviceFlow } from '../identity/device-flow.js';
+import { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
 import { createMcpGateway, type McpGateway } from '../mcp-gateway/module.js';
 import { createAuthorizationService } from './authorization.js';
 import { createManagementSettings } from './settings.js';
 import { createSetupStore } from './setup.js';
 import { loadOrInitializeVaultKey } from './vault-key.js';
-import type { CatalogInspection } from '../identity/copilot-catalog.js';
+import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import type { TrialTarget } from '../tasks/github-cloud-admission.js';
 import {
   defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,

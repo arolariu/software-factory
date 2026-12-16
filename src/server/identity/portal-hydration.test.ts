@@ -5,8 +5,8 @@ import SQLite from 'better-sqlite3';
 import { expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
 import { migrate } from '../persistence/migrations.js';
-import type { CredentialVault } from './credentials.js';
-import { createRegistry } from './github-hosts.js';
+import type { CredentialVault } from '../slices/identity/credentials.js';
+import { createRegistry } from '../slices/identity/github-hosts.js';
 import { createConfiguredPortal } from './portal.js';
 
 const fake = vi.hoisted(() => ({

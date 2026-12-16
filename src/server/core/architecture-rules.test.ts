@@ -206,7 +206,7 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('enforces zero violations on live migrated paths src/shared/core, src/server/core, and src/web/shell', () => {
+  it('enforces zero violations on live migrated paths src/shared/core, src/server/core, src/web/shell, and identity slice', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/http/client.ts'))).toBe(true);
@@ -216,12 +216,25 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/transport.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/bootstrap.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/ui/ReportFrame.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/identity/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/identity/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/identity/module.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/identity/credentials.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/format'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/status'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/telemetry'))).toBe(false);
     expect(scanArchitectureViolations({
       rootDir: repoRoot,
-      scopedDirs: ['src/shared/core', 'src/server/core', 'src/web/shell'],
+      scopedDirs: [
+        'src/shared/core',
+        'src/server/core',
+        'src/web/shell',
+        'src/shared/slices/identity',
+        'src/server/slices/identity',
+      ],
     })).toEqual([]);
   });
 });

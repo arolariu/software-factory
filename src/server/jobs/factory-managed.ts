@@ -23,7 +23,7 @@ import {
   withCopilotRuntime,
   type Runtime,
   type RuntimeFactory,
-} from '../identity/copilot-runtime.js';
+} from '../core/copilot/runtime.js';
 import { readCopilotUsage } from '../persistence/task-usage.js';
 import { selectRepositoryDocumentation, type RepositoryDocumentationEntry } from '../repositories/documentation-selection.js';
 import type { RepositoryAccess } from '../repositories/provider.js';

@@ -2,7 +2,7 @@ import { addAbortListener } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { AgentInvalid, parseAgentMd } from '../../shared/agent-format.js';
 import type { CloudEvent } from '../tasks/cloud-launch.js';
-import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../identity/copilot-runtime.js';
+import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../core/copilot/runtime.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { domainOperation, recordCapabilityOperation } from '../telemetry/domain.js';

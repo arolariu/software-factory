@@ -1,7 +1,7 @@
 import Type from 'typebox';
 import Value from 'typebox/value';
 import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
-import { isGitHubName } from '../identity/github-hosts.js';
+import { isGitHubName } from '../slices/identity/github-hosts.js';
 import { bearerHeaders } from '../provider-http.js';
 import { verifiedCloudSessionUrl } from './cloud-session-link.js';
 

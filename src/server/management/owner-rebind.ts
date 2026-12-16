@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { createGitHubDeviceFlow, githubDeviceApproval } from '../identity/device-flow.js';
-import { createRegistry, type Registration } from '../identity/github-hosts.js';
-import { createOAuthTransport } from '../identity/oauth.js';
+import { createGitHubDeviceFlow, githubDeviceApproval } from '../slices/identity/device-flow.js';
+import { createRegistry, type Registration } from '../slices/identity/github-hosts.js';
+import { createOAuthTransport } from '../slices/identity/oauth.js';
 import { hasCurrentSchema } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';

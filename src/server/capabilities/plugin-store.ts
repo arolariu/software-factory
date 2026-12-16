@@ -8,7 +8,7 @@ import type {
 } from '../../shared/api/plugin-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { CredentialVault } from '../identity/credentials.js';
+import type { CredentialVault } from '../slices/identity/credentials.js';
 import { assertInstanceOwner } from '../management/owner.js';
 import { recordAudit, runCapabilityOp } from './audit.js';
 import type { McpServerStore } from './mcp-store.js';

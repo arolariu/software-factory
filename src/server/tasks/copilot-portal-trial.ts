@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../main.js';
 import { issueOperatorCode } from '../management/operator.js';
-import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
+import { inspectCatalogWithSdk } from '../slices/identity/copilot-catalog.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
 import { cloudTrialOrigin } from './github-cloud-admission.js';
 

@@ -14,8 +14,8 @@ import {
   RunnerSummaryDto,
   RunnerUnpairedDto,
 } from '../../shared/api/byoc-schemas.js';
-import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
-import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
+import { openCredentialVault, type CredentialVault, type Tokens } from '../slices/identity/credentials.js';
+import type { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
 import { createSetupStore, type SetupStore } from '../management/setup.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';

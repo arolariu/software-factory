@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { expect, it, vi } from 'vitest';
-import { createRegistry } from '../identity/github-hosts.js';
+import { createRegistry } from '../slices/identity/github-hosts.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { rebindManagedOwner } from './owner-rebind.js';

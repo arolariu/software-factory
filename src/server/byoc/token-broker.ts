@@ -1,5 +1,5 @@
-import type { Tokens } from '../identity/credentials.js';
-import type { ActiveRunnerGrant, RunnerCopilotGrantStore } from '../identity/runner-grants.js';
+import type { Tokens } from '../slices/identity/credentials.js';
+import type { ActiveRunnerGrant, RunnerCopilotGrantStore } from '../slices/identity/runner-grants.js';
 import { domainOperation } from '../telemetry/domain.js';
 import type { TokenGetResult, TokenKind, TokenPurpose } from './protocol.js';
 

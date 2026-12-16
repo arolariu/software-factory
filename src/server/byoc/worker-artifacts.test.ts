@@ -6,7 +6,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../digest.js';
 import { ApiFailure } from '../http/problems.js';
-import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { createArtifactBranchStore, type ArtifactBranchRecord } from '../repositories/artifact-branch-store.js';
 import { createArtifactEffectStore } from '../repositories/artifact-effects.js';

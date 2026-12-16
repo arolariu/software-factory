@@ -1,12 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import { ApiFailure } from '../http/problems.js';
-import type { CredentialVault, Tokens } from '../identity/credentials.js';
+import type { CredentialVault, Tokens } from '../slices/identity/credentials.js';
 import {
   createRunnerCopilotGrantStore,
   type RunnerCopilotGrantState,
   type RunnerCopilotGrantStore,
-} from '../identity/runner-grants.js';
+} from '../slices/identity/runner-grants.js';
 
 export type { RunnerCopilotGrantState };
 export type RunnerPlatform = 'windows' | 'macos' | 'linux';

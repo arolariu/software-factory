@@ -8,7 +8,7 @@ import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../runs/instructions.js';
 import { domainOperation, recordDraftOutcome } from '../telemetry/domain.js';
-import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime, type RuntimeFactory } from './copilot-runtime.js';
+import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../core/copilot/runtime.js';
 import { classifyFrontendWorkItem } from './visual-evidence-policy.js';
 
 export interface DraftContext {

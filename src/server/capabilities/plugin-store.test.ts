@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import { openCredentialVault } from '../identity/credentials.js';
+import { openCredentialVault } from '../slices/identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { createCapabilityStores } from './module.js';
 import { readZipArchive, writeZipArchive } from './zip-archive.js';

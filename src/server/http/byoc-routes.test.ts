@@ -8,7 +8,7 @@ import cookiePlugin from '@fastify/cookie';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
 import { sha256Hex } from '../digest.js';
-import { createRegistry } from '../identity/github-hosts.js';
+import { createRegistry } from '../slices/identity/github-hosts.js';
 import { openManagementRuntime } from '../management/runtime.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
