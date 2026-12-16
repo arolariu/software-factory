@@ -72,8 +72,11 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
 // The settings page signs the owner in and loads the instance settings, which brings in the default loadouts.
 const settingsPage: Routes = {
   'GET /api/setup/status': () => json({ state: 'claimed', pairingAvailable: false, signInAvailable: false }),
-  'GET /api/me': () => json({ user: { displayName: 'Owner' } }),
-  'GET /api/settings/instance': () => json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all' }),
+  'GET /api/me': () => json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] }),
+  'GET /api/settings/instance': () => json({
+    version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false,
+    visualEvidenceEnabled: false, deviceLabel: 'Workstation', instanceId: '11111111-1111-4111-8111-111111111111',
+  }),
   'GET /api/connections': () => json({ items: [] }),
   'GET /api/copilot/accounts': () => json({ items: [], defaultAccountId: null }),
   'GET /api/runners': () => json({
@@ -237,7 +240,7 @@ function stores({
 const pattern = (name: string) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?: |$)`);
 const region = () => page.getByRole('region', { name: 'Default loadouts' });
 const selectRole = async (role: 'Planner' | 'Implementer' | 'Reviewer') => {
-  const btn = page.getByRole('group', { name: 'BYOC role loadouts' }).getByRole('button', { name: new RegExp(`^${role}\\b`) });
+  const btn = page.getByRole('tablist', { name: 'Run phases' }).getByRole('tab', { name: role, exact: true });
   await btn.click();
 };
 const roleGroup = (role: string) => page.getByRole('group', { name: role, exact: true });
@@ -269,8 +272,8 @@ it('shows each role with its required tools locked', async () => {
   await expect.element(submitPlan).toBeChecked();
   await expect.element(submitPlan).toBeDisabled();
   await expect.element(submitPlan).toHaveAccessibleName('submit_plan declared Required');
-  // The Crew & Loadouts tab carries Default loadouts followed by Agent capabilities.
-  const crewPanel = root.querySelector('#panel-crew');
+  // The Agentic Runs tab carries Default loadouts followed by Agent capabilities.
+  const crewPanel = root.querySelector('#panel-agentic');
   expect(texts(crewPanel, 'h2')).toEqual(['Default loadouts', 'Agent capabilities']);
   expect(texts(region().element(), 'form > fieldset > legend')).toEqual(['Planner', 'Implementer', 'Reviewer']);
   await expect.element(choice('Planner', 'get_run_context')).toBeChecked();
@@ -360,8 +363,12 @@ it('saves the chosen skills and tools with the current version', async () => {
   await selectRole('Implementer');
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   await expect.element(roleGroup('Implementer').getByText('2 tools', { exact: true })).toBeVisible();
+  const leaving = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  await expect.element(page.getByRole('tab', { name: 'Agentic Runs' })).toMatchTextContent('Unsaved');
+  expect(leaving()).toBe(true);
   await save();
   await expect.element(region().getByRole('status')).toHaveTextContent('Saved your default loadouts.');
+  expect(leaving()).toBe(false);
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
   expect(puts).toEqual([withRole(initial, 'implementer', { tools: [factoryTool('get_run_context'), sentryTool('get_issue')] })]);
   // The saved defaults become the base of the next save.
@@ -405,6 +412,8 @@ it('reports one pending loadout save and keeps success when the preview refresh 
   pending.resolve(json({ ...initial, version: 4 }));
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
   expect(root.querySelector('.toast[role="alert"]')).toBeNull();
+  await expect.element(region().getByText(/Preview out of date/)).toBeVisible();
+  await expect.element(page.getByRole('tab', { name: 'Agentic Runs' })).toMatchTextContent('Unavailable');
   expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
     level: 'error',
     event: 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED',
@@ -849,12 +858,15 @@ it('keeps the rest of the settings working while the loadouts can\'t be read, an
   const root = mountSetup();
   const failure = region().getByRole('alert');
   await expect.element(failure).toHaveTextContent('Default loadouts couldn\'t be loaded. Check your session, then try again.');
+  const tab = page.getByRole('tab', { name: 'Agentic Runs' });
+  await expect.element(tab).toMatchTextContent('Unavailable');
   expect(root.querySelectorAll('[role=alert]')).toHaveLength(1);
   expect(root.querySelector('main a[href="/settings/skills"]')?.textContent).toBe('Skills');
   expect(root.textContent).toContain('Signed in as Owner');
   expect(roleGroup('Planner').query()).toBeNull();
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect.element(choice('Planner', 'submit_plan')).toBeDisabled();
+  await expect.element(tab).not.toMatchTextContent('Unavailable');
   expect(failure.query()).toBeNull();
   expect(page.getByRole('button', { name: 'Retry' }).query()).toBeNull();
   expect(attempts).toBe(2);

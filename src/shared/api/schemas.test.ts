@@ -4,6 +4,20 @@ import { ATTACHMENT_MAX_COUNT } from '../attachments.js';
 import { InstanceSettings, UpdateInstanceSettings } from './management-schemas.js';
 import { ApiSchemas as s, type ApiDto } from './schemas.js';
 
+it('requires the reviewed head and opaque base and file identities, never a path or branch', () => {
+  const row = { headSha: 'a'.repeat(40), fileId: 'b'.repeat(64) };
+  const query = { ...row, baseSnapshot: 'c'.repeat(64), fileProof: 'd'.repeat(64) };
+  expect(Value.Check(s.runPullFileQuery, row)).toBe(false);
+  expect(Value.Check(s.runPullFileQuery, query)).toBe(true);
+  for (const invalid of [{ path: 'anything' }, { fileId: 'c'.repeat(40) }, { headSha: 'main' }, { ref: 'HEAD' },
+    { baseSnapshot: 'main' }, { fileProof: '' }, { baseRef: 'main' }]) {
+    expect(Value.Check(s.runPullFileQuery, { ...query, ...invalid })).toBe(false);
+  }
+  const preview = { ...row, source: { state: 'text', text: '' }, diff: { state: 'unavailable' } };
+  expect(Value.Check(s.runPullFile, preview)).toBe(true);
+  expect(Value.Check(s.runPullFile, { ...preview, diff: { state: 'removed', text: '' } })).toBe(false);
+});
+
 it('bounds publication receipts by the shared attachment limit without changing legacy requests', () => {
   const receiptIds = Array.from({ length: ATTACHMENT_MAX_COUNT }, (_, index) => `receipt-${index}`);
   const issue = { title: 'Issue', attachmentBatchId: 'batch', attachmentReceiptIds: receiptIds };
@@ -268,11 +282,11 @@ it('validates the shared Insights windows, cost buckets and paginated run drill 
   }
   expect(Value.Check(s.insightsQuery, { range: '2d' })).toBe(false);
   expect(Value.Check(s.insightsRunsQuery, {
-    range: '7d', model: 'gpt-5', stage: 'implementation', bucket: '100-300', limit: '100', cursor: 'signed-cursor',
+    range: '7d', provider: 'openai', model: 'gpt-5', stage: 'implementation', bucket: '100-300', limit: '100', cursor: 'signed-cursor',
   })).toBe(true);
   for (const changed of [
     { range: '2d' }, { stage: 'build' }, { bucket: '100-301' }, { limit: '0' }, { limit: '101' },
-    { cursor: '' }, { extra: 'value' },
+    { cursor: '' }, { extra: 'value' }, { provider: 'unsupported' },
   ]) {
     expect(Value.Check(s.insightsRunsQuery, { range: '7d', ...changed }), JSON.stringify(changed)).toBe(false);
   }
@@ -333,6 +347,10 @@ it('validates the shared Insights windows, cost buckets and paginated run drill 
       runId: 'run-1', repoId: 'repo-1', repoName: 'org/repo', workItemKey: '42', title: 'Add analytics',
       issueUrl: 'https://github.com/org/repo/issues/42', state: 'completed', credits: 125, premiumRequests: 4,
       unmeasuredSessions: 1, models: ['gpt-5'], stages: ['implementation'], updatedAt: '2026-12-07T09:00:00Z',
+      selection: { credits: 125, sessions: 3, unmeasuredSessions: 1, byModelStage: [
+        { model: 'gpt-5', stage: 'implementation', credits: 125, sessions: 3, unmeasuredSessions: 1 },
+      ] },
+      wholeRun: { credits: 130, sessions: 4, unmeasuredSessions: 1 },
     }],
     nextCursor: 'next-page',
   })).toBe(true);

@@ -2,6 +2,7 @@
   import { max } from 'd3-array';
   import { scaleBand, scaleLinear } from 'd3-scale';
   import { curveMonotoneX, line as d3Line } from 'd3-shape';
+  import { keyboardScroll } from '../shell/keys.js';
   import {
     formatCredits,
     formatMetricCompact,
@@ -148,8 +149,9 @@
   const hasData = $derived(chartRows.some((row) => row.total > 0 || row.bucket.runs > 0));
   const hasPriorData = $derived(priorCredits.some((v) => v !== null && v > 0));
 
-  const W = $derived(expanded ? 1040 : 940);
-  const H = $derived(expanded ? 370 : 224);
+  let width = $state(560);
+  const W = $derived(expanded ? 1040 : Math.max(360, width - 24));
+  const H = $derived(expanded ? 370 : 284);
   const padL = 56;
   const padR = $derived(showCumulative ? 58 : 16);
   const padT = 22;
@@ -206,9 +208,9 @@
   }
 
   function showLabelFor(idx: number): boolean {
-    if (chartRows.length <= 12) return true;
-    const stride = Math.ceil(chartRows.length / 8);
-    return idx === 0 || idx === chartRows.length - 1 || idx % stride === 0;
+    const last = chartRows.length - 1;
+    const stride = Math.ceil(64 / xBand.step());
+    return idx === 0 || idx === last || (idx % stride === 0 && last - idx >= stride);
   }
 
   function isBucketSelected(bucket: InsightsTimelineBucket): boolean {
@@ -244,18 +246,9 @@
     }
   }
 
-  function keyboardScroll(node: HTMLElement) {
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
-      event.preventDefault();
-    };
-    node.addEventListener('keydown', onKeydown);
-    return { destroy: () => node.removeEventListener('keydown', onKeydown) };
-  }
 </script>
 
-<section class="sheet timeline-sheet" aria-labelledby={`${uid}-title`}>
+<section class="sheet timeline-sheet" bind:clientWidth={width} aria-labelledby={`${uid}-title`}>
   <header class="panel-head">
     <div>
       <h2 id={`${uid}-title`}>Spend &amp; activity over time</h2>
@@ -434,7 +427,7 @@
             >
               <text x={cx} y={H - 14} text-anchor="middle" class="axis-label">{row.bucket.label}</text>
               <text x={cx} y={H - 2} text-anchor="middle" class="axis-sub" data-numeric>
-                {row.bucket.shortLabel !== row.bucket.label ? `${row.bucket.shortLabel} · ` : ''}{row.bucket.runs}r
+                {`${row.bucket.shortLabel !== row.bucket.label ? `${row.bucket.shortLabel} · ` : ''}${row.bucket.runs}r`}
               </text>
             </g>
           {/if}

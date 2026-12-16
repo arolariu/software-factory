@@ -1,5 +1,9 @@
 <script lang="ts">
+  import { modelProvider, modelProviders } from '../../shared/analytics.js';
   import { formatAiCreditsUsdEstimate } from '../format/units.js';
+  import { keyboardScroll } from '../shell/keys.js';
+  import ShareRing from '../shell/ShareRing.svelte';
+  import { plural } from '../work/scope-sync.js';
   import InsightsDistribution from './InsightsDistribution.svelte';
   import InsightsSankey from './InsightsSankey.svelte';
   import InsightsTimeline from './InsightsTimeline.svelte';
@@ -16,6 +20,7 @@
     measurementRatio,
     outcomeTone,
     periodDelta,
+    providerNames,
     runtimeColors,
     runtimeNames,
     sparklinePaths,
@@ -30,7 +35,7 @@
     type InsightsTopRun,
   } from './insights-view.js';
 
-  type HeatmapMetric = 'credits' | 'avg' | 'sessions' | 'runs';
+  type TableMetric = 'credits' | 'avg' | 'sessions' | 'runs';
   type ExpandPaneId = 'timeline' | 'sankey' | 'contribution' | 'distribution' | 'matrix' | 'topRuns' | 'scope';
   type SparkKind = 'credits' | 'runs' | 'sessions';
 
@@ -58,17 +63,17 @@
     { id: 'stages', label: 'Stages' },
     { id: 'buckets', label: 'Cost bands' },
   ] as const satisfies readonly { id: ContributionLens; label: string }[];
-  const heatmapMetrics = [
+  const tableMetrics = [
     { id: 'credits', label: 'Credits' },
     { id: 'avg', label: 'Avg/run' },
     { id: 'sessions', label: 'Sessions' },
     { id: 'runs', label: 'Runs' },
-  ] as const satisfies readonly { id: HeatmapMetric; label: string }[];
+  ] as const satisfies readonly { id: TableMetric; label: string }[];
   const stageOrder = ['planning', 'implementation', 'review', 'merge_conflict_solving', 'unknown'];
 
   let lens = $state<ContributionLens>('models');
   let showTable = $state(false);
-  let hmMetric = $state<HeatmapMetric>('credits');
+  let tableMetric = $state<TableMetric>('credits');
   let hover = $state<HoverTarget | null>(null);
   let expandedPane = $state<ExpandPaneId | null>(null);
   let expandDialog = $state<HTMLDialogElement>();
@@ -173,31 +178,19 @@
   const visibleModelStages = $derived(
     summary.modelStages.filter((row) => !excludeUnknown || row.model !== 'Unknown'),
   );
-  const matrixModels = $derived([...new Set(visibleModelStages.map(({ model }) => model))]);
+  const providerGroups = $derived(modelProviders.map((provider) => ({
+    provider, models: [...new Set(visibleModelStages.map(({ model }) => model))].filter((model) => modelProvider(model) === provider),
+  })).filter((group) => group.models.length));
+  let grouped = $derived(providerGroups.some(({ provider }) => provider !== 'unknown' && provider !== 'other'));
   const matrixStages = $derived([...new Set(visibleModelStages.map(({ stage }) => stage))]
     .sort((a, b) => stageOrder.indexOf(a) - stageOrder.indexOf(b)));
-
-  function hmValue(row: InsightsSummary['modelStages'][number]): number | null {
-    if (hmMetric === 'avg') return row.averageCreditsPerRun;
-    if (hmMetric === 'sessions') return row.sessions;
-    if (hmMetric === 'runs') return row.runs;
-    return row.credits;
-  }
-
-  const maxMatrixVal = $derived(Math.max(
-    1,
-    ...visibleModelStages.map((row) => hmValue(row) ?? 0),
-  ));
 
   const topRuns = $derived(summary.topRuns ?? []);
   const maxTopRunCredits = $derived(Math.max(1, ...topRuns.map((r) => r.credits ?? 0)));
   const repoBreakdown = $derived(summary.repoBreakdown ?? []);
   const maxRepoCredits = $derived(Math.max(1, ...repoBreakdown.map((r) => r.credits ?? 0)));
   const runtimes = $derived(summary.runtimes ?? []);
-  const runtimeTotalCredits = $derived(Math.max(1, runtimes.reduce((sum, r) => sum + (r.credits ?? 0), 0)));
-  const runtimeTotalRuns = $derived(Math.max(1, runtimes.reduce((sum, r) => sum + r.runs, 0)));
   const outcomes = $derived(summary.outcomes ?? []);
-  const outcomeTotalRuns = $derived(Math.max(1, outcomes.reduce((sum, o) => sum + o.runs, 0)));
 
   function isSelected(next: InsightsFilter): boolean {
     if (filter === null) return false;
@@ -220,51 +213,25 @@
     onSelect(next);
   }
 
-  function keyboardScroll(node: HTMLElement) {
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
-      event.preventDefault();
-    };
-    node.addEventListener('keydown', onKeydown);
-    return { destroy: () => node.removeEventListener('keydown', onKeydown) };
-  }
-
   function matrixCell(model: string, stage: string) {
     return visibleModelStages.find((row) => row.model === model && row.stage === stage);
   }
 
   function matrixRowTotal(model: string): string {
-    const rows = visibleModelStages.filter((r) => r.model === model);
-    if (hmMetric === 'runs') return String(rows.reduce((s, r) => s + r.runs, 0));
-    if (hmMetric === 'sessions') return String(rows.reduce((s, r) => s + r.sessions, 0));
-    const credits = rows.reduce<number | null>((s, r) => r.credits === null ? s : (s ?? 0) + r.credits, null);
-    const unm = rows.reduce((s, r) => s + r.unmeasuredSessions, 0);
-    if (hmMetric === 'avg') {
-      const mRuns = rows.reduce((s, r) => s + r.measuredRuns, 0);
-      return formatCreditsCompact(mRuns > 0 && credits !== null ? credits / mRuns : null, unm);
-    }
-    return formatCreditsCompact(credits, unm);
+    const total = summary.models.find((item) => item.model === model);
+    return total ? formatMatrixCell(total) : '—';
   }
 
-  function formatMatrixCell(row: InsightsSummary['modelStages'][number]): string {
-    if (hmMetric === 'runs') return String(row.runs);
-    if (hmMetric === 'sessions') return String(row.sessions);
-    if (hmMetric === 'avg') return formatCreditsCompact(row.averageCreditsPerRun, row.unmeasuredSessions);
+  function formatMatrixCell(row: InsightsSummary['models'][number]): string {
+    if (tableMetric === 'runs') return String(row.runs);
+    if (tableMetric === 'sessions') return String(row.sessions);
+    if (tableMetric === 'avg') return formatCreditsCompact(row.averageCreditsPerRun, row.unmeasuredSessions);
     return formatCreditsCompact(row.credits, row.unmeasuredSessions);
-  }
-
-  function matrixTone(value: number | null): string {
-    if (value === null) return 'unmeasured';
-    const ratio = boundedRatio(value, maxMatrixVal);
-    if (ratio >= 0.65) return 'high';
-    if (ratio >= 0.30) return 'medium';
-    if (ratio > 0) return 'low';
-    return 'zero';
   }
 
   function emptyContributionText(): string {
     if (lens === 'models') return excludeUnknown ? 'No attributed model sessions recorded in this period.' : 'No model sessions recorded in this period.';
+    if (lens === 'stages' && excludeUnknown && !summary.attributedStages) return 'Stage totals for known models are unavailable. Refresh or restore Unknown.';
     if (lens === 'stages') return 'No stage sessions recorded in this period.';
     return 'No cost-band runs recorded in this period.';
   }
@@ -299,7 +266,7 @@
           y="0"
           width={sliceW}
           height="26"
-          aria-label={`${label} on ${bucket.label}: ${kind === 'credits' ? formatCreditsCompact(bucket.credits, bucket.unmeasuredSessions) : kind === 'runs' ? `${bucket.runs} runs` : `${bucket.sessions} sessions`}`}
+          aria-label={`${label} on ${bucket.label}: ${kind === 'credits' ? formatCreditsCompact(bucket.credits, bucket.unmeasuredSessions) : kind === 'runs' ? plural(bucket.runs, 'run', 'runs') : plural(bucket.sessions, 'session', 'sessions')}`}
           onclick={() => selectTimelineBucket(pt.index)}
           onkeydown={(event) => onSparkKey(event, pt.index)}
           onmouseenter={(event) => showSparkTip(kind, pt.index, event.clientX, event.clientY)}
@@ -397,7 +364,7 @@
             class:dim={isRowDimmed(row)}
             aria-label={row.ariaLabel}
             aria-pressed={isSelected(row.filter)}
-            title={`${row.label}: ${formatCredits(row.credits, row.unmeasuredSessions)} AI credits across ${row.runs} runs`}
+            title={`${row.label}: ${formatCredits(row.credits, row.unmeasuredSessions)} AI credits across ${plural(row.runs, 'run', 'runs')}`}
             onclick={() => select(row.filter)}
             onmouseenter={() => {
               if (lens === 'models' && row.filter.model) hover = { dim: 'model', value: row.filter.model };
@@ -408,7 +375,7 @@
             <span class="contribution-label" title={row.label}>
               <span class="label-main">{row.label}</span>
               <small class="label-sub" data-numeric>
-                {`${row.runs} ${row.runs === 1 ? 'run' : 'runs'}`}
+                {plural(row.runs, 'run', 'runs')}
                 {#if row.averageCreditsPerRun !== null} · {`avg ${formatValueCompact(row.averageCreditsPerRun)}`}{/if}
               </small>
             </span>
@@ -452,13 +419,13 @@
     <header class="panel-head">
       <div>
         <h2 id={`${uid}-matrix${isExpanded ? '-exp' : ''}`}>Models by stage</h2>
-        <p class="muted">Select a cell to combine both filters.</p>
+        <p class="muted">Trace a provider, or inspect a model at one stage.</p>
       </div>
       <div class="panel-controls">
-        <div class="segmented" role="group" aria-label="Heatmap metric">
-          {#each heatmapMetrics as option (option.id)}
-            <button type="button" aria-pressed={hmMetric === option.id}
-              onclick={() => { hmMetric = option.id; }}>{option.label}</button>
+        <div class="segmented" role="group" aria-label="Model table metric">
+          {#each tableMetrics as option (option.id)}
+            <button type="button" aria-pressed={tableMetric === option.id}
+              onclick={() => { tableMetric = option.id; }}>{option.label}</button>
           {/each}
         </div>
         {#if !isExpanded}
@@ -482,7 +449,16 @@
             </tr>
           </thead>
           <tbody>
-            {#each matrixModels as model (model)}
+            {#each providerGroups as group (group.provider)}
+              <tr class="family">
+                <th colspan={matrixStages.length + 2} scope="rowgroup">
+                  <button type="button" class="quiet-action" aria-pressed={group.provider === filter?.provider}
+                    aria-label={`Inspect provider ${providerNames[group.provider]}`} onclick={() => select({ provider: group.provider })}>
+                    {providerNames[group.provider]} · {group.models.length} {group.models.length === 1 ? 'model' : 'models'}
+                  </button>
+                </th>
+              </tr>
+            {#each group.models as model (model)}
               <tr>
                 <th scope="row">{model}</th>
                 {#each matrixStages as stage (stage)}
@@ -492,13 +468,12 @@
                     {#if row}
                       <button
                         type="button"
-                        class={`matrix-cell ${matrixTone(hmValue(row))}`}
-                        class:partial-cell={row.unmeasuredSessions > 0 && hmMetric !== 'runs' && hmMetric !== 'sessions'}
+                        class="matrix-cell"
                         class:selected={isSelected({ model, stage })}
                         class:dim={hover !== null && ((hover.dim === 'model' && hover.value !== model) || (hover.dim === 'stage' && hover.value !== stage))}
                         aria-label={`Drill into ${model}, ${label}`}
                         aria-pressed={isSelected({ model, stage })}
-                        title={`${model}, ${label}: ${formatCredits(row.credits, row.unmeasuredSessions)} AI credits across ${row.runs} runs`}
+                        title={`${model}, ${label}: ${formatCredits(row.credits, row.unmeasuredSessions)} AI credits across ${plural(row.runs, 'run', 'runs')}`}
                         onclick={() => select({ model, stage })}
                         onmouseenter={() => { hover = { dim: 'stage', value: stage }; }}
                         onmouseleave={() => { hover = null; }}
@@ -514,13 +489,14 @@
                 <td class="marginal">{matrixRowTotal(model)}</td>
               </tr>
             {/each}
+            {/each}
           </tbody>
         </table>
       </div>
     {/if}
     <footer class="panel-foot muted">
-      <span>Diagonal stripe = lower bound</span>
-      <span>Marginal column = visible row total</span>
+      <span>≥ indicates incomplete measurement</span>
+      <span>Model totals count each run once.</span>
     </footer>
   </section>
 {/snippet}
@@ -627,31 +603,24 @@
             <h3>By runtime</h3>
             <span class="muted" data-numeric>{runtimes.map((r) => `${r.runs} ${runtimeNames[r.workMode]}`).join(' · ')}</span>
           </div>
-          <div class="stacked-bar" role="group" aria-label="Runtime breakdown">
+          <div class="share-row" role="group" aria-label="Runtime breakdown">
+            <ShareRing label="Runtime share of runs" parts={runtimes.map((r) => ({ n: r.runs, name: runtimeNames[r.workMode]!, color: runtimeColors[r.workMode]! }))} />
+            <div class="inline-legend">
             {#each runtimes as rt (rt.workMode)}
-              {@const pct = (rt.credits ?? 0) > 0
-                ? ((rt.credits ?? 0) / runtimeTotalCredits) * 100
-                : (rt.runs / runtimeTotalRuns) * 100}
               <button
                 type="button"
                 class="bar-btn"
                 class:selected={isSelected({ workMode: rt.workMode })}
-                style:width={`${Math.max(4, pct)}%`}
-                style:background={runtimeColors[rt.workMode]}
-                aria-label={`Filter runtime ${runtimeNames[rt.workMode]}: ${rt.runs} runs`}
+                aria-label={`Filter runtime ${runtimeNames[rt.workMode]}: ${plural(rt.runs, 'run', 'runs')}`}
                 aria-pressed={isSelected({ workMode: rt.workMode })}
-                title={`${runtimeNames[rt.workMode]}: ${formatCredits(rt.credits, rt.unmeasuredSessions)} AI credits (${rt.runs} runs)`}
+                title={`${runtimeNames[rt.workMode]}: ${formatCredits(rt.credits, rt.unmeasuredSessions)} AI credits (${plural(rt.runs, 'run', 'runs')})`}
                 onclick={() => select({ workMode: rt.workMode })}
-              ></button>
-            {/each}
-          </div>
-          <div class="inline-legend muted" data-numeric>
-            {#each runtimes as rt (rt.workMode)}
-              <span class="legend-item">
+              >
                 <span class="swatch" style:background={runtimeColors[rt.workMode]}></span>
                 {`${runtimeNames[rt.workMode]}: ${rt.runs}r (${formatCreditsCompact(rt.credits, rt.unmeasuredSessions)})`}
-              </span>
+              </button>
             {/each}
+            </div>
           </div>
         </div>
       {/if}
@@ -660,42 +629,46 @@
         <div class="scope-block">
           <div class="scope-head">
             <h3>Run outcomes</h3>
-            <span class="muted" data-numeric>{`${summary.totals.runs} runs`}</span>
+            <span class="muted" data-numeric>{plural(summary.totals.runs, 'run', 'runs')}</span>
           </div>
-          <div class="stacked-bar" role="group" aria-label="Run outcomes breakdown">
+          <div class="share-row" role="group" aria-label="Run outcomes breakdown">
+            <ShareRing label="Outcome share of runs" parts={outcomes.map((item) => ({ n: item.runs, name: outcomeTone(item.state).label, color: outcomeTone(item.state).color }))} />
+            <div class="inline-legend">
             {#each outcomes as item (item.state)}
               {@const tone = outcomeTone(item.state)}
-              {@const pct = (item.runs / outcomeTotalRuns) * 100}
               <button
                 type="button"
                 class="bar-btn"
                 class:selected={isSelected({ state: item.state })}
-                style:width={`${Math.max(4, pct)}%`}
-                style:background={tone.color}
-                aria-label={`Filter outcome ${tone.label}: ${item.runs} runs`}
+                aria-label={`Filter outcome ${tone.label}: ${plural(item.runs, 'run', 'runs')}`}
                 aria-pressed={isSelected({ state: item.state })}
-                title={`${tone.label}: ${item.runs} runs`}
+                title={`${tone.label}: ${plural(item.runs, 'run', 'runs')}`}
                 onclick={() => select({ state: item.state })}
-              ></button>
-            {/each}
-          </div>
-          <div class="inline-legend muted" data-numeric>
-            {#each outcomes as item (item.state)}
-              {@const tone = outcomeTone(item.state)}
-              <span class="legend-item">
+              >
                 <span class="swatch" style:background={tone.color}></span>
                 {`${tone.label}: ${item.runs}`}
-              </span>
+              </button>
             {/each}
+            </div>
           </div>
         </div>
       {/if}
+      <div class="scope-block">
+        <div class="scope-head"><h3>Measurement</h3></div>
+        <div class="share-row">
+          <ShareRing label="Measurement share of runs" parts={[
+            { n: coverage.fullyMeasured, color: 'var(--chart-1)', name: 'Full' },
+            { n: coverage.partlyMeasured, color: 'var(--chart-3)', name: 'Partial' },
+            { n: coverage.notMeasured, color: 'var(--slate-mark)', name: 'Unmeasured' },
+          ]} />
+          <span class="muted">{coverageLabel}</span>
+        </div>
+      </div>
     </div>
   </section>
 {/snippet}
 
 <div class="analytics">
-  <!-- BAND 1: Hero Telemetry Strip + Attribution & Measurement Ribbon -->
   <section class="summary-sheet sheet" aria-label="Insights overview">
     <dl class="metrics" data-numeric>
       <div>
@@ -783,7 +756,7 @@
       <div class="ribbon-block">
         <div class="ribbon-head">
           <strong>Measured coverage</strong>
-          <span class="muted" data-numeric>{`${summary.totals.measuredRuns}/${summary.totals.runs} runs`}</span>
+          <span class="muted" data-numeric>{`${summary.totals.measuredRuns}/${plural(summary.totals.runs, 'run', 'runs')}`}</span>
         </div>
         <div class="coverage-bar" role="img" aria-label={coverageLabel}>
           <span class="coverage-measured" style:width={`${measurementRatio(coverage.fullyMeasured, summary.totals.runs) * 100}%`}></span>
@@ -797,48 +770,42 @@
     </div>
 
     <div class="summary-copy">
-      <p class="summary-line">{`${summary.totals.runs} runs · ${summary.totals.measuredRuns} measured · ${formatCreditsCompact(summary.totals.credits, summary.totals.unmeasuredSessions)} AI credits`}</p>
-      <p class="muted">
-        {`${summary.totals.unmeasuredRuns} runs and ${summary.totals.unmeasuredSessions} sessions have unmeasured costs. Partly measured totals are lower bounds.`}
-      </p>
+      <p class="summary-line">{`${plural(summary.totals.runs, 'run', 'runs')} · ${summary.totals.measuredRuns} measured · ${formatCreditsCompact(summary.totals.credits, summary.totals.unmeasuredSessions)} AI credits`}</p>
+      {#if summary.totals.unmeasuredRuns || summary.totals.unmeasuredSessions}
+        <p class="muted">
+          {`${plural(summary.totals.unmeasuredRuns, 'run', 'runs')} and ${plural(summary.totals.unmeasuredSessions, 'session', 'sessions')} have unmeasured costs. Partly measured totals are lower bounds.`}
+        </p>
+      {/if}
       {#if summary.totals.runs === 0}<p class="empty-inline">No runs recorded in this period.</p>{/if}
     </div>
   </section>
 
-  <!-- BAND 2: Flagship Timeline -->
-  {#if timeline.length > 0}
-    <InsightsTimeline {summary} {metric} {excludeUnknown} {filter} {hover}
-      onHover={(target) => { hover = target; }} {onSelect}
-      onExpand={() => { expandedPane = 'timeline'; }} />
-  {/if}
-
-  <!-- BAND 3: Pipeline Flow (Sankey) & Paired Contribution / Efficiency -->
   <div class="band-2col">
     {#if visibleModelStages.length > 0}
-      <InsightsSankey {summary} {metric} {excludeUnknown} {filter} {hover}
+      <InsightsSankey {summary} {metric} {excludeUnknown} {filter} {hover} bind:grouped
         onHover={(target) => { hover = target; }} {onSelect}
         onExpand={() => { expandedPane = 'sankey'; }} />
     {/if}
 
-    {@render contributionPane(false)}
+    {#if timeline.length > 0}
+      <InsightsTimeline {summary} {metric} {excludeUnknown} {filter} {hover}
+        onHover={(target) => { hover = target; }} {onSelect}
+        onExpand={() => { expandedPane = 'timeline'; }} />
+    {/if}
   </div>
 
-  <!-- BAND 4: Distribution + Outlier Dots & Upgraded Heatmap -->
   <div class="breakdown-grid">
+    {@render contributionPane(false)}
+    {@render matrixPane(false)}
+  </div>
+  <div class="band-2col">
     <InsightsDistribution {summary} {filter} {onSelect}
       onInspectRun={(point) => onInspectRun?.(point)}
       onExpand={() => { expandedPane = 'distribution'; }} />
 
-    {@render matrixPane(false)}
+    {@render scopePane(false)}
   </div>
-
-  <!-- BAND 5: Top Highest-Cost Runs & Repositories / Runtimes / Outcomes -->
-  {#if topRuns.length > 0 || repoBreakdown.length > 0 || runtimes.length > 0 || outcomes.length > 0}
-    <div class="band-2col">
-      {@render topRunsPane(false)}
-      {@render scopePane(false)}
-    </div>
-  {/if}
+  {#if topRuns.length > 0}{@render topRunsPane(false)}{/if}
 </div>
 
 {#if sparkTip}
@@ -870,7 +837,7 @@
           <InsightsTimeline {summary} {metric} {excludeUnknown} {filter} {hover}
             onHover={(target) => { hover = target; }} {onSelect} expanded />
         {:else if expandedPane === 'sankey'}
-          <InsightsSankey {summary} {metric} {excludeUnknown} {filter} {hover}
+          <InsightsSankey {summary} {metric} {excludeUnknown} {filter} {hover} bind:grouped
             onHover={(target) => { hover = target; }} {onSelect} expanded />
         {:else if expandedPane === 'contribution'}
           {@render contributionPane(true)}
@@ -890,10 +857,10 @@
 </dialog>
 
 <style>
-  .analytics { container-type: inline-size; display: grid; gap: var(--space-4); min-inline-size: 0; }
+  .analytics { container-type: inline-size; display: grid; gap: var(--space-3); min-inline-size: 0; }
   .summary-sheet { overflow: hidden; }
   .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
-  .metrics > div { min-inline-size: 0; padding: var(--space-4); border-block-end: 1px solid var(--line); border-inline-end: 1px solid var(--line); display: grid; gap: 3px; align-content: start; }
+  .metrics > div { min-inline-size: 0; padding: var(--space-2) var(--space-4); border-block-end: 1px solid var(--line); border-inline-end: 1px solid var(--line); display: grid; gap: 2px; align-content: start; }
   .metrics > div:last-child { grid-column: 1 / -1; border-inline-end: 0; }
   .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
   .metrics dt { color: var(--muted); font-size: var(--text-label); font-weight: 650; }
@@ -929,7 +896,7 @@
   .metric-meter span { display: block; block-size: 100%; background: var(--action); }
 
   .ribbon-grid { display: grid; border-block-start: 1px solid var(--line); background: var(--quiet); }
-  .ribbon-block { padding: var(--space-3) var(--space-4); display: grid; gap: 5px; border-block-end: 1px solid var(--line); }
+  .ribbon-block { padding: var(--space-2) var(--space-4); display: grid; gap: 3px; border-block-end: 1px solid var(--line); }
   .ribbon-block:last-child { border-block-end: 0; }
   .ribbon-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); font-size: var(--text-label); }
   .ribbon-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); font-size: var(--text-label); }
@@ -943,7 +910,7 @@
   .summary-line { color: var(--ink); font-weight: 650; }
   .empty-inline { color: var(--muted); }
 
-  .band-2col, .breakdown-grid { display: grid; gap: var(--space-4); min-inline-size: 0; }
+  .band-2col, .breakdown-grid { display: grid; gap: var(--space-3); min-inline-size: 0; }
   .span-full { grid-column: 1 / -1; }
   .sheet { overflow: hidden; }
   .contribution, .matrix-sheet, .top-runs-sheet, .scope-sheet { min-inline-size: 0; display: flex; flex-direction: column; }
@@ -1005,12 +972,8 @@
   .matrix .marginal { background: var(--quiet); font-weight: 700; border-inline-start: 1px solid var(--line); }
   .matrix-cell { inline-size: 100%; min-block-size: 36px; padding: 3px 4px; border-color: transparent; font-size: var(--text-label); font-variant-numeric: tabular-nums; display: grid; place-items: center; line-height: 1.15; }
   .matrix-cell small { font-size: var(--text-label); font-weight: 500; opacity: 0.85; }
-  .matrix-cell.high { background: var(--chart-1); color: var(--surface); }
-  .matrix-cell.medium { background: color-mix(in srgb, var(--chart-1) 52%, var(--surface)); color: var(--ink); }
-  .matrix-cell.low { background: color-mix(in srgb, var(--chart-1) 24%, var(--surface)); color: var(--ink); }
-  .matrix-cell.zero { background: var(--quiet); color: var(--muted); }
-  .matrix-cell.unmeasured { border-color: var(--stroke); border-style: dashed; background: var(--surface); color: var(--muted); }
-  .matrix-cell.partial-cell { background-image: repeating-linear-gradient(135deg, transparent, transparent 6px, rgba(255, 255, 255, 0.22) 6px, rgba(255, 255, 255, 0.22) 9px); }
+  .matrix .family th { padding: 0; background: var(--quiet); }
+  .family [aria-pressed='true'], .matrix-cell:hover { background: var(--selection); color: var(--action-hover); }
   .matrix-empty { color: var(--muted); }
 
   .stage-legend, .inline-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--text-label); color: var(--muted); }
@@ -1042,8 +1005,8 @@
   .repo-track > span { display: block; block-size: 100%; background: var(--chart-1); }
   .repo-val { text-align: end; font-weight: 650; font-size: var(--text-label); white-space: nowrap; }
   .repo-val small { color: var(--muted); font-weight: 450; }
-  .stacked-bar { display: flex; block-size: 14px; border-radius: 3px; overflow: hidden; gap: 1px; background: var(--quiet); }
-  .bar-btn { min-height: 0; padding: 0; border: 0; border-radius: 0; block-size: 100%; cursor: pointer; }
+  .share-row { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: var(--space-4); font-size: var(--text-label); }
+  .bar-btn { display: flex; align-items: center; gap: var(--space-2); border-color: var(--line); padding: 2px 6px; }
   .bar-btn.selected { outline: 2px solid var(--ink); outline-offset: -2px; }
 
   .empty { margin: 0; padding: var(--space-5); color: var(--muted); }

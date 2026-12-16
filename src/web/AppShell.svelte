@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import type { ApiDto } from '../shared/api/schemas.js';
+  import type { AgentPage, McpServerPage, SkillPage } from '../shared/api/capability-schemas.js';
+  import type { PluginPage } from '../shared/api/plugin-schemas.js';
   import ActiveSessions from './ActiveSessions.svelte';
   import OverviewPage from './overview/OverviewPage.svelte';
   import { formatAiCreditsUsdEstimate } from './format/units.js';
@@ -14,10 +16,10 @@
   import Freshness from './shell/Freshness.svelte';
   import Toast from './shell/Toast.svelte';
   import ToastHost from './shell/ToastHost.svelte';
-  import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './portal-read.js';
+  import { accessProblem, readCopilotCatalog, readOwner, readPortal, requestVersion } from './portal-read.js';
   import { requestAccessCheck, startAccessChecks } from './shell/access.js';
   import { buildCommands, type Command } from './shell/commands.js';
-  import { provideShell } from './shell/context.js';
+  import { createDrafts, provideShell } from './shell/context.js';
   import { ToastController, type ActiveToast } from './shell/toast.js';
   import type { Freshness as FreshnessState } from './shell/freshness.js';
   import { icons } from './shell/icons.js';
@@ -26,7 +28,7 @@
   import { createToastQueue } from './shell/toasts.svelte.js';
   import type { CopilotCredits } from './shell/rail-credits.js';
   import { createNavigation } from './shell/navigation.svelte.js';
-  import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailId } from './shell/routes.js';
+  import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './shell/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, scopeStorageKey, type Connection } from './shell/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
@@ -36,7 +38,8 @@
   const toasts = createToastQueue();
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
-  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}`);
+  let workspaceVersion = $state(0);
+  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}:${workspaceVersion}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(scopeStorageKey));
@@ -57,16 +60,30 @@
   });
   let build = $state<ApiDto<'build'> | null>(null);
   let me = $state<ApiDto<'me'> | null>(null);
+  let drafts = createDrafts(() => !!me);
+  function retireDrafts() {
+    drafts.retire();
+    drafts = createDrafts(() => !!me);
+    workspaceVersion++;
+  }
+
+  function retireLostConnections(next: readonly Connection[]) {
+    const lost = connections?.filter((previous) => previous.access === 'checked' &&
+      !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
+    if (!lost?.length) return;
+    for (const connection of lost) drafts.retireConnection(connection.id);
+    if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
+        route.page === 'run-detail' || route.page === 'jobs' ||
+        (route.page === 'workbench' && lost.some((item) => item.id === route.connectionId))) {
+      workspaceVersion++;
+    }
+  }
   let copilot = $state<ApiDto<'copilotAccounts'> | null>(null);
   let credits = $state<CopilotCredits | null>(null);
   let creditsLoading = $state(false);
   let runsSummary = $state<RunsOverview['summary'] | null>(null);
   let runsUnchecked = $state(0);
-  let agentsCount = $state<number | null>(null);
-  let pluginsCount = $state<number | null>(null);
-  let pluginsNeedsSecret = $state(0);
-  let skillsCount = $state<number | null>(null);
-  let mcpCount = $state<number | null>(null);
+  let catalogs = $state<Partial<Record<RailId, RailBadge>>>({});
   let runnersOnline = $state<number | null>(null);
   let creditsTooltipDismissed = $state(false);
   let railOpen = $state(false);
@@ -102,7 +119,7 @@
     return `${repos} · ${accounts}`;
   });
   const badges = $derived.by<Partial<Record<RailId, RailBadge>>>(() => {
-    const next: Partial<Record<RailId, RailBadge>> = {};
+    const next = { ...catalogs };
     if (runsSummary && runsSummary.needsYouRuns > 0) {
       next.runs = {
         text: `${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
@@ -112,14 +129,6 @@
     } else if (runsSummary && runsSummary.runsInFlight > 0) {
       next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
     }
-    if (agentsCount !== null && agentsCount > 0) next.agents = { text: String(agentsCount), tone: 'muted' };
-    if (pluginsNeedsSecret > 0) {
-      next.plugins = { text: String(pluginsNeedsSecret), label: 'needing secret', tone: 'decision' };
-    } else if (pluginsCount !== null && pluginsCount > 0) {
-      next.plugins = { text: String(pluginsCount), tone: 'muted' };
-    }
-    if (skillsCount !== null && skillsCount > 0) next.skills = { text: String(skillsCount), tone: 'muted' };
-    if (mcpCount !== null && mcpCount > 0) next['mcp-servers'] = { text: String(mcpCount), tone: 'muted' };
     if (runnersOnline !== null && runnersOnline > 0) next.runners = { text: String(runnersOnline), tone: 'muted' };
     return next;
   });
@@ -147,6 +156,7 @@
   let shownKey: string | undefined;
   const RUNNERS_POLL_MS = 30_000;
   const shellController = new AbortController();
+  let sessionController = new AbortController();
   let stopAccessChecks: (() => void) | null = null;
   let runnersTimer: ReturnType<typeof setInterval> | null = null;
   const creditLoads = requestVersion();
@@ -166,7 +176,7 @@
   }
 
   function loadRunnersCount() {
-    const { signal } = shellController;
+    const { signal } = sessionController;
     tracedFetch('/api/runners', { signal })
       .then(async (response) => {
         if (signal.aborted) return;
@@ -185,12 +195,12 @@
   }
 
   function loadRunsSummary() {
-    const { signal } = shellController;
+    const { signal } = sessionController;
     tracedFetch('/api/runs?range=7d', { signal })
       .then(async (response) => {
         if (!response.ok || signal.aborted) return;
         const body = await response.json() as Partial<RunsOverview>;
-        if (body.summary) {
+        if (!signal.aborted && body.summary) {
           runsSummary = body.summary;
           runsUnchecked = Array.isArray(body.unchecked) ? body.unchecked.length : 0;
         }
@@ -220,19 +230,45 @@
     }
   }
 
+  function catalogBadge(loaded: number, nextCursor: string | null): string {
+    return `${loaded}${nextCursor ? '+' : ''}`;
+  }
+
+  async function loadCatalog(id: 'agents' | 'plugins' | 'skills' | 'mcp-servers', signal: AbortSignal) {
+    const url = `/api/settings/${id}${id === 'plugins' ? '?archived=false' : ''}`;
+    const [result] = await Promise.allSettled([readPortal<AgentPage | SkillPage | McpServerPage | PluginPage>(url, signal)]);
+    if (signal.aborted) return;
+    if (result.status === 'rejected' || !Array.isArray(result.value.items)) {
+      if (result.status === 'fulfilled' || !accessProblem(result.reason)) {
+        catalogs[id] = { text: '?', label: 'count unavailable' };
+      }
+      return;
+    }
+    const { items, nextCursor } = result.value;
+    const needsSecret = id === 'plugins' ? items.filter((item) => 'needsSecret' in item && item.needsSecret).length : 0;
+    if (needsSecret) {
+      catalogs[id] = { text: catalogBadge(needsSecret, nextCursor), label: 'needing secret', tone: 'action' };
+    } else if (items.length) {
+      catalogs[id] = { text: catalogBadge(items.length, nextCursor) };
+    }
+  }
+
   function loadSession() {
-    const { signal } = shellController;
+    sessionController.abort();
+    sessionController = new AbortController();
+    const { signal } = sessionController;
+    checking = new Set();
+    catalogs = {};
     const accountTicket = creditLoads.next();
     credits = null;
     creditsLoading = true;
-    tracedFetch('/api/me', { signal })
-      .then(async (response) => {
-        const body = response.ok ? await response.json() as Partial<ApiDto<'me'>> : null;
-        if (!signal.aborted) {
-          me = body?.user && typeof body.user.displayName === 'string' ? body as ApiDto<'me'> : null;
-        }
-      })
-      .catch(() => {});
+    void readOwner(signal).then((owner) => {
+      if (signal.aborted) return;
+      if (me && me.user.id !== owner?.user.id) retireDrafts();
+      me = owner;
+    }, () => {
+      if (!signal.aborted) toastController.show({ kind: 'error', message: 'Could not refresh your account. Try again.' });
+    });
     tracedFetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
         const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
@@ -256,14 +292,10 @@
       .then(async (response) => {
         if (!response.ok) {
           if (!signal.aborted && response.status === 401) {
+            if (connections) retireDrafts();
             connections = null;
             runsSummary = null;
             runsUnchecked = 0;
-            agentsCount = null;
-            pluginsCount = null;
-            pluginsNeedsSecret = 0;
-            skillsCount = null;
-            mcpCount = null;
             runnersOnline = null;
             stopRunnersPoll();
             stopAccessChecks?.();
@@ -273,55 +305,23 @@
         }
         const { items } = await response.json() as Partial<ApiDto<'connections'>>;
         if (!Array.isArray(items) || signal.aborted) return;
+        retireLostConnections(items);
         connections = items;
         startRunnersPoll();
         if (items.length > 0) {
           loadShellSummary();
-          tracedFetch('/api/settings/agents', { signal })
-            .then(async (res) => {
-              const body = res.ok ? await res.json() as { items?: unknown[] } : null;
-              if (!signal.aborted && Array.isArray(body?.items)) agentsCount = body.items.length;
-            })
-            .catch(() => {});
-          tracedFetch('/api/settings/plugins?archived=false', { signal })
-            .then(async (res) => {
-              const body = res.ok ? await res.json() as { items?: { needsSecret?: boolean }[] } : null;
-              if (!signal.aborted && Array.isArray(body?.items)) {
-                pluginsCount = body.items.length;
-                pluginsNeedsSecret = body.items.filter((item) => item.needsSecret === true).length;
-              }
-            })
-            .catch(() => {});
-          tracedFetch('/api/skills', { signal })
-            .then(async (res) => {
-              const body = res.ok ? await res.json() as { items?: unknown[] } : null;
-              if (!signal.aborted && Array.isArray(body?.items)) skillsCount = body.items.length;
-            })
-            .catch(() => {});
-          tracedFetch('/api/mcp-servers', { signal })
-            .then(async (res) => {
-              const body = res.ok ? await res.json() as { items?: unknown[] } : null;
-              if (!signal.aborted && Array.isArray(body?.items)) mcpCount = body.items.length;
-            })
-            .catch(() => {});
+          for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
         } else {
           loadRunnersCount();
         }
-        if (!stopAccessChecks) {
-          stopAccessChecks = startAccessChecks(async () => {
-            try {
-              const answer = await requestAccessCheck(null, signal);
-              if (Array.isArray(answer?.items)) applyConnections(answer.items);
-            } catch (error) {
-              if (accessProblem(error) === 'AUTH_REQUIRED') stopAccessChecks?.();
-            }
-          });
-        }
+        stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
       })
       .catch(() => {});
   }
 
   provideShell({
+    get drafts() { return drafts; },
+    guardLeave: navigation.guardLeave,
     locationChanged: navigation.sync,
     get scope() { return scope; },
     get scopeName() { return scopeName; },
@@ -337,6 +337,7 @@
   });
 
   function applyConnections(next: readonly Connection[]) {
+    retireLostConnections(next);
     const changed = connections !== null && (
       next.length !== connections.length ||
       next.some((item) => connections?.find((prev) => prev.id === item.id)?.access !== item.access)
@@ -348,17 +349,25 @@
     }
   }
 
-  async function performCheckAccess(connectionId: string): Promise<void> {
-    checking = new Set([...checking, connectionId]);
+  async function performCheckAccess(connectionId: string | null): Promise<void> {
+    const { signal } = sessionController;
+    if (connectionId !== null) checking = new Set([...checking, connectionId]);
     try {
-      const answer = await requestAccessCheck(connectionId, shellController.signal);
-      if (Array.isArray(answer?.items)) applyConnections(answer.items);
+      const answer = await requestAccessCheck(connectionId, signal);
+      if (!signal.aborted && connections && Array.isArray(answer?.items)) applyConnections(answer.items);
     } catch (error) {
-      if (accessProblem(error) === 'AUTH_REQUIRED') stopAccessChecks?.();
+      if (signal.aborted) return;
+      if (accessProblem(error) === 'AUTH_REQUIRED') {
+        stopAccessChecks?.();
+        stopAccessChecks = null;
+      }
+      if (connectionId !== null) toastController.show({ kind: 'error', message: 'Could not check repository access. Try again.' });
     } finally {
-      const next = new Set(checking);
-      next.delete(connectionId);
-      checking = next;
+      if (!signal.aborted && connectionId !== null) {
+        const next = new Set(checking);
+        next.delete(connectionId);
+        checking = next;
+      }
     }
   }
 
@@ -368,10 +377,11 @@
     );
   }
 
-  async function signOut() {
+  async function signOut(component: 'AppShell' | 'Management' = 'AppShell') {
+    if (!navigation.confirmLeave()) return;
     signOutError = false;
     try {
-      await trackAction('ui.action.auth.logout', { 'ui.component': 'AppShell' }, async (ctx) => {
+      await trackAction('ui.action.auth.logout', { 'ui.component': component }, async (ctx) => {
         const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal, undefined, ctx);
         const response = await tracedFetch('/api/auth/logout', {
           method: 'POST',
@@ -380,6 +390,7 @@
         }, ctx);
         if (!response.ok) throw new Error('Sign out failed');
       });
+      retireDrafts();
       me = null;
       connections = null;
       copilot = null;
@@ -388,16 +399,13 @@
       creditsLoading = false;
       runsSummary = null;
       runsUnchecked = 0;
-      agentsCount = null;
-      pluginsCount = null;
-      pluginsNeedsSecret = 0;
-      skillsCount = null;
-      mcpCount = null;
+      sessionController.abort();
+      catalogs = {};
       runnersOnline = null;
       stopRunnersPoll();
       stopAccessChecks?.();
       stopAccessChecks = null;
-      navigation.go('/settings');
+      navigation.go('/settings', { remount: false });
     } catch {
       if (!shellController.signal.aborted) signOutError = true;
     }
@@ -416,10 +424,11 @@
   }
 
   function applyScope(repoId: string | null) {
+    const { view, scoped } = route;
+    if (scoped && repoId !== scope && !navigation.confirmLeave()) return;
     unknownRepository = false;
     remember(repoId);
     const entry = { scope: repoId };
-    const { view, scoped } = route;
     const target = view && connections?.find((connection) => connection.repoId === repoId);
     const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
     if (view && target) {
@@ -500,6 +509,12 @@
   });
 
   $effect(() => {
+    if (route.page === 'settings' && settingsSection(navigation.url.hash) === 'shortcuts') {
+      shortcutsOpen = true;
+    }
+  });
+
+  $effect(() => {
     if (route.page === 'runs' && !RunsPage) void import('./runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
     if (route.page === 'run-detail' && !RunDetailPage) void import('./runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
     if (route.page === 'issues' && !IssuesPage) void import('./work/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
@@ -572,6 +587,7 @@
       stopAccessChecks?.();
       stopAccessChecks = null;
       toastController.dispose();
+      sessionController.abort();
       shellController.abort();
       navigation.dispose();
       toasts.dispose();
@@ -579,17 +595,19 @@
   });
 </script>
 
-<svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown} />
+<svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown}
+  onhashchange={() => { if (route.page === 'settings' && settingsSection(location.hash) === 'shortcuts') shortcutsOpen = true; }} />
 <svelte:document onclick={intercept} onfocusin={followFocus} />
 
 <div class="shell">
   <a class="skip" href="#workspace">Skip to workspace</a>
-  <Rail {route} {hrefs} {build} {summary} {badges} {credits} {creditsLoading} open={railOpen} onClose={closeRail} />
+  <Rail {route} {hrefs} {build} {summary} {badges} {credits} {creditsLoading} open={railOpen} onClose={closeRail}
+    onShortcuts={() => { if (railOpen) closeRail(); shortcutsOpen = true; }} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
         shortcut={shortcutLabel('R', shortcuts.mode)} />
-      <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
+      <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-label="Go to a page or repository" aria-keyshortcuts="Control+K Meta+K"
         onclick={() => { paletteOpen = true; }}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
         <span class="search-label">Go to a page or repository…</span>
@@ -654,7 +672,7 @@
       {:else if route.page === 'plugins'}
         {#if PluginsPage}<PluginsPage />{/if}
       {:else if route.page === 'settings'}
-        {#if ManagementPage}<ManagementPage />{/if}
+        {#if ManagementPage}<ManagementPage initialHash={navigation.url.hash} onSignOut={() => signOut('Management')} />{/if}
       {:else if route.page === 'agents'}
         {#if AgentsPage}<AgentsPage />{/if}
       {:else if route.page === 'skills'}
@@ -683,7 +701,8 @@
     align-items: center;
     gap: var(--space-2);
     min-inline-size: 0;
-    max-inline-size: min(260px, 100%);
+    inline-size: min(23vw, 290px);
+    border-color: var(--line);
     color: var(--muted);
     font-weight: 400;
   }
@@ -691,6 +710,7 @@
   .search-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .palette-trigger kbd {
     flex: none;
+    margin-inline-start: auto;
     padding: 1px var(--space-1);
     border: 1px solid var(--line);
     border-radius: var(--radius);
@@ -749,8 +769,18 @@
   }
   .credits-wrap[data-dismissed='false']:hover .credits-tooltip,
   .credits-wrap[data-dismissed='false']:focus-within .credits-tooltip { visibility: visible; opacity: 1; }
+  @media (max-width: 1240px) {
+    .palette-trigger kbd { display: none; }
+    .palette-trigger { inline-size: min(16vw, 175px); }
+  }
+  @media (max-width: 1040px) {
+    .palette-trigger { inline-size: var(--control); padding: 0; justify-content: center; }
+    .search-label { display: none; }
+  }
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
-    main { grid-column: 1; }
+    main { grid-column: 1; padding: var(--space-3); }
+    .credits-pill { white-space: normal; }
+    .credits-tooltip { white-space: normal; }
   }
 </style>

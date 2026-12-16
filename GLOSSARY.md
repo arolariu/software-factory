@@ -60,6 +60,8 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Merger**, **resolver** | The model setting and the session role used to resolve conflicts. Neither authorizes the final merge. |
 | **Conflict attempt** | One automatic or owner-guided pass at resolving conflicts on the run's PR. A retry is not a new run. |
 | **Needs you** | The portal's pending decisions and actions, such as approving a plan, retrying a piece or confirming a merge. |
+| **Stage totals** | A snapshot of **runs** in flight in the selected repositories, grouped by current stage. **Held** means the run has no current production stage. These are not cumulative milestones. |
+| **Reviewed head** | The specific pull request revision the **owner** is inspecting. New commits make the previous review insufficient for a merge. |
 | **Blocker**, **resume state** | What prevents work from continuing and where it can return after the hold clears. |
 | **Retry target** | The part to try again, for example planning, a piece, review, conflicts or visual evidence. **Recheck** looks for evidence. |
 | **Request ID**, **receipt** | The identifier for a command and the recorded outcome used to answer a repeat. |
@@ -67,6 +69,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Effect ledger** | The record of external writes by kind and subject. An uncertain outcome must be reconciled rather than blindly retried. |
 | **Activity** | The run's recorded lifecycle and session events. The Activity tab can replay and stream these by sequence. Not the process telemetry log. |
 | **Cost checkpoint** | A durable measurement of usage for a run stage or session. Missing measurements do not mean zero cost. |
+| **Selected contribution** | The part of a **run**'s usage that matches all active Insights filters together. **Range** covers the reporting window; **Whole run** covers all recorded history for that run. |
 | **Mirrored run** | A run hydrated from the artifact branch and owned elsewhere. It is not advanced locally. |
 | **Run takeover**, **ownership epoch** | Explicitly claiming a mirrored run and incrementing the ownership counter so the previous instance can step down. |
 

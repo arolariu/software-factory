@@ -15,6 +15,9 @@
   } from '../../shared/api/capability-schemas.js';
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { tabKeys } from '../shell/keys.js';
+  import { useShell } from '../shell/context.js';
   import { pageTitles } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
   import {
@@ -27,6 +30,7 @@
   import { lineDiff } from './line-diff.js';
   import AgentDetail from './AgentDetail.svelte';
   import AgentEditor from './AgentEditor.svelte';
+  import AgentSource from './AgentSource.svelte';
 
   interface UploadConflict {
     existing: AgentRow;
@@ -62,6 +66,14 @@
   };
 
   const lifetime = new AbortController();
+  const shell = useShell();
+  let width = $state(0);
+  let explorerWidth = $state(264);
+  const split = $derived(width >= 680);
+  let opened = $state<string[]>([]);
+  const openFiles = $derived(opened.flatMap((id) => agents.filter((agent) => agent.id === id)));
+  let showDefaults = $state(true);
+  let showCustom = $state(true);
   const uid = $props.id();
   let agents = $state<AgentRow[]>([]);
   let loaded = $state(false);
@@ -69,6 +81,7 @@
   let selectedId = $state<string | undefined>();
   let briefContent = $state<AgentVersionContent | null>(null);
   let briefLoading = $state(false);
+  let briefRead: AbortController | undefined;
   let inspected = $state<{ id: string; edit: boolean } | undefined>();
   let creating = $state<{ focusAi: boolean } | undefined>();
   let conflict = $state<UploadConflict | undefined>();
@@ -112,21 +125,22 @@
   }
 
   async function loadBrief(agent: AgentRow | undefined) {
-    if (!agent) {
-      briefContent = null;
-      return;
-    }
-    briefLoading = true;
+    briefRead?.abort();
+    briefContent = null;
+    briefLoading = !!agent;
+    if (!agent) return;
+    briefRead = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal, briefRead.signal]);
     try {
       const content = await readStore<AgentVersionContent>(
         `/api/settings/agents/${encodeURIComponent(agent.id)}/versions/${agent.latestVersion}`,
-        lifetime.signal,
+        signal,
       );
-      if (selectedAgent?.id === agent.id) briefContent = content;
+      if (!signal.aborted) briefContent = content;
     } catch {
-      if (selectedAgent?.id === agent.id) briefContent = null;
+      if (!signal.aborted) alert = 'Could not load this definition. Select the file again to retry.';
     } finally {
-      if (selectedAgent?.id === agent.id) briefLoading = false;
+      if (!signal.aborted) briefLoading = false;
     }
   }
 
@@ -135,6 +149,7 @@
     if (cursor) query.set('cursor', cursor);
     const suffix = query.toString() ? `?${query}` : '';
     const result = await readStore<AgentPage>(`/api/settings/agents${suffix}`, lifetime.signal, traceContext);
+    if (lifetime.signal.aborted) return;
     agents = cursor ? [...agents, ...result.items] : result.items;
     nextCursor = result.nextCursor;
     loaded = true;
@@ -142,19 +157,23 @@
       selectedId = agents[0]?.id;
     }
     const target = agents.find((agent) => agent.id === selectedId);
+    if (target && !opened.includes(target.id)) opened.push(target.id);
     await loadBrief(target);
   }
 
   onMount(() => {
     void perform(() => load());
-    return () => lifetime.abort();
+    const release = shell.guardLeave?.(() => !!creating || !!conflict);
+    return () => { release?.(); lifetime.abort(); };
   });
 
   function selectAgent(agent: AgentRow) {
+    if (!opened.includes(agent.id)) opened.push(agent.id);
     selectedId = agent.id;
     confirmingDelete = false;
     quickDupName = '';
-    void loadBrief(agent);
+    if (inspected) inspected = { id: agent.id, edit: false };
+    else void loadBrief(agent);
   }
 
   async function finishSave({ detail, version, created }: AgentSaved, traceContext?: Context) {
@@ -277,19 +296,11 @@
     phaseFilterLabels.filter((tab) => tab.id === 'all' || tab.id === phaseFilter || phaseCount(tab.id) > 0),
   );
 
-  function excerptInfo(text: string): { text: string; truncated: boolean } {
-    const trimmed = text.trim();
-    const lines = trimmed.split(/\r?\n/);
-    if (lines.length <= 6 && trimmed.length <= 320) return { text: trimmed, truncated: false };
-    const sliced = lines.slice(0, 6).join('\n');
-    const bounded = sliced.length > 320 ? `${sliced.slice(0, 317).trimEnd()}…` : sliced;
-    return { text: bounded, truncated: true };
-  }
 </script>
 
 <PageHeader
   title={pageTitles.agents}
-  context={`Factory-managed run-phase defaults and custom agents on ${activeBranch}.`}
+  context={`Defaults and custom files on ${activeBranch}`}
 >
   {#snippet actions()}
     {#if !inspected && !creating}
@@ -307,17 +318,7 @@
   {/snippet}
 </PageHeader>
 
-{#if inspected}
-  {#key `${inspected.id}:${inspected.edit}`}
-    <AgentDetail
-      id={inspected.id}
-      startEditing={inspected.edit}
-      onback={backFromDetail}
-      onopen={(id) => (inspected = { id, edit: false })}
-      onchanged={() => void load()}
-    />
-  {/key}
-{:else if creating}
+{#if creating}
   <section class="sheet editor-sheet roomy" aria-labelledby="new-agent-heading">
     <div class="sheet-head">
       <h2 id="new-agent-heading">New custom agent</h2>
@@ -341,8 +342,8 @@
     </div>
   </section>
 {:else}
-  {#if status}<p class="notice banner-msg" role="status">{status}</p>{/if}
-  {#if alert}
+  {#if status && !inspected}<p class="notice banner-msg" role="status">{status}</p>{/if}
+  {#if alert && !inspected}
     <div class="notice banner-msg" role="alert">
       <p>{alert}</p>
       {#if fields.length}<ul>{#each fields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
@@ -380,14 +381,15 @@
     </div>
   {/if}
 
-  <div class="agents-layout">
+  <div class="agents-layout" bind:clientWidth={width} style:grid-template-columns={split ? `${explorerWidth}px 8px minmax(0, 1fr)` : undefined}>
     <div class="sheets-stack">
       <section class="sheet" aria-labelledby={`${uid}-defaults`}>
         <div class="sheet-head">
-          <h2 id={`${uid}-defaults`}>Factory-managed defaults</h2>
-          <span class="muted head-meta">4 run phases · read-only · uses factory models</span>
+          <h2 id={`${uid}-defaults`}><button class="folder" type="button" aria-expanded={showDefaults}
+            onclick={() => { showDefaults = !showDefaults; }}>Factory-managed defaults</button></h2>
+          <span class="muted head-meta">{defaults.length} read-only</span>
         </div>
-        <ul class="agent-list">
+        <ul class="agent-list" hidden={!showDefaults}>
           {#each defaults as agent (agent.id)}
             <li class:selected={selectedAgent?.id === agent.id}>
               <div class="row-head">
@@ -407,13 +409,14 @@
 
       <section class="sheet" aria-labelledby={`${uid}-custom`}>
         <div class="sheet-head">
-          <h2 id={`${uid}-custom`}>Custom agents</h2>
+          <h2 id={`${uid}-custom`}><button class="folder" type="button" aria-expanded={showCustom}
+            onclick={() => { showCustom = !showCustom; }}>Custom agents</button></h2>
           <span class="muted head-meta">
             {`${customAgents.length} ${customAgents.length === 1 ? 'definition' : 'definitions'}`}
-            <span class="chip mono">{activeBranch}</span>
           </span>
         </div>
 
+        {#if showCustom}
         {#if customAgents.length > 0}
           <div class="filter-bar">
             <div class="filter-tabs" role="group" aria-label="Filter custom agents by phase">
@@ -483,9 +486,31 @@
             <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more agents</button>
           </div>
         {/if}
+        {/if}
       </section>
     </div>
 
+    {#if split}
+      <PaneDivider axis="x" label="Agent explorer width" initial={264} min={206} max={Math.min(460, width - 420)}
+        value={explorerWidth} onResize={(n) => { explorerWidth = n; }} />
+    {/if}
+    <div class="files">
+    {#if openFiles.length}
+      <div class="proof-tabs" role="tablist" aria-label="Open files" use:tabKeys={(index) => selectAgent(openFiles[index]!)}>
+        {#each openFiles as agent (agent.id)}
+          <button type="button" role="tab" class="mono" aria-selected={selectedId === agent.id}
+            tabindex={selectedId === agent.id ? 0 : -1} title={agent.gitPath}
+            onclick={() => selectAgent(agent)}>{agent.name}.agent.md</button>
+        {/each}
+      </div>
+    {/if}
+    {#if inspected}
+      {#key `${inspected.id}:${inspected.edit}`}
+        <AgentDetail id={inspected.id} startEditing={inspected.edit} onback={backFromDetail}
+          onopen={(id) => { selectedId = id; if (!opened.includes(id)) opened.push(id); inspected = { id, edit: false }; }}
+          onchanged={() => void load()} />
+      {/key}
+    {:else}
     <aside class="sheet brief" aria-label="Selected agent brief">
       {#if selectedAgent}
         <div class="brief-head">
@@ -496,6 +521,7 @@
               {selectedAgent.origin === 'builtin' ? 'factory-managed' : 'custom'}
             </span>
             <span class="chip mono" data-numeric>{`v${selectedAgent.latestVersion}`}</span>
+            <span class="mono brief-file">{selectedAgent.gitPath} · {selectedAgent.gitCommitSha?.slice(0, 7) ?? 'No commit'}</span>
           </div>
           <p class="muted brief-sub">
             {#if selectedAgent.origin === 'builtin'}
@@ -508,6 +534,13 @@
           </p>
         </div>
 
+        {#if briefLoading}
+          <p class="muted brief-body">Loading definition…</p>
+        {:else if briefContent}
+          <AgentSource version={briefContent} />
+        {:else}
+          <p class="muted brief-body">Open full inspector to read this agent definition.</p>
+        {/if}
         <div class="brief-body">
           {#if selectedAgent.origin === 'builtin'}
             <p class="lock-box">
@@ -525,7 +558,7 @@
                 <span class="chip mono">{selectedAgent.model}</span>
               {:else}
                 <span>Factory-configured{selectedAgent.phase === 'review' ? ' (cross-family)' : ''}</span>
-                <a href="/settings">Settings → Copilot models</a>
+                <a href="/settings#agentic">Agentic Runs settings</a>
               {/if}
             </dd>
 
@@ -547,29 +580,7 @@
               {/if}
             </dd>
 
-            <dt>Git file</dt>
-            <dd>
-              <span class="chip mono">{selectedAgent.gitPath}</span>
-              {#if selectedAgent.gitCommitSha}
-                <span class="chip mono" data-numeric>{selectedAgent.gitCommitSha.slice(0, 7)}</span>
-              {/if}
-            </dd>
           </dl>
-
-          <div class="excerpt-block">
-            <span class="excerpt-label">Prompt excerpt (.agent.md)</span>
-            {#if briefLoading && !briefContent}
-              <p class="muted">Loading definition…</p>
-            {:else if briefContent}
-              {@const preview = excerptInfo(briefContent.body || briefContent.agentMd)}
-              <pre class="excerpt">{preview.text}</pre>
-              {#if preview.truncated}
-                <span class="muted excerpt-more">Excerpt truncated — open Inspect full to read all instructions.</span>
-              {/if}
-            {:else}
-              <p class="muted">Open full inspector to read this agent definition.</p>
-            {/if}
-          </div>
 
           {#if selectedAgent.origin === 'builtin'}
             <form class="quick-dup" onsubmit={(event) => quickDuplicate(event, selectedAgent)}>
@@ -641,6 +652,8 @@
         </div>
       {/if}
     </aside>
+    {/if}
+    </div>
   </div>
 {/if}
 
@@ -679,18 +692,26 @@
   .editor-sheet { max-inline-size: 62rem; }
   .agents-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1.4fr) minmax(300px, 410px);
-    gap: var(--space-5);
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-3);
+    overflow-wrap: anywhere;
     align-items: start;
   }
-  .sheets-stack { display: grid; gap: var(--space-5); min-inline-size: 0; }
+  .sheets-stack, .files { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-inline-size: 0; }
+  .sheets-stack { max-block-size: 76vh; overflow: auto; }
+  .folder { display: inline-flex; align-items: center; gap: var(--space-3); padding: 0; border: 0; background: none; font-weight: 700; }
+  .folder::before { content: ''; inline-size: 6px; block-size: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+  .folder[aria-expanded='true']::before { transform: rotate(45deg); }
+  .folder[aria-expanded='true'] { color: var(--action); }
+  .proof-tabs { flex-wrap: nowrap; overflow-x: auto; }
+  .proof-tabs button { white-space: nowrap; flex: none; font-size: var(--text-label); }
   .sheet-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2) var(--space-3);
-    padding: 10px var(--space-5);
+    padding: var(--space-2) var(--space-3);
     background: var(--quiet);
     border-block-end: 1px solid var(--line);
   }
@@ -720,7 +741,7 @@
 
   .agent-list { margin: 0; padding: 0; list-style: none; }
   .agent-list li {
-    padding: 10px var(--space-5);
+    padding: 5px var(--space-3);
     border-block-end: 1px solid var(--line);
     transition: background-color var(--motion);
   }
@@ -742,7 +763,7 @@
   .agent-list li.selected .agent-name { color: var(--action-hover); }
   .agent-name:hover { text-decoration-thickness: 2px; }
   .row-meta { margin-inline-start: auto; font: var(--text-label)/1.4 var(--mono); }
-  .row-desc { margin: var(--space-1) 0 0; color: var(--muted); }
+  .row-desc { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-label); }
   .empty-row { padding: var(--space-4) var(--space-5); }
 
   .empty-state {
@@ -754,7 +775,9 @@
   .empty-title { margin: 0; font-weight: 700; font-size: var(--text-roomy); }
   .empty-state p { margin: 0; max-inline-size: 56ch; }
 
-  .brief { position: sticky; inset-block-start: 56px; overflow: hidden; }
+  .brief { display: flex; flex-direction: column; min-inline-size: 0; }
+  .brief-head { order: -2; }
+  .brief-foot { order: -1; }
   .brief-head {
     display: grid;
     gap: var(--space-1);
@@ -778,19 +801,7 @@
   .brief-dl dt { color: var(--muted); font-weight: 600; }
   .brief-dl dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); overflow-wrap: anywhere; }
   .brief-dl dd.model-dd { flex-direction: column; align-items: flex-start; gap: 2px; }
-  .excerpt-block { display: grid; gap: var(--space-1); }
-  .excerpt-label { font-size: var(--text-label); font-weight: 650; color: var(--muted); }
-  .excerpt-more { font-size: var(--text-label); }
-  .excerpt {
-    margin: 0;
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--quiet);
-    font: var(--text-label)/1.5 var(--mono);
-    white-space: pre-wrap;
-    overflow-x: auto;
-  }
+  .brief-file { font: var(--text-label)/1.4 var(--mono); color: var(--muted); margin-inline-start: auto; }
   .quick-dup { display: grid; gap: var(--space-1); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); }
   .quick-dup label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
   .quick-dup-row { display: flex; gap: var(--space-2); }
@@ -822,9 +833,8 @@
   .chip.mono { font-family: var(--mono); }
   .flag { border-color: var(--stroke); color: var(--slate-ink); background: var(--slate-fill); }
 
-  @media (max-width: 1024px) {
-    .agents-layout { grid-template-columns: 1fr; }
-    .brief { position: static; }
+  @media (max-width: 920px) {
+    .sheets-stack { max-block-size: 38vh; }
   }
   @media (max-width: 640px) {
     .filter-input { inline-size: 100%; }

@@ -4,7 +4,7 @@ import { Value } from 'typebox/value';
 import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunStore, insightsMaterialSql, type NewRun } from '../persistence/run-store.js';
-import { summarizeInsights } from './insights.js';
+import { selectedUsage, summarizeInsights } from './insights.js';
 import { createInsightsReads } from './insights-reads.js';
 
 const now = 1_000_000_000;
@@ -55,7 +55,7 @@ function fixture() {
 }
 const scope = { requesterId: 'owner', connectionIds: ['connection'], range: '1h' as const, now };
 
-it('serves scoped drill intersections and binds signed pages to requester and filters', () => {
+it('separates selected, range and whole-run spend and binds signed pages to requester and filters', () => {
   const { db, store, session, cost } = fixture();
   try {
     const ids = Array.from({ length: 3 }, (_, i) => store.createRun(runInput(i + 1)));
@@ -65,6 +65,8 @@ it('serves scoped drill intersections and binds signed pages to requester and fi
     }
     session(ids[0]!, 'other-model', { model: 'model-b' });
     cost(ids[0]!, 'other-model', { stage: 'review', credits: 1, coverage: 1 });
+    session(ids[0]!, 'older', { observed: start - 1, created: start - 2, updated: start - 1 });
+    cost(ids[0]!, 'older', { credits: 7, coverage: 7 });
     const privateRun = store.createRun(runInput(5, { requesterId: 'other' }));
     session(privateRun, 'private');
     const connection = { id: 'connection', repoId: 'repo', name: 'org/repo', provider: 'github' as const,
@@ -77,7 +79,14 @@ it('serves scoped drill intersections and binds signed pages to requester and fi
     expect(reads.insights(owner, { range: '1h' }).totals.runs).toBe(3);
     expect(reads.insights(owner, { range: '1h', repoId: 'missing' }).totals.runs).toBe(0);
     expect(reads.insightsRuns(owner, { range: '1h', model: 'model-a', stage: 'review' }).items).toEqual([]);
-    expect(reads.insightsRuns(owner, { range: '1h', model: 'model-b', stage: 'review' }).items).toHaveLength(1);
+    const review = reads.insightsRuns(owner, { range: '1h', model: 'model-b', stage: 'review', provider: 'other' });
+    expect(review.items).toHaveLength(1);
+    expect(review.items[0]).toMatchObject({
+      credits: 101, sessions: 2, selection: { credits: 1, sessions: 1, unmeasuredSessions: 0,
+        byModelStage: [{ model: 'model-b', stage: 'review', credits: 1, sessions: 1 }] },
+      wholeRun: { credits: 108, sessions: 3, unmeasuredSessions: 0 },
+    });
+    expect(reads.insightsRuns(owner, { range: '1h', provider: 'openai' }).items).toHaveLength(0);
     const first = reads.insightsRuns(owner, query);
     expect(first.items).toHaveLength(1);
     expect(first.nextCursor).not.toBeNull();
@@ -86,7 +95,7 @@ it('serves scoped drill intersections and binds signed pages to requester and fi
     expect(new Set([...first.items, ...second.items, ...third.items].map(({ runId }) => runId)).size).toBe(3);
     expect(third.nextCursor).toBeNull();
     for (const change of [{ range: '7d' }, { repoId: 'repo' }, { model: 'model-b' },
-      { stage: 'review' }, { bucket: '0-100' }]) {
+      { stage: 'review' }, { bucket: '0-100' }, { provider: 'other' }]) {
       expect(() => reads.insightsRuns(owner, { ...query, ...change, cursor: first.nextCursor! })).toThrow('INVALID_REQUEST');
     }
     expect(() => reads.insightsRuns({ id: 'other' }, { ...query, cursor: first.nextCursor! })).toThrow('INVALID_REQUEST');
@@ -97,6 +106,41 @@ it('serves scoped drill intersections and binds signed pages to requester and fi
     db.prepare('UPDATE run_sessions SET observed_at=? WHERE run_id=?').run(now + 1, second.items[0]!.runId);
     expect(() => reads.insightsRuns(owner, { ...query, cursor: first.nextCursor! })).toThrow('SNAPSHOT_CHANGED');
   } finally { db.close(); }
+});
+
+it('counts distinct runs per attributed stage across two known models and excludes unknown allocations', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    for (const [model, credits] of [['model-a', 2], ['model-b', 5], ['auto', 100]] as const) {
+      session(run, model, { model });
+      cost(run, model, { credits, coverage: credits });
+    }
+    const other = store.createRun(runInput(2));
+    session(other, 'unknown-only', { model: 'auto' });
+    const summary = summarizeInsights(store, scope);
+    expect(summary.stages).toMatchObject([{ stage: 'planning', runs: 2, sessions: 4, credits: 107, unmeasuredRuns: 1 }]);
+    expect(summary.attributedStages).toEqual([{
+      stage: 'planning', runs: 1, measuredRuns: 1, sessions: 2, credits: 7, averageCreditsPerRun: 7,
+      unmeasuredRuns: 0, unmeasuredSessions: 0, premiumRequests: 2,
+    }]);
+    expect(Value.Check(ApiSchemas.insights, { range: '1h', repositories: [], unchecked: [], ...summary })).toBe(true);
+    const selected: unknown[] = [];
+    summarizeInsights(store, scope, ({ allocations }) => {
+      const portion = selectedUsage(allocations, { range: '1h', stage: 'planning', excludeUnknown: '1' });
+      if (portion) selected.push(portion);
+    });
+    expect(selected).toMatchObject([{ credits: 7, sessions: 2, unmeasuredSessions: 0 }]);
+  } finally { db.close(); }
+});
+
+it('combines models on a provider at the exact observation boundary without conflating zero and missing', () => {
+  const row = { sessionId: '1', model: 'gpt-5', stage: 'planning' as const, credits: 0, premiumRequests: null, unmeasured: false, at: now };
+  const rows = [row, { ...row, model: 'o3', credits: null, unmeasured: true, sessionId: '2' }, { ...row, at: now - 1, credits: 8 }];
+  const filter = { range: '1h', provider: 'openai', from: new Date(now).toISOString(), to: new Date(now).toISOString() };
+  expect(selectedUsage(rows, filter)).toMatchObject({ credits: 0, sessions: 2, unmeasuredSessions: 1 });
+  expect(selectedUsage(rows, { ...filter, model: 'o3' })).toMatchObject({ credits: null, sessions: 1 });
+  expect(selectedUsage(rows, { ...filter, provider: 'anthropic' })).toBeNull();
 });
 
 it('stops the drill projection after the page and resumes at its indexed position', () => {
@@ -251,6 +295,11 @@ it('keeps unresolved cumulative coverage in Unknown rather than assigning it to 
     expect(summary.totals).toMatchObject({ credits: 5, unmeasuredRuns: 1, unmeasuredSessions: 1 });
     expect(summary.stages.find(({ stage }) => stage === 'review')?.credits).toBeNull();
     expect(summary.stages.find(({ stage }) => stage === 'unknown')?.credits).toBe(3);
+    summarizeInsights(store, scope, ({ allocations, run }) => {
+      expect(selectedUsage(allocations, { range: '1h', provider: 'unknown' })).toMatchObject({ credits: 3, sessions: 1 });
+      expect(selectedUsage(allocations, { range: '1h' })).toMatchObject({ credits: 5, sessions: 2 });
+      expect(run.wholeRun).toMatchObject({ credits: 5, sessions: 2, unmeasuredSessions: 1 });
+    });
     expect(summary.models.find(({ model }) => model === 'Unknown')?.credits).toBe(3);
     expect(summary.costBuckets[0]).toMatchObject({ runs: 1, credits: 5 });
   } finally { db.close(); }

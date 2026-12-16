@@ -529,6 +529,11 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!readPull) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return readPull(p, r.params.id);
   });
+  read('/api/runs/:id/pull/file', { params: 'byId', querystring: 'runPullFileQuery' }, 'runPullFile', (m, p, r) => {
+    const readFile = runs(m).pullFile;
+    if (!readFile) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readFile(p, r.params.id, r.query);
+  });
   read('/api/runs/:id/takeover-preview', { params: 'byId' }, 'takeoverPreview', (m, p, r) => {
     const readPreview = runs(m).takeoverPreview;
     if (!readPreview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');

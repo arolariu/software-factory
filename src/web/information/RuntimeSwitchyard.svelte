@@ -6,7 +6,7 @@
     switchyardNeighbor,
     type SwitchyardDirection,
   } from './information-model.js';
-  import type { InformationRuntimeId } from './runtime-information.js';
+  import { runtimeInformation, type InformationRuntimeId } from './runtime-information.js';
 
   const {
     selectedRecord,
@@ -160,6 +160,7 @@
     <span class="switchyard-status" aria-live="polite">
       {#if selectedRuntime}
         Focused route: <strong>{runtimeNames[selectedRuntime]}</strong>
+        {#if selectedRuntime === 'byoc'} · {runtimeInformation.byoc.repositorySupport}{/if}
       {:else}
         All three routes visible · Use arrow keys or click to inspect
       {/if}
@@ -197,7 +198,7 @@
   }
   .route-legend span::before { content: ''; inline-size: 16px; block-size: 3px; border-radius: 99px; background: var(--action); }
   .route-legend .factory::before { background: var(--chart-3); }
-  .route-legend .byoc::before { background: var(--blue-mark); }
+  .route-legend .byoc::before { border-radius: 0; background: transparent; border-top: 2px dashed var(--slate-mark); }
   .route-legend span.active {
     border-color: color-mix(in srgb, var(--action) 35%, var(--line));
     background: var(--surface);
@@ -257,7 +258,7 @@
   }
   .route-github { stroke: var(--action); }
   .route-factory { stroke: var(--chart-3); }
-  .route-byoc { stroke: var(--blue-mark); }
+  .route-byoc { stroke: var(--slate-mark); stroke-dasharray: 1.5 1.5; }
   .routes[data-focused='true'] .route[data-active='false'] { opacity: .16; }
   .routes[data-focused='true'] .route[data-preview='true'] { opacity: .58; stroke-width: 3.5; }
   .route[data-active='true'] {

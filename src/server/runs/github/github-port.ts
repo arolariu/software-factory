@@ -3,6 +3,7 @@ import Value from 'typebox/value';
 import { ApiFailure } from '../../http/problems.js';
 import { publicHttpsUrl } from '../../provider-http.js';
 import { numeric } from '../../repositories/client.js';
+import { maxLiveFiles, previewBlob, previewPatch, reviewedFile } from '../pull-file.js';
 import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile, PullInfo } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from './rest.js';
 
@@ -77,6 +78,14 @@ const pullDetail = Type.Object({
 });
 const mergeResponse = Type.Object({ sha: text, merged: Type.Optional(Type.Boolean()) });
 const pullFile = Type.Object({ filename: text, previous_filename: Type.Optional(Type.String()) });
+const previewFiles = Type.Array(Type.Object({
+  ...pullFile.properties, sha: Type.String({ pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }),
+  status: text, patch: Type.Optional(Type.String()),
+}), { maxItems: maxLiveFiles });
+const inlineBlob = Type.Object({
+  type: Type.Literal('file'), path: text, sha: text, size: nonNegative, encoding: text, content: Type.String(),
+  submodule_git_url: Type.Optional(Type.Null()), target: Type.Optional(Type.Null()),
+});
 const readiness = Type.Object({ node_id: text, draft: Type.Optional(Type.Boolean()) });
 // A file comes with its content inlined; a directory lists its entries, and a symlink or submodule describes itself.
 const contents = Type.Union([
@@ -488,6 +497,20 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         // GitHub stops listing a pull request's files at 3,000, so a listing that reaches it may be truncated.
         complete: complete && items.length < maxListedFiles,
       };
+    },
+    async previewPullFile(pull, fileId) {
+      if (pull.headRepoId !== repoId || !pull.baseSha) throw new ApiFailure('NOT_FOUND');
+      const listing = await read(previewFiles, `${base}/pulls/${pull.number}/files`, { per_page: maxLiveFiles, page: 1 });
+      const file = reviewedFile(pull, listing.map((item) => ({ ...changedFile(item), item })), fileId);
+      const { headSha } = pull;
+      const diff = previewPatch(file.item.patch);
+      if (file.item.status === 'removed') return { fileId, headSha, source: { state: 'removed' }, diff };
+      const path = file.path.split('/').map(encodeURIComponent).join('/');
+      const data = await lookup(read(Type.Unknown(), `${base}/contents/${path}`, { ref: headSha }));
+      if (!Value.Check(inlineBlob, data) || data.sha !== file.item.sha || data.path !== file.path) {
+        return { fileId, headSha, source: { state: 'unavailable' }, diff };
+      }
+      return { fileId, headSha, source: previewBlob(data.sha, data.size, data.encoding, data.content), diff };
     },
     async closingIssueNumbers(pullNumber) {
       const data = payload(closing, await rest.graphql(closingQuery, { owner, name, number: pullNumber }));

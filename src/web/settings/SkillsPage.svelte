@@ -4,6 +4,8 @@
   import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../shared/api/capability-schemas.js';
   import { type PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import PageHeader from '../shell/PageHeader.svelte';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { useShell } from '../shell/context.js';
   import { pageTitles } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
   import {
@@ -46,6 +48,9 @@
   ] as const;
 
   const lifetime = new AbortController();
+  const shell = useShell();
+  let width = $state(0);
+  let indexWidth = $state(246);
   let archived = $state(false);
   let originFilter = $state<OriginFilter>('all');
   let skills = $state<SkillRow[]>([]);
@@ -93,7 +98,8 @@
 
   onMount(() => {
     void perform(() => load());
-    return () => lifetime.abort();
+    const release = shell.guardLeave?.(() => creating || !!conflict);
+    return () => { release?.(); lifetime.abort(); };
   });
 
   async function finish({ detail, version, created }: SkillSaved, traceContext?: Context) {
@@ -165,7 +171,12 @@
     void perform(() => upload(picked));
   }
 
+  function canSwitch() {
+    return !creating || window.confirm('Discard the new skill and switch views?');
+  }
+
   function selectSkill(id: string) {
+    if (!canSwitch()) return;
     creating = false;
     selected = id;
   }
@@ -194,61 +205,6 @@
     {/snippet}
   </PageHeader>
 
-  <section class="sheet blueprint" aria-label="Exploded anatomy of a Software Factory skill bundle">
-    <header class="bp-top">
-      <div class="bp-title">
-        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v9h-11zM5.5 3.5v9M8.5 6.5h2.5M8.5 9.5h2.5" /></svg>
-        <span>Exploded anatomy of a Software Factory skill bundle</span>
-      </div>
-      <div class="bp-vitals" data-numeric>
-        <span class="bp-stat">{`${store.total} ${archived ? 'archived' : 'active'}`}</span>
-        <span class="bp-stat">{`${store.builtIn} built-in`}</span>
-        <span class="bp-stat">{`${store.owner} custom`}</span>
-        {#if store.flagged > 0}
-          <span class="bp-flag">{`${store.flagged} hidden-char ${store.flagged === 1 ? 'alert' : 'alerts'}`}</span>
-        {/if}
-      </div>
-    </header>
-    <ol class="bp-grid">
-      <li class="bp-stage">
-        <div class="stage-head">
-          <span class="stage-icon" aria-hidden="true">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="14" height="14" rx="2" /><path d="M6.5 7.5h7M6.5 10.5h4.5M6.5 13.5h3" /></svg>
-          </span>
-          <h3><span class="stage-num" data-numeric>01</span> Frontmatter</h3>
-        </div>
-        <p>YAML identity stamp: slug, description, compatibility, metadata, and advisory <code>allowed-tools</code>.</p>
-      </li>
-      <li class="bp-stage">
-        <div class="stage-head">
-          <span class="stage-icon" aria-hidden="true">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M4 10h12M4 14h7" /><circle cx="15" cy="14" r="2.2" /></svg>
-          </span>
-          <h3><span class="stage-num" data-numeric>02</span> Playbook body</h3>
-        </div>
-        <p>Markdown instructions with ordered steps, output format rules, and explicit <strong>Never</strong> guardrails.</p>
-      </li>
-      <li class="bp-stage">
-        <div class="stage-head">
-          <span class="stage-icon" aria-hidden="true">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h5l1.6 1.8h8.4v7.7a1.5 1.5 0 01-1.5 1.5H4a1.5 1.5 0 01-1.5-1.5z" /><path d="M7.5 12.2l1.8 1.8 3.6-3.6" /></svg>
-          </span>
-          <h3><span class="stage-num" data-numeric>03</span> Assets &amp; Unicode QC</h3>
-        </div>
-        <p>Up to 100 files / 5 MiB (<code>SKILL.md</code> ≤ 256 KiB). Every UTF-8 file is scanned for hidden characters.</p>
-      </li>
-      <li class="bp-stage">
-        <div class="stage-head">
-          <span class="stage-icon" aria-hidden="true">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="15" height="11" rx="2" /><path d="M6.5 10h7M10 7.2v5.6" /></svg>
-          </span>
-          <h3><span class="stage-num" data-numeric>04</span> BYOC loadout mount</h3>
-        </div>
-        <p>Every save records a SHA-256 version mounted read-only at <code>/loadout/skills</code> inside runner containers — never committed to repositories.</p>
-      </li>
-    </ol>
-  </section>
-
   {#if !selected}
     {#if status}<p class="sheet notice" role="status">{status}</p>{/if}
     {#if alert}
@@ -269,7 +225,7 @@
     {/if}
   {/if}
 
-  <div class="manual">
+  <div class="manual" bind:clientWidth={width} style:grid-template-columns={width >= 708 ? `${indexWidth}px 8px minmax(0, 1fr)` : undefined}>
     <aside class="binder" aria-label="Skill manual index">
       <div class="binder-controls">
         <div class="origin-pills" role="group" aria-label="Filter skills by origin">
@@ -281,6 +237,7 @@
             onclick={() => (originFilter = 'owner')}>{`Custom (${store.owner})`}</button>
         </div>
         <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={(event) => {
+          if (!canSwitch()) { event.currentTarget.checked = archived; return; }
           archived = event.currentTarget.checked;
           selected = undefined;
           creating = false;
@@ -324,6 +281,10 @@
       {/if}
     </aside>
 
+    {#if width >= 708}
+      <PaneDivider label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
+        initial={246} value={indexWidth} onResize={(n) => { indexWidth = n; }} />
+    {/if}
     <div class="plate-workspace">
       {#if selected}
         {#key selected}
@@ -447,7 +408,7 @@
 </div>
 
 <style>
-  .skills-page { display: grid; gap: var(--space-4); min-inline-size: 0; }
+  .skills-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-inline-size: 0; overflow-wrap: anywhere; }
   .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .upload { position: relative; cursor: pointer; }
   .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
@@ -456,68 +417,8 @@
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
   .conflict { display: grid; gap: var(--space-2); }
 
-  /* Exploded 4-Stage Bundle Blueprint */
-  .blueprint { overflow: hidden; }
-  .bp-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2) var(--space-4);
-    padding: var(--space-2) var(--space-4);
-    background: var(--action);
-    color: var(--surface);
-  }
-  .bp-title {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-label);
-    font-weight: 700;
-    letter-spacing: .04em;
-    text-transform: uppercase;
-  }
-  .bp-title svg { inline-size: 15px; block-size: 15px; flex: none; }
-  .bp-vitals { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-family: var(--mono); font-size: var(--text-label); }
-  .bp-stat { padding: 1px 7px; border-radius: var(--radius); background: color-mix(in srgb, var(--surface) 16%, transparent); }
-  .bp-flag { padding: 1px 7px; border-radius: var(--radius); background: var(--amber-fill); color: var(--amber-ink); font-weight: 700; }
-  .bp-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    background: radial-gradient(color-mix(in srgb, var(--action) 14%, transparent) 1px, transparent 1px) 0 0 / 16px 16px var(--surface);
-  }
-  .bp-stage {
-    display: grid;
-    align-content: start;
-    gap: var(--space-2);
-    padding: var(--space-4);
-    border-inline-end: 1px dashed var(--line);
-  }
-  .bp-stage:last-child { border-inline-end: 0; }
-  .stage-head { display: flex; align-items: center; gap: var(--space-2); }
-  .stage-icon {
-    display: grid;
-    place-items: center;
-    inline-size: 28px;
-    block-size: 28px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--chrome);
-    color: var(--action);
-    flex: none;
-  }
-  .stage-icon svg { inline-size: 16px; block-size: 16px; }
-  .bp-stage h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.25; }
-  .stage-num { font-family: var(--mono); font-size: var(--text-label); color: var(--action); margin-inline-end: 3px; }
-  .bp-stage p { margin: 0; color: var(--muted); font-size: var(--text-label); line-height: 1.4; }
-  .bp-stage code { font-family: var(--mono); color: var(--ink); }
-
-  /* Two-Column Die-Cut Playbook Manual */
-  .manual { display: grid; grid-template-columns: minmax(276px, 324px) minmax(0, 1fr); align-items: start; min-inline-size: 0; }
-  .binder { display: grid; gap: var(--space-2); padding-block-start: var(--space-2); z-index: 2; min-inline-size: 0; }
+  .manual { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-inline-size: 0; }
+  .binder { display: grid; gap: var(--space-2); min-inline-size: 0; max-block-size: 82vh; overflow: auto; }
   .binder-controls {
     display: grid;
     gap: var(--space-2);
@@ -621,6 +522,8 @@
 
   /* Right Plate Workspace (Field Guide & New Skill Draft) */
   .plate-workspace { min-inline-size: 0; }
+  .manual:has(:global(.layer-panel.focused)) > .plate-workspace { grid-column: 1 / -1; }
+  .manual:has(:global(.layer-panel.focused)) > :is(.binder, :global([role='separator'])) { display: none; }
   .draft-shell, .guide-shell { display: grid; grid-template-rows: auto 1fr; min-inline-size: 0; }
   .draft-tabs { display: flex; padding-inline-start: var(--space-3); }
   .draft-tab {
@@ -717,19 +620,12 @@
   .lane-on { border: 1px solid color-mix(in srgb, var(--action) 40%, var(--line)); background: var(--selection); color: var(--action-hover); }
   .lane-off { border: 1px dashed var(--stroke); background: var(--quiet); color: var(--muted); }
 
-  @media (max-width: 1200px) {
-    .bp-stage { padding: var(--space-3); }
-    .manual { grid-template-columns: minmax(224px, 248px) minmax(0, 1fr); }
-  }
   @media (max-width: 1120px) {
     .guide-body { grid-template-columns: 1fr; }
     .guide-main { border-inline-end: 0; border-block-end: 1px solid var(--line); }
   }
   @media (max-width: 860px) {
-    .bp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .bp-stage { border-block-end: 1px dashed var(--line); }
-    .bp-stage:nth-child(2n) { border-inline-end: 0; }
-    .bp-stage:nth-last-child(-n + 2) { border-block-end: 0; }
+    .binder { max-block-size: 36vh; }
     .manual { grid-template-columns: 1fr; gap: var(--space-4); }
     .binder-controls, .more-wrap { padding-inline-end: 0; }
     .notch-tab, .notch-tab.active {
@@ -739,11 +635,6 @@
     }
     .notch-tab.active { border-color: var(--action); }
     .empty-tab { margin-inline-end: 0; }
-  }
-  @media (max-width: 560px) {
-    .bp-grid { grid-template-columns: 1fr; }
-    .bp-stage { border-inline-end: 0; border-block-end: 1px dashed var(--line); }
-    .bp-stage:last-child { border-block-end: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
     .notch-tab { transition: none; }

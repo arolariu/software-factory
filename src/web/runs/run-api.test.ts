@@ -3,7 +3,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { accessProblem, problemCode } from '../portal-read.js';
 import {
   answerRunQuestion, byocRunnerOptionLabel, confirmedRunId, customRunLaunch, defaultByocRunnerId, defaultRunLaunch, decidePlan,
-  readRun, readRunOptions, readRuns, runAction, startRun, stopRun,
+  readRun, readRunOptions, readRunPullFile, readRuns, runAction, startRun, stopRun,
 } from './run-api.js';
 
 type Call = { url: string; init: RequestInit | undefined };
@@ -25,6 +25,18 @@ const signal = new AbortController().signal;
 const start: ApiDto<'startRun'> = {
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
 };
+
+it('sends only the head and opaque base and row identifiers to the file read', async () => {
+  const query = {
+    headSha: 'a'.repeat(40), baseSnapshot: 'c'.repeat(64), fileId: 'b'.repeat(64), fileProof: 'd'.repeat(64),
+    path: 'ignored', baseRef: 'ignored',
+  };
+  const calls = serve(() => Response.json({}));
+  await readRunPullFile('run:1', query, signal);
+  expect(calls[0]?.url).toBe(`/api/runs/run%3A1/pull/file?headSha=${query.headSha}&baseSnapshot=${query.baseSnapshot}` +
+    `&fileId=${query.fileId}&fileProof=${query.fileProof}`);
+  expect(calls[0]?.init?.signal).toBe(signal);
+});
 
 it('includes the resolved merger in GitHub-managed default launches', () => {
   const options: ApiDto<'runOptions'> = {

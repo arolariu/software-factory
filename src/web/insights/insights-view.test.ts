@@ -48,6 +48,7 @@ const summary: InsightsSummary = {
     { stage: 'unknown', ...aggregate, credits: null, averageCreditsPerRun: null, premiumRequests: null,
       measuredRuns: 0 },
   ],
+  attributedStages: [{ stage: 'implementation', ...aggregate }],
   modelStages: [
     { model: 'model-a', stage: 'implementation', ...aggregate },
   ],
@@ -196,6 +197,9 @@ it('computes attribution splits, period deltas, sparkline paths, outcome tones, 
     ],
     stages: [
       { stage: 'custom_stage' as never, ...aggregate, credits: null, measuredRuns: 0 },
+    ],
+    attributedStages: [
+      { stage: 'custom_stage' as never, ...aggregate, credits: null, measuredRuns: 0, averageCreditsPerRun: null },
     ],
     modelStages: [
       { model: 'Unknown', stage: 'custom_stage' as never, ...aggregate, credits: 1.5 },

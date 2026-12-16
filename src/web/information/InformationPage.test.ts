@@ -60,6 +60,26 @@ it('renders the field report from local data without changing product state', as
   expect(location.href).toBe(href);
 });
 
+it('traces every station without dispatch and keeps the BYOC boundary in short descriptions', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  app = mount(InformationPage, { target });
+  await page.getByRole('button', { name: 'Short descriptions' }).click();
+  const visited = new Set<string>();
+  for (const button of target.querySelectorAll<HTMLButtonElement>('button[data-record]')) {
+    flushSync(() => button.click());
+    const record = button.dataset['record']!;
+    visited.add(record);
+    expect(target.querySelector(`article[data-record="${record}"]:not([inert])`)).not.toBeNull();
+    if (record.startsWith('byoc')) expect(target.querySelector('.switchyard-status')?.textContent)
+      .toContain('Open GitHub.com issues (Team runs set to all, runner online).');
+  }
+  expect(visited.size).toBe(15);
+  await page.getByRole('button', { name: 'Full descriptions' }).click();
+  await expect.element(page.getByRole('heading', { name: 'Field notes' })).toBeVisible();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 it('opens runtime and stage records from the switchyard and keeps one accordion expanded', async () => {
   const fetchMock = vi.fn();
   vi.stubGlobal('fetch', fetchMock);

@@ -104,11 +104,35 @@ from read-only Sync. Inspect unexpected branch changes before acknowledging drif
 
 ## Run settings and evidence
 
-Set the default Copilot account and **Run defaults** in Settings. **Configure run**
-overrides defaults for a single issue (including the bound runner for BYOC).
-**Team runs** can allow all modes (`all`, default: GitHub-managed, factory-managed and
-BYOC), `factory_managed` only, or `off`. Changing the policy can hold active work; it
+Choose a default Copilot account in **Settings → Connections**. In **Agentic Runs**,
+set the default work mode and choose the Planner, Implementer, Reviewer and Merger
+models independently. GitHub chooses its non-planning models. Merger resolves
+conflicts; it does not decide whether to merge. **Configure run** overrides
+defaults for a single issue (including the bound runner for BYOC). In **Managed Runtimes**,
+**Team runs** can allow all modes (`all`, default: GitHub-managed, factory-managed and BYOC),
+`factory_managed` only, or `off`. Changing the policy can hold active work; it
 does not move a run to another runtime. See the [runtime comparison](architecture/runtime-capability-matrix.md).
+
+Open **Files** on a run to inspect the current PR head. The explorer offers up to
+100 changed paths. Source and provider patch are each limited to 256 KiB; a
+patch can be partial. Use **Open PR** on GitHub for the complete review. If the
+base branch, base commit or head changes, the preview and merge confirmation close. Use **Check GitHub
+status** or **Refresh run**, review the new revision and confirm again.
+Skipped and neutral checks do not count as passes.
+
+In **Insights**, compare **Selected** credits with the reporting **Range**
+and the **Whole run**. A run can contribute to several model ribbons but
+counts once in each stage it reached. **Exclude Unknown** hides allocations
+without a known model; it does not turn missing usage into zero.
+
+**Keyboard shortcuts** at the foot of the navigation rail opens the reference
+and the On, Require Alt and Off controls. This works before sign-in, too.
+Back returns to the scoped queue. Unsaved editor buffers are local to this
+signed-in tab, not a backup. When a job contract, agent, plugin or skill
+changes elsewhere, compare the newer values with your draft before saving
+over them. **Jobs** reopens unsaved instructions and their note on the
+original version. Review the latest version in **History** before saving a
+new one. Save before reloading the browser or signing out.
 
 Visual evidence is off by default and deferred for BYOC runs (`visualEvidenceEnabled`
 forced `false`). When required for frontend work on GitHub-managed or factory-managed
@@ -131,7 +155,11 @@ previews with `LOCAL_MCP_UNSUPPORTED` and return `SANDBOX_UNAVAILABLE` at gatewa
 until the ADR 0023 OS-sandbox proof passes. GitHub-managed and factory-managed runs
 never receive owner customizations.
 
-- Import a skill as `SKILL.md` or a directory. For MCP, import `mcpServers`
+- Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
+  files** and save the bundle as one version. **Inspection** checks sizes,
+  metadata, paths, encoding and local links without executing anything. The
+  server validates on save.
+- For MCP, import `mcpServers`
   (Copilot) or `servers` (VS Code). Review which literal environment and header
   values will become secrets before saving.
 - Use `${NAME}` references for secrets in environment values, header values and
@@ -146,7 +174,10 @@ never receive owner customizations.
 
 Pairing connects your own compute to the factory over `iroh 1.5.0` QUIC for status,
 Copilot authorization, runner metadata and **BYOC issue runs** (when Team runs is `all`
-and the runner reports a working container engine). BYOC scheduled jobs remain
+and the runner reports a working container engine). **Runners** and
+**Settings → Managed Runtimes → BYOC** share the relay and account session limit. If a
+gateway check fails, retry it from the same page to keep your edits. **Revert relay
+changes** restores the last settings read successfully. BYOC scheduled jobs remain
 unavailable.
 
 1. The container and desktop builds bundle `factory-gateway`. For a development

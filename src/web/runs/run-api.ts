@@ -149,6 +149,11 @@ export function readRunPull(runId: string, signal: AbortSignal): Promise<ApiDto<
   return readPortal(`${runPath(runId)}/pull`, signal);
 }
 
+export function readRunPullFile(runId: string, input: ApiDto<'runPullFileQuery'>, signal: AbortSignal): Promise<ApiDto<'runPullFile'>> {
+  const { headSha, baseSnapshot, fileId, fileProof } = input;
+  return readPortal(`${runPath(runId)}/pull/file?${new URLSearchParams({ headSha, baseSnapshot, fileId, fileProof })}`, signal);
+}
+
 export function mergeRun(runId: string, input: ApiDto<'mergeRun'>, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
   return post(`${runPath(runId)}/merge`, input, signal);
 }

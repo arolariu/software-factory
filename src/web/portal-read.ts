@@ -1,4 +1,5 @@
 import { context, type Context } from '@opentelemetry/api';
+import { opaqueIdSegment } from '../shared/api/opaque-id.js';
 import type { ApiDto, ApiProblem } from '../shared/api/schemas.js';
 import { tracedFetch } from './telemetry/fetch.js';
 
@@ -34,6 +35,24 @@ export async function readPortal<T>(
   const response = await tracedFetch(url, { ...init, signal }, parentCtx);
   if (!response.ok) throw await PortalReadError.from(response);
   return await response.json() as T;
+}
+
+const ownerId = new RegExp(`^${opaqueIdSegment}$`);
+
+// Only a confirmed sign-out returns null. An unavailable or incomplete read cannot change the owner.
+export async function readOwner(signal: AbortSignal, traceContext?: Context): Promise<ApiDto<'me'> | null> {
+  let owner: ApiDto<'me'>;
+  try {
+    owner = await readPortal<ApiDto<'me'>>('/api/me', signal, undefined, traceContext);
+  } catch (error) {
+    if (error instanceof PortalReadError && error.status === 401) return null;
+    throw error;
+  }
+  if (typeof owner?.user?.id !== 'string' || !ownerId.test(owner.user.id) ||
+      typeof owner.user.displayName !== 'string' || !Array.isArray(owner.accounts)) {
+    throw new Error('Invalid account response');
+  }
+  return owner;
 }
 
 export function accessProblem(error: unknown) {

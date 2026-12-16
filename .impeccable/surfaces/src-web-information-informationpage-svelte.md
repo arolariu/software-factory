@@ -13,29 +13,30 @@ moves and why each runtime differs.
 
 ## Direction contract
 
-**THESIS:** A personal control room explains itself as an evidence field report:
-one work item enters a traceable runtime switchyard, and the selected route opens
-a substantial factual record. It refuses a static runtime-card catalogue.
+**THESIS:** Trace one issue through the runtime switchyard across all three live
+execution runtimes — GitHub-managed, factory-managed and Bring-Your-Own-Compute
+(BYOC) — to a draft PR.
 
 **OWN-WORLD:** Production Proof, kept light and flat: cool paper, lilac framing,
 white ruled report sheets, action-indigo route ink and focused proof records.
 Segoe UI carries the reading hierarchy; provenance details use the existing mono
 voice only where they are source identifiers.
 
-**STORY:** The owner follows an issue through GitHub-managed, factory-managed or
-Bring-Your-Own-Compute (BYOC) execution. The third lane explains runner pairing,
-hardened session containers, pinned loadouts, remote HTTPS MCP calls and single-PR
-v1 BYOC runs (while keeping deferred multi-PR swarm and local stdio MCP sandboxing
-distinct). Each BYOC record must make sense when opened directly.
+**STORY:** Select a station to see who acts, where the code runs and what to
+check, and compare the same stage across GitHub-managed, factory-managed and
+Bring-Your-Own-Compute (BYOC) execution. The BYOC lane explains runner pairing,
+hardened session containers, pinned loadouts, remote HTTPS MCP calls and
+single-PR v1 BYOC runs (while keeping deferred multi-PR swarm and local stdio
+MCP sandboxing distinct). Each BYOC record must make sense when opened directly.
 
-**FIRST VIEWPORT:** At 1080 x 720, the shared shell remains unchanged. A compact
-product thesis and evidence chain lead directly into the full switchyard. The
-three always-visible report headers and the opening of the selected record sit
-immediately beneath it; no primary action competes with the reading task.
+**FIRST VIEWPORT:** At 1080 x 720 the owner decision and evidence chain lead
+into the full map. Below it keep all three report headers and the selected
+record in view, with the explanation and evidence beside the field values.
+The full comparison follows, with field filters and exact descriptions.
 
-**FORM:** Evidence field report, the owner-selected route-ledger infographic
-follow-up; route focus, report reveal and finite trace motion carry the
-interaction. `seed:bcc9911ddc189d94`.
+**FORM:** Runtime switchyard, structure 7, first card, `seed:b391d3cd995055ac`.
+Selected target: `info-route.html`. Keep route focus and finite trace
+motion from the earlier field report (`seed:bcc9911ddc189d94`).
 
 **FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
 
@@ -45,7 +46,8 @@ interaction. `seed:bcc9911ddc189d94`.
   choose a runtime for a run, mutate product state or make a request.
 - Exactly three openable report sections remain present: The factory, The
   runtimes and Production path.
-- Every switchyard item opens the matching detailed record.
+- Keep all 15 stations keyboard accessible and all 17 records reachable.
+  Every switchyard item opens the matching detailed record.
 - Keep the comparison table and individual records aligned with the
   [runtime matrix](../../docs/architecture/runtime-capability-matrix.md).
   Use [one set of fields](../../src/web/information/runtime-information.ts)

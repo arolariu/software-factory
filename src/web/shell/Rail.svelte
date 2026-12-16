@@ -10,10 +10,11 @@
   import type { CopilotCredits } from './rail-credits.js';
   import { railEntries, type RailEntry, type RailId, type Route } from './routes.js';
 
-  const { route, hrefs, build, open, onClose, summary = null, badges = {}, credits = null, creditsLoading = false }: {
+  const { route, hrefs, build, open, onClose, onShortcuts, summary = null, badges = {}, credits = null, creditsLoading = false }: {
     route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void;
     summary?: string | null; badges?: Partial<Record<RailId, RailBadge>>;
     credits?: CopilotCredits | null; creditsLoading?: boolean;
+    onShortcuts: () => void;
   } = $props();
   const uid = $props.id();
   const work = railEntries.filter((entry) => entry.group === 'work');
@@ -45,7 +46,14 @@
 {/snippet}
 
 <div id="rail" class="rail" class:open bind:this={rail}>
-  <div class="brand"><span class="mark" aria-hidden="true">SF</span>Software Factory</div>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" class="mark" aria-hidden="true">
+      <path fill="currentColor" d="M2 9 16 1l14 8-14 8zM2 12l6 3.5V28l-6-3.5zM10 17l6 3.5V31l-6-3.5z" />
+      <path fill="var(--blue-ink)" d="M18 19l12-7v6l-12 7z" />
+      <circle cx="26" cy="24.5" r="3" fill="currentColor" />
+    </svg>
+    Software Factory
+  </div>
   <nav aria-label="Factory">
     <ul>
       {#each work as entry (entry.id)}{@render link(entry)}{/each}
@@ -73,6 +81,10 @@
     </div>
     {#if summary}<p class="summary">{summary}</p>{/if}
     <RailCredits balance={credits} loading={creditsLoading} />
+    <button class="quiet-action shortcuts" type="button" aria-haspopup="dialog" onclick={onShortcuts}>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d={icons.keyboard} /></svg>
+      Keyboard shortcuts
+    </button>
   </footer>
 </div>
 {#if open}<div class="backdrop" aria-hidden="true" onclick={onClose}></div>{/if}
@@ -91,7 +103,8 @@
     border-inline-end: 1px solid var(--line);
   }
   .brand { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; margin-block-end: 10px; padding-inline: var(--space-2); font-size: var(--text-section); font-weight: 700; }
-  .mark { display: grid; place-items: center; inline-size: 24px; block-size: 24px; border-radius: var(--radius); background: linear-gradient(135deg, var(--action) 0%, #6355d4 100%); color: var(--surface); font-size: var(--text-label); box-shadow: 0 2px 6px color-mix(in srgb, var(--action) 28%, transparent); }
+  .mark { inline-size: 28px; block-size: 28px; color: var(--action); }
+  .shortcuts { border-radius: 0; border-block-start: 1px solid var(--line); justify-content: start; padding-inline: 0; color: var(--muted); font-size: var(--text-label); }
   ul { margin: 0; padding: 0; list-style: none; }
   nav a { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }
   .nav-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -108,10 +121,10 @@
   .badge[data-tone='action'] { border: 1px solid var(--stroke); background: var(--surface); color: var(--ink); }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   nav a:hover { background: var(--selection); }
-  nav a[aria-current] { background: var(--selection); color: var(--action-hover); font-weight: 600; box-shadow: inset 2px 0 var(--action); }
+  nav a[aria-current] { background: var(--selection); color: var(--action-hover); font-weight: 650; }
   svg { flex: none; inline-size: 16px; block-size: 16px; color: var(--muted); }
   [aria-current] svg { color: inherit; }
-  .group { margin: 14px var(--space-3) var(--space-1); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
+  .group { margin: var(--space-4) var(--space-3) var(--space-1); padding-block-start: var(--space-3); border-top: 1px solid var(--line); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
   footer { display: grid; gap: var(--space-1); margin-block-start: auto; padding: var(--space-2) var(--space-3); }
   .build-label { color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
   .build-details { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); color: var(--muted); font: var(--text-label)/1.4 var(--mono); overflow-wrap: anywhere; }

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createKeyReader, listKeys, sequenceTimeout, shortcutLabel, type KeyInput } from './keys.js';
+import { createKeyReader, listKeys, sequenceTimeout, shortcutLabel, tabKeys, type KeyInput } from './keys.js';
 import type { ShortcutMode } from './preferences.svelte.js';
 
 const press = (code: string, overrides: Partial<KeyInput> = {}): KeyInput => ({
@@ -12,6 +12,73 @@ const press = (code: string, overrides: Partial<KeyInput> = {}): KeyInput => ({
   repeat: false,
   target: document.body,
   ...overrides,
+});
+
+function key(target: Element, key: string) {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+}
+
+it('skips disclosure rows and typing, and returns focus from the disclosure on Escape', () => {
+  const table = document.createElement('table');
+  table.innerHTML = `<tbody>
+    <tr><td><button data-row-primary aria-expanded="true">A</button></td></tr>
+    <tr><td><button>Detail</button><input value="j"></td></tr>
+    <tr hidden><td><button data-row-primary>Hidden</button></td></tr>
+    <tr><td><a href="#b" data-row-primary>B</a></td></tr>
+  </tbody>`;
+  document.body.append(table);
+  const action = listKeys(table.tBodies[0]!);
+  try {
+    const [first, detail] = table.querySelectorAll('button');
+    const input = table.querySelector('input')!;
+    const last = table.querySelector('a')!;
+    const collapse = vi.fn();
+    first!.addEventListener('click', collapse);
+    key(first!, 'j');
+    expect(document.activeElement).toBe(last);
+    key(last, 'k');
+    expect(document.activeElement).toBe(first);
+    input.focus();
+    key(input, 'j');
+    expect(document.activeElement).toBe(input);
+    detail!.focus();
+    key(detail!, 'Escape');
+    expect(collapse).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(first);
+  } finally {
+    action.destroy();
+    table.remove();
+  }
+});
+
+it('moves the active tab by orientation and skips disabled and nested tabs', () => {
+  const tabs = document.createElement('div');
+  tabs.setAttribute('role', 'tablist');
+  tabs.innerHTML = `<button role="tab">A</button><button role="tab" disabled>B</button>
+    <button role="tab">C</button><input><div role="tablist"><button role="tab">Other</button></div>`;
+  document.body.append(tabs);
+  const chosen: number[] = [];
+  const action = tabKeys(tabs, (index) => chosen.push(index));
+  try {
+    const [first, , last, nested] = tabs.querySelectorAll('button');
+    key(first!, 'ArrowRight');
+    expect(document.activeElement).toBe(last);
+    key(last!, 'ArrowRight');
+    key(first!, 'ArrowLeft');
+    tabs.setAttribute('aria-orientation', 'vertical');
+    key(last!, 'ArrowLeft');
+    key(last!, 'ArrowUp');
+    key(first!, 'ArrowDown');
+    key(last!, 'Home');
+    key(first!, 'End');
+    key(nested!, 'Home');
+    key(tabs.querySelector('input')!, 'End');
+    expect(chosen).toEqual([2, 0, 2, 0, 2, 0, 2]);
+    expect(document.activeElement).toBe(last);
+  } finally {
+    action.destroy();
+    tabs.remove();
+  }
 });
 
 it.each(['on', 'modifier', 'off'] as const)('handles global keys in %s mode', (mode) => {

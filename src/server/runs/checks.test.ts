@@ -148,9 +148,9 @@ it('reports failed or held checks ahead of running workflow runs', () => {
   expect(classifyChecks({ checkRuns: [], statuses: [], heldRuns: 1, runningRuns: 1 }).state).toBe('awaiting_approval');
 });
 
-it('passes when every check succeeded, was neutral or was skipped', () => {
+it('counts only successes as passed without blocking on neutral or skipped checks', () => {
   expect(classifyChecks({
     checkRuns: [checkRun('build', 'completed', 'success'), checkRun('docs', 'completed', 'neutral'), checkRun('deploy', 'completed', 'skipped')],
     statuses: [commitStatus('ci', 'success')], heldRuns: 0,
-  })).toEqual({ state: 'passed', passed: 4, total: 4, failing: [] });
+  })).toEqual({ state: 'passed', passed: 2, total: 4, failing: [] });
 });

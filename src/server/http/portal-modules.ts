@@ -111,6 +111,7 @@ export interface PortalModules {
     activityStream?: (requester: Requester, runId: string, query: ApiDto<'runActivityQuery'>) =>
       Result<RunActivityStreamHandle>;
     pull?: Read<'runPull', [string]>;
+    pullFile?: Read<'runPullFile', [string, ApiDto<'runPullFileQuery'>]>;
     refresh?: Read<'runDetail', [string]>;
     takeoverPreview?: Read<'takeoverPreview', [string]>;
     takeover?: Read<'runDetail', [string, ApiDto<'takeoverRun'>]>;

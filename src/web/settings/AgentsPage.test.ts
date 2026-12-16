@@ -49,7 +49,8 @@ function serve(routes: Record<string, (body: unknown, init?: RequestInit) => Res
     const method = init?.method ?? 'GET';
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
-    if (method === 'GET' && ['/api/me', '/api/copilot/accounts', '/api/connections'].includes(path)) {
+    if (path === '/api/me') return json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (method === 'GET' && ['/api/copilot/accounts', '/api/connections'].includes(path)) {
       return new Response(null, { status: 401 });
     }
     const route = routes[`${method} ${path}`];
@@ -141,6 +142,168 @@ const detailOf = (row: AgentRow, versions?: AgentVersionSummary[]): AgentDetail 
   versions: versions ?? [versionSummary(row.latestVersion, { author: row.origin === 'builtin' ? 'release' : 'owner' })],
 });
 
+it('cancels superseded definition reads and keeps the latest file when a tab is revisited', async () => {
+  const firstRead = Promise.withResolvers<Response>();
+  let oldSignal: AbortSignal | null | undefined;
+  serve({
+    'GET /api/settings/agents': () => json({ items: [planner, auditor], nextCursor: null }),
+    'GET /api/settings/agents/planner-id/versions/1': (_, init) => {
+      if (oldSignal) return json(contentOf(planner, 1, 'Current definition'));
+      oldSignal = init?.signal;
+      return firstRead.promise;
+    },
+    'GET /api/settings/agents/security-auditor-id/versions/2': () => json(contentOf(auditor)),
+  });
+  await page.viewport(1080, 720);
+  await mountAgents();
+  await page.getByRole('button', { name: auditor.name, exact: true }).click();
+  const source = page.getByRole('region', { name: 'Agent source' });
+  await expect.element(source).toMatchTextContent('name: security-auditor');
+  const tabs = page.getByRole('tablist', { name: 'Open files' });
+  await tabs.getByRole('tab', { name: 'security-auditor.agent.md' }).click();
+  await userEvent.keyboard('{Home}');
+  await expect.element(source).toMatchTextContent('Current definition');
+  expect(oldSignal?.aborted).toBe(true);
+  firstRead.resolve(json(contentOf(planner, 1, 'Obsolete definition')));
+  await page.getByRole('button', { name: 'Factory-managed defaults' }).click();
+  await page.getByRole('button', { name: 'Custom agents', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'planner', exact: true })).not.toBeInTheDocument();
+  await expect.element(source).toMatchTextContent('Current definition');
+});
+
+it('switches open files without overwriting an edit or making defaults editable', async () => {
+  const wire = serve({
+    'GET /api/settings/agents': () => json({ items: [reviewer, auditor], nextCursor: null }),
+    'GET /api/settings/agents/reviewer-id': () => json(detailOf(reviewer)),
+    'GET /api/settings/agents/reviewer-id/versions/1': () => json(contentOf(reviewer)),
+    'GET /api/settings/agents/security-auditor-id': () => json(detailOf(auditor)),
+    'GET /api/settings/agents/security-auditor-id/versions/2': () => json(contentOf(auditor)),
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: auditor.name, exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const body = page.getByLabelText('System instructions (Markdown)');
+  await body.fill('Keep my edit.');
+  const tabs = page.getByRole('tablist', { name: 'Open files' });
+  await tabs.getByRole('tab', { name: 'reviewer.agent.md', exact: true }).click();
+  await page.getByRole('button', { name: 'Raw .agent.md' }).click();
+  await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Fold frontmatter' }).click();
+  await expect.element(page.getByText('name: reviewer', { exact: true })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Show frontmatter' }).click();
+  await expect.element(page.getByText('name: reviewer', { exact: true })).toBeVisible();
+  await tabs.getByRole('tab', { name: 'security-auditor.agent.md' }).click();
+  await expect.element(body).toHaveValue('Keep my edit.');
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it.each(['raw', 'structured'])('recovers invalid %s agent edits parked before a newer commit', async (format) => {
+  let latestVersion = 2;
+  const posts: unknown[] = [];
+  const current = () => ({ ...auditor, latestVersion });
+  serve({
+    'GET /api/settings/agents': () => json({ items: [reviewer, current()], nextCursor: null }),
+    'GET /api/settings/agents/reviewer-id': () => json(detailOf(reviewer)),
+    'GET /api/settings/agents/reviewer-id/versions/1': () => json(contentOf(reviewer)),
+    'GET /api/settings/agents/security-auditor-id': () => json(detailOf(current())),
+    'GET /api/settings/agents/security-auditor-id/versions/2': () => json(contentOf(auditor)),
+    'GET /api/settings/agents/security-auditor-id/versions/3': () => json(contentOf(auditor, 3, 'Changed elsewhere')),
+    'GET /api/settings/agents/security-auditor-id/versions/4': () => json(contentOf(auditor, 4, 'Local change')),
+    'POST /api/settings/agents/security-auditor-id/versions': (body) => {
+      posts.push(body);
+      latestVersion = 4;
+      return json({ detail: detailOf(current()), version: 4, created: true }, 201);
+    },
+  });
+  const root = await mountAgents();
+  await page.getByRole('button', { name: auditor.name, exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const source = page.getByLabelText('.agent.md source');
+  const description = page.getByLabelText('Description', { exact: true });
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  const body = page.getByLabelText('System instructions (Markdown)');
+  const note = page.getByLabelText('Commit note (git history)');
+  const invalid = '---\nname: [\n---\n\nLocal change  \n';
+  const repaired = contentOf(auditor, 2, 'Local change').agentMd;
+  if (format === 'raw') {
+    await page.getByRole('button', { name: 'Raw .agent.md' }).click();
+    await source.fill(invalid);
+  } else {
+    await description.fill('');
+    await skills.fill('  threat-model,, ');
+    await body.fill('Local change');
+  }
+  await note.fill('Keep this note');
+  const park = page.getByRole('tab', { name: 'reviewer.agent.md' });
+  const resume = page.getByRole('tab', { name: 'security-auditor.agent.md' });
+  await park.click();
+  latestVersion = 3;
+  await resume.click();
+  const commit = page.getByRole('button', { name: 'Save on top of v3' });
+  await expect.element(commit).toBeVisible();
+  expect(root.querySelector('.conflict')?.textContent).toContain('- Changed elsewhere');
+  expect(root.querySelector('.conflict')?.textContent).toContain('Local change');
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(note).toHaveValue('Keep this note');
+  if (format === 'raw') {
+    await expect.element(source).toHaveValue(invalid);
+    await source.fill(repaired);
+  } else {
+    await expect.element(description).toHaveValue('');
+    await expect.element(skills).toHaveValue('  threat-model,, ');
+    await expect.element(body).toHaveValue('Local change');
+    await description.fill(auditor.description);
+  }
+  await park.click();
+  await resume.click();
+  await expect.element(commit).toBeVisible();
+  await expect.element(page.getByText(/Draft · base v2/)).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await page.getByRole('button', { name: 'Review against v3' }).click();
+  expect(posts).toEqual([]);
+  await commit.click();
+  await expect.element(page.getByText(/Committed security-auditor v4/)).toBeVisible();
+  expect(posts).toEqual([{ baseVersion: 3, agentMd: repaired, note: 'Keep this note' }]);
+});
+
+it('restores a conflicted definition and note against the current revision after switching open files', async () => {
+  let latestVersion = 2;
+  let writes = 0;
+  serve({
+    'GET /api/settings/agents': () => json({ items: [reviewer, auditor], nextCursor: null }),
+    'GET /api/settings/agents/reviewer-id': () => json(detailOf(reviewer)),
+    'GET /api/settings/agents/reviewer-id/versions/1': () => json(contentOf(reviewer)),
+    'GET /api/settings/agents/security-auditor-id': () => json(detailOf({ ...auditor, latestVersion })),
+    'GET /api/settings/agents/security-auditor-id/versions/2': () => json(contentOf(auditor)),
+    'GET /api/settings/agents/security-auditor-id/versions/3': () => json(contentOf(auditor, 3)),
+    'GET /api/settings/agents/security-auditor-id/versions/4': () => json(contentOf(auditor, 4)),
+    'POST /api/settings/agents/security-auditor-id/versions': () => {
+      writes++;
+      latestVersion = 3;
+      return problem(409, 'AGENT_CHANGED');
+    },
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: auditor.name, exact: true }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const body = page.getByLabelText('System instructions (Markdown)');
+  const note = page.getByLabelText('Commit note (git history)');
+  await body.fill('Local changes');
+  await note.fill('Keep the note');
+  await page.getByRole('button', { name: 'Save & commit v3' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save on top of v3' })).toBeVisible();
+  const tabs = page.getByRole('tablist', { name: 'Open files' });
+  await tabs.getByRole('tab', { name: 'reviewer.agent.md' }).click();
+  await expect.element(page.getByRole('heading', { name: 'reviewer', exact: true })).toBeVisible();
+  latestVersion = 4;
+  await tabs.getByRole('tab', { name: 'security-auditor.agent.md' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save on top of v4' })).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(note).toHaveValue('Keep the note');
+  expect((body.element() as HTMLTextAreaElement).value.trim()).toBe('Local changes');
+  expect(writes).toBe(1);
+});
+
 it('displays the 4 read-only factory defaults with factory-configured models, filters custom agents, and duplicates from the brief', async () => {
   let items = [...defaults, auditor];
   const duplicated = makeAgent('planner-strict', { phase: 'planning', sourceAgent: 'planner', description: planner.description });
@@ -168,7 +331,7 @@ it('displays the 4 read-only factory defaults with factory-configured models, fi
     await expect.element(page.getByRole('button', { name, exact: true })).toBeVisible();
   }
   await expect.element(page.getByText(/Factory-managed defaults are read-only and cannot be removed\./)).toBeVisible();
-  await expect.element(page.getByRole('link', { name: 'Settings → Copilot models' })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Agentic Runs settings' })).toHaveAttribute('href', '/settings#agentic');
 
   // Duplicate planner from the Sticky Brief.
   await userEvent.fill(page.getByLabelText('Duplicate to custom agent'), 'planner-strict');
@@ -282,7 +445,7 @@ it('inspects full agent detail with version diff, raw toggle, edit conflict reco
   await page.getByRole('button', { name: 'Compare v1 → v2' }).click();
   await expect.element(page.getByText('Changes from v1 to v2')).toBeVisible();
   await page.getByRole('button', { name: 'Raw .agent.md' }).click();
-  await expect.element(page.getByText('name: security-auditor')).toBeVisible();
+  await expect.element(page.elementLocator(root.querySelector('pre.raw-source')!).getByText('name: security-auditor')).toBeVisible();
 
   // Trigger edit -> stale conflict -> resolve on top of latest.
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -411,7 +574,7 @@ it('covers inspector version switching, duplicate, delete cancel/confirm, export
   }
 });
 
-it('covers empty defaults, brief actions, truncated previews, upload cancel, and error/field lists', async () => {
+it('opens complete definitions before inspection, including long source, pinned models and upload errors', async () => {
   const longBody = 'Audit every boundary carefully. '.repeat(14);
   const customWithModel = makeAgent('model-agent', {
     model: 'gpt-5.3-codex',
@@ -491,17 +654,25 @@ it('covers empty defaults, brief actions, truncated previews, upload cancel, and
     const root = await mountAgents();
     await expect.element(page.getByRole('button', { name: 'model-agent', exact: true })).toBeVisible();
 
-    // Select custom agent with model, empty skills/tools, truncated preview; cancel delete & export from brief.
     await page.getByRole('button', { name: 'model-agent', exact: true }).click();
     await expect.element(page.getByText('gpt-5.3-codex')).toBeVisible();
-    await expect.element(page.getByText('Excerpt truncated — open Inspect full to read all instructions.')).toBeVisible();
+    const source = page.getByRole('region', { name: 'Agent source' });
+    await expect.element(source).toMatchTextContent(longBody.trim());
+    await page.getByRole('button', { name: 'Fold frontmatter' }).click();
+    await expect.element(source).not.toMatchTextContent('name: model-agent');
+    await page.getByRole('button', { name: 'Line numbers' }).click();
+    await page.getByRole('button', { name: 'Wrap lines' }).click();
+    await page.getByRole('button', { name: 'Rendered prompt' }).click();
+    await expect.element(source).not.toBeInTheDocument();
+    await expect.element(page.getByText(longBody.trim(), { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Raw .agent.md' }).click();
     await page.getByRole('button', { name: 'Export .agent.md' }).click();
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
-    // Select empty-body agent to hit `briefContent.body || briefContent.agentMd`, then click default planner name.
     await page.getByRole('button', { name: 'minimal-agent', exact: true }).click();
     await page.getByRole('button', { name: 'planner', exact: true }).click();
+    await expect.element(source).toMatchTextContent('name: planner');
 
     // Trigger empty file input change (no file) & upload collision -> Cancel.
     const uploadInput = root.querySelector<HTMLInputElement>('input[type="file"]')!;

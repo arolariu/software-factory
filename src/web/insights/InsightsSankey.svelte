@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { modelProviders } from '../../shared/analytics.js';
+  import { keyboardScroll } from '../shell/keys.js';
   import {
     buildSankeyLayout,
+    providerFlows, providerNames,
     formatCredits,
     formatMetricCompact,
     stageColors,
@@ -11,7 +14,8 @@
     type InsightsSummary,
   } from './insights-view.js';
 
-  const {
+  let {
+    grouped = $bindable(),
     summary,
     metric,
     excludeUnknown,
@@ -22,6 +26,7 @@
     expanded = false,
     onExpand,
   }: {
+    grouped: boolean;
     summary: InsightsSummary;
     metric: InsightsMetric;
     excludeUnknown: boolean;
@@ -35,15 +40,28 @@
 
   const uid = $props.id();
   let showTable = $state(false);
+  const canGroup = $derived(metric === 'credits' || metric === 'usd');
+  const providers = $derived(canGroup && grouped);
+  const dimension = $derived(providers ? 'Provider' : 'Model');
+  const provider = (label: string) => modelProviders.find((id) => providerNames[id] === label)!;
+  const destination = $derived(providers ? providerNames[filter?.provider ?? ''] : filter?.model);
+  function selectTarget(label: string): InsightsFilter {
+    return providers ? { provider: provider(label) } : { model: label };
+  }
   let tip = $state<{ x: number; y: number; title: string; rows: Array<[string, string]>; note: string } | null>(null);
 
-  const W = $derived(expanded ? 960 : 560);
-  const H = $derived(expanded ? 470 : 284);
+  let width = $state(560);
+  const W = $derived(expanded ? 960 : Math.max(370, width - 24));
   const margin = $derived(expanded
     ? { left: 168, right: 205, top: 22, bottom: 22 }
-    : { left: 124, right: 142, top: 18, bottom: 18 });
+    : { left: Math.min(124, W * .26), right: Math.min(142, W * .31), top: 18, bottom: 18 });
 
-  const layout = $derived(buildSankeyLayout(summary, metric, excludeUnknown, W, H, margin));
+  const tableRows = $derived((providers ? providerFlows(summary.modelStages) : summary.modelStages)
+    .filter((row) => !excludeUnknown || row.model !== 'Unknown'));
+  const H = $derived(Math.max(expanded ? 470 : 284, 54 + new Set(tableRows.map((row) => row.model)).size * 28));
+  const layout = $derived(buildSankeyLayout({ modelStages: tableRows }, metric, false, W, H, margin));
+  const stages = $derived(excludeUnknown ? summary.attributedStages : summary.stages);
+  const total = $derived(tableRows.reduce((sum, row) => sum + (row.credits ?? 0), 0));
 
   // Keep stacked node labels readable without overlap when small models cluster near the top.
   const labelYMap = $derived.by(() => {
@@ -74,9 +92,17 @@
     return map;
   });
 
-  const tableRows = $derived(
-    summary.modelStages.filter((row) => !excludeUnknown || row.model !== 'Unknown'),
-  );
+  function values(row: Pick<typeof tableRows[number], 'credits' | 'sessions' | 'runs' | 'unmeasuredSessions'>): [string, string][] {
+    const result: [string, string][] = [['AI credits', formatCredits(row.credits, row.unmeasuredSessions)]];
+    if (row.credits !== null && total > 0) result.push(['Share of measured', `${(row.credits * 100 / total).toFixed(1)}%`]);
+    if (!providers) result.push(['Sessions', String(row.sessions)], ['Runs', String(row.runs)]);
+    return result;
+  }
+
+  function focusTip(event: FocusEvent, title: string, rows: [string, string][]) {
+    const rect = (event.currentTarget as SVGElement).getBoundingClientRect();
+    tip = { title, rows, x: rect.x + rect.width / 2, y: rect.y, note: 'Press Enter to inspect matching runs' };
+  }
 
   function isNodeDimmed(dim: 'stage' | 'model', key: string): boolean {
     if (!hover) return false;
@@ -98,46 +124,39 @@
     }
   }
 
-  function keyboardScroll(node: HTMLElement) {
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
-      event.preventDefault();
-    };
-    node.addEventListener('keydown', onKeydown);
-    return { destroy: () => node.removeEventListener('keydown', onKeydown) };
-  }
 </script>
 
-<section class="sheet sankey-sheet" aria-labelledby={`${uid}-title`}>
+<section class="sheet sankey-sheet" bind:clientWidth={width} aria-labelledby={`${uid}-title`}>
   <header class="panel-head">
     <div>
-      <h2 id={`${uid}-title`}>Pipeline flow: Stage to Model</h2>
-      <p class="muted">Select a node or ribbon to trace and cross-filter stage and model spend.</p>
+      <h2 id={`${uid}-title`}>{`Pipeline flow: Stage to ${dimension}`}</h2>
+      <p class="muted">Select a stage, {dimension.toLowerCase()} or ribbon to inspect matching runs.</p>
     </div>
     <div class="panel-controls">
+      <button type="button" class="toggle" aria-pressed={providers} disabled={!canGroup}
+        title={canGroup ? 'Group measured credits by provider' : 'Use credits or USD to group by provider'} onclick={() => { grouped = true; }}>Providers</button>
+      <button type="button" class="toggle" aria-pressed={!providers} onclick={() => { grouped = false; }}>Model detail</button>
       <button type="button" class="quiet-action toggle" aria-pressed={showTable}
         onclick={() => { showTable = !showTable; }}>{showTable ? 'Chart' : 'Table'}</button>
       {#if !expanded && onExpand}
-        <button type="button" class="quiet-action toggle" aria-label="Expand Pipeline flow: Stage to Model"
+        <button type="button" class="quiet-action toggle" aria-label={`Expand Pipeline flow: Stage to ${dimension}`}
           onclick={onExpand}>Expand</button>
       {/if}
     </div>
   </header>
 
-  {#if !layout || tableRows.length === 0}
+  {#if !tableRows.length}
     <p class="empty">No stage-to-model flows recorded in this period.</p>
   {:else if showTable}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="table-wrap" tabindex="0" role="region" aria-label="Stage to model flow table" use:keyboardScroll>
+    <div class="table-wrap" tabindex="0" role="region" aria-label={`Stage to ${dimension.toLowerCase()} flow table`} use:keyboardScroll>
       <table data-numeric>
         <thead>
           <tr>
             <th scope="col">Stage</th>
-            <th scope="col">Model</th>
+            <th scope="col">{dimension}</th>
             <th scope="col">AI credits</th>
-            <th scope="col">Sessions</th>
-            <th scope="col">Runs</th>
+            {#if !providers}<th scope="col">Sessions</th><th scope="col">Runs</th>{/if}
           </tr>
         </thead>
         <tbody>
@@ -146,22 +165,23 @@
             <tr>
               <th scope="row">
                 <button type="button" class="row-action"
-                  onclick={() => onSelect({ stage: row.stage, model: row.model })}>
+                  onclick={() => onSelect({ stage: row.stage, ...selectTarget(row.model) })}>
                   {stageLabel}
                 </button>
               </th>
               <td>{row.model}</td>
               <td>{formatCredits(row.credits, row.unmeasuredSessions)}</td>
-              <td>{row.sessions}</td>
-              <td>{row.runs}</td>
+              {#if !providers}<td>{row.sessions}</td><td>{row.runs}</td>{/if}
             </tr>
           {/each}
         </tbody>
       </table>
     </div>
+  {:else if !layout}
+    <p class="empty">No positive amounts to draw. Use Table for exact values.</p>
   {:else}
     <div class="chart-wrap">
-      <svg class="sankey-svg" viewBox={`0 0 ${W} ${H}`} role="group" aria-label="Stage to model flow chart">
+      <svg class="sankey-svg" viewBox={`0 0 ${W} ${H}`} role="group" aria-label={`Stage to ${dimension.toLowerCase()} flow chart`}>
         <defs>
           <pattern id={`${uid}-hatch`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="8" height="8" fill="#7c74d6" opacity="0.24" />
@@ -170,7 +190,8 @@
         </defs>
 
         {#each layout.links as link (`${link.stage}:${link.model}`)}
-          {@const selected = filter?.stage === link.stage && filter?.model === link.model}
+          {@const selected = filter?.stage === link.stage && destination === link.model}
+          {@const linkFilter = { stage: link.stage, ...selectTarget(link.model) }}
           {@const stageLabel = stageNames[link.stage] ?? link.stage}
           <path
             role="button"
@@ -184,20 +205,18 @@
             stroke={link.isUnknown ? `url(#${uid}-hatch)` : (stageColors[link.stage] ?? '#413a9d')}
             stroke-opacity={link.isUnknown ? 0.95 : 0.34}
             stroke-width={Math.max(2, link.width ?? 2)}
-            onclick={() => onSelect({ stage: link.stage, model: link.model })}
-            onkeydown={(event) => onKeyActivate(event, () => onSelect({ stage: link.stage, model: link.model }))}
+            onclick={() => onSelect(linkFilter)}
+            onkeydown={(event) => onKeyActivate(event, () => onSelect(linkFilter))}
+            onfocus={(event) => focusTip(event, `${stageLabel} → ${link.model}`, values(link))}
+            onblur={() => { tip = null; }}
             onmouseenter={(event) => {
               onHover({ dim: 'stage', value: link.stage });
               tip = {
                 x: event.clientX,
                 y: event.clientY,
                 title: `${stageLabel} → ${link.model}`,
-                rows: [
-                  ['AI credits', formatCredits(link.credits, link.unmeasuredSessions)],
-                  ['Sessions', String(link.sessions)],
-                  ['Runs', String(link.runs)],
-                ],
-                note: 'Click ribbon to filter both stage and model',
+                rows: values(link),
+                note: `Click ribbon to filter both stage and ${dimension.toLowerCase()}`,
               };
             }}
             onmousemove={(event) => { if (tip) tip = { ...tip, x: event.clientX, y: event.clientY }; }}
@@ -213,31 +232,33 @@
           {@const nh = Math.max(8, y1 - y0)}
           {@const midY = labelYMap.get(node.id) ?? (y0 + nh / 2)}
           {@const isLeft = node.dim === 'stage'}
+          {@const counts = providers ? node : isLeft
+            ? stages?.find((row) => row.stage === node.key)
+            : summary.models.find((row) => row.model === node.key)}
+          {@const amount = counts ? formatMetricCompact(metric, counts) : 'Not reported'}
           {@const maxChars = expanded ? 28 : 19}
-          {@const selected = isLeft ? filter?.stage === node.key : filter?.model === node.key}
-          {@const nodeFilter: InsightsFilter = isLeft ? { stage: node.key } : { model: node.key }}
+          {@const selected = isLeft ? filter?.stage === node.key : destination === node.key}
+          {@const nodeFilter: InsightsFilter = isLeft ? { stage: node.key } : selectTarget(node.key)}
           <g
             role="button"
             tabindex="0"
-            aria-label={`Filter ${node.dim} ${node.label}: ${formatMetricCompact(metric, node)}`}
+            aria-label={`Filter ${isLeft ? 'stage' : dimension.toLowerCase()} ${node.label}: ${amount}`}
             aria-pressed={selected}
             class="node"
             class:selected
             class:dim={isNodeDimmed(node.dim, node.key)}
             onclick={() => onSelect(nodeFilter)}
             onkeydown={(event) => onKeyActivate(event, () => onSelect(nodeFilter))}
+            onfocus={(event) => focusTip(event, node.label, counts ? values(counts) : [])}
+            onblur={() => { tip = null; }}
             onmouseenter={(event) => {
               onHover({ dim: node.dim, value: node.key });
               tip = {
                 x: event.clientX,
                 y: event.clientY,
                 title: node.label,
-                rows: [
-                  ['AI credits', formatCredits(node.credits, node.unmeasuredSessions)],
-                  ['Sessions', String(node.sessions)],
-                  ['Runs', String(node.runs)],
-                ],
-                note: `Click node to filter by ${node.dim}`,
+                rows: counts ? values(counts) : [],
+                note: `Click node to filter by ${isLeft ? 'stage' : dimension.toLowerCase()}`,
               };
             }}
             onmousemove={(event) => { if (tip) tip = { ...tip, x: event.clientX, y: event.clientY }; }}
@@ -265,7 +286,7 @@
               text-anchor={isLeft ? 'end' : 'start'}
               class="node-sub"
               data-numeric
-            >{metric === 'runs' ? `${node.runs} ${node.runs === 1 ? 'run' : 'runs'}` : `${formatMetricCompact(metric, node)} · ${node.runs}r`}</text>
+            >{providers || !counts ? amount : metric === 'runs' ? `${counts.runs} ${counts.runs === 1 ? 'run' : 'runs'}` : `${amount} · ${counts.runs}r`}</text>
           </g>
         {/each}
       </svg>
@@ -284,8 +305,8 @@
   {/if}
 
   <footer class="panel-foot muted">
-    <span>Left = pipeline stage · Right = model attribution</span>
-    <span>{layout?.basis === 'credits' ? 'Sized by known credits' : layout?.basis === 'sessions' ? 'Sized by sessions' : 'Sized by runs'}</span>
+    <span>Left = pipeline stage · Right = {dimension.toLowerCase()} attribution</span>
+    <span>{layout?.basis === 'credits' ? 'Sized by known credits' : layout?.basis === 'sessions' ? 'Sized by sessions' : 'Runs per ribbon · a run can appear on several ribbons'}</span>
   </footer>
 </section>
 
@@ -294,7 +315,8 @@
   .panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); min-block-size: 42px; padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--line); }
   .panel-head h2 { margin: 0; font-size: var(--text-section); line-height: 1.35; }
   .panel-head p { margin: 1px 0 0; font-size: var(--text-label); }
-  .panel-controls { display: flex; align-items: center; gap: var(--space-2); }
+  .panel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .toggle[aria-pressed='true'] { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
   .toggle { min-block-size: var(--target); padding: 0 var(--space-2); font-size: var(--text-label); }
   .toggle[aria-pressed='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
   .chart-wrap { position: relative; padding: var(--space-3) var(--space-4); flex: 1; display: grid; align-items: center; }

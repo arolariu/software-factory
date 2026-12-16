@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 it('uses default badges when omitted and defaults badge tone to muted when unspecified', async () => {
-  app = mount(Rail, { target, props: { route, hrefs, build: null, open: false, onClose: vi.fn() } });
+  app = mount(Rail, { target, props: { route, hrefs, build: null, open: false, onClose: vi.fn(), onShortcuts: vi.fn() } });
   await expect.element(page.getByRole('navigation', { name: 'Factory' })).toBeVisible();
   expect(target.querySelectorAll('.badge')).toHaveLength(0);
   await unmount(app);
@@ -32,7 +32,7 @@ it('uses default badges when omitted and defaults badge tone to muted when unspe
   app = mount(Rail, {
     target,
     props: {
-      route, hrefs, build: null, open: false, onClose: vi.fn(),
+      route, hrefs, build: null, open: false, onClose: vi.fn(), onShortcuts: vi.fn(),
       badges: { runs: { text: '4' } },
     },
   });

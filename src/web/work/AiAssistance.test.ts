@@ -21,7 +21,7 @@ it('cancels a field request on destruction without applying its result', async (
   });
 
   try {
-    await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+    await page.getByRole('button', { name: 'Generate title with AI' }).click();
     await vi.waitFor(() => expect(signal).toBeDefined());
     await unmount(component);
     expect(signal?.aborted).toBe(true);
@@ -43,7 +43,7 @@ it('rejects generated choices not in the supplied options and allows retry', asy
   });
 
   try {
-    await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+    await page.getByRole('button', { name: 'Generate labels with AI' }).click();
     await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
     expect(onResult).not.toHaveBeenCalled();
     await page.getByRole('button', { name: 'Retry labels' }).click();
@@ -70,7 +70,7 @@ it('does not apply a whole-draft result after destruction', async () => {
     },
   });
   try {
-    await page.getByRole('button', { name: '✨ Generate with AI' }).click();
+    await page.getByRole('button', { name: 'Generate with AI' }).click();
     await unmount(component);
     expect(signal?.aborted).toBe(true);
     resolve('stale');

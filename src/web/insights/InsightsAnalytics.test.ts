@@ -121,7 +121,7 @@ function render(
   return onSelect;
 }
 
-it('renders the 5-band infographic overview, timeline, sankey, distribution, heatmap, top runs and scope panels', async () => {
+it('renders the timeline, sankey, distribution, provider table and measured run shares', async () => {
   const onInspectRun = vi.fn();
   const onScopeRepo = vi.fn();
   const onSelect = render(summary, vi.fn(), null, { onInspectRun, onScopeRepo });
@@ -143,6 +143,9 @@ it('renders the 5-band infographic overview, timeline, sankey, distribution, hea
   await expect.element(page.getByRole('heading', { name: 'Models', exact: true })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'AI credits per run', exact: true })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Models by stage', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('img', { name: 'Runtime share of runs' })).toBeVisible();
+  await expect.element(page.getByRole('img', { name: 'Outcome share of runs' })).toBeVisible();
+  await expect.element(page.getByRole('img', { name: 'Measurement share of runs' })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Top highest-cost runs' })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Repositories, runtimes & outcomes' })).toBeVisible();
 
@@ -178,7 +181,7 @@ it('renders the 5-band infographic overview, timeline, sankey, distribution, hea
   await page.getByRole('button', { name: /Filter outcome Completed/ }).click();
   expect(onSelect).toHaveBeenCalledWith({ state: 'completed' });
 
-  // Heatmap metric switcher
+  // Model table metric switcher
   const hm = page.getByRole('region', { name: 'Models by stage' });
   await hm.getByRole('button', { name: 'Avg/run' }).click();
   await hm.getByRole('button', { name: 'Sessions' }).click();
@@ -222,6 +225,56 @@ it('explains large AI-credit totals without exposing raw precision in the overvi
     .getByText('≈ 1,225.19', { exact: true })).toBeVisible();
   expect(target.textContent).not.toContain('29,976.2783183');
   expect(target.textContent).not.toContain('1,225.196124');
+});
+
+it('shows the distinct attributed run count and average in the stage chart, table and flow', async () => {
+  const known = {
+    ...aggregate, runs: 1, measuredRuns: 1, sessions: 2, credits: 7, averageCreditsPerRun: 7,
+    unmeasuredRuns: 0, unmeasuredSessions: 0,
+  };
+  const models = ['model-a', 'model-b', 'Unknown'].map((model, index) => ({
+    ...known, model, sessions: 1, credits: [2, 5, 100][index]!,
+  }));
+  render({
+    ...summary, models,
+    stages: [{ ...aggregate, stage: 'planning', credits: 107 }],
+    attributedStages: [{ ...known, stage: 'planning' }],
+    modelStages: models.map((model) => ({ ...model, stage: 'planning' })),
+  }, vi.fn(), null, { metric: 'runs', excludeUnknown: true });
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Stages', exact: true }).click();
+  const stages = page.getByRole('region', { name: 'Stages' });
+  const planning = stages.getByRole('button', { name: 'Drill into stage Planning' });
+  await expect.element(planning).toMatchTextContent(/1 run\s*·\s*avg 7/);
+  await expect.element(planning).toHaveAttribute('title', 'Planning: 7 AI credits across 1 run');
+  await stages.getByRole('button', { name: 'Table', exact: true }).click();
+  const cells = page.getByRole('region', { name: 'Stages contribution table' }).getByRole('cell').elements();
+  expect(cells.map((cell) => cell.textContent)).toEqual(['1', '1', '2', '7', '7', '1.25', '0', '0']);
+  await expect.element(page.getByRole('button', { name: 'Filter stage Planning: 1', exact: true })).toBeVisible();
+});
+
+it('withholds a missing attributed aggregate without losing the keyboard route to matching runs', async () => {
+  const select = render(summary, vi.fn(), null, { metric: 'runs', excludeUnknown: true });
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Stages', exact: true }).click();
+  await expect.element(page.getByText(/Stage totals for known models are unavailable/)).toBeVisible();
+  const flow = page.getByRole('region', { name: 'Pipeline flow: Stage to Model' });
+  const stage = flow.getByRole('button', { name: 'Filter stage Implementation: Not reported' });
+  await stage.hover();
+  await expect.element(flow.getByRole('status')).not.toMatchTextContent(/Runs|Sessions/);
+  (stage.element() as SVGElement).focus();
+  await expect.element(flow.getByText('Press Enter to inspect matching runs')).toBeVisible();
+  await userEvent.keyboard('{Enter}');
+  expect(select).toHaveBeenCalledWith({ stage: 'implementation' });
+});
+
+it('keeps small model destinations distinct when one model takes most of the credits', async () => {
+  const models = Array.from({ length: 12 }, (_, i) => ({ ...aggregate, model: `m${String(i).padStart(2, '0')}`, credits: i ? 1 : 1000 }));
+  render({ ...summary, models, modelStages: models.map((item) => ({ ...item, stage: 'planning' })) });
+  const chart = page.getByRole('group', { name: 'Stage to model flow chart' });
+  const nodes = chart.getByRole('button', { name: /Filter model m/ }).elements();
+  expect(nodes).toHaveLength(models.length);
+  const boxes = nodes.map((node) => node.querySelector('.node-label')!.getBoundingClientRect());
+  for (const [i, box] of boxes.slice(1).entries()) expect(box.top).toBeGreaterThan(boxes[i]!.bottom);
+  expect(boxes.at(-1)!.bottom).toBeLessThanOrEqual(chart.element().getBoundingClientRect().bottom);
 });
 
 it('expresses stage percentages against unique sessions when memberships overlap', async () => {
@@ -332,7 +385,74 @@ it('keeps wholly unmeasured usage explicit and chart-safe', async () => {
   })).toBeVisible();
 });
 
-it('exercises hover tooltips, keyboard activation, and table drills across timeline, sankey, distribution and heatmap', async () => {
+it('keeps the provider lens when expanding the flow and never adds overlapping counts to provider credits', async () => {
+  const select = render({
+    ...summary,
+    modelStages: [
+      { model: 'gpt-5', stage: 'review', ...aggregate, credits: 7 },
+      { model: 'gpt-5-mini', stage: 'review', ...aggregate, credits: 3 },
+      { model: 'claude-sonnet', stage: 'review', ...aggregate, credits: null },
+    ],
+  });
+  const flow = page.getByRole('region', { name: 'Pipeline flow: Stage to Provider' });
+  await expect.element(flow).toBeVisible();
+  await flow.getByRole('button', { name: /Expand/ }).click();
+  const expanded = page.getByRole('dialog', { name: 'Expanded analytics view' });
+  await expect.element(expanded.getByRole('button', { name: 'Providers' })).toHaveAttribute('aria-pressed', 'true');
+  const provider = expanded.getByRole('button', { name: /Filter provider OpenAI/ });
+  (provider.element() as SVGElement).focus();
+  await expect.element(expanded.getByText('Share of measured')).toBeVisible();
+  await userEvent.keyboard('{Enter}');
+  expect(select).toHaveBeenCalledWith({ provider: 'openai' });
+  await expanded.getByRole('button', { name: 'Table', exact: true }).click();
+  const table = expanded.getByRole('region', { name: 'Stage to provider flow table' });
+  await expect.element(table.getByRole('row', { name: /OpenAI/ })).toMatchTextContent('10');
+  await expect.element(table.getByRole('columnheader', { name: 'Sessions' })).not.toBeInTheDocument();
+  await expect.element(table.getByRole('row', { name: /Anthropic/ })).toMatchTextContent('Not measured');
+  await expanded.getByRole('button', { name: 'Model detail' }).click();
+  await expect.element(expanded.getByRole('columnheader', { name: 'Sessions' })).toBeVisible();
+  await expanded.getByRole('button', { name: 'Close' }).click();
+  await expect.element(page.getByRole('button', { name: 'Model detail' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('leaves room between neighboring timeline dates in the paired laptop charts', async () => {
+  await page.viewport(1080, 720);
+  target.style.width = '838px';
+  const timeline = Array.from({ length: 12 }, (_, i) => ({
+    ...summary.timeline![0]!, label: `Dec ${10 + i}`, shortLabel: `Day ${i + 1}`, id: `day-${i}`,
+  }));
+  render({ ...summary, timeline });
+  const chart = page.getByRole('region', { name: 'Spend & activity over time' });
+  await expect.element(chart).toBeVisible();
+  const dates = [...chart.element().querySelectorAll('.axis-label')].map((el) => el.getBoundingClientRect());
+  expect(dates.length).toBeGreaterThan(1);
+  for (const [i, date] of dates.slice(1).entries()) expect(date.left - dates[i]!.right).toBeGreaterThanOrEqual(4);
+  await chart.getByRole('button', { name: 'Table', exact: true }).click();
+  expect(chart.getByRole('row').elements()).toHaveLength(13);
+});
+
+it('recalculates timeline totals from measured models when Unknown is hidden and keeps row keys available', async () => {
+  const bucket = summary.timeline![0]!;
+  render({ ...summary, timeline: [
+    { ...bucket, credits: 45.5, sessions: 5, byModel: [
+      ...bucket.byModel, { model: 'Unknown', credits: 40, sessions: 3, runs: 1, unmeasuredSessions: 0 },
+      { model: 'model-b', credits: null, sessions: 1, runs: 1, unmeasuredSessions: 1 },
+    ] }, summary.timeline![1]!,
+  ] }, vi.fn(), null, { excludeUnknown: true });
+  const timeline = page.getByRole('region', { name: 'Spend & activity over time' });
+  await timeline.getByRole('button', { name: 'By model' }).click();
+  await timeline.getByRole('button', { name: 'Table' }).click();
+  const table = page.getByRole('region', { name: 'Timeline activity table' });
+  await expect.element(table.getByRole('columnheader', { name: 'Unknown' })).not.toBeInTheDocument();
+  const row = table.getByRole('row', { name: /Dec 11/ });
+  await expect.element(row).toMatchTextContent('5.5');
+  await expect.element(row).not.toMatchTextContent('45.5');
+  const left = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' });
+  row.getByRole('button').element().dispatchEvent(left);
+  expect(left.defaultPrevented).toBe(false);
+});
+
+it('exercises hover tooltips, keyboard activation, and table drills across timeline, sankey, distribution and providers', async () => {
   const onInspectRun = vi.fn();
   const onSelect = render(summary, vi.fn(), null, { onInspectRun, metric: 'usd' });
 
@@ -384,7 +504,7 @@ it('exercises hover tooltips, keyboard activation, and table drills across timel
   const dot = dist.getByRole('button', { name: /Inspect run Outlier run/ });
   dot.element().dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 40, clientY: 40 }));
   dot.element().dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 45, clientY: 45 }));
-  await expect.element(dist.getByText('Click dot to inspect this run in drawer')).toBeVisible();
+  await expect.element(dist.getByText('Select to inspect this run in the evidence grid')).toBeVisible();
   dot.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   expect(onInspectRun).toHaveBeenCalledTimes(1);
   dot.element().dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
@@ -396,7 +516,7 @@ it('exercises hover tooltips, keyboard activation, and table drills across timel
   expect(onSelect).toHaveBeenCalledWith({ bucket: '0-100' });
   await dist.getByRole('button', { name: 'Chart' }).click();
 
-  // Contribution + Heatmap hover linking
+  // Contribution and model table hover linking
   const modelBtn = page.getByRole('button', { name: 'Drill into model model-a' });
   modelBtn.element().dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
   modelBtn.element().dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));

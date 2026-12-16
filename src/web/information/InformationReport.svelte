@@ -8,7 +8,7 @@
     type InformationSectionId,
   } from './information-content.js';
   import {
-    recordForRuntime,
+    comparisonFields, recordForRuntime,
     recordForStage,
     runtimeForRecord,
     type InformationSelection,
@@ -18,15 +18,19 @@
 
   const {
     selection,
+    short = false,
     onSelectSection,
     onSelectRecord,
   }: {
     selection: InformationSelection;
+    short?: boolean;
     onSelectSection: (section: InformationSectionId) => void;
     onSelectRecord?: (record: InformationRecordId) => void;
   } = $props();
 
   const uid = $props.id();
+  let fieldGroup = $state('All fields');
+  const fields = $derived(comparisonFields.filter((field) => fieldGroup === 'All fields' || field.group === fieldGroup));
   let renderedSelection = $state<InformationSelection | null>(null);
   let outgoingSelection = $state<InformationSelection | null>(null);
   let transitionCleanupTimer: ReturnType<typeof setTimeout> | undefined;
@@ -175,6 +179,7 @@
 )}
   <article
     class="report-record"
+    class:short
     class:record-incoming={motion === 'incoming'}
     class:record-outgoing={motion === 'outgoing'}
     data-record={current.id}
@@ -191,6 +196,7 @@
       </div>
     </div>
 
+    {#if !short}
     <div class="record-facts">
       <div class="column-heading">
         <h3>Field notes</h3>
@@ -220,6 +226,7 @@
         {/each}
       </ul>
     </aside>
+    {/if}
 
     <div class="production-chain" aria-label="Production path stages">
       <span class="chain-heading">Production stages</span>
@@ -260,6 +267,14 @@
       {/if}
     </span>
   </div>
+  <div class="field-filter" role="group" aria-label="Comparison fields">
+    {#each ['All fields', 'Access', 'Execution', 'Delivery'] as group}
+      <button type="button" aria-pressed={group === fieldGroup} onclick={() => {
+        fieldGroup = group;
+        if (tableWrap) tableWrap.scrollLeft = 0;
+      }}>{group}</button>
+    {/each}
+  </div>
   <div
     class="table-frame"
     data-scroll-left={tableCanScrollLeft ? 'true' : 'false'}
@@ -274,33 +289,15 @@
       bind:this={tableWrap}
       onscroll={(event) => updateTableScrollCues(event.currentTarget)}
     >
-      <table aria-label="Runtime comparison">
+      <table aria-label="Runtime comparison" style:min-inline-size={`${11 + fields.length * 11}rem`}>
         <colgroup>
           <col class="col-runtime" />
-          <col class="col-compact" />
-          <col class="col-medium" />
-          <col class="col-wide" />
-          <col class="col-compact" />
-          <col class="col-medium" />
-          <col class="col-wide" />
-          <col class="col-wide" />
-          <col class="col-wide" />
-          <col class="col-medium" />
-          <col class="col-compact" />
+          {#each fields as field (field.key)}<col class={`col-${field.size}`} />{/each}
         </colgroup>
         <thead>
           <tr>
             <th scope="col">Runtime</th>
-            <th scope="col">Repository support</th>
-            <th scope="col">Best fit</th>
-            <th scope="col">Session creation</th>
-            <th scope="col">Compute location</th>
-            <th scope="col">Communication</th>
-            <th scope="col">Session shape</th>
-            <th scope="col">Plan</th>
-            <th scope="col">Review</th>
-            <th scope="col">Customizations</th>
-            <th scope="col">Pull-request output</th>
+            {#each fields as field (field.key)}<th scope="col">{field.label}</th>{/each}
           </tr>
         </thead>
         <tbody>
@@ -334,16 +331,7 @@
                   </span>
                 {/if}
               </th>
-              <td>{runtime.repositorySupport}</td>
-              <td>{runtime.recommendedUse}</td>
-              <td>{runtime.sessionCreation}</td>
-              <td>{runtime.computeLocation}</td>
-              <td>{runtime.communication}</td>
-              <td>{runtime.sessionModel}</td>
-              <td>{runtime.plan}</td>
-              <td>{runtime.review}</td>
-              <td>{runtime.customizations}</td>
-              <td>{runtime.pullRequestOutput}</td>
+              {#each fields as field (field.key)}<td>{runtime[field.key]}</td>{/each}
             </tr>
           {/each}
         </tbody>
@@ -403,6 +391,11 @@
   .section-mark { justify-self: end; font-size: var(--text-section); line-height: 1; }
   .report-panel { display: grid; }
   .report-panel[hidden] { display: none; }
+  .report-record.short { grid-template-columns: minmax(0, 1fr); }
+  .short .record-copy { min-block-size: auto; border: 0; }
+  .field-filter { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-4) var(--space-3); }
+  .field-filter button { font-size: var(--text-label); border-color: var(--line); }
+  .field-filter [aria-pressed='true'] { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
   .report-record {
     grid-area: 1 / 1;
     display: grid;
@@ -609,7 +602,6 @@
   .table-wrap:focus-visible { outline-offset: -3px; }
   table {
     inline-size: 100%;
-    min-inline-size: 120rem;
     table-layout: fixed;
     border-collapse: separate;
     border-spacing: 0;

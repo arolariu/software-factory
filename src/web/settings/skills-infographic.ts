@@ -1,11 +1,48 @@
 import type { SkillFile, SkillRow, SkillVersionSummary } from '../../shared/api/capability-schemas.js';
+import { marked } from 'marked';
 
 export const skillBudgetLimits = {
   files: 100,
   totalBytes: 5_242_880,
   skillMdBytes: 262_144,
+  path: 512,
+  parts: 16,
+  name: 64,
+  description: 1024,
+  compatibility: 500,
   meterSegments: 12,
 } as const;
+
+export type SkillDraft = { baseVersion: number; files: SkillFile[]; selectedPath: string; note: string };
+
+export function localPath(source: string, href: string): string | null {
+  if (!href || /^(?:[a-z][\w+.-]*:|[?#/\\])/i.test(href)) return null;
+  let relative: string;
+  try { relative = decodeURIComponent(href.split(/[?#]/, 1)[0]!); }
+  catch (error) {
+    if (error instanceof URIError) return '';
+    throw error;
+  }
+  if (relative.startsWith('/') || /[\\:\0]/.test(relative)) return '';
+  const prefix = source.split('/').slice(0, -1);
+  for (const part of relative.split('/')) {
+    if (part === '..') {
+      if (!prefix.pop()) return '';
+    } else if (part && part !== '.') prefix.push(part);
+  }
+  return prefix.join('/');
+}
+
+export function bundleLinks(file: SkillFile): string[] {
+  if (!('text' in file) || !/\.md(?:own|x)?$/i.test(file.path)) return [];
+  const paths = new Set<string>();
+  marked.walkTokens(marked.lexer(file.text), (token) => {
+    if (token.type !== 'link' && token.type !== 'image') return;
+    const path = localPath(file.path, token.href);
+    if (path !== null) paths.add(path || token.href);
+  });
+  return [...paths];
+}
 
 export interface PlaybookCallout {
   figure: string;

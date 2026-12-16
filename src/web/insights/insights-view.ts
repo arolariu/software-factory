@@ -2,7 +2,7 @@ import { max } from 'd3-array';
 import { sankey as d3Sankey, sankeyLinkHorizontal, type SankeyGraph, type SankeyLink, type SankeyNode } from 'd3-sankey';
 import { scaleLinear } from 'd3-scale';
 import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
-import type { CostBucketId } from '../../shared/analytics.js';
+import { modelProvider, type CostBucketId, type ModelProvider } from '../../shared/analytics.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 
 export type InsightsSummary = ApiDto<'insights'>;
@@ -14,6 +14,7 @@ export type InsightsMetric = 'credits' | 'usd' | 'sessions' | 'runs';
 export type ContributionLens = 'models' | 'stages' | 'buckets';
 
 export interface InsightsFilter {
+  provider?: ApiDto<'insightsRunsQuery'>['provider'];
   model?: string;
   stage?: string;
   bucket?: CostBucketId;
@@ -22,6 +23,26 @@ export interface InsightsFilter {
   timeLabel?: string;
   workMode?: string;
   state?: string;
+}
+
+export const providerNames: Readonly<Record<string, string>> = {
+  openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', xai: 'xAI', microsoft: 'Microsoft', other: 'Other', unknown: 'Unknown',
+} satisfies Record<ModelProvider, string>;
+
+type Flow = Pick<InsightsSummary['modelStages'][number], 'stage' | 'model' | 'credits' | 'sessions' | 'runs' | 'unmeasuredSessions'>;
+
+export function providerFlows(rows: readonly Flow[]) {
+  const groups = new Map<string, Flow>();
+  for (const row of rows) {
+    const model = providerNames[modelProvider(row.model)]!;
+    const key = `${row.stage}:${model}`;
+    // Only credits are additive across models; never use these rows for counts.
+    const group = groups.get(key) ?? { model, stage: row.stage, credits: null, unmeasuredSessions: 0, sessions: 0, runs: 0 };
+    if (row.credits !== null) group.credits = (group.credits ?? 0) + row.credits;
+    if (row.unmeasuredSessions > 0) group.unmeasuredSessions = 1;
+    groups.set(key, group);
+  }
+  return [...groups.values()];
 }
 
 export interface HoverTarget {
@@ -342,8 +363,33 @@ export function linearTrendValues(values: readonly number[]): number[] {
 export function hasActiveFilters(filter: InsightsFilter | null): boolean {
   if (!filter) return false;
   return Boolean(
-    filter.model || filter.stage || filter.bucket || filter.from || filter.to || filter.workMode || filter.state,
+    filter.provider || filter.model || filter.stage || filter.bucket || filter.from || filter.to || filter.workMode || filter.state,
   );
+}
+
+export type FilterDimension = Exclude<keyof InsightsFilter, 'from' | 'to' | 'timeLabel'> | 'time';
+
+export function filterChips(filter: InsightsFilter, summary: InsightsSummary) {
+  const chips: { dimension: FilterDimension; label: string; value: string }[] = [];
+  if (filter.timeLabel) chips.push({ dimension: 'time', label: 'Time', value: filter.timeLabel });
+  if (filter.provider) chips.push({ dimension: 'provider', label: 'Provider', value: providerNames[filter.provider]! });
+  if (filter.model) chips.push({ dimension: 'model', label: 'Model', value: filter.model });
+  if (filter.stage) chips.push({ dimension: 'stage', label: 'Stage', value: stageNames[filter.stage] ?? filter.stage });
+  const bucket = summary.costBuckets.find((entry) => entry.id === filter.bucket);
+  if (bucket) chips.push({ dimension: 'bucket', label: 'Cost', value: bucket.label });
+  if (filter.workMode) chips.push({ dimension: 'workMode', label: 'Runtime', value: runtimeNames[filter.workMode]! });
+  if (filter.state) chips.push({ dimension: 'state', label: 'Outcome', value: outcomeTone(filter.state).label });
+  return chips;
+}
+
+export function withoutFilter(filter: InsightsFilter, dimension: FilterDimension): InsightsFilter {
+  const next = { ...filter };
+  if (dimension === 'time') {
+    delete next.from;
+    delete next.to;
+    delete next.timeLabel;
+  } else delete next[dimension];
+  return next;
 }
 
 export function contributionRows(
@@ -351,15 +397,10 @@ export function contributionRows(
   lens: ContributionLens,
   excludeUnknown = false,
 ): ContributionRow[] {
-  const totalSessions = summary.totals.sessions;
+  const models = excludeUnknown ? summary.models.filter((row) => row.model !== 'Unknown') : summary.models;
+  const totalSessions = excludeUnknown ? models.reduce((sum, row) => sum + row.sessions, 0) : summary.totals.sessions;
+  const total = excludeUnknown ? models.reduce((sum, row) => sum + (row.credits ?? 0), 0) : (summary.totals.credits ?? 0);
   if (lens === 'models') {
-    const models = excludeUnknown ? summary.models.filter((row) => row.model !== 'Unknown') : summary.models;
-    const total = excludeUnknown
-      ? models.reduce((sum, row) => sum + (row.credits ?? 0), 0)
-      : (summary.totals.credits ?? 0);
-    const sessionsDenom = excludeUnknown
-      ? models.reduce((sum, row) => sum + row.sessions, 0)
-      : totalSessions;
     return models.map((aggregate) => ({
       id: `model:${aggregate.model}`,
       label: aggregate.model,
@@ -373,63 +414,15 @@ export function contributionRows(
       unmeasuredRuns: aggregate.unmeasuredRuns,
       unmeasuredSessions: aggregate.unmeasuredSessions,
       ratio: boundedRatio(aggregate.credits, total),
-      sessionRatio: boundedRatio(aggregate.sessions, sessionsDenom),
+      sessionRatio: boundedRatio(aggregate.sessions, totalSessions),
       filter: { model: aggregate.model },
       ariaLabel: `Drill into model ${aggregate.model}`,
       isUnknown: aggregate.model === 'Unknown',
     }));
   }
   if (lens === 'stages') {
-    if (excludeUnknown) {
-      const knownByStage = new Map<string, {
-        runs: number; measuredRuns: number; sessions: number; credits: number | null;
-        premiumRequests: number | null; unmeasuredRuns: number; unmeasuredSessions: number;
-      }>();
-      for (const row of summary.modelStages) {
-        if (row.model === 'Unknown') continue;
-        const entry = knownByStage.get(row.stage) ?? {
-          runs: 0, measuredRuns: 0, sessions: 0, credits: null,
-          premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0,
-        };
-        entry.runs += row.runs;
-        entry.measuredRuns += row.measuredRuns;
-        entry.sessions += row.sessions;
-        if (row.credits !== null) entry.credits = (entry.credits ?? 0) + row.credits;
-        if (row.premiumRequests !== null) entry.premiumRequests = (entry.premiumRequests ?? 0) + row.premiumRequests;
-        entry.unmeasuredRuns += row.unmeasuredRuns;
-        entry.unmeasuredSessions += row.unmeasuredSessions;
-        knownByStage.set(row.stage, entry);
-      }
-      const total = [...knownByStage.values()].reduce((sum, v) => sum + (v.credits ?? 0), 0);
-      const sessSum = [...knownByStage.values()].reduce((sum, v) => sum + v.sessions, 0);
-      return summary.stages
-        .filter((s) => knownByStage.has(s.stage))
-        .map((aggregate) => {
-          const entry = knownByStage.get(aggregate.stage)!;
-          const label = stageNames[aggregate.stage] ?? aggregate.stage;
-          const avg = entry.measuredRuns > 0 && entry.credits !== null ? entry.credits / entry.measuredRuns : null;
-          return {
-            id: `stage:${aggregate.stage}`,
-            label,
-            aggregate,
-            runs: entry.runs,
-            measuredRuns: entry.measuredRuns,
-            sessions: entry.sessions,
-            credits: entry.credits,
-            averageCreditsPerRun: avg,
-            premiumRequests: entry.premiumRequests,
-            unmeasuredRuns: entry.unmeasuredRuns,
-            unmeasuredSessions: entry.unmeasuredSessions,
-            ratio: boundedRatio(entry.credits, total),
-            sessionRatio: boundedRatio(entry.sessions, sessSum),
-            filter: { stage: aggregate.stage },
-            ariaLabel: `Drill into stage ${label}`,
-            isUnknown: aggregate.stage === 'unknown',
-          };
-        });
-    }
-    const total = summary.totals.credits ?? 0;
-    return summary.stages.map((aggregate) => {
+    const stages = excludeUnknown ? summary.attributedStages ?? [] : summary.stages;
+    return stages.map((aggregate) => {
       const label = stageNames[aggregate.stage] ?? aggregate.stage;
       return {
         id: `stage:${aggregate.stage}`,
@@ -451,7 +444,6 @@ export function contributionRows(
       };
     });
   }
-  const total = summary.totals.credits ?? 0;
   return summary.costBuckets.map((aggregate) => ({
     id: `bucket:${aggregate.id}`,
     label: aggregate.label,
@@ -464,7 +456,7 @@ export function contributionRows(
     premiumRequests: null,
     unmeasuredRuns: null,
     unmeasuredSessions: aggregate.runs > 0 ? null : 0,
-    ratio: boundedRatio(aggregate.credits, total),
+    ratio: boundedRatio(aggregate.credits, summary.totals.credits ?? 0),
     sessionRatio: 0,
     filter: { bucket: aggregate.id },
     ariaLabel: `Drill into ${aggregate.label}`,
@@ -479,7 +471,7 @@ export interface ComputedSankey {
 }
 
 export function buildSankeyLayout(
-  summary: InsightsSummary,
+  summary: { modelStages: readonly Flow[] },
   metric: InsightsMetric,
   excludeUnknown: boolean,
   width: number,
@@ -498,7 +490,7 @@ export function buildSankeyLayout(
         ? 'credits'
         : rows.some((row) => row.sessions > 0) ? 'sessions' : 'runs';
 
-  const weightOf = (row: InsightsSummary['modelStages'][number]) =>
+  const weightOf = (row: Flow) =>
     basis === 'credits' ? (row.credits ?? 0) : basis === 'sessions' ? row.sessions : row.runs;
 
   const positive = rows.filter((row) => weightOf(row) > 0);

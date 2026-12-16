@@ -1,14 +1,15 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
+  import { useShell } from '../shell/context.js';
   import { agentNameRegex, type AgentPhase } from '../../shared/agent-format.js';
   import type { AgentDetail, AgentSaved, AgentVersionContent } from '../../shared/api/capability-schemas.js';
-  import { safeMarkdown } from '../markdown.js';
+  import AgentSource from './AgentSource.svelte';
   import { PortalReadError, problemCode, problemFields } from '../portal-read.js';
   import { trackAction } from '../telemetry/actions.js';
   import { downloadTextFile, fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
-  import AgentEditor from './AgentEditor.svelte';
+  import AgentEditor, { AgentBuffer } from './AgentEditor.svelte';
 
   const {
     id,
@@ -45,14 +46,16 @@
   };
 
   const lifetime = new AbortController();
+  const drafts = useShell().drafts;
+  const draftKey = $derived(JSON.stringify(['agent', id]));
   const uid = $props.id();
   const path = $derived(`/api/settings/agents/${encodeURIComponent(id)}`);
   let detail = $state<AgentDetail>();
   let shown = $state<AgentVersionContent>();
   let comparison = $state<{ before: AgentVersionContent; after: AgentVersionContent }>();
-  let editing = $state<{ baseVersion: number; agentMd: string; note: string }>();
+  type AgentDraft = { baseVersion: number; buffer: AgentBuffer };
+  let editing = $state<{ baseVersion: number; buffer?: AgentBuffer }>();
   let conflict = $state<Conflict>();
-  let bodyView = $state<'rendered' | 'raw'>('rendered');
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
   let copyName = $state('');
@@ -81,11 +84,23 @@
     comparison = undefined;
   }
 
+  function compareDraft(latest: AgentVersionContent, agentMd: string, note: string) {
+    conflict = { latest, agentMd, note };
+    fields = [];
+    alert = `A newer revision (v${latest.version}) was committed.`;
+  }
+
   async function load(applyStartEditing = false) {
     detail = await readStore<AgentDetail>(path, lifetime.signal);
     await show(detail.agent.latestVersion);
-    if (applyStartEditing && startEditing && detail.agent.origin === 'owner' && shown) {
-      editing = { baseVersion: detail.agent.latestVersion, agentMd: shown.agentMd, note: '' };
+    if (!lifetime.signal.aborted && applyStartEditing && detail.agent.origin === 'owner' && shown) {
+      const pending = drafts.read(draftKey, (value): value is AgentDraft =>
+        !!value && typeof value === 'object' && 'baseVersion' in value && typeof value.baseVersion === 'number' &&
+        'buffer' in value && value.buffer instanceof AgentBuffer);
+      if (pending) {
+        editing = pending;
+        if (pending.baseVersion !== shown.version) compareDraft(shown, pending.buffer.agentMd, pending.buffer.fields.note);
+      } else if (startEditing) editing = { baseVersion: shown.version };
     }
   }
 
@@ -109,8 +124,8 @@
     confirmingDelete = false;
     conflict = undefined;
     void perform(async () => {
-      const content = await readStore<AgentVersionContent>(`${path}/versions/${latest}`, lifetime.signal);
-      editing = { baseVersion: latest, agentMd: content.agentMd, note: '' };
+      await show(latest);
+      editing = { baseVersion: latest };
     });
   }
 
@@ -130,11 +145,14 @@
         if (problemCode(error) !== 'AGENT_CHANGED') throw error;
         const fresh = await readStore<AgentDetail>(path, lifetime.signal, ctx);
         const latest = await readStore<AgentVersionContent>(`${path}/versions/${fresh.agent.latestVersion}`, lifetime.signal, ctx);
-        editing = { baseVersion: latest.version, agentMd, note };
-        conflict = { latest, agentMd, note };
-        alert = `A newer revision (v${latest.version}) was committed.`;
+        if (lifetime.signal.aborted) return;
+        detail = fresh;
+        shown = latest;
+        compareDraft(latest, agentMd, note);
         return;
       }
+      if (lifetime.signal.aborted) return;
+      drafts.drop(draftKey);
       editing = undefined;
       detail = saved.detail;
       await show(saved.version, ctx);
@@ -146,6 +164,7 @@
   }
 
   function cancelEdit() {
+    drafts.drop(draftKey);
     editing = undefined;
     conflict = undefined;
     void perform(load);
@@ -223,6 +242,7 @@
             {detail.agent.origin === 'builtin' ? 'factory-managed' : 'custom'}
           </span>
           <span class="chip mono">{detail.agent.gitBranch}</span>
+          <span class="mono">{detail.agent.gitPath} · v{detail.agent.latestVersion} {detail.agent.gitCommitSha?.slice(0, 7) ?? ''}</span>
         {/if}
       </div>
     </div>
@@ -243,6 +263,7 @@
       {@const base = editing.baseVersion}
       <div class="group">
         <h3>{`Edit ${agent.name}`}</h3>
+        {#if base !== version.version}<span class="chip">{`Draft · base v${base}`}</span>{/if}
         {#if conflict}
           {@const draft = conflict}
           <div class="conflict">
@@ -259,12 +280,17 @@
           </div>
         {:else}
           <AgentEditor
-            agentMd={editing.agentMd}
-            note={editing.note}
+            agentMd={version.agentMd}
+            buffer={editing.buffer}
+            onleave={(buffer) => {
+              if (!editing) return;
+              editing.buffer = buffer;
+              drafts.put(draftKey, { baseVersion: base, buffer });
+            }}
             saving={busy}
             lockName
-            submitLabel={`Save & commit v${base + 1}`}
-            onsave={(agentMd, note) => save(base, agentMd, note)}
+            submitLabel={base === version.version ? `Save & commit v${base + 1}` : `Review against v${version.version}`}
+            onsave={(agentMd, note) => base === version.version ? save(base, agentMd, note) : compareDraft(version, agentMd, note)}
             oncancel={cancelEdit}
           />
         {/if}
@@ -320,8 +346,8 @@
         </form>
       </div>
 
-      <div class="group">
-        <h3>Definition &amp; Loadout</h3>
+      <details class="group">
+        <summary>Definition &amp; Loadout</summary>
         <dl class="facts">
           <dt>Description</dt><dd>{version.frontmatter.description}</dd>
           <dt>Run phase</dt><dd><span class="chip phase">{phaseBadge[version.frontmatter.phase]}</span></dd>
@@ -360,7 +386,7 @@
             {#if version.gitCommitSha}<span class="chip mono" data-numeric>{version.gitCommitSha.slice(0, 7)}</span>{/if}
           </dd>
         </dl>
-      </div>
+      </details>
 
       <div class="group">
         <div class="section-head">
@@ -391,26 +417,14 @@
         </div>
       {/if}
 
-      <div class="group">
-        <div class="section-head">
-          <h3>Instructions</h3>
-          <div class="segmented" role="group" aria-label="Instructions display">
-            <button type="button" aria-pressed={bodyView === 'rendered'} onclick={() => (bodyView = 'rendered')}>Rendered prompt</button>
-            <button type="button" aria-pressed={bodyView === 'raw'} onclick={() => (bodyView = 'raw')}>Raw .agent.md</button>
-          </div>
-        </div>
-        {#if bodyView === 'rendered'}
-          <div class="agent-body">{@html safeMarkdown(version.body)}</div>
-        {:else}
-          <pre class="raw-source">{version.agentMd}</pre>
-        {/if}
-      </div>
+      <AgentSource {version} />
     {/if}
   {/if}
 </section>
 
 <style>
-  .agent-detail { max-inline-size: 62rem; overflow-wrap: anywhere; }
+  .agent-detail { min-inline-size: 0; overflow-wrap: anywhere; }
+  summary { color: var(--action); font-weight: 650; cursor: pointer; }
   .detail-head { display: grid; justify-items: start; gap: var(--space-1); padding: .8rem 1.25rem 1rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
   .detail-head .quiet-action { padding-inline: 0; }
   .title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
@@ -449,21 +463,6 @@
   .diff > * { display: block; min-block-size: 1.5em; padding-inline: .65rem; white-space: pre-wrap; }
   .diff ins { background: var(--selection); text-decoration: none; }
   .diff del { background: var(--danger-surface); color: var(--danger); text-decoration: none; }
-  .segmented { display: inline-flex; border: 1px solid var(--stroke); border-radius: var(--radius); overflow: hidden; }
-  .segmented button { border: 0; border-radius: 0; background: var(--surface); color: var(--muted); padding: 4px var(--space-4); }
-  .segmented button + button { border-inline-start: 1px solid var(--line); }
-  .segmented button[aria-pressed='true'] { background: var(--selection); color: var(--action-hover); }
-  .agent-body { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); }
-  .raw-source {
-    margin: 0;
-    padding: .75rem 1rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--quiet);
-    font: var(--text-body)/1.55 var(--mono);
-    white-space: pre-wrap;
-    overflow-x: auto;
-  }
   .chip.phase { background: var(--blue-fill); color: var(--blue-ink); border-color: color-mix(in srgb, var(--blue-mark) 30%, var(--line)); }
   .chip.custom { background: var(--green-fill); color: var(--green-ink); border-color: color-mix(in srgb, var(--green-mark) 30%, var(--line)); }
   .chip.mono { font-family: var(--mono); }

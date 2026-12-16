@@ -1,8 +1,18 @@
+<script module lang="ts">
+  import { defineQueue } from '../shell/context.js';
+  import type { TimeRange } from '../runs/control-room-client.js';
+  import type { InsightsMetric, InsightsFilter } from './insights-view.js';
+
+  const useContributions = defineQueue<{
+    range: TimeRange; metric: InsightsMetric; excludeUnknown: boolean; filter: InsightsFilter | null;
+  }>();
+</script>
+
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../portal-read.js';
-  import { timeRangeLabel, timeRanges, type TimeRange } from '../runs/control-room-client.js';
+  import { timeRangeLabel, timeRanges } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
@@ -14,13 +24,11 @@
   import InsightsRunsDrawer from './InsightsRunsDrawer.svelte';
   import {
     attributionSplit,
+    filterChips,
     formatCreditsCompact,
     hasActiveFilters,
-    outcomeTone,
-    runtimeNames,
-    stageNames,
-    type InsightsFilter,
-    type InsightsMetric,
+    withoutFilter,
+    type FilterDimension,
     type InsightsRun,
     type InsightsRunPoint,
     type InsightsSummary,
@@ -38,9 +46,10 @@
     { id: 'runs', label: 'Runs' },
   ] as const satisfies readonly { id: InsightsMetric; label: string }[];
 
-  let range = $state<TimeRange>('7d');
-  let metric = $state<InsightsMetric>('credits');
-  let excludeUnknown = $state(false);
+  const { saved, remember } = useContributions(() => ({ range, metric, excludeUnknown, filter: $state.snapshot(filter) }));
+  let range = $state<TimeRange>(saved?.range ?? '7d');
+  let metric = $state<InsightsMetric>(saved?.metric ?? 'credits');
+  let excludeUnknown = $state(saved?.excludeUnknown ?? false);
   let filter = $state<InsightsFilter | null>(null);
   let drawerOpen = $state(false);
   let highlightRunId = $state<string | null>(null);
@@ -58,10 +67,13 @@
   let summaryInFlight: number | null = null;
   let drillRevision = 0;
   const drillReads = requestVersion();
+  let currentDrill: AbortController | undefined;
+  let lastTrigger: HTMLElement | SVGElement | null = null;
   const summaryReads = requestVersion();
   let authEpoch = 0;
 
   function resetDrill() {
+    currentDrill?.abort();
     drillReads.next();
     filter = null;
     drawerOpen = false;
@@ -124,10 +136,32 @@
   const activeDrill = $derived(filter !== null && drillScope?.range === range && drillScope.scope === shell.scope);
   const attribution = $derived(summary ? attributionSplit(summary) : null);
   const anyFilterActive = $derived(activeDrill && hasActiveFilters(filter));
+  const chips = $derived(filter && summary ? filterChips(filter, summary) : []);
+
+  function revealReportFocus() {
+    const focused = document.activeElement;
+    if (!pageElement?.contains(focused) || !focused?.closest('.workspace-main') || focused.closest('dialog')) return;
+    const top = Math.max(0, pageElement.querySelector('.sticky-filter-bar')?.getBoundingClientRect().bottom ?? 0);
+    const bottom = pageElement.querySelector('.drawer')?.getBoundingClientRect().top ?? innerHeight;
+    const rect = focused.getBoundingClientRect();
+    if (rect.top < top) window.scrollBy(0, rect.top - top - 6);
+    else if (rect.bottom > bottom) window.scrollBy(0, rect.bottom - bottom + 6);
+  }
+
+  $effect(() => {
+    if (drawerOpen && filter) void tick().then(revealReportFocus);
+  });
+
+  function closeEvidence() {
+    drawerOpen = false;
+    if (lastTrigger?.isConnected) lastTrigger.focus({ preventScroll: true });
+    else rangeControl?.focus();
+  }
 
   onMount(() => {
+    if (saved?.filter) void applyFilter(saved.filter);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && drawerOpen) drawerOpen = false;
+      if (event.key === 'Escape' && drawerOpen && !pageElement?.querySelector('dialog[open]')) closeEvidence();
     };
     window.addEventListener('keydown', onKey);
     const timer = setInterval(() => {
@@ -147,6 +181,9 @@
   });
 
   async function loadRuns(selected: InsightsFilter, cursor: string | null = null) {
+    currentDrill?.abort();
+    currentDrill = new AbortController();
+    const signal = AbortSignal.any([loader.signal, currentDrill.signal]);
     const ticket = drillReads.next();
     const selectedRange = range;
     const scope = shell.scope;
@@ -154,6 +191,7 @@
     drillError = '';
     const params = new URLSearchParams({ range: selectedRange });
     if (scope !== null) params.set('repoId', scope);
+    if (selected.provider !== undefined) params.set('provider', selected.provider);
     if (selected.model !== undefined) params.set('model', selected.model);
     if (selected.stage !== undefined) params.set('stage', selected.stage);
     if (selected.bucket !== undefined) params.set('bucket', selected.bucket);
@@ -164,8 +202,8 @@
     if (excludeUnknown) params.set('excludeUnknown', '1');
     if (cursor !== null) params.set('cursor', cursor);
     try {
-      const result = await readPortal<ApiDto<'insightsRuns'>>(`/api/insights/runs?${params}`, loader.signal);
-      if (!drillReads.current(ticket) || selectedRange !== range || scope !== shell.scope) return;
+      const result = await readPortal<ApiDto<'insightsRuns'>>(`/api/insights/runs?${params}`, signal);
+      if (signal.aborted || !drillReads.current(ticket) || selectedRange !== range || scope !== shell.scope) return;
       items = cursor === null ? result.items : [...items, ...result.items];
       nextCursor = result.nextCursor;
       hasPage = true;
@@ -190,6 +228,8 @@
   }
 
   function applyFilter(next: InsightsFilter, openDrawer = true) {
+    const focused = document.activeElement;
+    if (openDrawer && (focused instanceof HTMLElement || focused instanceof SVGElement) && !focused.closest('.drawer')) lastTrigger = focused;
     drillRevision += 1;
     filter = next;
     drillScope = { range, scope: shell.scope };
@@ -201,16 +241,11 @@
     return loadRuns(next);
   }
 
-  function handleChartSelect(patch: InsightsFilter, mode: 'toggle' | 'replace' = 'toggle') {
+  function handleChartSelect(patch: InsightsFilter) {
     highlightRunId = null;
-    if (mode === 'replace') {
-      void trackAction('ui.action.insights.filter_change', {
-        'ui.component': 'InsightsPage',
-        'operation.name': 'replace',
-      }, () => applyFilter(patch, true));
-      return;
-    }
     const base: InsightsFilter = activeDrill && filter ? { ...filter } : {};
+    if (patch.provider) delete base.model;
+    if (patch.model) delete base.provider;
     const keys = Object.keys(patch).filter((key) => key !== 'timeLabel') as Array<keyof InsightsFilter>;
     const allMatched = keys.length > 0 && keys.every((key) => base[key] === patch[key]);
     if (allMatched) {
@@ -256,9 +291,10 @@
 
   function toggleUnknown() {
     excludeUnknown = !excludeUnknown;
-    if (excludeUnknown && filter?.model === 'Unknown') {
+    if (excludeUnknown && (filter?.model === 'Unknown' || filter?.provider === 'unknown')) {
       const next = { ...filter };
       delete next.model;
+      delete next.provider;
       void trackAction('ui.action.insights.filter_change', {
         'ui.component': 'InsightsPage',
         'operation.name': 'toggle_unknown',
@@ -279,16 +315,9 @@
     }, () => {});
   }
 
-  function removeBarDimension(dimension: keyof InsightsFilter | 'time') {
+  function removeBarDimension(dimension: FilterDimension) {
     if (!filter) return;
-    const next = { ...filter };
-    if (dimension === 'time') {
-      delete next.from;
-      delete next.to;
-      delete next.timeLabel;
-    } else {
-      delete next[dimension];
-    }
+    const next = withoutFilter(filter, dimension);
     void trackAction('ui.action.insights.filter_change', {
       'ui.component': 'InsightsPage',
       'operation.name': `remove_${String(dimension)}`,
@@ -368,39 +397,13 @@
     {/if}
 
     {#if anyFilterActive && filter}
-      {@const selectedBucket = summary.costBuckets.find((b) => b.id === filter?.bucket)?.label ?? null}
       <div class="sticky-filter-bar" role="region" aria-label="Active cross-filters">
         <div class="bar-chips">
-          {#if filter.timeLabel}
-            <button type="button" class="filter-chip" onclick={() => removeBarDimension('time')}>
-              <span>Time: {filter.timeLabel}</span><span aria-hidden="true">×</span>
+          {#each chips as chip (chip.dimension)}
+            <button type="button" class="filter-chip" title="Remove filter" onclick={() => removeBarDimension(chip.dimension)}>
+              <span>{`${chip.label}: ${chip.value}`}</span><span aria-hidden="true">×</span>
             </button>
-          {/if}
-          {#if filter.model}
-            <button type="button" class="filter-chip" onclick={() => removeBarDimension('model')}>
-              <span>Model: {filter.model}</span><span aria-hidden="true">×</span>
-            </button>
-          {/if}
-          {#if filter.stage}
-            <button type="button" class="filter-chip" onclick={() => removeBarDimension('stage')}>
-              <span>Stage: {stageNames[filter.stage] ?? filter.stage}</span><span aria-hidden="true">×</span>
-            </button>
-          {/if}
-          {#if filter.bucket && selectedBucket}
-            <button type="button" class="filter-chip" onclick={() => removeBarDimension('bucket')}>
-              <span>Cost: {selectedBucket}</span><span aria-hidden="true">×</span>
-            </button>
-          {/if}
-          {#if filter.workMode}
-            <button type="button" class="filter-chip" onclick={() => removeBarDimension('workMode')}>
-              <span>Runtime: {runtimeNames[filter.workMode]}</span><span aria-hidden="true">×</span>
-            </button>
-          {/if}
-          {#if filter.state}
-            <button type="button" class="filter-chip" onclick={() => removeBarDimension('state')}>
-              <span>Outcome: {outcomeTone(filter.state).label}</span><span aria-hidden="true">×</span>
-            </button>
-          {/if}
+          {/each}
         </div>
         <div class="bar-actions">
           {#if hasPage}
@@ -415,8 +418,8 @@
       </div>
     {/if}
 
-    <div class="workspace" class:with-drawer={activeDrill && filter && drawerOpen}>
-      <div class="workspace-main">
+    <div class="workspace">
+      <div class="workspace-main" onfocusin={revealReportFocus}>
         <InsightsAnalytics
           {summary}
           filter={activeDrill ? filter : null}
@@ -430,6 +433,8 @@
 
       {#if activeDrill && filter}
         <InsightsRunsDrawer
+          {remember}
+          {chips}
           open={drawerOpen}
           {summary}
           {filter}
@@ -440,7 +445,7 @@
           {stale}
           {hasPage}
           {highlightRunId}
-          onClose={() => { drawerOpen = false; }}
+          onClose={closeEvidence}
           onSelectFilter={(next) => applyFilter(next, true)}
           onLoadMore={() => { if (!drillLoading && nextCursor) void loadRuns(filter!, nextCursor); }}
           onRetry={() => { void loadRuns(filter!, hasPage ? nextCursor : null); }}
@@ -453,11 +458,8 @@
 
 <style>
   .insights-page { container-type: inline-size; display: grid; gap: var(--space-4); min-inline-size: 0; }
-  .workspace { display: grid; gap: var(--space-4); min-inline-size: 0; align-items: start; }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); min-inline-size: 0; align-items: start; }
   .workspace-main { min-inline-size: 0; }
-  @container (min-width: 860px) {
-    .workspace.with-drawer { grid-template-columns: minmax(0, 1fr) minmax(340px, 430px); }
-  }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .segmented { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
   .segmented button { min-block-size: var(--target); padding: 0 var(--space-2); border: 1px solid transparent; background: transparent; color: var(--muted); font-size: var(--text-label); }
@@ -491,7 +493,7 @@
     background: var(--surface);
     box-shadow: 0 4px 14px rgba(36, 41, 73, 0.08);
   }
-  .bar-chips, .bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .bar-chips, .bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-inline-size: 0; }
   .filter-chip {
     display: inline-flex;
     align-items: center;
@@ -503,6 +505,10 @@
     background: var(--selection);
     color: var(--action-hover);
     font-size: var(--text-label);
+    overflow-wrap: anywhere;
+  }
+  @media (max-height: 510px), (max-width: 680px) {
+    .sticky-filter-bar { position: static; box-shadow: none; }
   }
   .compact { min-block-size: var(--target); padding: 2px var(--space-3); font-size: var(--text-label); }
 </style>

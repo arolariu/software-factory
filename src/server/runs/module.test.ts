@@ -570,6 +570,8 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   Object.assign(pull, { title: 'Add plan for #42', mergeable: true, mergeableState: 'clean', additions: 40, deletions: 2, changedFiles: 2 });
   ports.state.checkRuns.set(pull.headSha, [
     { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/org/repo/runs/1' },
+    { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
+    { name: 'analysis', status: 'completed', conclusion: 'neutral', url: null },
   ]);
   store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(runId, ['planning'], 'ready_for_review');
@@ -580,7 +582,7 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   expect(live.pull).toMatchObject({
     number: pullNumber, title: 'Add plan for #42', draft: true, mergeable: true, mergeableState: 'clean',
     additions: 40, deletions: 2, changedFiles: 2,
-    checks: { passed: 1, failed: 0, pending: 0, total: 1 },
+    checks: { passed: 1, failed: 0, pending: 0, total: 3 },
     documents: { plan: expect.stringContaining('# Plan'), adr: '# ADR\n\nDecision.' },
   });
 
@@ -608,6 +610,56 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2))
     .mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
   await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
+});
+
+async function displayedPullFile() {
+  const { db, clock, runs, ports } = fixture();
+  const store = createRunStore(db, () => clock.now);
+  const run = seedRun(db, store);
+  ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '' } });
+  const pull = ports.state.pulls[0]!;
+  pull.baseSha = fakeBaseMainSha;
+  store.setPull(run.id, { number: pull.number, url: pull.url, headSha: pull.headSha });
+  const displayed = (await runs.port.pull!(alice, run.id)).pull!;
+  const row = displayed.files[0]!;
+  const query = {
+    headSha: displayed.headSha, baseSnapshot: displayed.baseSnapshot!, fileId: row.fileId!, fileProof: row.fileProof!,
+  };
+  return { runs, ports, run, pull, query };
+}
+
+it.each([
+  { change: 'base commit', patch: { baseSha: 'b'.repeat(40) } },
+  { change: 'base branch', patch: { baseRef: 'release' } },
+])('invalidates a displayed listing when the $change moves before a file read with the same head', async ({ patch }) => {
+  const { runs, ports, run, pull, query } = await displayedPullFile();
+  Object.assign(pull, patch);
+  await expect(runs.port.pullFile!({ id: 'bob' }, run.id, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pullFile!(alice, run.id, { ...query, fileId: 'f'.repeat(64) }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect((await runs.port.pull!(alice, run.id)).pull?.files[0]?.fileId).toBe(query.fileId);
+  await expect(runs.port.pullFile!(alice, run.id, query)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  expect(ports.calls).not.toContain('github.previewPullFile');
+  const fresh = (await runs.port.pull!(alice, run.id)).pull!;
+  expect(fresh.headSha).toBe(query.headSha);
+  expect(fresh.baseSnapshot).not.toBe(query.baseSnapshot);
+  expect(fresh.files[0]?.fileId).not.toBe(query.fileId);
+});
+
+it.each([
+  { change: 'head', patch: { headSha: 'c'.repeat(40) } },
+  { change: 'base', patch: { baseSha: 'b'.repeat(40) } },
+])('invalidates a missing preview when the $change moves during the provider listing', async ({ patch }) => {
+  const { runs, ports, run, pull, query } = await displayedPullFile();
+  ports.github.previewPullFile = async () => {
+    Object.assign(pull, patch);
+    pull.files = [{ path: 'src/renamed.ts', previousPath: 'src/a.ts' }];
+    throw new ApiFailure('NOT_FOUND');
+  };
+  await expect(runs.port.pullFile!(alice, run.id, query)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  const fresh = (await runs.port.pull!(alice, run.id)).pull!;
+  expect(fresh.files[0]?.path).toBe('src/renamed.ts');
+  expect(fresh.files[0]?.fileId).not.toBe(query.fileId);
 });
 
 it('covers live pull caching, eviction, statuses, access failures, refresh on terminal runs, uncertain merge, connections, and cost hydration', async () => {
@@ -684,8 +736,9 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   expect(openRepository).toHaveBeenCalledOnce();
 
   // Open a PR with no plan/adr files, optional metadata omitted, and pending/success/failure commit statuses.
-  const { pullNumber: prA } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '1' } });
+  const { pullNumber: prA } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '' } });
   const pullA = ports.state.pulls.find((p) => p.number === prA)!;
+  pullA.baseSha = fakeBaseMainSha;
   delete pullA.title;
   delete pullA.mergeable;
   delete pullA.mergeableState;
@@ -709,6 +762,51 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
     checks: { passed: 1, failed: 1, pending: 1, total: 3 },
     documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
   });
+
+  const row = liveA.pull!.files[0]!;
+  const query = { fileId: row.fileId!, fileProof: row.fileProof!, headSha: pullA.headSha, baseSnapshot: liveA.pull!.baseSnapshot! };
+  expect(query.fileId).toMatch(/^[a-f0-9]{64}$/);
+  await expect(runs.port.pullFile!(alice, runA, query)).resolves.toEqual({
+    headSha: query.headSha, fileId: query.fileId, source: { state: 'text', text: '' }, diff: { state: 'unavailable' },
+  });
+  await expect(runs.port.pullFile!(alice, runA, { ...query, fileId: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pullFile!(alice, runA, { ...query, baseSnapshot: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  const files = pullA.files;
+  pullA.files = [];
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  pullA.files = files;
+  await expect(runs.port.pullFile!(alice, runB, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'denied';
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'valid';
+  pullA.headRepoId = 'fork';
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  pullA.headRepoId = '7';
+  await expect(runs.port.pullFile!(alice, runA, { ...query, headSha: 'a'.repeat(40) })).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  const preview = ports.github.previewPullFile;
+  for (const [move, code] of [
+    [() => { pullA.baseSha = 'b'.repeat(40); }, 'SNAPSHOT_CHANGED'],
+    [() => { pullA.baseRef = 'release'; }, 'SNAPSHOT_CHANGED'],
+    [() => { pullA.headSha = 'c'.repeat(40); }, 'SNAPSHOT_CHANGED'],
+    [() => { grantState = 'denied'; }, 'NOT_FOUND'],
+  ] as const) {
+    ports.github.previewPullFile = async (...args) => {
+      const data = await preview(...args);
+      move();
+      return data;
+    };
+    await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code });
+    if (code === 'SNAPSHOT_CHANGED') {
+      const fresh = await runs.port.pull!(alice, runA);
+      expect(fresh.pull?.headSha).toBe(pullA.headSha);
+      expect(fresh.pull?.files[0]?.fileId).not.toBe(query.fileId);
+    }
+    pullA.headSha = query.headSha;
+    pullA.baseSha = fakeBaseMainSha;
+    pullA.baseRef = liveA.pull!.baseRef;
+    grantState = 'valid';
+  }
+  ports.github.previewPullFile = preview;
 
   // After TTL expires (without clearing run caches), filesBySha and docsBySha serve cached entries.
   clock.now += 20_000;
@@ -3135,6 +3233,112 @@ it('streams live hydrated snapshot updates and done on activityStream for non-te
   expect(postStream.live).toBe(false);
   expect(postStream.finalized).toBe(true);
   expect(postStream.terminalState).toBe('completed');
+});
+
+it('defers BYOC session activity bus notifications until the shared SQLite transaction commits and suppresses them on rollback', async () => {
+  const { createActivityEventBus } = await import('./activity/bus.js');
+  const { createByocLeaseStore } = await import('../byoc/leases.js');
+  const activityBus = createActivityEventBus();
+  const { db, runs, store } = syncFixture({ activityBus });
+  const runnerId = '33333333-3333-4333-8333-333333333333';
+  db.exec(`
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerId}','alice','tx-box','pk-tx','linux','x64','1.0.0',1,'paired',1,2,1,1);
+  `);
+
+  const run = seedRun(db, store, { workMode: 'byoc', runnerId });
+  const session = store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: 'plan',
+  });
+  const leaseStore = createByocLeaseStore(db, () => 20_000);
+  const lease = leaseStore.enqueueLease({
+    runId: run.id,
+    sessionRowId: session.id,
+    runnerId,
+    role: 'planner',
+    passKind: 'planner_initial',
+    offer: {
+      repoUrl: 'https://github.com/org/repo.git',
+      defaultBranch: 'main',
+      branchName: 'factory/issue-42-tx',
+      baseSha: 'a'.repeat(40),
+      expectedHeadSha: null,
+      headMustExist: false,
+      allowedWritePrefixes: ['docs/plans/issue-42/'],
+      model: 'gpt-5',
+      reasoningEffort: 'medium',
+      instructions: 'Plan instructions',
+      prompt: 'Plan the issue',
+      loadoutDigest: '0'.repeat(64),
+      author: { name: 'Factory', email: 'factory@example.com' },
+      commitMessage: 'plan',
+      pushBranch: true,
+      timeoutSecs: 1800,
+    },
+  });
+  leaseStore.markOffered(lease.id);
+  leaseStore.markAccepted(lease.id, 1);
+
+  const bridge = runs.byocBridge;
+
+  const published: unknown[] = [];
+  const unsub = activityBus.subscribe(run.id, (msg) => { published.push(msg); });
+
+  const batch = [
+    { seq: 1, kind: 'status', payload: { summary: 'Event 1' }, occurredAt: '2026-12-16T00:00:01Z' },
+    { seq: 2, kind: 'status', payload: { summary: 'Event 2' }, occurredAt: '2026-12-16T00:00:02Z' },
+  ] as const;
+
+  // If a later event throws, SQLite rolls back both activity persistence and ackedSeq AND zero live events publish.
+  expect(() => leaseStore.processSessionEvents(
+    lease.id,
+    1,
+    batch,
+    (ev) => {
+      bridge.runPorts.appendSessionEvent!({
+        runId: run.id,
+        sessionRowId: session.id,
+        seq: ev.seq,
+        kind: 'status',
+        payload: ev.payload as Record<string, unknown>,
+        occurredAt: Date.parse(ev.occurredAt),
+      });
+      if (ev.seq === 2) throw new Error('simulated failure mid-batch');
+    },
+    bridge.runPorts.runInTransaction,
+  )).toThrow('simulated failure mid-batch');
+
+  expect(published).toEqual([]);
+  expect(store.activityEvents(run.id)).toEqual([]);
+  expect(leaseStore.getLease(lease.id)?.lastAckedSeq).toBe(0);
+
+  // When the shared transaction commits, events persist, lastAckedSeq advances, and live subscribers receive them after commit.
+  let seenDuringCallback = -1;
+  const ack = leaseStore.processSessionEvents(
+    lease.id,
+    1,
+    batch,
+    (ev) => {
+      bridge.runPorts.appendSessionEvent!({
+        runId: run.id,
+        sessionRowId: session.id,
+        seq: ev.seq,
+        kind: 'status',
+        payload: ev.payload as Record<string, unknown>,
+        occurredAt: Date.parse(ev.occurredAt),
+      });
+      seenDuringCallback = published.length;
+    },
+    bridge.runPorts.runInTransaction,
+  );
+  unsub();
+
+  expect(ack).toEqual({ ackedSeq: 2 });
+  expect(seenDuringCallback).toBe(0);
+  expect(published).toHaveLength(2);
+  expect(leaseStore.getLease(lease.id)?.lastAckedSeq).toBe(2);
+  expect(store.activityEvents(run.id)).toHaveLength(2);
 });
 
 

@@ -16,8 +16,9 @@ archive and delete versioned packages.
 **THESIS:** Keep package contents, pending MCP secret setup and preview targets
 visible while editing. Do not present the preview as a runtime installation.
 
-**OWN-WORLD:** Follow the [portal](portal.md). Use amber for missing secrets,
-blue for included parts and preview targets, and solid red for `Delete permanently`.
+**OWN-WORLD:** Follow the [portal](portal.md). Use an explicit setup action
+for missing secrets, blue for included parts and preview targets, amber
+only for decisions, and solid red for `Delete permanently`.
 Use monospace for paths, hashes and code.
 
 **STORY:** Open a package, filter its files, inspect a diff, set write-only
@@ -31,8 +32,18 @@ GitHub-managed and factory-managed runs never load owner plugins.
 header. Show a collapsible register beside the package blueprint, file tree
 and tabbed editor.
 
-**FORM:** Package blueprint and embedded editor; `seed:239e02c1fc78706b`.
-Use `Agents`, `Skills`, `MCP Servers` and `Docs & Scripts` to filter or inspect
-the package. `Preview targets` comes from the [preview response](../../src/server/capabilities/plugin-format.ts).
+**FORM:** Package workspace, structure 6, first card, `seed:0ea1807babe2d55f`.
+Selected target: `plugin-ide.html`. Retain the package blueprint and
+embedded editor from the earlier design (`seed:239e02c1fc78706b`).
 
 **FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
+
+## Inspection
+
+Keep the selected package, version and file when the register collapses.
+Use `Agents`, `Skills`, `MCP servers` and `Docs & scripts` to filter or
+inspect the package. Keep `Edit`, `Preview`, `Diff`, `MCP` and `Loadout`
+distinct. Show pending configuration beside the file tools. Draw included
+and excluded paths, gateway tool names and targets from the
+[preview response](../../src/server/capabilities/plugin-format.ts), not
+from unsaved source. Preserve import review and confirmation of deletion.

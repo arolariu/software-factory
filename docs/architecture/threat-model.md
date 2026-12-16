@@ -68,6 +68,20 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |
 | B11 | Telemetry ingest and export | Browser telemetry batches (`POST /api/telemetry/ingest`), telemetry snapshots/SSE (`GET /api/telemetry/{recent,stream}`), rolling NDJSON files, `stdout`, optional OTLP fan-out | Uniform same-origin + `X-CSRF-Token` + auth on ingest; owner auth on read/stream; centralized `sanitize.ts` key/pattern redaction and allow-list; rate/size/disk bounds; `0o700`/`0o600` file permissions ([ADR 0031][a0031]; [T2][tf]) |
 
+Reviewed file previews cross B1 and B6. The browser provides the run, head
+SHA, `baseSnapshot`, `fileId` and `fileProof`, not a repository path or ref.
+The [run module](../../src/server/runs/module.ts) verifies the row signature
+against the run, PR and base snapshot. This distinguishes a stale listing from
+an arbitrary ID; it is **not** a grant. The module checks the owner, connection,
+repository and recorded PR around the read and rejects a changed base branch,
+base commit or head, including changes since the file list was displayed.
+The [adapter](../../src/server/runs/github/github-port.ts) checks membership
+again in the first 100 changed files of a same-repository PR. It reads source
+at the immutable head and verifies the blob against the listing. [Decoding](../../src/server/runs/pull-file.ts)
+limits source and patch to 256 KiB each. Both are untrusted text, never HTML.
+The response is `no-store`; source and patch stay out of the PR metadata cache,
+history, telemetry and durable storage. A preview cannot authorize a write.
+
 Artifact branch storage and screenshot preview cross B1 and B6:
 - Each connected repository's artifact branch
   (`software-factory-artifacts-<owner-alias>`) is an **orphan branch**

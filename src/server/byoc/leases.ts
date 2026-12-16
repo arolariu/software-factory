@@ -158,6 +158,7 @@ export interface ByocLeaseStore {
     epoch: number,
     events: readonly SessionEventItem[],
     onNewEvent: (event: SessionEventItem) => void,
+    runInTransaction?: <T>(fn: () => T) => T,
   ): { ackedSeq: number } | null;
   askQuestion(input: {
     id: string;
@@ -754,8 +755,9 @@ export function createByocLeaseStore(
       epoch: number,
       events: readonly SessionEventItem[],
       onNewEvent: (event: SessionEventItem) => void,
+      runInTransaction?: <T>(fn: () => T) => T,
     ): { ackedSeq: number } | null {
-      return db.transaction(() => {
+      const execute = (): { ackedSeq: number } | null => {
         const row = selectLeaseById.get(leaseId);
         if (
           !row
@@ -782,7 +784,8 @@ export function createByocLeaseStore(
         }
 
         return { ackedSeq };
-      }).immediate();
+      };
+      return runInTransaction ? runInTransaction(execute) : db.transaction(execute).immediate();
     },
 
     askQuestion(input): { question: ByocQuestionRecord; lease: ByocLeaseRecord; created: boolean } {

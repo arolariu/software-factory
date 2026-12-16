@@ -1,5 +1,12 @@
 import { expect, it } from 'vitest';
-import { lastConnectionOf, railEntries, railHref, routeOf, workbenchHref, type RailTargets, type Route } from './routes.js';
+import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailTargets, type Route } from './routes.js';
+
+it('routes old settings links to the current configuration or shortcut dialog', () => {
+  for (const hash of ['#crew', '#loadouts', '#agentic']) expect(settingsSection(hash)).toBe('agentic');
+  for (const hash of ['#compute', '#team-runs', '#runners', '#runtimes']) expect(settingsSection(hash)).toBe('runtimes');
+  for (const hash of ['#preferences', '#keyboard-shortcuts']) expect(settingsSection(hash)).toBe('shortcuts');
+  expect(settingsSection('#unknown')).toBeNull();
+});
 
 const route = (page: Route['page'], rail: Route['rail'], title: string, more: Partial<Route> = {}): Route =>
   ({ page, rail, title, scoped: false, connectionId: null, view: null, runId: null, ...more });

@@ -1,0 +1,58 @@
+import { mount, tick, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
+import { expect, it, vi } from 'vitest';
+import { userEvent } from 'vitest/browser';
+import PaneDivider from './PaneDivider.svelte';
+
+async function divider(axis: 'x' | 'y') {
+  const target = document.createElement('div');
+  target.style.cssText = 'display:flex;width:700px;height:500px';
+  target.innerHTML = '<div id="records"></div>';
+  document.body.append(target);
+  const sizes: number[] = [];
+  const value = fromStore(writable(240));
+  const max = fromStore(writable(400));
+  const app = mount(PaneDivider, { target, props: {
+    axis, label: 'Records', initial: 240, min: 200,
+    get value() { return value.current; },
+    get max() { return max.current; },
+    onResize(px: number) { sizes.push(px); value.current = px; },
+  } });
+  await tick();
+  const bar = target.querySelector<HTMLElement>('[role="separator"]')!;
+  return { bar, sizes, max, async dispose() { await unmount(app); target.remove(); } };
+}
+
+it('resizes and resets a bounded pane and stops moving on lost capture', async () => {
+  const { bar, sizes, dispose } = await divider('x');
+  try {
+    expect(bar.getAttribute('aria-controls')).toBe('records');
+    expect(bar.getAttribute('aria-orientation')).toBe('vertical');
+    const capture = vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+    const pointer = (name: string, clientX: number) =>
+      bar.dispatchEvent(new PointerEvent(name, { pointerId: 1, clientX, bubbles: true }));
+    pointer('pointerdown', 100);
+    expect(capture).toHaveBeenCalledWith(1);
+    pointer('pointermove', 135);
+    pointer('lostpointercapture', 135);
+    pointer('pointermove', 160);
+    bar.focus();
+    await userEvent.keyboard('{End}{Enter}');
+    expect(sizes).toEqual([275, 400, 240]);
+    await userEvent.keyboard('{ArrowLeft}{ArrowRight}{Home}{ArrowLeft}');
+    expect(sizes.slice(3)).toEqual([232, 240, 200]);
+  } finally { await dispose(); }
+});
+
+it('uses up/down for horizontal separators and clamps when the container shrinks', async () => {
+  const { bar, sizes, max, dispose } = await divider('y');
+  try {
+    expect(bar.getAttribute('aria-orientation')).toBe('horizontal');
+    bar.focus();
+    await userEvent.keyboard('{ArrowLeft}{ArrowDown}{ArrowUp}{End}');
+    max.current = 220;
+    await tick();
+    expect(sizes).toEqual([248, 240, 400, 220]);
+    expect(bar.getAttribute('aria-valuenow')).toBe('220');
+  } finally { await dispose(); }
+});

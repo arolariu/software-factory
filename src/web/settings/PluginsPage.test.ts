@@ -45,7 +45,8 @@ function serve(routes: Record<string, (body: unknown, init?: RequestInit) => Res
     const method = init?.method ?? 'GET';
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'tok' });
-    if (method === 'GET' && ['/api/me', '/api/copilot/accounts', '/api/connections'].includes(path)) {
+    if (method === 'GET' && path === '/api/me') return json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (method === 'GET' && ['/api/copilot/accounts', '/api/connections'].includes(path)) {
       return new Response(null, { status: 401 });
     }
     const handler = routes[`${method} ${path}`];
@@ -237,6 +238,168 @@ it('renders empty state and scaffolds a new plugin from scratch into the IDE', a
   await expect.element(page.getByRole('heading', { name: 'api-kit' })).toBeVisible();
 });
 
+it('keeps the selected file when collapsing the register and shows only saved loadout evidence', async () => {
+  const wire = serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail('unset')),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+  });
+  await page.viewport(1440, 900);
+  mountPlugins();
+  await page.getByRole('button', { name: 'scripts/check.sh', exact: true }).click();
+  const editor = page.getByLabelText('Edit scripts/check.sh');
+  await editor.fill('Unpublished script text');
+  await page.getByRole('button', { name: 'Hide list' }).click();
+  await page.getByRole('tab', { name: 'Loadout' }).click();
+  await expect.element(page.getByText(/When a BYOC run pins acme-kit v2/)).toBeVisible();
+  await expect.element(page.getByText(/MCP server definitions are stored separately/)).toBeVisible();
+  await page.getByRole('button', { name: 'Show list' }).click();
+  await page.getByRole('tab', { name: 'Edit' }).click();
+  await expect.element(editor).toHaveValue('Unpublished script text');
+  await expect.element(page.getByRole('separator', { name: 'Package tree width' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Edit' }).click();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(page.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByText('Unpublished script text')).toBeVisible();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(page.getByRole('heading', { name: /Unsaved draft \(1 file\)/ })).toBeVisible();
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it('returns to the package draft and its note without leaking input into the other package', async () => {
+  const other = makeDetail('unset', false, { id: 'p2', name: 'build-kit' });
+  const binary = { path: 'data.bin', mode: '100644', partKind: 'doc', base64: 'AAECAw==' };
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow(), other.plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail()),
+    'GET /api/settings/plugins/p1/versions/2': () => json({ ...v2Files, files: [...v2Files.files, binary] }),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p2': () => json(other),
+    'GET /api/settings/plugins/p2/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p2/versions/1': () => json(v1Files),
+  });
+  mountPlugins();
+  const path = page.getByRole('button', { name: 'scripts/check.sh', exact: true });
+  const file = page.getByLabelText('Edit scripts/check.sh');
+  const note = page.getByLabelText('Version change note');
+  await path.click();
+  await file.fill('Unpublished');
+  await note.fill('Describe verification');
+  await page.getByRole('tab', { name: /MCP/ }).click();
+  const input = page.getByLabelText('Secret value for TRACKER_TOKEN');
+  await input.fill('placeholder');
+  await page.getByRole('button', { name: /build-kit/ }).click();
+  await expect.element(page.getByRole('heading', { name: 'build-kit' })).toBeVisible();
+  await expect.element(input).toHaveValue('');
+  await path.click();
+  await expect.element(note).toHaveValue('');
+  await expect.element(file).not.toHaveValue('Unpublished');
+  await page.getByRole('button', { name: /acme-kit v2/ }).click();
+  await expect.element(page.getByRole('heading', { name: 'acme-kit' })).toBeVisible();
+  await expect.element(file).toHaveValue('Unpublished');
+  await expect.element(note).toHaveValue('Describe verification');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await expect.element(note).toHaveValue('');
+  await page.getByRole('tab', { name: 'Diff' }).click();
+  await expect.element(page.getByText('Binary file changed.')).toBeVisible();
+});
+
+it('compares a parked plugin with the latest tree and requires another review if it advances again', async () => {
+  const other = makeDetail('set', false, { id: 'p2', name: 'build-kit' });
+  const posts: unknown[] = [];
+  let latestVersion = 2;
+  const current = () => makeDetail('set', false, { latestVersion, treeHash: latestVersion === 2 ? hash2 : hash1 });
+  const version = (number: number, text: string) => json({
+    ...v2Files, version: number, treeHash: hash1,
+    files: v2Files.files.map((f) => f.path === 'scripts/check.sh' ? { ...f, text } : f),
+  });
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [current().plugin, other.plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(current()),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/3': () => version(3, 'Changed elsewhere'),
+    'GET /api/settings/plugins/p1/versions/4': () => version(4, 'Changed again'),
+    'GET /api/settings/plugins/p1/versions/5': () => version(5, 'Revised locally'),
+    'GET /api/settings/plugins/p2': () => json(other),
+    'GET /api/settings/plugins/p2/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p2/versions/2': () => json(v2Files),
+    'POST /api/settings/plugins/p1/versions': (body) => {
+      posts.push(body);
+      if (++latestVersion === 4) return problem(409, 'PLUGIN_CHANGED');
+      return json({ detail: current(), version: 5, created: true, strippedSecrets: [] }, 201);
+    },
+  });
+  const root = mountPlugins();
+  const file = page.getByLabelText('Edit scripts/check.sh');
+  const note = page.getByLabelText('Version change note');
+  await page.getByRole('button', { name: 'scripts/check.sh' }).click();
+  await file.fill('Local work');
+  await note.fill('Verify locally');
+  await page.getByRole('button', { name: /build-kit/ }).click();
+  await page.getByRole('button', { name: 'scripts/check.sh' }).click();
+  await file.fill('Other package work');
+  latestVersion = 3;
+  await page.getByRole('button', { name: /acme-kit v2/ }).click();
+  await expect.element(page.getByRole('heading', { name: /Changes: v3 → Unsaved draft/ })).toBeVisible();
+  expect(root.querySelector('.diff-lines del')?.textContent).toBe('- Changed elsewhere');
+  expect(root.querySelector('.diff-lines ins')?.textContent).toBe('+ Local work');
+  expect(root.textContent).not.toContain('Other package work');
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(file).toHaveValue('Local work');
+  await expect.element(note).toHaveValue('Verify locally');
+  await file.fill('Revised locally');
+  await page.getByRole('button', { name: 'Review against v3' }).click();
+  expect(posts).toEqual([]);
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
+  await expect.element(page.getByRole('heading', { name: /Changes: v4 → Unsaved draft/ })).toBeVisible();
+  await expect.element(page.getByText(/Draft · base v2.*bbbbbbbb/)).toBeVisible();
+  expect(root.querySelector('.diff-lines del')?.textContent).toBe('- Changed again');
+  expect(root.querySelector('.diff-lines ins')?.textContent).toBe('+ Revised locally');
+  expect(posts).toHaveLength(1);
+  await page.getByRole('button', { name: 'Save on top of v4' }).click();
+  await expect.element(page.getByText('Saved acme-kit v5.')).toBeVisible();
+  expect(posts).toEqual([3, 4].map((baseVersion) => ({
+    baseVersion, note: 'Verify locally', files: v2Files.files.map(({ path, text, mode }) =>
+      ({ path, mode, text: path === 'scripts/check.sh' ? 'Revised locally' : text })),
+  })));
+});
+
+it('recovers a plugin draft on a hash-only refresh without mixing it with a historical view', async () => {
+  let current = v2Files;
+  const wire = serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail('set', false, { treeHash: current.treeHash })),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p1/versions/2': () => json(current),
+  });
+  const root = mountPlugins();
+  const picker = page.getByLabelText('Inspect plugin version');
+  const file = page.getByLabelText('Edit scripts/check.sh');
+  await page.getByRole('button', { name: 'scripts/check.sh' }).click();
+  await file.fill('Changed locally');
+  await page.getByLabelText('Version change note').fill('Script note');
+  current = { ...v2Files, treeHash: hash1, files: v2Files.files.map((f) =>
+    f.path === 'scripts/check.sh' ? { ...f, text: 'Changed tree' } : f) };
+  await picker.selectOptions('1');
+  await expect.element(page.getByText('Read-only')).toBeVisible();
+  await page.getByRole('tab', { name: 'Diff' }).click();
+  await expect.element(page.getByText(/Only one version exists/)).toBeVisible();
+  expect(root.textContent).not.toContain('Changed locally');
+  await picker.selectOptions('2');
+  await expect.element(page.getByRole('heading', { name: /Changes: v2 → Unsaved draft/ })).toBeVisible();
+  expect(root.querySelector('.diff-lines del')?.textContent).toBe('- Changed tree');
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(file).toHaveValue('Changed locally');
+  await expect.element(page.getByLabelText('Version change note')).toHaveValue('Script note');
+  await page.getByRole('tab', { name: 'Diff' }).click();
+  await page.getByRole('button', { name: 'Discard draft' }).click();
+  await expect.element(file).toHaveValue('Changed tree');
+  await expect.element(page.getByLabelText('Version change note')).toHaveValue('');
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
 it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Diff/Loadout tabs, historical read-only, and conflict errors', async () => {
   let detail = makeDetail('unset');
   let failConflict = false;
@@ -266,9 +429,9 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
   await userEvent.click(page.getByRole('button', { name: 'Show list' }));
 
   // Click Blueprint Agents segment to filter tree, then click again to clear
-  await userEvent.click(page.getByRole('button', { name: /Agents/i }));
+  await userEvent.click(page.getByRole('button', { name: /^Agents/i }));
   await expect.element(page.getByText('Filtered: agent')).toBeVisible();
-  await userEvent.click(page.getByRole('button', { name: /Agents/i }));
+  await userEvent.click(page.getByRole('button', { name: /^Agents/i }));
   await expect.element(page.getByText('Package files (5)')).toBeVisible();
 
   // Preview, Diff, and Loadout tabs
@@ -443,6 +606,7 @@ it('handles search/Needs-secret filter, Discard draft, invalid +File paths, bina
   // Binary file view
   await userEvent.click(page.getByRole('button', { name: /icon\.bin/i }));
   await expect.element(page.getByText('Binary file')).toBeVisible();
+  await expect.element(page.getByText(/icon\.bin \(4B\)/)).toBeVisible();
   await userEvent.click(page.getByRole('tab', { name: 'Preview' }));
   await expect.element(page.getByText(/Binary file preview is not available/i)).toBeVisible();
 
@@ -500,6 +664,9 @@ it('preserves unsaved IDE drafts across historical version inspection & MCP secr
   // Inspect historical v1, then switch back to v2 -> unsaved draft MUST survive!
   await userEvent.selectOptions(page.getByLabelText('Inspect plugin version'), '1');
   await expect.element(page.getByText('Read-only')).toBeVisible();
+  await page.getByRole('tab', { name: 'Diff' }).click();
+  await expect.element(page.getByText(/Only one version exists/)).toBeVisible();
+  await page.getByRole('tab', { name: 'Edit' }).click();
   await userEvent.selectOptions(page.getByLabelText('Inspect plugin version'), '2');
   await expect.element(page.getByText('Unsaved draft')).toBeVisible();
   await expect.element(editor).toHaveValue('---\nname: planner\n---\n\n# Unsaved Draft Work\n');
@@ -535,9 +702,13 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
   mountPlugins();
   await expect.element(page.getByText('No plugin selected.')).toBeVisible();
   await userEvent.click(page.getByRole('button', { name: '+ New plugin' }).last());
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+  await page.getByLabelText(/Plugin name/i).fill('unpublished');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
   await userEvent.click(page.getByRole('button', { name: '← Back to plugins' }));
   await userEvent.click(page.getByRole('button', { name: '+ New plugin' }).last());
   await userEvent.click(page.getByRole('button', { name: 'Cancel' }));
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
   await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }).last());
   await userEvent.click(page.getByRole('button', { name: '← Back to plugins' }));
   await cleanup?.();
@@ -680,7 +851,7 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
   // Blueprint filter pills (Skills, Docs), direct MCP/Loadout tab clicks, acceptedListing tool chip, and tree click returning to Edit
   await userEvent.click(page.getByRole('tab', { name: /MCP/i }));
   await expect.element(page.getByText('acme-kit-tracker__list_milestones')).toBeVisible();
-  await userEvent.click(page.getByRole('button', { name: /^Skills/i }));
+  await userEvent.click(page.getByRole('region', { name: 'Package blueprint anatomy' }).getByRole('button', { name: /^Skills/i }));
   await userEvent.click(page.getByRole('button', { name: /^Docs & Scripts/i }));
   await userEvent.click(page.getByRole('button', { name: /^Docs & Scripts/i })); // toggle off
   await userEvent.click(page.getByRole('tab', { name: 'Loadout' }));

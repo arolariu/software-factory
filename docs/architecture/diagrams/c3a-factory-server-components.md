@@ -21,7 +21,8 @@ flowchart TB
     runs --> byocPhases["BYOC single-PR phases (runs/byoc/)"]
     runs --> ledger["Run requests and effects"]
     runs --> activity["Unified run_activity_events & costs"]
-    activity --> insights["Insights"]
+    activity --> insights["Insights · selection / range / whole run"]
+    runs --> evidence["Reviewed PR file · read only"]
     runs --> stores
     byocPhases --> byoc
     byoc --> identity
@@ -50,6 +51,7 @@ flowchart TB
   jobs --> sdk
   cloud --> github["GitHub.com"]
   byocPhases -->|Compare & PR API| github
+  evidence -->|Check base and head, read listed file at immutable head| github
   repos --> github
   artifacts --> github
   jobs --> github
@@ -58,7 +60,7 @@ flowchart TB
   telemetry --> sink["NDJSON and optional OTLP"]
   classDef internal fill:#1168bd,color:#fff,stroke:#08427b
   classDef external fill:#6b6b6b,color:#fff
-  class portal,http,management,identity,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,artifacts,vault,db,gateway internal
+  class portal,http,management,identity,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
   class github,sdk,remoteMcp,sink external
 ```
 

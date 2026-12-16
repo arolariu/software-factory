@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createFakePorts, fakeBaseMainSha, type FakePull } from './fake-ports.js';
 import type { AgentTask } from './types.js';
+import { fileIdFor } from './pull-file.js';
 
 const pull: FakePull = {
   number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc', headRef: 'copilot/p1', headRepoId: '7', baseRef: 'main',
@@ -9,6 +10,21 @@ const pull: FakePull = {
 };
 const task = (id: string, createdAt: number, creatorId = '14'): AgentTask => ({
   id, state: 'in_progress', createdAt, updatedAt: createdAt, creatorId, pullNumbers: [], url: null, usage: null, error: null,
+});
+
+it('reads only a listed file at the displayed head, including empty and removed files', async () => {
+  const { github, state, copilot } = createFakePorts();
+  const { pullNumber } = copilot.openPull({ closes: 42, files: { empty: '' } });
+  const live = state.pulls[0]!;
+  live.baseSha = fakeBaseMainSha;
+  const file = live.files[0]!;
+  const read = () => github.previewPullFile(live, fileIdFor(live, file));
+  expect((await read()).source).toEqual({ state: 'text', text: '' });
+  copilot.commit(pullNumber, { empty: null });
+  expect((await read()).source.state).toBe('removed');
+  const unlisted = { path: 'hidden', previousPath: null };
+  live.files = [...Array(100).fill(file), unlisted];
+  await expect(github.previewPullFile(live, fileIdFor(live, unlisted))).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
 
 it('reads the repository, pull requests, checks and tasks from its state', async () => {

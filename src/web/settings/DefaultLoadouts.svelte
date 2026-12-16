@@ -10,6 +10,7 @@
   }
 
   export interface LoadoutsSummary {
+    unsaved: boolean;
     ready: boolean;
     blockedCount: number;
     skillCount: number;
@@ -32,14 +33,12 @@
   import { logUiEvent } from '../telemetry/logger.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
 
-  let {
-    activeRole = $bindable<LoadoutRole>('planner'),
-    showRoleSwitcher = true,
+  const {
+    activeRole,
     onSummary,
   }: {
-    activeRole?: LoadoutRole;
-    showRoleSwitcher?: boolean;
-    onSummary?: (summary: LoadoutsSummary) => void;
+    activeRole: LoadoutRole;
+    onSummary: (summary: LoadoutsSummary | null | undefined) => void;
   } = $props();
 
   type Role = LoadoutRole;
@@ -95,6 +94,8 @@
   let servers = $state<Server[]>([]);
   let failed = $state(false);
   let previewing = $state(false);
+  let previewStale = $state(false);
+  const unsaved = $derived(!!stored && JSON.stringify(chosen) !== JSON.stringify(stored.roles));
   let busy = $state(false);
   let status = $state('');
   let alert = $state('');
@@ -107,7 +108,10 @@
   const sentence = ({ code, subject }: Problem) => problemTexts[code].sentence(subject);
 
   $effect(() => {
-    if (!chosen || !preview || !onSummary) return;
+    if (!chosen || !preview || previewStale) {
+      onSummary(failed || previewStale ? null : undefined);
+      return;
+    }
     const roleSummary = (role: Role): RoleLoadoutSummary => ({
       skills: chosen![role].skills.length,
       tools: chosen![role].tools.length,
@@ -118,6 +122,7 @@
     const reviewer = roleSummary('reviewer');
     const blockedCount = [planner, implementer, reviewer].filter((entry) => !entry.ready).length;
     onSummary({
+      unsaved,
       ready: blockedCount === 0,
       blockedCount,
       skillCount: skills.length,
@@ -263,7 +268,8 @@
     plugins = pluginRows;
     servers = details.map(serverOf);
     preview = resolution;
-    stored = loadouts;
+    previewStale = false;
+    stored = { ...loadouts, roles: normalizeRoles(loadouts.roles) };
     chosen = normalizeRoles(loadouts.roles);
   }
 
@@ -282,7 +288,8 @@
 
   onMount(() => {
     void open();
-    return () => lifetime.abort();
+    const release = shell.guardLeave?.(() => unsaved);
+    return () => { release?.(); lifetime.abort(); };
   });
 
   async function perform(action: () => Promise<void>, saving = false) {
@@ -340,13 +347,15 @@
         }
         throw error;
       }
-      stored = saved;
+      stored = { ...saved, roles: normalizeRoles(saved.roles) };
       chosen = normalizeRoles(saved.roles);
       status = 'Saved your default loadouts.';
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
       try {
         preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal, ctx);
+        previewStale = false;
       } catch (error) {
+        previewStale = true;
         logUiEvent('error', 'UI_LOADOUTS_PREVIEW_REFRESH_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
       }
     }), true);
@@ -357,6 +366,7 @@
       'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'preview',
     }, async () => {
       preview = await readStore<LoadoutPreview>(previewUrl, lifetime.signal);
+      previewStale = false;
       previewing = true;
     }));
   }
@@ -368,25 +378,6 @@
       <h2 id={`${uid}-heading`}>Default loadouts</h2>
       <p class="muted intro">The skills, plugins, and tools each role starts with in a BYOC run.</p>
     </div>
-    {#if showRoleSwitcher && stored && preview && chosen}
-      <div class="role-tabs" role="group" aria-label="BYOC role loadouts">
-        {#each roles as { role, label } (role)}
-          {@const count = chosen[role].tools.length}
-          {@const ready = preview.roles[role].ready}
-          <button
-            type="button"
-            class="role-tab"
-            class:selected={activeRole === role}
-            aria-pressed={activeRole === role}
-            onclick={() => { activeRole = role; }}
-          >
-            <span class="role-dot" class:blocked={!ready} aria-hidden="true"></span>
-            <span>{label}</span>
-            <span class="role-count" data-numeric>{count}/{toolWarningThreshold}</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
   </div>
 
   {#if failed}
@@ -400,6 +391,9 @@
     {@const unsetSecrets = roles.reduce((sum, { role }) =>
       sum + (resolution.roles[role].secrets ?? []).filter((secret) => secret.state !== 'set').length, 0)}
     {#if status}<p class="notice" role="status">{status}</p>{/if}
+    {#if previewStale}
+      <p class="notice" role="alert">Preview out of date. Choose Preview resolved loadouts to refresh the saved configuration.</p>
+    {/if}
     {#if alert}
       <div class="notice" role="alert">
         <p>{alert}</p>
@@ -524,7 +518,8 @@
           <button class="primary" type="submit" disabled={busy}>Save default loadouts</button>
           <button type="button" disabled={busy} onclick={showPreview}>Preview resolved loadouts</button>
         </div>
-        <div class="readiness-strip">
+        {#if !previewStale}
+        <div class="readiness-strip" aria-label="Saved defaults" role="group">
           {#each roles as { role, label } (role)}
             {@const ready = resolution.roles[role].ready}
             <span class="ready-summary">
@@ -538,10 +533,11 @@
               : `${blockedRoles} blocked · ${unsetSecrets} secrets need attention`}
           </span>
         </div>
+        {/if}
       </div>
     </form>
 
-    {#if previewing}
+    {#if previewing && !previewStale}
       <section class="preview" aria-labelledby={`${uid}-preview`}>
         <div class="preview-head">
           <h3 id={`${uid}-preview`}>Resolved loadouts</h3>
@@ -608,26 +604,6 @@
   .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
   .intro { margin: 2px 0 0; font-size: var(--text-label); }
-  .role-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
-  .role-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 28px;
-    padding: 2px 9px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--canvas);
-    color: var(--ink);
-    font-size: var(--text-label);
-    font-weight: 600;
-    transition: border-color var(--motion), background-color var(--motion);
-  }
-  .role-tab:hover { border-color: var(--stroke); background: var(--quiet); }
-  .role-tab.selected { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
-  .role-dot { inline-size: 7px; block-size: 7px; border-radius: 99px; background: var(--green-mark); flex: none; }
-  .role-dot.blocked { background: var(--stroke); }
-  .role-count { font-family: var(--mono); font-size: var(--text-label); color: var(--muted); }
   .notice { margin: 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
@@ -805,7 +781,7 @@
     dt { margin-top: 4px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .role-tab, .cartridge { transition: none; }
+    .cartridge { transition: none; }
   }
 </style>
 

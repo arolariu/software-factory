@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyticsTimeWindows, costBucketFor, costBuckets, insightsTimeBucketIndex, insightsTimeBuckets,
+  analyticsTimeWindows, costBucketFor, costBuckets, insightsTimeBucketIndex, insightsTimeBuckets, modelProvider,
   type CostBucketId,
 } from './analytics.js';
 
 describe('analytics definitions', () => {
+  it('distinguishes unknown model attribution from a known model outside the recognized providers', () => {
+    expect(['gpt-5', 'o3', 'Claude-4', 'gemini', 'GROK', 'phi', 'custom-a', 'Unknown', 'auto'].map(modelProvider))
+      .toEqual(['openai', 'openai', 'anthropic', 'google', 'xai', 'microsoft', 'other', 'unknown', 'unknown']);
+  });
+
   it('keeps all Overview windows in their existing order', () => {
     expect(analyticsTimeWindows.map(({ id }) => id)).toEqual([
       '1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y',

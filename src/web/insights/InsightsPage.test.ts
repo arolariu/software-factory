@@ -38,12 +38,125 @@ const run: ApiDto<'insightsRuns'>['items'][number] = {
   runId: 'run-1', repoId: 'r1', repoName: 'catalog', workItemKey: '42', title: 'Fix pagination',
   issueUrl: 'https://github.com/example/repo/issues/42', state: 'completed', credits: 5.5,
   premiumRequests: 1, unmeasuredSessions: 1, models: ['model-a'], stages: ['review'], updatedAt: '2026-12-03T10:00:00.000Z',
+  selection: { credits: 5.5, sessions: 2, unmeasuredSessions: 1, byModelStage: [
+    { model: 'model-a', stage: 'review', credits: 5.5, sessions: 2, unmeasuredSessions: 1 },
+  ] },
+  wholeRun: { credits: 5.5, sessions: 2, unmeasuredSessions: 1 },
 };
 const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, credits: null,
   averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 };
 
 function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
+
+it('traces a family and day into matching runs, retaining the intersection while resizing and folding', async () => {
+  const queries: URLSearchParams[] = [];
+  const from = '2026-12-11T00:00:00.000Z';
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json({
+      ...summary,
+      modelStages: ['claude-a', 'claude-b'].map((model) => ({ model, stage: 'review', ...aggregate })),
+      timeline: [{ id: from, startAt: from, endAt: '2026-12-11T23:59:59.999Z', label: 'Dec 11', shortLabel: 'Fri',
+        ...aggregate, byStage: [{ stage: 'review', ...aggregate }], byModel: [], byRuntime: [], partial: false }],
+    });
+    queries.push(params(url));
+    return Response.json({ items: [{ ...run, workMode: 'github_managed', credits: 101, unmeasuredSessions: 0,
+      selection: { credits: 1, unmeasuredSessions: 0, sessions: 1, byModelStage: [
+        { model: 'claude-a', stage: 'review', credits: 1, unmeasuredSessions: 0, sessions: 1 },
+      ] }, wholeRun: { credits: 108, sessions: 3, unmeasuredSessions: 0 } }], nextCursor: null });
+  });
+  render();
+  await page.getByRole('button', { name: 'Providers', exact: true }).click();
+  const ribbon = page.getByRole('button', { name: /Filter flow Review to Anthropic/ });
+  (ribbon.element() as SVGElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await page.getByRole('button', { name: /Filter timeline bucket Dec 11/ }).click();
+  await page.getByRole('combobox', { name: 'Filter runtime' }).selectOptions('github_managed');
+  const grid = page.getByRole('table', { name: 'Run contributions' });
+  await expect.element(grid.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  for (const name of ['Selected', 'Range', 'Whole run']) await expect.element(grid.getByRole('columnheader', { name })).toBeVisible();
+  for (const amount of ['1', '101', '108']) await expect.element(grid.getByRole('cell', { name: amount, exact: true })).toBeVisible();
+  await grid.getByRole('button', { name: /Breakdown/ }).click();
+  await expect.element(grid.getByText(/claude-a/)).toBeVisible();
+  const bar = page.getByRole('separator', { name: 'Resize evidence' });
+  (bar.element() as HTMLElement).focus();
+  const height = bar.element().getAttribute('aria-valuenow');
+  await userEvent.keyboard('{ArrowUp}');
+  expect(bar.element().getAttribute('aria-valuenow')).not.toBe(height);
+  await page.getByRole('button', { name: 'Fold evidence' }).click();
+  await expect.element(grid).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Expand evidence' }).click();
+  await expect.element(grid).toBeVisible();
+  expect(queries).toHaveLength(3);
+  expect(Object.fromEntries(queries.at(-1)!)).toMatchObject({ provider: 'anthropic', stage: 'review', from, workMode: 'github_managed' });
+});
+
+it('keeps provider scope explicit in the grid and replaces it when drilling into a model', async () => {
+  await page.viewport(1080, 720);
+  const queries: URLSearchParams[] = [];
+  const models = ['gpt-5', 'gpt-5-mini', 'Unknown'];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json({
+      ...summary, models: models.map((model) => ({ model, ...aggregate })),
+      modelStages: models.map((model) => ({ model, stage: 'review', ...aggregate })),
+    });
+    queries.push(params(url));
+    return Response.json({ items: [{ ...run, selection: { ...run.selection,
+      byModelStage: [{ model: 'gpt-5', stage: 'review', credits: 0, sessions: 1, unmeasuredSessions: 0 }] } }], nextCursor: null });
+  });
+  render();
+  await page.getByRole('button', { name: 'Inspect provider OpenAI' }).click();
+  const drawer = page.getByRole('complementary', { name: /Matching runs/ });
+  await expect.element(drawer.getByText(/Filters: OpenAI/)).toBeVisible();
+  await expect.element(drawer.getByRole('button', { name: 'Show runs for Unknown, Review' })).not.toBeInTheDocument();
+  const breakdown = drawer.getByRole('button', { name: 'Breakdown', exact: true });
+  await breakdown.click();
+  await expect.element(drawer.getByText('gpt-5 · Review · 1 session · 0 credits')).toBeVisible();
+  await breakdown.click();
+  await expect.element(breakdown).toHaveAttribute('aria-expanded', 'false');
+  await drawer.getByRole('button', { name: 'Show runs for gpt-5, Review' }).click();
+  expect(Object.fromEntries(queries.at(-1)!)).toEqual({ range: '7d', model: 'gpt-5', stage: 'review' });
+  await page.getByRole('button', { name: 'Inspect provider OpenAI' }).click();
+  await page.getByLabelText('Filter model').selectOptions('gpt-5-mini');
+  expect(Object.fromEntries(queries.at(-1)!)).toEqual({ range: '7d', model: 'gpt-5-mini', stage: 'review' });
+  await page.getByRole('button', { name: 'Exclude Unknown' }).click();
+  expect(queries.at(-1)!.get('excludeUnknown')).toBe('1');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: /Inspect runs/ }).click();
+  await expect.element(page.getByLabelText('Filter model')).toHaveValue('gpt-5-mini');
+  await page.getByRole('button', { name: 'Restore Unknown' }).click();
+  await page.getByRole('button', { name: 'Inspect provider Unknown' }).click();
+  await page.getByRole('button', { name: 'Exclude Unknown' }).click();
+  expect(queries.at(-1)!.has('provider')).toBe(false);
+});
+
+it('toggles a repeated day and provider ribbon off without changing the selected range', async () => {
+  const from = '2026-12-11T00:00:00.000Z';
+  const queries: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json({
+      ...summary, modelStages: [{ model: 'gpt-5', stage: 'review', ...aggregate }],
+      timeline: [{ id: from, startAt: from, endAt: '2026-12-11T23:59:59.999Z', label: 'Dec 11', shortLabel: 'Fri',
+        ...aggregate, byStage: [{ stage: 'review', ...aggregate }], byModel: [], byRuntime: [], partial: false }],
+    });
+    queries.push(params(url));
+    return Response.json({ items: [run], nextCursor: null });
+  });
+  render();
+  await page.getByRole('button', { name: 'Providers' }).click();
+  const ribbon = page.getByRole('button', { name: /Filter flow Review to OpenAI/ });
+  const day = page.getByRole('button', { name: /Filter timeline bucket Dec 11/ });
+  (ribbon.element() as SVGElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await day.click();
+  expect(queries.at(-1)!.get('from')).toBe(from);
+  await day.click();
+  expect(Object.fromEntries(queries.at(-1)!)).toEqual({ range: '7d', provider: 'openai', stage: 'review' });
+  await expect.element(page.getByRole('button', { name: 'Remove time filter Dec 11' })).not.toBeInTheDocument();
+  (ribbon.element() as SVGElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(Object.fromEntries(queries.at(-1)!)).toEqual({ range: '7d' });
+});
 
 it('opens a chart-driven inspector with exact combined filters and stable focus', async () => {
   const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
@@ -116,7 +229,7 @@ it('shows typed tables, coverage, keyboard drills, combined filters and paginate
   vi.stubGlobal('fetch', fetchMock);
   render({ checkAccess });
   await expect.element(page.getByRole('heading', { name: 'Models by stage' })).toBeVisible();
-  await expect.element(page.getByText('1 runs and 1 sessions have unmeasured costs. Partly measured totals are lower bounds.')).toBeVisible();
+  await expect.element(page.getByText('1 run and 1 session have unmeasured costs. Partly measured totals are lower bounds.')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Drill into model Unknown' })).toBeVisible();
   await page.getByRole('button', { name: 'Check access to unchecked' }).click();
   await vi.waitFor(() => expect(checkAccess).toHaveBeenCalledWith('c2'));
@@ -492,7 +605,7 @@ it('preserves exact cost values, small nonzero values and bucket boundaries', as
   await page.getByRole('region', { name: 'Cost bands' }).getByRole('button', { name: 'Models', exact: true }).click();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
-  expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('li')?.textContent).toContain('≥ 0.000001');
+  await expect.element(page.getByRole('table', { name: 'Run contributions' }).getByRole('cell', { name: '≥ 0.000001' })).toBeVisible();
 });
 
 it('truncates floating-point artifacts without overstating lower bounds or crossing buckets', async () => {
@@ -582,7 +695,7 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
     : Response.json({ ...summary, totals: { ...aggregate, runs: ++reads } }));
   vi.stubGlobal('fetch', fetchMock);
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
+  await expect.element(page.getByText('1 run · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   expect(intervals.mock.calls.some(([, delay]) => delay === 30_000)).toBe(true);
   poll();
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
@@ -710,7 +823,7 @@ it('marks a stalled poll stale during a drill and preserves the drill', async ()
     return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
   }));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
+  await expect.element(page.getByText('1 run · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   poll();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
@@ -744,7 +857,7 @@ it('retries automatically after a stalled poll times out while idle', async () =
   vi.stubGlobal('fetch', vi.fn(async () => ++reads === 2 ? pending.promise
     : Response.json({ ...summary, totals: { ...aggregate, runs: reads } })));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
+  await expect.element(page.getByText('1 run · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   poll();
   expire();
   await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
@@ -769,7 +882,7 @@ it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is
     return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
   }));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
+  await expect.element(page.getByText('1 run · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   if (kind === 'poll') poll();
   else await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   expect(reads).toBe(2);
@@ -827,7 +940,7 @@ it('displays Not measured and exact measured totals, empty model-stage breakdown
   (page.getByRole('button', { name: 'Load more runs' }).element() as HTMLButtonElement).click();
 });
 
-it('covers every matrix tone, stale refresh, and individual filter-chip removal', async () => {
+it('groups models by provider, preserves zero versus missing, and handles stale refresh and filter removal', async () => {
   const matrix = [
     ['null', null],
     ['zero', 0],
@@ -852,9 +965,9 @@ it('covers every matrix tone, stale refresh, and individual filter-chip removal'
   render();
 
   await expect.element(page.getByRole('region', { name: 'Models by stage table' })).toBeVisible();
-  for (const tone of ['unmeasured', 'zero', 'low', 'medium', 'high']) {
-    expect(target.querySelectorAll(`.matrix-cell.${tone}`)).toHaveLength(1);
-  }
+  await expect.element(page.getByRole('button', { name: 'Inspect provider Other' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Drill into null, Review' })).toMatchTextContent('Not measured');
+  await expect.element(page.getByRole('button', { name: 'Drill into zero, Review' })).toMatchTextContent('0');
   const region = page.getByRole('region', { name: 'Models by stage table' }).element() as HTMLElement;
   region.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
   expect(region.scrollLeft).toBe(0);

@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import {
-  analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages,
+  analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages, modelProviders,
 } from '../analytics.js';
 import {
   ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
@@ -248,6 +248,7 @@ const insightsAggregate = object({
   unmeasuredRuns: count,
   unmeasuredSessions: count,
 });
+const insightsStageAggregate = object({ stage: insightsStage, ...insightsAggregate.properties });
 const insightsCostBucketShapes = Type.Tuple([
   object({
     id: Type.Literal(costBuckets[0].id),
@@ -339,7 +340,13 @@ const insightsTopRun = object({
   updatedAt: at,
   stageCredits: Type.Array(insightsStageCredit),
 });
+const contribution = { credits: nullable(credits), sessions: count, unmeasuredSessions: count };
 const insightsRun = object({
+  selection: object({
+    ...contribution,
+    byModelStage: Type.Array(object({ model: nonempty, stage: insightsStage, ...contribution })),
+  }),
+  wholeRun: object(contribution),
   runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
   state: runState, credits: nullable(credits), premiumRequests: nullable(credits),
   unmeasuredSessions: count, models: Type.Array(nonempty), stages: Type.Array(insightsStage),
@@ -351,6 +358,11 @@ const insightsRun = object({
 // A repository a cross-repository read leaves out because its access is unchecked.
 const withheld = object({ id, connectionId: id, name: nonempty, provider });
 const gitSha = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
+const pullFileDigest = Type.String({ pattern: '^[0-9a-f]{64}$' });
+const pullFileContent = Type.Union([
+  object({ state: Type.Literal('text'), text: Type.String({ maxLength: 262144 }) }),
+  object({ state: Type.Union([Type.Literal('unavailable'), Type.Literal('too_large'), Type.Literal('binary'), Type.Literal('removed')]) }),
+]);
 const artifactBranchStatus = Type.Union([
   object({
     connectionId: id,
@@ -764,7 +776,8 @@ export const ApiSchemas = {
     unchecked: Type.Array(withheld),
     totals: insightsAggregate,
     models: Type.Array(object({ model: nonempty, ...insightsAggregate.properties })),
-    stages: Type.Array(object({ stage: insightsStage, ...insightsAggregate.properties })),
+    stages: Type.Array(insightsStageAggregate),
+    attributedStages: Type.Optional(Type.Array(insightsStageAggregate)),
     modelStages: Type.Array(object({
       model: nonempty, stage: insightsStage, ...insightsAggregate.properties,
     })),
@@ -794,6 +807,7 @@ export const ApiSchemas = {
   }),
   insightsRunsQuery: object({
     range: insightsTimeRange,
+    provider: Type.Optional(names(...modelProviders)),
     repoId: Type.Optional(id),
     model: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     stage: Type.Optional(insightsStage),
@@ -892,6 +906,8 @@ export const ApiSchemas = {
   runActivityQuery,
   runActivityEvent,
   runActivity,
+  runPullFileQuery: object({ headSha: gitSha, baseSnapshot: pullFileDigest, fileId: pullFileDigest, fileProof: pullFileDigest }),
+  runPullFile: object({ headSha: gitSha, fileId: pullFileDigest, source: pullFileContent, diff: pullFileContent }),
   runPull: object({
     pull: nullable(object({
       number: count,
@@ -904,11 +920,14 @@ export const ApiSchemas = {
       mergeableState: nullable(text),
       headRef: nonempty,
       baseRef: nonempty,
+      baseSnapshot: Type.Optional(pullFileDigest),
       headSha: nonempty,
       additions: nullable(count),
       deletions: nullable(count),
       changedFiles: nullable(count),
-      files: Type.Array(object({ path: nonempty, previousPath: nullable(nonempty) })),
+      files: Type.Array(object({
+        path: nonempty, previousPath: nullable(nonempty), fileId: Type.Optional(pullFileDigest), fileProof: Type.Optional(pullFileDigest),
+      })),
       filesComplete: Type.Boolean(),
       checks: object({
         passed: count,

@@ -1,37 +1,50 @@
+<script module lang="ts">
+  import { defineQueue } from '../shell/context.js';
+  import type { RunStage } from './control-room-client.js';
+
+  type SortKey = 'progress' | 'updated' | 'credits' | 'newest';
+  const useRunQueue = defineQueue<{
+    stageFilter: RunStage | null; needsOnly: boolean; failedChecksOnly: boolean; maxRoundsOnly: boolean;
+    query: string; sortBy: SortKey; finishedOpen: boolean; selected: string[];
+  }>();
+</script>
+
 <script lang="ts">
   import { SvelteSet } from 'svelte/reactivity';
   import When from '../format/When.svelte';
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
   import { icons } from '../shell/icons.js';
+  import { listKeys } from '../shell/keys.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
     conflictStageLabel, formatCreditsCompact, isMirroredRun, isRunTerminal, mirroredDeviceLabel, pendingFamily,
-    pipelineStages, pullStatusChip, readRunsOverview, runPendingHref, runProgressRank, scopeOverview,
-    type ControlRoomRun, type RunStage, type RunsOverview,
+    activeStages, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref, runProgressRank, scopeOverview, stageOccupancy,
+    type ControlRoomRun, type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { plural, scopeContextLabel } from '../work/scope-sync.js';
   import PiecesBar from './PiecesBar.svelte';
   import { stopRun } from './run-api.js';
 
-  type SortKey = 'progress' | 'updated' | 'credits' | 'newest';
   const shell = useShell();
   const uid = $props.id();
 
   const initial = new URLSearchParams(location.search);
-  let stageFilter = $state<RunStage | null>((initial.get('stage') as RunStage | null) ?? null);
-  let needsOnly = $state(initial.get('needs') === '1');
-  let failedChecksOnly = $state(initial.get('checks') === 'failed');
-  let maxRoundsOnly = $state(initial.get('rounds') === 'max');
-  let query = $state(initial.get('q') ?? '');
-  let sortBy = $state<SortKey>('progress');
-  let finishedOpen = $state(initial.get('finished') === '1');
-
-  const selectedIds = new SvelteSet<string>();
+  const { saved, remember } = useRunQueue(() => ({
+    stageFilter, needsOnly, failedChecksOnly, maxRoundsOnly, query, sortBy, finishedOpen, selected: [...selectedIds],
+  }));
+  let stageFilter = $state<RunStage | null>(saved ? saved.stageFilter : initial.get('stage') as RunStage | null);
+  let needsOnly = $state(saved?.needsOnly ?? initial.get('needs') === '1');
+  let failedChecksOnly = $state(saved?.failedChecksOnly ?? initial.get('checks') === 'failed');
+  let maxRoundsOnly = $state(saved?.maxRoundsOnly ?? initial.get('rounds') === 'max');
+  let query = $state(saved?.query ?? initial.get('q') ?? '');
+  let sortBy = $state<SortKey>(saved?.sortBy ?? 'progress');
+  let finishedOpen = $state(saved?.finishedOpen ?? initial.get('finished') === '1');
+  const selectedIds = new SvelteSet<string>(saved?.selected);
   let confirmingStop = $state(false);
   let stopping = $state(false);
   let bulkNote = $state('');
@@ -46,7 +59,8 @@
     if (!overview || selectedIds.size === 0) return;
     const selectable = new Set(
       overview.runs
-        .filter((run) => !isRunTerminal(run.state) && !isMirroredRun(run.ownership, run.state))
+        .filter((run) => (shell.scope === null || run.repoId === shell.scope) &&
+          !isRunTerminal(run.state) && !isMirroredRun(run.ownership, run.state))
         .map((run) => run.runId),
     );
     for (const id of [...selectedIds]) {
@@ -206,10 +220,7 @@
     {@const scoped = scopeOverview(overview, shell.scope)}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
-    {@const stageCounts = [
-      ...pipelineStages.map((stage) => ({ id: stage.id as RunStage, label: stage.label, count: scoped.inFlight.filter((r) => r.stage === stage.id).length })),
-      { id: 'held' as RunStage, label: 'Held', count: scoped.inFlight.filter((r) => r.stage === 'held').length },
-    ]}
+    {@const stageCounts = stageOccupancy(scoped.inFlight)}
     {@const filtered = filterAndSort(scoped.runs)}
     {@const grouped = partitionRuns(filtered)}
     {@const activeGroups = grouped.active}
@@ -234,11 +245,11 @@
         <span>All active</span>
         <span class="pill-count" data-numeric>{scoped.inFlight.length}</span>
       </button>
-      {#each stageCounts as stage (stage.id)}
+      {#each activeStages as stage (stage.id)}
         <button type="button" class="stage-pill" aria-pressed={stageFilter === stage.id}
           onclick={() => { stageFilter = stageFilter === stage.id ? null : stage.id; }}>
           <span>{stage.label}</span>
-          <span class="pill-count" data-numeric>{stage.count}</span>
+          <span class="pill-count" data-numeric>{stageCounts.get(stage.id)}</span>
         </button>
       {/each}
     </div>
@@ -316,27 +327,26 @@
           </div>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div class="table-wrap compact-list" tabindex="0" role="region" aria-labelledby={`${uid}-g-${group.id}`}>
-            <table class="runs-table" data-numeric>
+            <table class="runs-table active" data-numeric>
               <thead>
                 <tr>
                   <th scope="col" class="sel-col"><span class="sr-only">Select</span></th>
                   <th scope="col">Run</th>
-                  {#if shell.scope === null}<th scope="col">Repository</th>{/if}
-                  <th scope="col">State</th>
-                  <th scope="col">Pieces</th>
-                  <th scope="col">PR</th>
-                  <th scope="col">Checks</th>
-                  <th scope="col">Credits</th>
-                  <th scope="col">Age</th>
-                  <th scope="col">Action</th>
+                  <th scope="col" class="map-col">
+                    <span class="path">{#each pipelineStages as stage (stage.id)}<span>{stage.label}</span>{/each}</span>
+                  </th>
+                  <th scope="col" class="state-col">State</th>
+                  <th scope="col" class="cost-col">Credits</th>
+                  <th scope="col" class="action-col">Action</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody use:listKeys>
                 {#each group.runs as run (run.runId)}
                   {@const firstPending = run.pendingItems[0]}
                   {@const pendingTarget = firstPending ? runPendingHref(run, firstPending) : null}
                   {@const checks = checksSummary(run)}
                   {@const mirroredActive = isMirroredRun(run.ownership, run.state)}
+                  {@const current = pipelineStages.findIndex((stage) => stage.id === run.stage)}
                   <tr class:selected-row={selectedIds.has(run.runId)}>
                     <td class="sel-col">
                       <input type="checkbox" aria-label={`Select run #${run.workItemKey}`}
@@ -344,12 +354,35 @@
                         checked={!mirroredActive && selectedIds.has(run.runId)} onchange={() => toggleSelect(run.runId)} />
                     </td>
                     <td class="title-cell">
-                      <a href={`/runs/${encodeURIComponent(run.runId)}`}>
+                      <a data-row-primary use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>
                         <span class="mono">{`#${run.workItemKey}`}</span>
                         <span>{run.title}</span>
                       </a>
+                      <div class="facts muted">
+                        {#if shell.scope === null}<span>{run.repoName}</span>{/if}
+                        {#if run.pull}
+                          <a href={run.pull.url} target="_blank" rel="noreferrer">{`#${run.pull.number}`}</a>
+                          <span>{pullStatusChip(run.pull.status)}</span>
+                        {/if}
+                        <When at={run.updatedAt} />
+                      </div>
                     </td>
-                    {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
+                    <td class="map-col">
+                      {#if current < 0}
+                        <span class="hold">Held</span>
+                      {:else}
+                        <span class="path track" role="img" aria-label={`Current stage: ${pipelineStages[current]!.label}`}
+                          class:decision={firstPending?.kind === 'decision'}>
+                          {#each pipelineStages as stage, index (stage.id)}
+                            <span class="station" class:reached={index < current}
+                              aria-current={index === current ? 'step' : undefined} title={stage.label}>
+                              <span class="node"></span>
+                              <span class="stage-text">{stage.label}</span>
+                            </span>
+                          {/each}
+                        </span>
+                      {/if}
+                    </td>
                     <td>
                       <StatusChip status={statusFor(run)} />
                       {#if mirroredActive}
@@ -358,19 +391,14 @@
                       {#if run.pendingItems.length > 1}
                         <span class="more-count muted">{`+${run.pendingItems.length - 1} more`}</span>
                       {/if}
+                      <div class="facts muted">
+                        {#if run.pieces.length}<PiecesBar pieces={run.pieces} />{/if}
+                        <span class:failed-checks={checks.failed}>Checks {checks.text}</span>
+                      </div>
                     </td>
-                    <td><PiecesBar pieces={run.pieces} /></td>
-                    <td>
-                      {#if run.pull}
-                        <a href={run.pull.url} target="_blank" rel="noreferrer">{`#${run.pull.number}`}</a>
-                        <span class="muted">{pullStatusChip(run.pull.status)}</span>
-                      {:else}
-                        <span class="muted">—</span>
-                      {/if}
+                    <td class="cost-col" title={run.usage.measured === null ? 'Not yet measured' : undefined}>
+                      <span class="cost-label">Credits </span>{formatCreditsCompact(run.usage)}
                     </td>
-                    <td class:failed-checks={checks.failed}>{checks.text}</td>
-                    <td title={run.usage.measured === null ? 'Not yet measured' : undefined}>{formatCreditsCompact(run.usage)}</td>
-                    <td class="muted"><When at={run.updatedAt} /></td>
                     <td>
                       {#if firstPending && pendingTarget}
                         {@const btnClass = firstPending.kind === 'decision' ? 'primary row-btn' : 'control-link row-btn'}
@@ -380,10 +408,10 @@
                             <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                           </a>
                         {:else}
-                          <a class={btnClass} href={pendingTarget.href}>{firstPending.actionLabel}</a>
+                          <a class={btnClass} use:remember={'action'} href={pendingTarget.href}>{firstPending.actionLabel}</a>
                         {/if}
                       {:else}
-                        <a class="quiet-action row-btn" href={`/runs/${encodeURIComponent(run.runId)}`}>Open</a>
+                        <a class="quiet-action row-btn" use:remember={'action'} href={`/runs/${encodeURIComponent(run.runId)}`}>Open</a>
                       {/if}
                     </td>
                   </tr>
@@ -418,11 +446,11 @@
                     <th scope="col">Finished</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody use:listKeys>
                   {#each groups.finished as run (run.runId)}
                     <tr>
                       <td class="title-cell">
-                        <a href={`/runs/${encodeURIComponent(run.runId)}`}>
+                        <a data-row-primary use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>
                           <span class="mono">{`#${run.workItemKey}`}</span>
                           <span>{run.title}</span>
                         </a>
@@ -453,7 +481,7 @@
 </div>
 
 <style>
-  .runs-page { display: grid; gap: var(--space-4); }
+  .runs-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .cross-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .stage-strip { display: flex; flex-wrap: wrap; gap: var(--space-2); }
@@ -531,23 +559,53 @@
   .collapse-btn svg { inline-size: 16px; block-size: 16px; transform: rotate(-90deg); transition: transform var(--motion); }
   .collapse-btn svg.rotated { transform: none; }
 
-  .table-wrap { overflow-x: auto; }
-  .runs-table { inline-size: 100%; border-collapse: collapse; text-align: left; }
-  .runs-table th, .runs-table td { padding: 6px var(--space-3); border-block-start: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+  .table-wrap { container-type: inline-size; }
+  .runs-table { inline-size: 100%; border-collapse: collapse; text-align: left; overflow-wrap: anywhere; }
+  .runs-table.active { table-layout: fixed; }
+  .runs-table th, .runs-table td { padding: 6px; border-block-start: 1px solid var(--line); vertical-align: middle; }
   .runs-table thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
   .runs-table tbody tr:hover { background: var(--quiet); }
   .runs-table tbody tr.selected-row { background: var(--selection); }
   .sel-col { inline-size: 32px; }
   .sel-col input { min-height: auto; inline-size: 16px; block-size: 16px; margin: 0; }
-  .title-cell { min-inline-size: 200px; max-inline-size: 340px; }
-  .title-cell a { display: flex; align-items: baseline; gap: var(--space-2); color: var(--ink); font-weight: 600; text-decoration: none; }
-  .title-cell a span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title-cell > a { display: flex; align-items: baseline; gap: var(--space-2); color: var(--ink); font-weight: 600; text-decoration: none; }
+  .facts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-2); font-size: var(--text-label); margin-block-start: 3px; }
+  .map-col { inline-size: 38%; }
+  .state-col { inline-size: 16%; }
+  .cost-col { inline-size: 8%; text-align: end; }
+  .action-col { inline-size: 13%; }
+  .path { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); text-align: center; align-items: center; }
+  .station { position: relative; display: grid; justify-items: center; color: var(--line); }
+  .station::before { content: ''; position: absolute; inset: 6px 0 auto; block-size: 2px; background: currentColor; }
+  .station:first-child::before { inset-inline-start: 50%; }
+  .station:last-child::before { inset-inline-end: 50%; }
+  .station.reached { color: var(--action); }
+  .station[aria-current]::after { content: ''; position: absolute; inset: 6px 50% auto 0; block-size: 2px; background: var(--action); }
+  .station:first-child::after { display: none; }
+  .node { z-index: 1; margin: 3px; inline-size: 8px; block-size: 8px; border-radius: 50%; border: 1px solid var(--stroke); background: var(--surface); }
+  .reached .node { border-color: var(--action); background: var(--action); }
+  [aria-current] .node { margin: 0; inline-size: 14px; block-size: 14px; border: 3px solid var(--action); }
+  .decision [aria-current] .node { margin: 1px; inline-size: 12px; block-size: 12px; border: 2px solid var(--amber-ink); border-radius: 2px; transform: rotate(45deg); background: var(--amber-fill); }
+  .hold { display: flex; align-items: center; gap: var(--space-3); color: var(--muted); }
+  .hold::before, .hold::after { content: ''; flex: 1; border-block-start: 1px dashed var(--stroke); }
+  .stage-text, .cost-label { display: none; }
   .title-cell a:hover { color: var(--link); text-decoration: underline; }
   .mono { font: var(--text-label)/1.4 var(--mono); color: var(--muted); flex: none; }
-  .repo-cell { max-inline-size: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .repo-cell { max-inline-size: 150px; }
   .more-count { margin-inline-start: var(--space-1); font-size: var(--text-label); }
   .failed-checks { color: var(--red-ink); font-weight: 600; }
-  .row-btn { font-size: var(--text-label); padding-inline: var(--space-3); white-space: nowrap; }
+  .row-btn { font-size: var(--text-label); padding-inline: var(--space-2); white-space: normal; text-align: center; max-inline-size: 100%; }
   .ext-icon { inline-size: 13px; block-size: 13px; }
+  @container (max-width: 800px) {
+    .runs-table, tbody { display: block; }
+    thead { position: absolute; clip-path: inset(50%); inline-size: 1px; overflow: hidden; }
+    tr { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-3); border-block-start: 1px solid var(--line); }
+    .runs-table td { padding: 0; border: 0; inline-size: auto; min-inline-size: 0; }
+    .runs-table .title-cell { flex: 1 1 calc(100% - 36px); }
+    .runs-table .map-col { flex-basis: 100%; }
+    .cost-col { margin-inline-start: auto; }
+    .cost-label, [aria-current] .stage-text { display: inline; color: var(--muted); font-size: var(--text-label); }
+    .path { align-items: start; }
+  }
   @media (prefers-reduced-motion: reduce) { .collapse-btn svg { transition: none; } }
 </style>

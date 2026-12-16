@@ -1,6 +1,6 @@
 export type IconName =
   | 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings'
-  | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop';
+  | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop' | 'keyboard';
 
 // Path data for a 24 × 24 view box, drawn at 16px with 1.5px round strokes.
 export const icons: Record<IconName, string> = {
@@ -19,6 +19,7 @@ export const icons: Record<IconName, string> = {
   settings: 'M4 7h16M4 17h16M9 4v6m6 4v6',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4',
   menu: 'M4 6h16M4 12h16M4 18h16',
+  keyboard: 'M3 5h18v14H3zM6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8',
   chevron: 'm6 9 6 6 6-6',
   check: 'm5 12 5 5L20 7',
   plus: 'M12 5v14M5 12h14',

@@ -54,8 +54,8 @@ const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const itemPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 const withoutBom = (text: string) => text.replace(/^\uFEFF/, '');
-const textInvalid = (text: string) => !text.isWellFormed() || /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text);
-const countHidden = (text: string) => text.match(hiddenCharacter)?.length ?? 0;
+export const textInvalid = (text: string) => !text.isWellFormed() || /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text);
+export const countHidden = (text: string) => text.match(hiddenCharacter)?.length ?? 0;
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
 
 export function agentGitPath(name: string, origin: 'builtin' | 'owner'): string {

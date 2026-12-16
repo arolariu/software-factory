@@ -137,6 +137,21 @@ it('reports unreadable work items, stale pulls, renamed UI files, parent-inherit
   expect(await visualEvidenceProblem(ctx, pull)).toContain('reduce the pull request size');
 });
 
+it('records zero successes on a piece when all its checks were skipped or neutral', async () => {
+  const { ctx, ports } = fixture();
+  ctx.store.createPieces(ctx.run.id, {
+    summary: 'Checks test.',
+    pieces: [{ id: 'p1', title: 'Task', scope: 'Do work.', acceptanceChecks: ['Done'], dependsOn: [] }],
+  });
+  const pull = ports.state.pulls[0]!;
+  ports.state.checkRuns.set(pull.headSha, [
+    { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
+    { name: 'analysis', status: 'completed', conclusion: 'neutral', url: null },
+  ]);
+  await readChecks(ctx, ctx.store.pieces(ctx.run.id)[0]!, pull);
+  expect(ctx.store.pieces(ctx.run.id)[0]).toMatchObject({ checks: 'passed', checksPassed: 0, checksTotal: 2 });
+});
+
 it('records, preserves, and clears approval gates in readChecks()', async () => {
   const { ctx, ports } = fixture();
   const plan: Plan = {

@@ -163,6 +163,7 @@ export interface ByocRunPorts {
   getRunContext?(runId: string, sessionRowId: string, role: ByocLeaseRole): Record<string, unknown> | null;
   recordProgress?(runId: string, sessionRowId: string, status: string): void;
   recordFinding?(runId: string, sessionRowId: string, finding: ByocFindingInput): void;
+  runInTransaction?<T>(fn: () => T): T;
   appendSessionEvent?(input: ByocSessionEventInput): void;
   recordUsage?(input: ByocUsageReportInput): void;
   confirmPush?(input: ByocGitPushedInput): void;
@@ -1294,6 +1295,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
                   ...(ev.parentEventId !== undefined ? { parentEventId: ev.parentEventId } : {}),
                 });
               },
+              runPorts?.runInTransaction,
             )!;
             gateway.send(connId, jsonRpcResult(parsed.id, processed));
             return;

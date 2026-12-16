@@ -1,3 +1,18 @@
+<script module lang="ts">
+  interface AgentFields {
+    mode: 'structured' | 'raw'; rawMd: string; name: string; description: string; phase: AgentPhase;
+    modelMode: 'factory' | 'custom'; customModel: string; skillsText: string; toolsText: string; body: string; note: string;
+  }
+  export class AgentBuffer {
+    readonly fields: AgentFields;
+    readonly agentMd: string;
+    constructor(fields: AgentFields, agentMd: string) {
+      this.fields = fields;
+      this.agentMd = agentMd;
+    }
+  }
+</script>
+
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import {
@@ -19,6 +34,8 @@
     lockName = false,
     allowGeneration = false,
     focusGeneration = false,
+    buffer,
+    onleave,
     submitLabel = 'Save',
     onsave,
     oncancel,
@@ -29,6 +46,8 @@
     lockName?: boolean;
     allowGeneration?: boolean;
     focusGeneration?: boolean;
+    buffer?: AgentBuffer | undefined;
+    onleave?: (buffer: AgentBuffer) => void;
     submitLabel?: string;
     onsave: (agentMd: string, note: string) => void;
     oncancel: () => void;
@@ -79,19 +98,9 @@
   let generationStatus = $state('');
   let generationError = $state('');
   let generationFields = $state<string[]>([]);
-  let previousDraft = $state<{
-    mode: 'structured' | 'raw';
-    rawMd: string;
-    name: string;
-    description: string;
-    phase: AgentPhase;
-    modelMode: 'factory' | 'custom';
-    customModel: string;
-    skillsText: string;
-    toolsText: string;
-    body: string;
-    note: string;
-  } | undefined>();
+  let previousDraft = $state<AgentFields>();
+  // svelte-ignore state_referenced_locally (A buffer is a one-time snapshot, not a live binding.)
+  if (buffer) restore(buffer.fields);
   let destroyed = false;
 
   const generationProblems: Record<string, string> = {
@@ -108,6 +117,9 @@
   onDestroy(() => {
     destroyed = true;
     generationController?.abort();
+    onleave?.(new AgentBuffer({
+      mode, rawMd, name, description, phase, modelMode, customModel, skillsText, toolsText, body, note,
+    }, currentAgentMd()));
   });
 
   $effect(() => {
@@ -213,7 +225,7 @@
     generationStatus = 'Generation cancelled. Your description and draft are unchanged.';
   }
 
-  function undoGeneration(draft: NonNullable<typeof previousDraft>) {
+  function restore(draft: AgentFields) {
     mode = draft.mode;
     rawMd = draft.rawMd;
     name = draft.name;
@@ -225,6 +237,10 @@
     toolsText = draft.toolsText;
     body = draft.body;
     note = draft.note;
+  }
+
+  function undoGeneration(draft: AgentFields) {
+    restore(draft);
     previousDraft = undefined;
     modeError = [];
     generationStatus = 'Restored the draft from before the latest AI replacement.';

@@ -22,26 +22,24 @@ afterEach(async () => {
   target.remove();
 });
 
-it('lists shortcuts in on, modifier, and off modes and links to Settings', async () => {
+it('changes shortcut mode without leaving the reference dialog', async () => {
   app = mount(ShortcutsDialog, { target, props: { open: true } });
   const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   await expect.element(dialog).toBeVisible();
   await expect.element(dialog.getByText('G then O, R, I, P or N', { exact: true })).toBeVisible();
   await expect.element(dialog.getByText('In lists', { exact: true })).toBeVisible();
-  await expect.element(dialog.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
-
-  shortcuts.set('modifier');
+  await dialog.getByRole('radio', { name: /^Require Alt/ }).click();
   await expect.element(dialog.getByText('Alt G then Alt O, R, I, P or N', { exact: true })).toBeVisible();
-  await expect.element(dialog.getByText('Alt R', { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText('Alt R', { exact: true }).first()).toBeVisible();
 
-  shortcuts.set('off');
+  await dialog.getByRole('radio', { name: /^Off/ }).click();
   await expect.element(dialog.getByText('Single-key shortcuts are off.', { exact: true })).toBeVisible();
 
   await userEvent.keyboard('{Escape}');
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
-it('stays closed when open is false, closes via Close button, backdrop click, or Settings link, and handles non-HTMLElement focus', async () => {
+it('stays closed when open is false, closes via Close button or backdrop, and handles non-HTMLElement focus', async () => {
   app = mount(ShortcutsDialog, { target, props: { open: false } });
   await tick();
   expect((target.querySelector('dialog') as HTMLDialogElement).open).toBe(false);
@@ -52,10 +50,6 @@ it('stays closed when open is false, closes via Close button, backdrop click, or
   svg.setAttribute('tabindex', '0');
   document.body.append(svg);
   svg.focus();
-  const stopNav = (event: MouseEvent) => {
-    if ((event.target as Element | null)?.closest('a')) event.preventDefault();
-  };
-  document.addEventListener('click', stopNav);
   try {
     app = mount(ShortcutsDialog, { target, props: { open: true } });
     const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
@@ -72,15 +66,7 @@ it('stays closed when open is false, closes via Close button, backdrop click, or
     await expect.element(dialog).toBeVisible();
     (target.querySelector('dialog') as HTMLDialogElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await expect.element(dialog).not.toBeInTheDocument();
-    await unmount(app);
-
-    // Settings link closes.
-    app = mount(ShortcutsDialog, { target, props: { open: true } });
-    await expect.element(dialog).toBeVisible();
-    await dialog.getByRole('link', { name: 'Settings', exact: true }).click();
-    await expect.element(dialog).not.toBeInTheDocument();
   } finally {
-    document.removeEventListener('click', stopNav);
     svg.remove();
   }
 });

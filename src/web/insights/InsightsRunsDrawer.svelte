@@ -1,6 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { CostBucketId } from '../../shared/analytics.js';
+  import { modelProvider, type CostBucketId } from '../../shared/analytics.js';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { keyboardScroll } from '../shell/keys.js';
+  import { plural } from '../work/scope-sync.js';
   import { trackAction } from '../telemetry/actions.js';
   import {
     formatCredits,
@@ -8,8 +11,10 @@
     formatValue,
     outcomeTone,
     runtimeNames,
-    stageColors,
     stageNames,
+    withoutFilter,
+    type filterChips,
+    type FilterDimension,
     type InsightsFilter,
     type InsightsRun,
     type InsightsSummary,
@@ -26,6 +31,8 @@
     stale,
     hasPage,
     highlightRunId,
+    remember,
+    chips,
     onClose,
     onSelectFilter,
     onLoadMore,
@@ -42,6 +49,8 @@
     stale: boolean;
     hasPage: boolean;
     highlightRunId: string | null;
+    remember: (link: HTMLAnchorElement) => { destroy(): void };
+    chips: ReturnType<typeof filterChips>;
     onClose: () => void;
     onSelectFilter: (next: InsightsFilter) => void | Promise<void>;
     onLoadMore: () => void;
@@ -50,6 +59,10 @@
   } = $props();
 
   const uid = $props.id();
+  let folded = $state(false);
+  let height = $state(306);
+  let viewport = $state(720);
+  let expandedRun = $state<string | null>(null);
   let staleRefresh = $state<HTMLButtonElement>();
   let loadMoreButton = $state<HTMLButtonElement>();
   let clearButton = $state<HTMLButtonElement>();
@@ -65,25 +78,20 @@
     }
   });
 
-  const selectedBucket = $derived(summary.costBuckets.find((b) => b.id === filter.bucket)?.label ?? null);
-  const breakdown = $derived(
-    filter.bucket
-      ? []
-      : summary.modelStages.filter((row) =>
-        (filter.model === undefined || row.model === filter.model) &&
-        (filter.stage === undefined || row.stage === filter.stage)),
-  );
+  const breakdown = $derived(summary.modelStages.filter((row) =>
+    (filter.provider === undefined || modelProvider(row.model) === filter.provider) &&
+    (filter.model === undefined || row.model === filter.model) &&
+    (filter.stage === undefined || row.stage === filter.stage)));
   const orderedItems = $derived.by(() => {
     if (!highlightRunId) return items;
     const hit = items.find((r) => r.runId === highlightRunId);
     if (!hit) return items;
     return [hit, ...items.filter((r) => r.runId !== highlightRunId)];
   });
-  const maxItemCredits = $derived(Math.max(1, ...orderedItems.map((r) => r.credits ?? 0)));
   const totalLoadedCredits = $derived(
-    orderedItems.reduce<number | null>((sum, r) => r.credits === null ? sum : (sum ?? 0) + r.credits, null),
+    orderedItems.reduce<number | null>((sum, r) => r.selection?.credits == null ? sum : (sum ?? 0) + r.selection.credits, null),
   );
-  const totalLoadedUnmeasured = $derived(orderedItems.reduce((sum, r) => sum + r.unmeasuredSessions, 0));
+  const totalLoadedUnmeasured = $derived(orderedItems.reduce((sum, r) => sum + (r.selection?.unmeasuredSessions ?? 0), 0));
 
   function stageLabel(stage: string): string {
     return stageNames[stage] ?? stage;
@@ -92,6 +100,7 @@
   function changeDimension(dimension: keyof InsightsFilter, event: Event) {
     const selected = (event.currentTarget as HTMLSelectElement).value;
     const next: InsightsFilter = { ...filter };
+    if (dimension === 'model' && selected) delete next.provider;
     if (selected === '') {
       delete next[dimension];
     } else if (dimension === 'bucket') {
@@ -105,15 +114,8 @@
     }, () => onSelectFilter(next));
   }
 
-  async function removeDimension(dimension: keyof InsightsFilter | 'time'): Promise<void> {
-    const next: InsightsFilter = { ...filter };
-    if (dimension === 'time') {
-      delete next.from;
-      delete next.to;
-      delete next.timeLabel;
-    } else {
-      delete next[dimension];
-    }
+  async function removeDimension(dimension: FilterDimension): Promise<void> {
+    const next = withoutFilter(filter, dimension);
     void trackAction('ui.action.insights.filter_change', {
       'ui.component': 'InsightsRunsDrawer',
       'operation.name': `remove_${String(dimension)}`,
@@ -123,70 +125,57 @@
     target?.focus();
   }
 
-  function keyboardScroll(node: HTMLElement) {
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
-      event.preventDefault();
-    };
-    node.addEventListener('keydown', onKeydown);
-    return { destroy: () => node.removeEventListener('keydown', onKeydown) };
-  }
 </script>
 
+<svelte:window bind:innerHeight={viewport} />
+
 {#if open}
-  <aside class="drawer" aria-labelledby={`${uid}-runs`} aria-busy={loading}>
+  <aside class="drawer" class:folded aria-labelledby={`${uid}-runs`} aria-busy={loading}
+    style:block-size={folded ? 'auto' : `${height}px`}>
+    {#if !folded}
+      <PaneDivider label="Resize evidence" axis="y" value={height} initial={306} min={Math.min(196, viewport / 2)}
+        max={Math.floor(viewport * .68)} endPane={`${uid}-grid`} onResize={(size) => { height = size; }} />
+    {/if}
     <header class="drawer-head">
       <div class="drawer-title">
-        <h2 id={`${uid}-runs`}>Matching runs{#if hasPage} ({orderedItems.length}{nextCursor ? '+' : ''}){/if}</h2>
-        <p class="muted" data-numeric>
-          {`Filters: ${filter.model ?? 'All models'} · ${filter.stage ? stageLabel(filter.stage) : 'All stages'} · ${selectedBucket ?? 'All costs'}`}
-          {#if filter.timeLabel} · {filter.timeLabel}{/if}
-          {#if filter.workMode} · {runtimeNames[filter.workMode]}{/if}
-          {#if filter.state} · {outcomeTone(filter.state).label}{/if}
-        </p>
+        <h2 id={`${uid}-runs`}>Matching runs{#if hasPage}{` (${orderedItems.length}${nextCursor ? '+' : ''})`}{/if}</h2>
+        {#if !folded}<p class="muted" data-numeric>
+          {chips.length ? `Filters: ${chips.map((chip) => chip.value).join(' · ')}` : 'All runs in range'}
+        </p>{/if}
       </div>
       <div class="head-right">
         {#if hasPage && totalLoadedCredits !== null}
-          <span class="loaded-total" data-numeric>{formatCreditsCompact(totalLoadedCredits, totalLoadedUnmeasured)} cr</span>
+          <span class="loaded-total" data-numeric>Selected · loaded rows: {formatCreditsCompact(totalLoadedCredits, totalLoadedUnmeasured)} cr</span>
         {/if}
+        <button type="button" aria-expanded={!folded} onclick={() => { folded = !folded; }}>{folded ? 'Expand evidence' : 'Fold evidence'}</button>
         <button type="button" class="quiet-action" onclick={onClose}>Close</button>
       </div>
     </header>
 
+    {#if !folded}
+    <div class="drawer-scroll" id={`${uid}-grid`}>
     <div class="drawer-controls">
       <div class="chips-bar">
         <div class="active-filters" role="group" aria-label="Active run filters">
-          {#if filter.timeLabel}
-            <button type="button" class="filter-chip" aria-label={`Remove time filter ${filter.timeLabel}`}
-              onclick={() => void removeDimension('time')}><span>Time: {filter.timeLabel}</span><span aria-hidden="true">Remove</span></button>
-          {/if}
-          {#if filter.model}
-            <button type="button" class="filter-chip" aria-label={`Remove model filter ${filter.model}`}
-              onclick={() => void removeDimension('model')}><span>Model: {filter.model}</span><span aria-hidden="true">Remove</span></button>
-          {/if}
-          {#if filter.stage}
-            <button type="button" class="filter-chip" aria-label={`Remove stage filter ${stageLabel(filter.stage)}`}
-              onclick={() => void removeDimension('stage')}><span>Stage: {stageLabel(filter.stage)}</span><span aria-hidden="true">Remove</span></button>
-          {/if}
-          {#if filter.bucket && selectedBucket}
-            <button type="button" class="filter-chip" aria-label={`Remove cost filter ${selectedBucket}`}
-              onclick={() => void removeDimension('bucket')}><span>Cost: {selectedBucket}</span><span aria-hidden="true">Remove</span></button>
-          {/if}
-          {#if filter.workMode}
-            <button type="button" class="filter-chip" aria-label={`Remove runtime filter ${runtimeNames[filter.workMode]}`}
-              onclick={() => void removeDimension('workMode')}><span>Runtime: {runtimeNames[filter.workMode]}</span><span aria-hidden="true">Remove</span></button>
-          {/if}
-          {#if filter.state}
-            <button type="button" class="filter-chip" aria-label={`Remove outcome filter ${outcomeTone(filter.state).label}`}
-              onclick={() => void removeDimension('state')}><span>Outcome: {outcomeTone(filter.state).label}</span><span aria-hidden="true">Remove</span></button>
-          {/if}
+          {#each chips as chip (chip.dimension)}
+            <button type="button" class="filter-chip" aria-label={`Remove ${chip.label.toLowerCase()} filter ${chip.value}`}
+              onclick={() => void removeDimension(chip.dimension)}>
+              <span>{`${chip.label}: ${chip.value}`}</span><span aria-hidden="true">Remove</span>
+            </button>
+          {/each}
         </div>
         <button type="button" class="quiet-action" bind:this={clearButton}
           onclick={() => void trackAction('ui.action.insights.filter_change', { 'ui.component': 'InsightsRunsDrawer', 'operation.name': 'clear' }, () => onSelectFilter({}))}>Clear filters</button>
       </div>
 
       <div class="filter-rail">
+        <div class="filter-field">
+          <label for={`${uid}-runtime`}>Filter runtime</label>
+          <select id={`${uid}-runtime`} value={filter.workMode ?? ''} onchange={(event) => changeDimension('workMode', event)}>
+            <option value="">All runtimes</option>
+            {#each Object.entries(runtimeNames) as [mode, name]}<option value={mode}>{name}</option>{/each}
+          </select>
+        </div>
         <div class="filter-field">
           <label for={`${uid}-model-filter`}>Filter model</label>
           <select id={`${uid}-model-filter`} bind:this={modelFilter} value={filter.model ?? ''} onchange={(event) => changeDimension('model', event)}>
@@ -211,14 +200,13 @@
       </div>
     </div>
 
-    <div class="drawer-scroll">
-      {#if filter.model || filter.stage}
+      {#if filter.model || filter.stage || filter.provider}
         {#if filter.bucket}
           <p class="breakdown-note muted">The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.</p>
         {:else}
           <section class="breakdown" aria-labelledby={`${uid}-breakdown`}>
             <div class="subsection-head">
-              <h3 id={`${uid}-breakdown`}>Selected model and stage breakdown</h3>
+              <h3 id={`${uid}-breakdown`}>Model and stage reference · entire range</h3>
               <span class="muted">{`${breakdown.length} ${breakdown.length === 1 ? 'combination' : 'combinations'}`}</span>
             </div>
             {#if breakdown.length === 0}
@@ -245,7 +233,7 @@
                         <th scope="row">
                           <button type="button" class="table-action"
                             aria-label={`Show runs for ${row.model}, ${stageLabel(row.stage)}`}
-                            onclick={() => void trackAction('ui.action.insights.filter_change', { 'ui.component': 'InsightsRunsDrawer', 'operation.name': 'breakdown' }, () => onSelectFilter({ model: row.model, stage: row.stage }))}>
+                            onclick={() => void trackAction('ui.action.insights.filter_change', { 'ui.component': 'InsightsRunsDrawer', 'operation.name': 'breakdown' }, () => onSelectFilter({ ...withoutFilter(filter, 'provider'), model: row.model, stage: row.stage }))}>
                             {`${row.model} · ${stageLabel(row.stage)}`}
                           </button>
                         </th>
@@ -283,35 +271,42 @@
         {/if}
         {#if hasPage && orderedItems.length === 0}<p class="empty-copy">No matching runs.</p>{/if}
         {#if orderedItems.length > 0}
-          <ul class="run-list">
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to scrollable evidence.) -->
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Contribution grid" use:keyboardScroll>
+          <table class="run-list" data-numeric aria-label="Run contributions">
+            <thead><tr>
+              <th scope="col">Run</th><th scope="col">Repository</th><th scope="col">Outcome</th>
+              <th scope="col">Selected</th><th scope="col">Range</th><th scope="col">Whole run</th><th scope="col">Evidence</th>
+            </tr></thead>
+            <tbody>
             {#each orderedItems as run (run.runId)}
               {@const tone = outcomeTone(run.state)}
               {@const highlighted = highlightRunId === run.runId}
-              <li class="run-row" class:highlighted>
-                <div class="run-row-top">
-                  <a class="run-link" href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title || run.workItemKey}</a>
-                  <strong class="run-credits" data-numeric>{formatCredits(run.credits, run.unmeasuredSessions)}</strong>
-                </div>
-                <div class="run-row-meta">
-                  <span class={`state-pill pill-${tone.pill}`}>{run.state}</span>
-                  <span>{run.repoName}</span>
-                  {#if run.workMode}<span>{runtimeNames[run.workMode]}</span>{/if}
-                  <span data-numeric>{run.unmeasuredSessions} unmeasured</span>
-                </div>
-                {#if run.stageCredits && run.stageCredits.length > 0 && (run.credits ?? 0) > 0}
-                  <div class="stage-bar" aria-hidden="true">
-                    {#each run.stageCredits as seg (seg.stage)}
-                      {@const pct = ((seg.credits ?? 0) / maxItemCredits) * 100}
-                      {#if pct > 0}
-                        <span style:width={`${pct}%`} style:background={stageColors[seg.stage] ?? '#5a6a8a'}
-                          title={`${stageLabel(seg.stage)}: ${formatCredits(seg.credits, seg.unmeasuredSessions)} AI credits`}></span>
-                      {/if}
+              <tr class="run-row" class:highlighted>
+                <th scope="row"><a class="run-link" use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title || run.workItemKey}</a></th>
+                <td>{run.repoName}</td>
+                <td><span class={`state-pill pill-${tone.pill}`}>{tone.label}</span></td>
+                <td><strong>{run.selection ? formatCredits(run.selection.credits, run.selection.unmeasuredSessions) : 'Unavailable'}</strong></td>
+                <td>{formatCredits(run.credits, run.unmeasuredSessions)}</td>
+                <td>{run.wholeRun ? formatCredits(run.wholeRun.credits, run.wholeRun.unmeasuredSessions) : 'Unavailable'}</td>
+                <td><button type="button" class="quiet-action" aria-expanded={expandedRun === run.runId}
+                  onclick={() => { expandedRun = expandedRun === run.runId ? null : run.runId; }}>Breakdown</button></td>
+              </tr>
+              {#if expandedRun === run.runId}
+                <tr><td colspan="7">
+                  <div class="run-row-meta">
+                    {#if run.workMode}<strong>{runtimeNames[run.workMode]}</strong>{/if}
+                    <span>{`${run.unmeasuredSessions} unmeasured in range`}</span>
+                    {#each run.selection?.byModelStage ?? [] as seg}
+                      <span>{`${seg.model} · ${stageLabel(seg.stage)} · ${plural(seg.sessions, 'session', 'sessions')} · ${formatCredits(seg.credits, seg.unmeasuredSessions)} credits`}</span>
                     {/each}
                   </div>
+                </td></tr>
                 {/if}
-              </li>
             {/each}
-          </ul>
+            </tbody>
+          </table>
+          </div>
         {/if}
       </section>
     </div>
@@ -328,6 +323,7 @@
         {#if nextCursor === null}<span class="muted">No more runs.</span>{/if}
       </footer>
     {/if}
+    {/if}
   </aside>
 {/if}
 
@@ -339,18 +335,17 @@
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    box-shadow: -4px 4px 18px rgba(36, 41, 73, 0.08);
+    box-shadow: 0 -4px 16px rgba(36, 41, 73, 0.1);
     overflow: hidden;
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
   }
-  @media (min-width: 860px) {
-    .drawer {
-      position: sticky;
-      inset-block-start: var(--space-3);
-      max-block-size: calc(100vh - 76px);
-    }
-  }
+  .drawer > :global([role='separator']) { flex: none; }
+  .folded .drawer-head { border: none; }
   .drawer-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--space-3);
@@ -361,7 +356,7 @@
   .drawer-title { min-inline-size: 0; }
   .drawer-head h2 { margin: 0; font-size: var(--text-section); line-height: 1.3; }
   .drawer-head p { margin: 2px 0 0; font-size: var(--text-label); overflow-wrap: anywhere; }
-  .head-right { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+  .head-right { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .loaded-total { font-size: var(--text-label); font-weight: 700; color: var(--ink); white-space: nowrap; }
   .drawer-controls {
     display: grid;
@@ -380,18 +375,20 @@
     max-inline-size: 100%;
     padding: 0 var(--space-2);
     border-color: color-mix(in srgb, var(--action) 48%, var(--line));
-    border-radius: 99px;
+    border-radius: var(--radius);
     background: var(--selection);
     color: var(--action-hover);
     font-size: var(--text-label);
   }
   .filter-chip span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .filter-chip span:last-child { font-weight: 450; text-decoration: underline; text-underline-offset: .16em; }
-  .filter-rail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+  .filter-rail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
   .filter-field { display: grid; gap: 3px; min-inline-size: 0; }
   .filter-field label { color: var(--muted); font-size: var(--text-label); font-weight: 650; }
   .filter-field select { inline-size: 100%; min-inline-size: 0; }
-  .drawer-scroll { flex: 1; overflow-y: auto; min-block-size: 0; }
+  .drawer-scroll { display: flex; flex-direction: column; flex: 1; overflow-y: auto; min-block-size: 0; }
+  .drawer-scroll > * { flex: none; }
+  .run-results { order: -1; }
   .breakdown { border-block-end: 1px solid var(--line); }
   .breakdown-note { margin: 0; padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--line); font-size: var(--text-label); }
   .subsection-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--surface); border-block-end: 1px solid var(--line); }
@@ -404,25 +401,28 @@
   .drill-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-end: 1px solid color-mix(in srgb, var(--red-ink) 35%, transparent); background: var(--red-fill); color: var(--red-ink); }
   .drill-error p { margin: 0; }
   .empty-copy { margin: 0; padding: var(--space-4); color: var(--muted); }
-  .run-list { list-style: none; margin: 0; padding: 0; }
-  .run-row { display: grid; gap: 5px; padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--line); }
+  .run-list :is(td, th) { white-space: normal; overflow-wrap: anywhere; padding-block: 3px; }
+  .run-list :is(td, th):nth-child(n+4) { text-align: end; white-space: nowrap; }
+  .run-list td[colspan] { background: var(--canvas); }
+  .run-row { border-block-end: 1px solid var(--line); }
   .run-row:hover { background: var(--quiet); }
   .run-row.highlighted { background: var(--selection); }
-  .run-row-top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
   .run-link { font-weight: 700; color: var(--link); text-decoration: none; overflow-wrap: anywhere; }
   .run-link:hover { text-decoration: underline; }
-  .run-credits { white-space: nowrap; font-size: var(--text-body); }
   .run-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--text-label); color: var(--muted); }
-  .state-pill { display: inline-flex; padding: 1px 6px; border-radius: var(--radius); font-size: var(--text-label); font-weight: 650; }
+  .state-pill { display: inline-flex; white-space: nowrap; padding: 1px 6px; border-radius: var(--radius); font-size: var(--text-label); font-weight: 650; }
   .pill-green { background: var(--green-fill); color: var(--green-ink); }
   .pill-blue { background: var(--blue-fill); color: var(--blue-ink); }
   .pill-slate { background: var(--slate-fill); color: var(--slate-ink); }
   .pill-amber { background: var(--amber-fill); color: var(--amber-ink); }
   .pill-red { background: var(--red-fill); color: var(--red-ink); }
-  .stage-bar { display: flex; block-size: 6px; border-radius: 2px; overflow: hidden; background: var(--quiet); gap: 1px; }
   .drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }
   .drawer-foot button[aria-disabled='true'] { color: var(--muted); background: var(--quiet); cursor: not-allowed; }
-  @media (max-width: 520px) {
-    .filter-rail { grid-template-columns: 1fr; }
+  @media (max-width: 680px), (max-height: 510px) {
+    .filter-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .drawer-head p, .loaded-total { display: none; }
+    .drawer:not(.folded) { overflow: auto; }
+    .drawer-scroll { overflow: visible; flex: none; }
+    .head-right { gap: 0; }
   }
 </style>
