@@ -113,7 +113,7 @@
   let AgentsPage = $state<typeof import('../slices/agents/AgentsPage.svelte').default | null>(null);
   let SkillsPage = $state<typeof import('../slices/skills/SkillsPage.svelte').default | null>(null);
   let McpServersPage = $state<typeof import('../slices/mcp-servers/McpServersPage.svelte').default | null>(null);
-  let RunnersPage = $state<typeof import('../settings/RunnersPage.svelte').default | null>(null);
+  let RunnersPage = $state<typeof import('../slices/runners/RunnersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
@@ -535,7 +535,7 @@
     if (route.page === 'agents' && !AgentsPage) void import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
     if (route.page === 'skills' && !SkillsPage) void import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
     if (route.page === 'mcp-servers' && !McpServersPage) void import('../slices/mcp-servers/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
-    if (route.page === 'runners' && !RunnersPage) void import('../settings/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
+    if (route.page === 'runners' && !RunnersPage) void import('../slices/runners/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
   });
 
   $effect(() => {

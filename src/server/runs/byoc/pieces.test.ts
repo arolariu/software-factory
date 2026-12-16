@@ -1,6 +1,6 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ByocLeaseRecord, NewByocLeaseInput } from '../../byoc/leases.js';
+import type { ByocLeaseRecord, NewByocLeaseInput } from '../../slices/runners/module.js';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore } from '../../persistence/run-store.js';

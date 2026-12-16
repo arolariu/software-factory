@@ -1,4 +1,4 @@
-import type { RunnersResponseDto } from '../../../shared/api/byoc-schemas.js';
+import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
 import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../shared/artifacts.js';
 import type { FlowStatus, InstanceSettings } from '../../../shared/slices/settings/schemas.js';
 import type {

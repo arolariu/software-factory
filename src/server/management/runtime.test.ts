@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ChildProcessLike } from '../byoc/gateway-supervisor.js';
+import type { ChildProcessLike } from '../slices/runners/module.js';
 import { openCredentialVault } from '../slices/identity/credentials.js';
 import { createRegistry } from '../slices/identity/github-hosts.js';
 import { migrate } from '../persistence/migrations.js';

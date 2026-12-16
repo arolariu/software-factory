@@ -1,6 +1,6 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { LoadoutPreview } from '../../shared/slices/loadouts/schemas.js';
-import type { ByocRunOptionRunner } from '../byoc/module.js';
+import type { ByocRunOptionRunner } from '../slices/runners/module.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';

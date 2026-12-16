@@ -1,10 +1,10 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
-  import type { RunnersResponseDto } from '../../../../shared/api/byoc-schemas.js';
+  import type { RunnersResponseDto } from '../../../../shared/slices/runners/schemas.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
-  import RelaySettings from '../../../settings/RelaySettings.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
   import type { LoadoutsSummary } from '../../loadouts/DefaultLoadouts.svelte';
+  import RelaySettings from '../../runners/RelaySettings.svelte';
   import {
     GATEWAY_FAMILIES,
     MANAGEMENT_TELEMETRY_COMPONENT,

@@ -10,7 +10,7 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
-import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
+import { parseAdvertiseAddresses } from './slices/runners/module.js';
 import { buildApp, type BuildAppOptions, type BuildMetadata } from './core/app.js';
 import {
   CLI_STOP_DEADLINE_MS,

@@ -25,4 +25,4 @@ case "$(uname -s)" in
     [[ -x "$runner_bin" ]]
     ;;
 esac
-FACTORY_GATEWAY_BIN="$gateway_bin" FACTORY_RUNNER_BIN="$runner_bin" npx vitest run src/server/byoc/gateway-supervisor.test.ts src/server/byoc/runner-e2e.test.ts
+FACTORY_GATEWAY_BIN="$gateway_bin" FACTORY_RUNNER_BIN="$runner_bin" npx vitest run src/server/slices/runners/gateway-supervisor.test.ts src/server/slices/runners/runner-e2e.test.ts

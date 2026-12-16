@@ -9,16 +9,20 @@ import {
   type RunBranchSnapshot,
   type WorkItemBranchMetadata,
 } from '../../shared/branch-metadata.js';
-import type { ByocLeaseRecord } from '../byoc/leases.js';
-import type { ByocModule, ByocRunPorts } from '../byoc/module.js';
-import { TokenBrokerError, type ReservePushBranchInput, type ValidatedLease } from '../byoc/token-broker.js';
+import {
+  TokenBrokerError,
+  type ByocLeaseRecord,
+  type ByocModule,
+  type ByocRunPorts,
+  type ReservePushBranchInput,
+  type ValidatedLease,
+} from '../slices/runners/module.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { LoadoutStore, RunLoadoutStore } from '../slices/loadouts/module.js';
+import type { McpGateway, ToolAuditEntry, ToolChangeDiff } from '../slices/mcp-gateway/module.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../slices/settings/instance.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
-import type { ToolAuditEntry } from '../mcp-gateway/audit.js';
-import type { McpGateway, ToolChangeDiff } from '../mcp-gateway/module.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositories/artifact-github.js';

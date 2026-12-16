@@ -5,7 +5,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../shared/branch-metadata.js';
-import { TokenBrokerError } from '../byoc/token-broker.js';
+import { TokenBrokerError } from '../slices/runners/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../slices/settings/instance.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
@@ -2497,7 +2497,7 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
     options: {
       settings: () => offered,
       byoc: {
-        byoc: () => fakeByoc as unknown as import('../byoc/module.js').ByocModule,
+        byoc: () => fakeByoc as unknown as import('../slices/runners/module.js').ByocModule,
         mcpGateway: () => fakeMcp,
         runLoadouts: { pinForRun, getDigest: () => 'd-plan' },
       },
@@ -2703,7 +2703,7 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
       state: 'paired', copilotGrantState: 'active',
     },
   ];
-  const activeLeasesBySession = new Map<string, import('../byoc/leases.js').ByocLeaseRecord>();
+  const activeLeasesBySession = new Map<string, import('../slices/runners/module.js').ByocLeaseRecord>();
   const fakeByoc = {
     availableRunnersForRun: vi.fn(() => runnersList),
     enqueueLease: vi.fn((input: {
@@ -2717,7 +2717,7 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
         errorCode: null, errorCategory: null, errorNote: null, consecutiveDeclines: 0,
         offeredAt: null, acceptedAt: null, lapsedAt: null, lapseDeadlineAt: null,
         endedAt: null, createdAt: clock.now, updatedAt: clock.now,
-      } as unknown as import('../byoc/leases.js').ByocLeaseRecord;
+      } as unknown as import('../slices/runners/module.js').ByocLeaseRecord;
       activeLeasesBySession.set(input.sessionRowId, rec);
       return rec;
     }),
@@ -2752,7 +2752,7 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
     options: {
       settings: () => offered,
       byoc: {
-        byoc: () => (byocAvailable ? (fakeByoc as unknown as import('../byoc/module.js').ByocModule) : undefined),
+        byoc: () => (byocAvailable ? (fakeByoc as unknown as import('../slices/runners/module.js').ByocModule) : undefined),
         mcpGateway: () => fakeMcp,
         loadouts: { preview: previewLoadouts as unknown as import('../slices/loadouts/module.js').LoadoutStore['preview'] },
         runLoadouts: { pinForRun, getDigest: () => digestValue },
@@ -2953,9 +2953,9 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
 
   // onLeaseChanged: missing run + every lease state mapping (queued, offered, active, waiting_owner, lapsed, revoked, failed)
   const makeLease = (
-    state: import('../byoc/leases.js').ByocLeaseRecord['state'],
-    patch: Partial<import('../byoc/leases.js').ByocLeaseRecord> = {},
-  ): import('../byoc/leases.js').ByocLeaseRecord => ({
+    state: import('../slices/runners/module.js').ByocLeaseRecord['state'],
+    patch: Partial<import('../slices/runners/module.js').ByocLeaseRecord> = {},
+  ): import('../slices/runners/module.js').ByocLeaseRecord => ({
     id: 'lease-map', runId, sessionRowId: pieceSess.id, runnerId: runnerAlt, epoch: 1, role: 'implementer',
     passKind: 'implement_piece', state, offer: {} as never, lastAckedSeq: 1, resultSha: null,
     errorCode: null, errorCategory: null, errorNote: null, consecutiveDeclines: 0,
@@ -3237,7 +3237,7 @@ it('streams live hydrated snapshot updates and done on activityStream for non-te
 
 it('defers BYOC session activity bus notifications until the shared SQLite transaction commits and suppresses them on rollback', async () => {
   const { createActivityEventBus } = await import('./activity/bus.js');
-  const { createByocLeaseStore } = await import('../byoc/leases.js');
+  const { createByocLeaseStore } = await import('../slices/runners/leases.js');
   const activityBus = createActivityEventBus();
   const { db, runs, store } = syncFixture({ activityBus });
   const runnerId = '33333333-3333-4333-8333-333333333333';

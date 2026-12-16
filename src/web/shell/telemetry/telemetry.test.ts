@@ -11,8 +11,6 @@ import JobsPage from '../../jobs/JobsPage.svelte';
 import { openRunActivityStream } from '../../runs/activity-client.js';
 import RunLaunch from '../../runs/RunLaunch.svelte';
 import RunView from '../../runs/RunView.svelte';
-import { readRunners, updateByocSettings } from '../../settings/runners-client.js';
-import RunnersPage from '../../settings/RunnersPage.svelte';
 import Workbench from '../../Workbench.svelte';
 import AppShell from '../AppShell.svelte';
 import { shellContext } from '../context.js';
@@ -1876,7 +1874,7 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     }
   });
 
-  it('routes standalone client fetches (runners-client, jobs-model) through tracedFetch with traceparent', async () => {
+  it('routes standalone client fetches (jobs-model) through tracedFetch with traceparent', async () => {
     const seen = new Map<string, string | null>();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1887,19 +1885,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
       if (url === '/api/settings/skills') return Response.json({ items: [{ name: 'audit-skill' }] });
       if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'docs-mcp' }] });
       if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
-      if (url === '/api/runners') {
-        return Response.json({
-          gateway: { state: 'ready', endpointId: 'ep-1', error: null },
-          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-          runners: [],
-        });
-      }
-      if (url === '/api/settings/byoc' && init?.method === 'PATCH') {
-        return Response.json({ version: 2, relayMode: 'none', relayUrl: null, accountSessionLimit: 4 });
-      }
-      if (url === '/api/settings/skills/s-1' && init?.method === 'DELETE') {
-        return new Response(null, { status: 204 });
-      }
       return Response.json({});
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -1908,23 +1893,19 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     await activeHandle.ready;
 
     const controller = new AbortController();
-    await readRunners(controller.signal);
-    await updateByocSettings({ version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 4 }, controller.signal);
     await loadFactoryCatalogs(async () => ({ models: [] }), controller.signal);
 
     await activeHandle.flush();
     const records = allIngestedRecords(fetchMock.mock.calls);
 
-    expect(seen.get('GET /api/runners')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-    expect(seen.get('PATCH /api/settings/byoc')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(seen.get('GET /api/settings/skills')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(seen.get('GET /api/settings/mcp-servers')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(seen.get('GET /api/copilot/accounts')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
 
     const httpRoutes = records
       .filter((r) => r.signal === 'trace' && r.name === 'ui.http.request')
       .map((r) => `${String(r.attrs['http.request.method'])} ${String(r.attrs['http.route'])}`);
-    expect(httpRoutes).toContain('GET /api/runners');
-    expect(httpRoutes).toContain('PATCH /api/settings/byoc');
+    expect(httpRoutes).toContain('GET /api/settings/skills');
     expect(httpRoutes).toContain('GET /api/copilot/accounts');
   });
 
@@ -2007,60 +1988,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     }
     expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
     expect(JSON.stringify(records)).not.toContain('Secret internal title should not leak');
-  });
-
-  it('wraps RunnersPage BYOC settings save in ui.action.settings.save_byoc linked to PATCH /api/settings/byoc', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-byoc' });
-      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      if (url === '/api/runners') {
-        return Response.json({
-          gateway: { state: 'ready', reason: null, endpointId: 'ep-1', directAddresses: ['127.0.0.1:41234'], relayUrl: null },
-          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-          runners: [],
-        });
-      }
-      if (url === '/api/settings/byoc' && init?.method === 'PATCH') {
-        return Response.json({ version: 2, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 });
-      }
-      return Response.json({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-    await activeHandle.ready;
-
-    const showToast = vi.fn();
-    mountComponent(RunnersPage, {}, shellContext({ showToast, navigate: vi.fn() }));
-    const saveBtn = page.getByRole('button', { name: 'Save', exact: true });
-    await expect.element(saveBtn).toBeVisible();
-    await saveBtn.click();
-    await vi.waitFor(() => {
-      expect(showToast).toHaveBeenCalledWith('BYOC settings saved.');
-      expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/api/runners').length).toBeGreaterThanOrEqual(2);
-    });
-    // Wait for saveSettings' trackAction finally block to finish ending the span
-    await vi.waitFor(() => expect(saveBtn.element()).not.toBeDisabled());
-
-    await activeHandle.flush();
-    const records = allIngestedRecords(fetchMock.mock.calls);
-
-    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.settings.save_byoc');
-    expect(actionSpan).toBeDefined();
-    if (actionSpan?.signal === 'trace') {
-      const childPatch = records.find(
-        (r) =>
-          r.signal === 'trace' &&
-          r.name === 'ui.http.request' &&
-          r.attrs['http.request.method'] === 'PATCH' &&
-          r.attrs['http.route'] === '/api/settings/byoc' &&
-          r.traceId === actionSpan.traceId &&
-          r.parentSpanId === actionSpan.spanId,
-      );
-      expect(childPatch).toBeDefined();
-    }
   });
 
   it('wraps Workbench repo sync in ui.action.work.repo_sync linked to POST /api/connections/:id/sync', async () => {

@@ -5,11 +5,16 @@ import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../shared/core/types.js';
 import type { ToolListing } from '../../shared/slices/mcp-servers/schemas.js';
-import { createByocModule, type ByocModule } from '../byoc/module.js';
-import { parseAdvertiseAddresses, type GatewaySpawnFn } from '../byoc/gateway-supervisor.js';
+import {
+  createRunnersModule,
+  parseAdvertiseAddresses,
+  type GatewaySpawnFn,
+  type RunnersModule,
+} from '../slices/runners/module.js';
 import { createAgentsModule, createAgentGenerator, type AgentStore } from '../slices/agents/module.js';
 import { openCredentialVault } from '../slices/identity/credentials.js';
 import { createLoadoutsModule, type LoadoutStore, type RunLoadoutStore } from '../slices/loadouts/module.js';
+import { createMcpGateway, type McpGateway } from '../slices/mcp-gateway/module.js';
 import { createMcpServersModule, type McpServerStore } from '../slices/mcp-servers/module.js';
 import { createPluginsModule, type PluginStore } from '../slices/plugins/module.js';
 import { createSkillsModule, createSkillGenerator, type SkillStore } from '../slices/skills/module.js';
@@ -18,7 +23,6 @@ import { createConfiguredPortal } from '../identity/portal.js';
 import { createRunnerCopilotGrantStore } from '../slices/identity/runner-grants.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
-import { createMcpGateway, type McpGateway } from '../mcp-gateway/module.js';
 import { rescheduleVisualEvidenceHeldRuns } from '../persistence/run-store.js';
 import {
   assertInstanceOwner,
@@ -136,7 +140,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
           return { assertOwner, skills, agents, servers, plugins, loadouts, runLoadouts, listTools };
         })()
       : undefined;
-    let byocRef: ByocModule | undefined;
+    let byocRef: RunnersModule | undefined;
     let mcpGatewayRef: McpGateway | undefined;
     // Team runs follow the owner's setting; the cloud trial never serves them.
     const teamRuns = settings && !trialTarget
@@ -167,13 +171,13 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         runLoadouts: stores.runLoadouts,
         servers: stores.servers,
         isRunActive: (runId) => byocBridge?.isRunActive(runId) ?? false,
-        auditSink: { record: (entry) => byocRef?.recordToolAudit(entry) },
+        auditSink: { record: (entry) => byocRef?.toolAuditSink.record(entry) },
         onToolChanged: (runId, serverName, diff) => byocBridge?.onToolChanged(runId, serverName, diff),
         onToolActivity: (entry) => byocBridge?.onToolActivity(entry),
       })
       : undefined;
     mcpGatewayRef = mcpGateway;
-    const byoc: ByocModule | undefined = configured && settings && githubClientId && !trialTarget ? (() => {
+    const byoc: RunnersModule | undefined = configured && settings && githubClientId && !trialTarget ? (() => {
       const portalRegistration = registry.registration('github.com', 'portal');
       const resolveIdentity = db.prepare<[string, string, string, string, string], { id: string }>(
         `SELECT id FROM identities
@@ -182,7 +186,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
          LIMIT 1`,
       );
       const runnerGrants = createRunnerCopilotGrantStore(db, vault);
-      return createByocModule({
+      return createRunnersModule({
         db,
         vault,
         runnerGrants,

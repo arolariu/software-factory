@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import type { ByocQuestionRecord } from '../byoc/leases.js';
+import type { ByocQuestionRecord } from '../slices/runners/module.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';

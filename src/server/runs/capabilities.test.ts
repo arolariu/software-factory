@@ -2,7 +2,7 @@ import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import type { LoadoutPreview } from '../../shared/slices/loadouts/schemas.js';
-import type { ByocRunOptionRunner } from '../byoc/module.js';
+import type { ByocRunOptionRunner } from '../slices/runners/module.js';
 import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
 import type { RunDefaults } from '../persistence/run-store.js';
