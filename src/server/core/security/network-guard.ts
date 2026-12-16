@@ -1,8 +1,8 @@
 import * as dns from 'node:dns';
 import * as https from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
-import { recordNetworkGuardBlock } from '../../telemetry/domain.js';
-import { logEvent } from '../../telemetry/logger.js';
+import { recordNetworkGuardBlock } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 import { BLOCKED_IP_SUBNETS, GUARDED_HTTPS_PROTOCOL } from './constants.js';
 
 /** Normalized HTTP response returned by a {@link HttpTransport}, with lowercase header names. */

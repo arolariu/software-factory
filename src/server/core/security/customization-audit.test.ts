@@ -1,6 +1,6 @@
 import SQLite from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { migrate } from '../../persistence/migrations.js';
+import { migrate } from '../persistence/migrations.js';
 import { recordAudit, runCapabilityOp } from './customization-audit.js';
 
 describe('customization-audit', () => {

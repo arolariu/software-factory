@@ -5,7 +5,7 @@ import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-tr
 import Type from 'typebox';
 import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
-import { startBackendTelemetry } from '../../telemetry/sdk.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { createGitHubRest, lookup, payload } from './github-rest.js';
 import {
   classifyProviderOperation,

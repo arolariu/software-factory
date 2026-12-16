@@ -48,19 +48,20 @@ export interface HttpSessionGuards {
 const sessionCookieOptions = (secure: boolean) =>
   ({ httpOnly: true, secure, sameSite: 'lax', path: '/' }) as const;
 
+/** Extracts a syntactically valid session ID from `factory_session`, or `undefined` when absent/malformed. */
+export function readSessionId(req: FastifyRequest): string | undefined {
+  const parsedCookies = (req as FastifyRequest & { cookies?: Record<string, string | undefined> }).cookies;
+  const raw =
+    parsedCookies !== undefined
+      ? parsedCookies[SESSION_COOKIE_NAME]
+      : RAW_SESSION_COOKIE_PATTERN.exec(req.headers.cookie ?? '')?.[1];
+  return raw && SESSION_ID_PATTERN.test(raw) ? raw : undefined;
+}
+
 /** Builds unified session cookie and Origin/CSRF request guards bound to `deps.origin`. */
 export function createSessionGuards(deps: SessionGuardsDeps): HttpSessionGuards {
   const secure = deps.origin.startsWith('https:');
   const cookieOpts = sessionCookieOptions(secure);
-
-  function readSessionId(req: FastifyRequest): string | undefined {
-    const parsedCookies = (req as FastifyRequest & { cookies?: Record<string, string | undefined> }).cookies;
-    const raw =
-      parsedCookies !== undefined
-        ? parsedCookies[SESSION_COOKIE_NAME]
-        : RAW_SESSION_COOKIE_PATTERN.exec(req.headers.cookie ?? '')?.[1];
-    return raw && SESSION_ID_PATTERN.test(raw) ? raw : undefined;
-  }
 
   function requireSession(req: FastifyRequest): string {
     const sid = readSessionId(req);

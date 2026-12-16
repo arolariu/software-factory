@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseGatewayPort, runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
-import { openDatabase } from './persistence/open.js';
+import { openDatabase } from './core/persistence/open.js';
 import { createSetupStore } from './management/setup.js';
 import * as ownerRebind from './management/owner-rebind.js';
-import { startBackendTelemetry } from './telemetry/sdk.js';
+import { startBackendTelemetry } from './core/telemetry/sdk.js';
 
 function createTestTelemetry() {
   trace.disable();
@@ -38,7 +38,7 @@ afterEach(() => rmSync(root, { recursive: true }));
 
 it('loads the telemetry bootstrap before application dependencies', () => {
   const source = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-  expect(source).toMatch(/^import\s+\{[^}]*backendTelemetryReady[^}]*\}\s+from\s+'\.\/bootstrap\.js';/s);
+  expect(source).toMatch(/^import\s+\{[^}]*backendTelemetryReady[^}]*\}\s+from\s+'\.\/core\/bootstrap\.js';/s);
 });
 
 it('migrates before listening and releases the database on shutdown', async () => {
@@ -377,14 +377,14 @@ it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-inte
 
 it('backs up both factory.sqlite and credentials.sqlite before applying pending migrations', async () => {
   const { existsSync, readdirSync, readFileSync } = await import('node:fs');
-  const { migrate } = await import('./persistence/migrations.js');
+  const { migrate } = await import('./core/persistence/migrations.js');
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
     '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
     '011-team-runs', '012-capability-stores'];
   migrate(db, files.map((name, index) => ({
     version: index + 1,
-    sql: readFileSync(new URL(`./persistence/${name}.sql`, import.meta.url), 'utf8'),
+    sql: readFileSync(new URL(`./core/persistence/migrations/${name}.sql`, import.meta.url), 'utf8'),
   })));
   db.close();
   const vault = openDatabase(join(dataDir, 'credentials.sqlite'));
@@ -422,11 +422,11 @@ it('rejects non-file index.html assets, container port 0 / mount verification, a
 
   // Pre-migration backup succeeds when credentials.sqlite does not exist
   const { readdirSync, readFileSync } = await import('node:fs');
-  const { migrate } = await import('./persistence/migrations.js');
+  const { migrate } = await import('./core/persistence/migrations.js');
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   migrate(db, [{
     version: 1,
-    sql: readFileSync(new URL('./persistence/001-foundation.sql', import.meta.url), 'utf8'),
+    sql: readFileSync(new URL('./core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8'),
   }]);
   db.close();
   const server = await startServer({ dataDir, artifactDir, port: 0 });

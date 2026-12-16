@@ -376,7 +376,7 @@ it('invalidates a reconnect denial only for the verified bound account and gener
 it('preserves v1 connection ownership after exact portal proof without adopting later delegated links', async () => {
   const legacyDb = openDatabase(join(directory, 'legacy.sqlite'));
   try {
-    migrate(legacyDb, [{ version: 1, sql: readFileSync(new URL('../persistence/001-foundation.sql', import.meta.url), 'utf8') }]);
+    migrate(legacyDb, [{ version: 1, sql: readFileSync(new URL('../core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8') }]);
     legacyDb.exec(`
       INSERT INTO users VALUES ('legacy-owner');
       INSERT INTO identities VALUES ('legacy-identity','legacy-owner','github','github.com','42');

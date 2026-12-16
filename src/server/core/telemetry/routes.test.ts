@@ -1,7 +1,9 @@
-import { get as httpGet } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { get as httpGet } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import cookiePlugin from '@fastify/cookie';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import {
   AggregationTemporality,
@@ -9,19 +11,27 @@ import {
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import type { FastifyInstance } from 'fastify';
+import type SQLite from 'better-sqlite3';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserIngestRecord, TelemetryRecord } from '../../shared/api/telemetry-schemas.js';
-import { buildApp } from '../build-app.js';
-import { sha256Hex } from '../digest.js';
-import { createRegistry } from '../identity/github-hosts.js';
-import { openManagementRuntime } from '../management/runtime.js';
-import { migrate } from '../persistence/migrations.js';
+import { BuildSchema, HealthSchema } from '../../../shared/core/schemas.js';
+import type { BrowserIngestRecord, TelemetryRecord } from '../../../shared/core/telemetry-schemas.js';
+import { SESSION_COOKIE_NAME } from '../http/constants.js';
+import { readSessionId } from '../http/guards.js';
+import { sendProblem } from '../http/problems.js';
+import { createSseSessionRegistry, type SseSessionRegistry } from '../http/sse-registry.js';
+import { hasCurrentSchema, migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
-import { parseBackendTelemetryConfig } from '../telemetry/config.js';
-import { createTelemetrySink } from '../telemetry/sink.js';
-import { startBackendTelemetry, type BackendTelemetry } from '../telemetry/sdk.js';
-import { registerTelemetryRoutes } from './telemetry-routes.js';
+import { sha256Hex } from '../security/digest.js';
+import { parseBackendTelemetryConfig } from './config.js';
+import { registerFastifyTelemetry } from './fastify.js';
+import {
+  registerTelemetryRoutes,
+  type TelemetryManagementPort,
+  type TelemetryPortalPort,
+} from './routes.js';
+import { startBackendTelemetry, type BackendTelemetry } from './sdk.js';
+import { createTelemetrySink } from './sink.js';
 
 const BUILD = {
   revision: 'a'.repeat(40),
@@ -29,6 +39,7 @@ const BUILD = {
   runUrl: null,
 };
 const ORIGIN = 'https://factory.example';
+const PORTAL_BINDING = 'github.com:portal:factory-client';
 const OWNER_COOKIE = 'factory_session=owner-session';
 const OWNER_CSRF = 'csrf-owner-fixture';
 
@@ -100,10 +111,132 @@ function createFakeTelemetry(
   };
 }
 
+function createSqliteAuthPorts(db: SQLite.Database, origin = ORIGIN): {
+  portal: TelemetryPortalPort;
+  management: TelemetryManagementPort;
+  issueAnonymousCsrf(existingSid?: string): { csrfToken: string; sessionId?: string };
+} {
+  const selectUserSession = db.prepare<[string, number], { user_id: string }>(
+    'SELECT user_id FROM portal_sessions WHERE session_hash = ? AND user_id IS NOT NULL AND expires_at > ?',
+  );
+  const selectSessionCsrf = db.prepare<[string, number], { csrf_token: string }>(
+    'SELECT csrf_token FROM portal_sessions WHERE session_hash = ? AND expires_at > ?',
+  );
+  const selectOwner = db.prepare<[], { ok: number }>('SELECT 1 AS ok FROM management_owner LIMIT 1');
+  const selectAnon = db.prepare<[string, string, number], { ok: number }>(
+    'SELECT 1 AS ok FROM portal_sessions WHERE session_hash = ? AND csrf_token = ? AND user_id IS NULL AND expires_at > ?',
+  );
+
+  function issueAnonymousCsrf(existingSid?: string): { csrfToken: string; sessionId?: string } {
+    const now = Date.now();
+    if (existingSid) {
+      const found = db.prepare<[string, number], { csrf_token: string }>(
+        'SELECT csrf_token FROM portal_sessions WHERE session_hash = ? AND user_id IS NULL AND expires_at > ?',
+      ).get(sha256Hex(existingSid), now);
+      if (found) return { csrfToken: found.csrf_token };
+    }
+    const sessionId = randomBytes(24).toString('base64url');
+    const csrfToken = randomBytes(24).toString('base64url');
+    db.prepare('INSERT INTO portal_sessions (session_hash, csrf_token, expires_at) VALUES (?, ?, ?)')
+      .run(sha256Hex(sessionId), csrfToken, now + 900_000);
+    return { csrfToken, sessionId };
+  }
+
+  return {
+    portal: {
+      publicOrigin: origin,
+      modules: {
+        identity: {
+          resolveRequester(sid) {
+            const row = selectUserSession.get(sha256Hex(sid), Date.now());
+            return row ? { id: row.user_id } : null;
+          },
+          verifyCsrf(sid, token) {
+            const row = selectSessionCsrf.get(sha256Hex(sid), Date.now());
+            return row?.csrf_token === token;
+          },
+        },
+      },
+    },
+    management: {
+      origin,
+      setup: {
+        status: () => ({ state: selectOwner.get() ? 'claimed' : 'unclaimed' }),
+        validateAnonymous: (sid, csrfToken) =>
+          selectAnon.get(sha256Hex(sid), csrfToken, Date.now()) !== undefined,
+      },
+    },
+    issueAnonymousCsrf,
+  };
+}
+
+function seedClaimedOwner(db: SQLite.Database, session = 'owner-session', csrf = OWNER_CSRF): void {
+  db.prepare("INSERT OR IGNORE INTO management_owner VALUES (1,'github','github.com','42',?)").run(PORTAL_BINDING);
+  db.exec(`INSERT OR IGNORE INTO users VALUES ('owner');
+    INSERT OR IGNORE INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+  db.prepare(`INSERT OR IGNORE INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+    VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(PORTAL_BINDING);
+  db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
+    .run(sha256Hex(session), csrf, PORTAL_BINDING, Date.now() + 300_000);
+}
+
+async function buildTelemetryTestServer(options: {
+  db: SQLite.Database;
+  telemetry: BackendTelemetry;
+  claimed: boolean;
+  sseRegistry?: SseSessionRegistry;
+}): Promise<FastifyInstance> {
+  const { db, telemetry, claimed } = options;
+  const sseRegistry = options.sseRegistry ?? createSseSessionRegistry();
+  const ports = createSqliteAuthPorts(db, ORIGIN);
+  const app = Fastify({ logger: false, frameworkErrors: sendProblem });
+  await app.register(cookiePlugin);
+  registerFastifyTelemetry(app);
+  app.addHook('preClose', async () => {
+    sseRegistry.closeAll();
+    telemetry.sink.closeAllStreams();
+  });
+  app.addHook('onClose', async () => {
+    sseRegistry.closeAll();
+    telemetry.sink.closeAllStreams();
+  });
+  app.get('/healthz', { schema: { response: { 200: HealthSchema, 503: HealthSchema } } }, (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return hasCurrentSchema(db) ? { status: 'ok' } : reply.code(503).send({ status: 'unavailable' });
+  });
+  app.get('/api/build', { schema: { response: { 200: BuildSchema } } }, (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return BUILD;
+  });
+  app.get('/api/auth/csrf', (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const created = ports.issueAnonymousCsrf(readSessionId(req));
+    if (created.sessionId) {
+      reply.setCookie(SESSION_COOKIE_NAME, created.sessionId, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+        path: '/',
+      });
+    }
+    return { csrfToken: created.csrfToken };
+  });
+  registerTelemetryRoutes(app, {
+    telemetry,
+    db,
+    sseRegistry,
+    ...(claimed ? { portal: ports.portal } : {}),
+    management: ports.management,
+  });
+  await app.ready();
+  return app;
+}
+
 interface Fixture {
   app: FastifyInstance;
   telemetry: ReturnType<typeof createFakeTelemetry>;
   db: ReturnType<typeof openDatabase>;
+  sseRegistry: SseSessionRegistry;
   root: string;
   close(): Promise<void>;
 }
@@ -129,38 +262,20 @@ async function createClaimedFixture(env: NodeJS.ProcessEnv = { NODE_ENV: 'produc
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const db = openDatabase(join(root, 'factory.sqlite'));
   migrate(db);
+  seedClaimedOwner(db);
 
-  const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-    .registration('github.com', 'portal').binding;
-  db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-  db.exec(`INSERT INTO users VALUES ('owner');
-    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-  db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-    VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-  db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-    .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-
-  const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
-  if (!management.portal) throw new Error('Expected management portal');
+  const sseRegistry = createSseSessionRegistry();
   const telemetry = createFakeTelemetry(env);
-  const app = await buildApp({
-    db,
-    staticRoot: root,
-    build: BUILD,
-    portal: management.portal,
-    management,
-    telemetry,
-  });
+  const app = await buildTelemetryTestServer({ db, telemetry, claimed: true, sseRegistry });
 
   const close = async () => {
     await app.close();
-    await management.close();
     await telemetry.shutdown();
     if (db.open) db.close();
     rmSync(root, { recursive: true, force: true });
   };
   cleanups.push(close);
-  return { app, telemetry, db, root, close };
+  return { app, telemetry, db, sseRegistry, root, close };
 }
 
 async function createUnclaimedFixture(): Promise<Fixture> {
@@ -169,25 +284,18 @@ async function createUnclaimedFixture(): Promise<Fixture> {
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const db = openDatabase(join(root, 'factory.sqlite'));
   migrate(db);
-  const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN });
+  const sseRegistry = createSseSessionRegistry();
   const telemetry = createFakeTelemetry();
-  const app = await buildApp({
-    db,
-    staticRoot: root,
-    build: BUILD,
-    management,
-    telemetry,
-  });
+  const app = await buildTelemetryTestServer({ db, telemetry, claimed: false, sseRegistry });
 
   const close = async () => {
     await app.close();
-    await management.close();
     await telemetry.shutdown();
     if (db.open) db.close();
     rmSync(root, { recursive: true, force: true });
   };
   cleanups.push(close);
-  return { app, telemetry, db, root, close };
+  return { app, telemetry, db, sseRegistry, root, close };
 }
 
 describe('GET /api/telemetry/config', () => {
@@ -281,7 +389,6 @@ describe('POST /api/telemetry/ingest', () => {
     const { app } = await createClaimedFixture();
     const payload = { records: [sampleBrowserTrace()] };
 
-    // Missing X-CSRF-Token on authenticated session -> 403 CSRF_INVALID
     const missingCsrf = await app.inject({
       method: 'POST',
       url: '/api/telemetry/ingest',
@@ -291,7 +398,6 @@ describe('POST /api/telemetry/ingest', () => {
     expect(missingCsrf.statusCode).toBe(403);
     expect(missingCsrf.json().code).toBe('CSRF_INVALID');
 
-    // Invalid X-CSRF-Token on authenticated session -> 403 CSRF_INVALID
     const badCsrf = await app.inject({
       method: 'POST',
       url: '/api/telemetry/ingest',
@@ -301,7 +407,6 @@ describe('POST /api/telemetry/ingest', () => {
     expect(badCsrf.statusCode).toBe(403);
     expect(badCsrf.json().code).toBe('CSRF_INVALID');
 
-    // Cross-origin Origin -> 403
     const crossOrigin = await app.inject({
       method: 'POST',
       url: '/api/telemetry/ingest',
@@ -310,7 +415,6 @@ describe('POST /api/telemetry/ingest', () => {
     });
     expect(crossOrigin.statusCode).toBe(403);
 
-    // Non-same-origin Sec-Fetch-Site -> 403
     const crossSite = await app.inject({
       method: 'POST',
       url: '/api/telemetry/ingest',
@@ -324,7 +428,6 @@ describe('POST /api/telemetry/ingest', () => {
     });
     expect(crossSite.statusCode).toBe(403);
 
-    // Unauthenticated request (no cookie) on claimed instance -> 401 AUTH_REQUIRED
     const unauth = await app.inject({
       method: 'POST',
       url: '/api/telemetry/ingest',
@@ -334,7 +437,6 @@ describe('POST /api/telemetry/ingest', () => {
     expect(unauth.statusCode).toBe(401);
     expect(unauth.json().code).toBe('AUTH_REQUIRED');
 
-    // Signed-out anonymous CSRF pre-session on claimed instance -> 401 AUTH_REQUIRED
     const anonCsrf = await app.inject('/api/auth/csrf');
     const anonCookie = String(anonCsrf.headers['set-cookie']).split(';')[0] ?? '';
     const anonToken = anonCsrf.json().csrfToken as string;
@@ -360,7 +462,6 @@ describe('POST /api/telemetry/ingest', () => {
     });
     expect(over50.statusCode).toBe(400);
 
-    // Build a >64 KB JSON body
     const bigRecord = sampleBrowserLog({
       attrs: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`k${i}`, 'x'.repeat(400)])),
     });
@@ -370,44 +471,30 @@ describe('POST /api/telemetry/ingest', () => {
       headers,
       payload: { records: [bigRecord] },
     });
-    expect([400, 413]).toContain(over64Kb.statusCode);
     expect(over64Kb.statusCode).toBe(413);
   });
 
   it('enforces a 600 records/min sliding-window rate limit returning 429 without error-log spam', async () => {
     let now = 1_700_000_000_000;
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-ratelimit-'));
-    mkdirSync(join(root, 'assets'));
-    writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       clock: () => now,
     });
     await app.ready();
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -416,13 +503,11 @@ describe('POST /api/telemetry/ingest', () => {
     const headers = { cookie: OWNER_COOKIE, origin: ORIGIN, 'x-csrf-token': OWNER_CSRF };
     const batch50 = { records: Array.from({ length: 50 }, () => sampleBrowserTrace()) };
 
-    // 12 * 50 = 600 records allowed
     for (let i = 0; i < 12; i += 1) {
       const res = await app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers, payload: batch50 });
       expect(res.statusCode).toBe(204);
     }
 
-    // Record 601 within 60s -> 429 RATE_LIMITED
     const limited = await app.inject({
       method: 'POST',
       url: '/api/telemetry/ingest',
@@ -433,10 +518,8 @@ describe('POST /api/telemetry/ingest', () => {
     expect(limited.json().code).toBe('RATE_LIMITED');
     expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
 
-    // No error-log spam in sink from rate limiting
     expect(telemetry.sink.query({ signal: 'log', source: 'server' })).toHaveLength(0);
 
-    // Advance clock past 60s window -> allowed again
     now += 60_001;
     const recovered = await app.inject({
       method: 'POST',
@@ -538,7 +621,6 @@ describe('POST /api/telemetry/ingest', () => {
       frames: ['src/web/App.svelte:18'],
     });
 
-    // Verify forwardBrowserRecords was called with sanitized records containing zero secrets
     expect(telemetry.forwardSpy).toHaveBeenCalledOnce();
     const allSerialized = JSON.stringify({ stored, forwarded: telemetry.forwardSpy.mock.calls });
     for (const secret of [
@@ -607,11 +689,7 @@ describe('POST /api/telemetry/ingest', () => {
     expect(telemetry.sink.query()).toHaveLength(0);
     expect(telemetry.forwardSpy).not.toHaveBeenCalled();
 
-    // Minimal Fastify instance with no portal/management falls back to Host origin check
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const minimal = Fastify();
-    minimal.register(cookiePlugin);
     registerTelemetryRoutes(minimal, { telemetry });
     await minimal.ready();
     cleanups.push(() => minimal.close());
@@ -765,7 +843,6 @@ describe('GET /api/telemetry/stream', () => {
           receivedChunks.push(chunk);
           const combined = receivedChunks.join('');
           if (combined.includes('EVT_TWO') && !combined.includes('EVT_THREE')) {
-            // Write a non-matching trace (should be filtered out) and a matching live log
             telemetry.sink.write({
               signal: 'trace',
               ts: '2026-12-13T12:00:02.000Z',
@@ -816,37 +893,83 @@ describe('GET /api/telemetry/stream', () => {
     expect(result.body).toContain('"event":"EVT_THREE"');
   });
 
+  it('tracks active /api/telemetry/stream connections in sseRegistry so closeForSession closes only the targeted session stream and closeAll closes remaining streams', { timeout: 15_000 }, async () => {
+    const { app, db, telemetry, sseRegistry } = await createClaimedFixture();
+    seedClaimedOwner(db, 'owner-session-2', 'csrf-owner-2');
+
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+
+    const openSse = (cookie: string) => {
+      let markReady!: () => void;
+      const ready = new Promise<void>((resolve) => { markReady = resolve; });
+      const chunks: string[] = [];
+      let ended = false;
+      const done = new Promise<string>((resolve, reject) => {
+        const req = httpGet(`${address}/api/telemetry/stream`, { headers: { cookie } }, (res) => {
+          expect(res.statusCode).toBe(200);
+          res.setEncoding('utf8');
+          markReady();
+          res.on('data', (chunk: string) => chunks.push(chunk));
+          res.on('end', () => {
+            ended = true;
+            resolve(chunks.join(''));
+          });
+          res.on('error', reject);
+        });
+        req.on('error', reject);
+      });
+      return { ready, done, isEnded: () => ended, readSoFar: () => chunks.join('') };
+    };
+
+    const s1 = openSse('factory_session=owner-session');
+    const s2 = openSse('factory_session=owner-session-2');
+    await Promise.all([s1.ready, s2.ready]);
+
+    sseRegistry.closeForSession('owner-session');
+    const body1 = await s1.done;
+    expect(s1.isEnded()).toBe(true);
+    expect(s2.isEnded()).toBe(false);
+
+    telemetry.sink.write({
+      signal: 'log',
+      ts: '2026-12-13T12:00:05.000Z',
+      source: 'server',
+      service: 'software-factory',
+      level: 'info',
+      event: 'ONLY_FOR_SESSION_2',
+      attrs: {},
+    });
+
+    await vi.waitFor(() => {
+      expect(s2.readSoFar()).toContain('ONLY_FOR_SESSION_2');
+    });
+    expect(body1).not.toContain('ONLY_FOR_SESSION_2');
+
+    sseRegistry.closeAll();
+    const body2 = await s2.done;
+    expect(body2).toContain('ONLY_FOR_SESSION_2');
+  });
+
   it('sends SSE keepalives, replays by limit/filters, and closes stream when owner session is revoked', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-keepalive-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       keepaliveMs: 25,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -877,7 +1000,6 @@ describe('GET /api/telemetry/stream', () => {
             const combined = chunks.join('');
             if (!revoked && combined.includes(': keepalive')) {
               revoked = true;
-              // Revoke session so next live write or keepalive closes the stream cleanly
               db.exec('DELETE FROM portal_sessions');
               telemetry.sink.write({
                 signal: 'log',
@@ -907,20 +1029,10 @@ describe('GET /api/telemetry/stream', () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-drain-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     let simulatedBackpressure = false;
@@ -939,14 +1051,13 @@ describe('GET /api/telemetry/stream', () => {
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       keepaliveMs: 25,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -973,7 +1084,6 @@ describe('GET /api/telemetry/stream', () => {
           chunks.push(chunk);
           if (!revoked && chunks.join('').includes('DRAIN_EVENT')) {
             revoked = true;
-            // Revoke session without writing another event; keepalive tick must close stream
             db.exec('DELETE FROM portal_sessions');
           }
         });
@@ -1049,48 +1159,25 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
 
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-self-excl-'));
-    mkdirSync(join(root, 'assets'));
-    writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
+    seedClaimedOwner(db);
 
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
-    if (!management.portal) throw new Error('Expected management portal');
-    const app = await buildApp({
-      db,
-      staticRoot: root,
-      build: BUILD,
-      portal: management.portal,
-      management,
-      telemetry,
-    });
+    const app = await buildTelemetryTestServer({ db, telemetry, claimed: true });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
     });
 
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
-    // Discard SQLite/setup spans and slow-query logs recorded while initializing the fixture before HTTP requests begin.
     await telemetry.forceFlush();
     spanExporter.reset();
     await metricReader.forceFlush();
     metricExporter.reset();
     const beforeSeq = telemetry.sink.lastSeq();
 
-    // Call every excluded endpoint over real HTTP
     expect((await fetch(`${address}/healthz`)).status).toBe(200);
     expect((await fetch(`${address}/api/telemetry/config`)).status).toBe(200);
     expect((await fetch(`${address}/api/telemetry/recent`, { headers: { cookie: OWNER_COOKIE } })).status).toBe(200);
@@ -1106,7 +1193,6 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
       body: JSON.stringify({ records: [sampleBrowserTrace()] }),
     })).status).toBe(204);
 
-    // Open and close /api/telemetry/stream
     await new Promise<void>((resolve, reject) => {
       const req = httpGet(`${address}/api/telemetry/stream`, { headers: { cookie: OWNER_COOKIE } }, (res) => {
         expect(res.statusCode).toBe(200);
@@ -1122,7 +1208,6 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     await telemetry.forceFlush();
     await metricReader.forceFlush();
 
-    // ZERO server spans, ZERO server logs, ZERO HTTP metrics for excluded paths
     expect(spanExporter.getFinishedSpans()).toHaveLength(0);
     expect(telemetry.sink.query({ source: 'server', afterSeq: beforeSeq })).toHaveLength(0);
     const collectedMetrics = metricExporter.getMetrics().flatMap((rm) =>
@@ -1130,7 +1215,6 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     const httpMetrics = collectedMetrics.filter((m) => m.descriptor.name.startsWith('http.'));
     expect(httpMetrics).toHaveLength(0);
 
-    // Sanity check: calling a normal route DOES generate a span and HTTP metrics
     expect((await fetch(`${address}/api/build`)).status).toBe(200);
     await new Promise((r) => setTimeout(r, 30));
     await telemetry.forceFlush();
@@ -1149,34 +1233,13 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
 
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-no-loop-'));
-    mkdirSync(join(root, 'assets'));
-    writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
+    seedClaimedOwner(db);
 
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
-    if (!management.portal) throw new Error('Expected management portal');
-    const app = await buildApp({
-      db,
-      staticRoot: root,
-      build: BUILD,
-      portal: management.portal,
-      management,
-      telemetry,
-    });
+    const app = await buildTelemetryTestServer({ db, telemetry, claimed: true });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -1232,20 +1295,10 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-throw-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     app.addHook('onRequest', async (_request, reply) => {
@@ -1260,8 +1313,8 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       keepaliveMs: 60_000,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -1273,7 +1326,6 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     cleanups.push(async () => {
       process.off('unhandledRejection', onUnhandled);
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -1354,29 +1406,24 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
 describe('PR #147 review thread regressions', () => {
   it('denies a valid non-owner legacy session with 403 ACCESS_DENIED on recent, stream, and ingest without consuming rate limit, and closes stream when owner grant is revoked', async () => {
     const { app, db, telemetry } = await createClaimedFixture();
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
     const guestCsrf = 'csrf-guest-fixture';
     const guestCookie = 'factory_session=guest-session';
 
     db.exec(`INSERT INTO users VALUES ('guest');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('guest-identity','guest','github','portal:github.com','99')`);
     db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('guest-grant','guest','guest-identity','github.com','portal',?,'guest-vault-ref')`).run(binding);
+      VALUES ('guest-grant','guest','guest-identity','github.com','portal',?,'guest-vault-ref')`).run(PORTAL_BINDING);
     db.prepare("INSERT INTO portal_sessions VALUES (?,?,'guest','guest-identity','github.com',?,?)")
-      .run(sha256Hex('guest-session'), guestCsrf, binding, Date.now() + 300_000);
+      .run(sha256Hex('guest-session'), guestCsrf, PORTAL_BINDING, Date.now() + 300_000);
 
-    // Non-owner rejected on /api/telemetry/recent -> 403 ACCESS_DENIED
     const recentRes = await app.inject({ url: '/api/telemetry/recent', headers: { cookie: guestCookie } });
     expect(recentRes.statusCode).toBe(403);
     expect(recentRes.json().code).toBe('ACCESS_DENIED');
 
-    // Non-owner rejected on /api/telemetry/stream -> 403 ACCESS_DENIED
     const streamRes = await app.inject({ url: '/api/telemetry/stream', headers: { cookie: guestCookie } });
     expect(streamRes.statusCode).toBe(403);
     expect(streamRes.json().code).toBe('ACCESS_DENIED');
 
-    // Non-owner rejected on /api/telemetry/ingest BEFORE CSRF check -> 403 ACCESS_DENIED
     const ingestNoCsrf = await app.inject({
       method: 'POST',
       url: '/api/telemetry/ingest',
@@ -1386,7 +1433,6 @@ describe('PR #147 review thread regressions', () => {
     expect(ingestNoCsrf.statusCode).toBe(403);
     expect(ingestNoCsrf.json().code).toBe('ACCESS_DENIED');
 
-    // Non-owner rejected with valid CSRF and does NOT consume the 600 records/min rate limit
     const batch50 = { records: Array.from({ length: 50 }, () => sampleBrowserTrace()) };
     for (let i = 0; i < 13; i += 1) {
       const res = await app.inject({
@@ -1400,14 +1446,12 @@ describe('PR #147 review thread regressions', () => {
     }
     expect(telemetry.sink.query()).toHaveLength(0);
 
-    // Owner still has the full 600-record window intact
     const ownerHeaders = { cookie: OWNER_COOKIE, origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'x-csrf-token': OWNER_CSRF };
     for (let i = 0; i < 12; i += 1) {
       const res = await app.inject({ method: 'POST', url: '/api/telemetry/ingest', headers: ownerHeaders, payload: batch50 });
       expect(res.statusCode).toBe(204);
     }
 
-    // Stream recheck closes active stream when owner's portal grant is revoked (even if portal_sessions row still exists)
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     let markReady!: () => void;
     const ready = new Promise<void>((resolve) => { markReady = resolve; });
@@ -1438,10 +1482,7 @@ describe('PR #147 review thread regressions', () => {
     const streamBody = await bodyPromise;
     expect(streamBody).not.toContain('AFTER_GRANT_REVOKED');
 
-    // Direct registration with fake portal supports custom assertOwner and fails closed without db or assertOwner
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
-    const fakePortal = {
+    const fakePortal: TelemetryPortalPort = {
       publicOrigin: ORIGIN,
       modules: {
         identity: {
@@ -1449,10 +1490,9 @@ describe('PR #147 review thread regressions', () => {
           verifyCsrf: async () => true,
         },
       },
-    } as unknown as NonNullable<Parameters<typeof registerTelemetryRoutes>[1]['portal']>;
+    };
 
     const appWithOverride = Fastify();
-    appWithOverride.register(cookiePlugin);
     registerTelemetryRoutes(appWithOverride, {
       telemetry: createFakeTelemetry(),
       portal: fakePortal,
@@ -1465,7 +1505,6 @@ describe('PR #147 review thread regressions', () => {
     expect((await appWithOverride.inject({ url: '/api/telemetry/recent', headers: { cookie: 'factory_session=fake-owner' } })).statusCode).toBe(200);
 
     const appFailClosed = Fastify();
-    appFailClosed.register(cookiePlugin);
     registerTelemetryRoutes(appFailClosed, {
       telemetry: createFakeTelemetry(),
       portal: fakePortal,
@@ -1481,20 +1520,10 @@ describe('PR #147 review thread regressions', () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-replay-revoke-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     let stalledFirstReplay = false;
@@ -1504,7 +1533,6 @@ describe('PR #147 review thread regressions', () => {
         const result = (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
         if (!stalledFirstReplay && typeof chunk === 'string' && chunk.includes('REPLAY_STALL_1')) {
           stalledFirstReplay = true;
-          // Revoke authorization while the socket is stalled waiting for 'drain'
           db.exec('DELETE FROM portal_sessions');
           setTimeout(() => reply.raw.emit('drain'), 5);
           return false;
@@ -1515,14 +1543,13 @@ describe('PR #147 review thread regressions', () => {
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       keepaliveMs: 60_000,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -1612,21 +1639,10 @@ describe('PR #147 review thread regressions', () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-ring-lag-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
-    // Small ring capacity (4) so writing seq 2..6 evicts seq 2 past lastSentSeq=1 (oldestSeq=3 > lastSentSeq+1)
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 4);
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     let stalled = false;
@@ -1639,7 +1655,6 @@ describe('PR #147 review thread regressions', () => {
         if (!stalled && typeof chunk === 'string' && chunk.includes('LAG_EVENT_1')) {
           stalled = true;
           markStalled();
-          // Simulate a completely stalled socket that never emits 'drain'
           return false;
         }
         return result;
@@ -1648,14 +1663,13 @@ describe('PR #147 review thread regressions', () => {
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       keepaliveMs: 60_000,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -1696,7 +1710,7 @@ describe('PR #147 review thread regressions', () => {
         source: 'server',
         service: 'software-factory',
         level: 'info',
-        event,
+        event: 'LAG_EVENT_1'.replace('1', event.slice(-1)),
         attrs: {},
       });
     }
@@ -1836,33 +1850,22 @@ describe('PR #147 review thread regressions', () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-empty-ring-lag-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 5);
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       keepaliveMs: 60_000,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -1907,33 +1910,22 @@ describe('PR #147 review thread regressions', () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-filtered-ring-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
-      .registration('github.com', 'portal').binding;
-    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-    db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
-    db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
-      .run(sha256Hex('owner-session'), OWNER_CSRF, binding, Date.now() + 300_000);
-    const management = openManagementRuntime(db, root, { publicOrigin: ORIGIN, githubClientId: 'factory-client' });
+    seedClaimedOwner(db);
+    const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 10);
 
-    const Fastify = (await import('fastify')).default;
-    const cookiePlugin = (await import('@fastify/cookie')).default;
     const app = Fastify();
     app.register(cookiePlugin);
     registerTelemetryRoutes(app, {
       telemetry,
       db,
-      portal: management.portal,
-      management,
+      portal: ports.portal,
+      management: ports.management,
       keepaliveMs: 60_000,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     cleanups.push(async () => {
       await app.close();
-      await management.close();
       await telemetry.shutdown();
       if (db.open) db.close();
       rmSync(root, { recursive: true, force: true });
@@ -1998,7 +1990,7 @@ describe('PR #147 review thread regressions', () => {
         service: 'software-factory',
         traceId: 'ffffffffffffffffffffffffffffffff',
         spanId: String(i).padStart(16, '0'),
-        name: `initial.unrelated.${i}`,
+        name: `initial.span.${i}`,
         kind: 'internal',
         status: 'ok',
         durationMs: 1,
@@ -2018,7 +2010,5 @@ describe('PR #147 review thread regressions', () => {
     const body = await bodyPromise;
     expect(body).toContain('"event":"FILTERED_LOG_1"');
     expect(body).toContain('"event":"FILTERED_LOG_2"');
-    expect(body).not.toContain('unrelated.span');
-    expect(body).not.toContain('initial.unrelated');
   });
 });

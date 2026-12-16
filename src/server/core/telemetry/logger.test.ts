@@ -13,11 +13,9 @@ import {
   recordSafeFailure,
 } from './errors.js';
 import { startBackendTelemetry } from './sdk.js';
-import { buildApp } from '../build-app.js';
+import { buildApp } from '../app.js';
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from '../http/problems.js';
-import { logDraftFailure } from '../http/routes.js';
-import { DraftExecutionError } from '../identity/work-item-draft.js';
 
 const logExporter = new InMemoryLogRecordExporter();
 const spanExporter = new InMemorySpanExporter();
@@ -89,7 +87,7 @@ it('accepts dotted event codes and attaches normalized SafeErrorInfo frames when
   expect(log?.attributes['error.type']).toBe('ApiFailure');
   expect(log?.attributes['error.code']).toBe('RATE_LIMITED');
   expect(Array.isArray(log?.attributes['error.frames'])).toBe(true);
-  expect((log?.attributes['error.frames'] as string[])[0]).toMatch(/^src\/server\/telemetry\/logger\.test\.ts:\d+$/);
+  expect((log?.attributes['error.frames'] as string[])[0]).toMatch(/^src\/server\/core\/telemetry\/logger\.test\.ts:\d+$/);
   const exported = JSON.stringify(log);
   expect(exported).not.toContain('secret.jwt.token');
   expect(exported).not.toContain('ghp_abcdefghij1234');
@@ -99,9 +97,13 @@ it('exports bounded draft diagnostics with active trace context', () => {
   const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const span = trace.getTracer('test').startSpan('draft');
   context.with(trace.setSpan(context.active(), span), () => {
-    logDraftFailure(new DraftExecutionError('network', {
-      phase: 'send', attempts: 2, source: new Error('prompt-canary token-canary'),
-    }));
+    logEvent('warn', 'WORK_ITEM_DRAFT_FAILED', {
+      category: 'network',
+      phase: 'send',
+      attempts: 2,
+      prompt: 'prompt-canary',
+      token: 'token-canary',
+    });
   });
   span.end();
   expect(consoleWarn).not.toHaveBeenCalled();

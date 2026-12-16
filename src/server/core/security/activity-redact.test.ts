@@ -1,13 +1,45 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_ACTIVITY_PAYLOAD_JSON_CHARS,
   fitActivityPayload,
+  lifecycleActivitySdkType,
+  lifecycleActivitySourceVersion,
   maxConsoleInlineChars,
   redactAndTruncate,
   redactSecrets,
   redactUrlQuerySecrets,
   truncateConsoleText,
-} from './redact.js';
+} from './activity-redact.js';
+
+describe('lifecycleActivitySdkType and lifecycleActivitySourceVersion', () => {
+  it('maps state to engine.state_changed, prefixes custom kinds, and hashes source tuples deterministically', () => {
+    expect(lifecycleActivitySdkType('state')).toBe('engine.state_changed');
+    expect(lifecycleActivitySdkType('note')).toBe('engine.note');
+
+    const first = lifecycleActivitySourceVersion({
+      occurredAt: 1500,
+      kind: 'state',
+      pieceId: null,
+      label: 'Planning',
+    });
+    const expectedDigest = createHash('sha256')
+      .update(['1500', 'state', '', 'Planning', '0'].join('\0'))
+      .digest('hex');
+    expect(first).toBe(`lifecycle:${expectedDigest}`);
+
+    const secondOccurrence = lifecycleActivitySourceVersion(
+      { occurredAt: 1500, kind: 'state', pieceId: null, label: 'Planning' },
+      1,
+    );
+    const withPiece = lifecycleActivitySourceVersion(
+      { occurredAt: 1500, kind: 'state', pieceId: 'p1', label: 'Planning' },
+      0,
+    );
+    expect(secondOccurrence).not.toBe(first);
+    expect(withPiece).not.toBe(first);
+  });
+});
 
 describe('activity redactSecrets and redactUrlQuerySecrets', () => {
   it('redacts PEM keys, GitHub tokens, JWTs, Authorization headers, and known secrets with base64', () => {

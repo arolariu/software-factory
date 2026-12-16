@@ -1,7 +1,7 @@
 import { metrics, trace } from '@opentelemetry/api';
 import { HTTPS_URL_PATTERN } from '../../../shared/core/constants.js';
 import { ApiFailure } from '../http/problems.js';
-import { logEvent } from '../../telemetry/logger.js';
+import { logEvent } from '../telemetry/logger.js';
 import {
   FALLBACK_PROVIDER_URL_BASE,
   PROVIDER_RATE_LIMITED_METRIC,

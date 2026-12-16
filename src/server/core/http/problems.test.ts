@@ -1,7 +1,7 @@
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import Fastify from 'fastify';
 import { afterEach, expect, it } from 'vitest';
-import { startBackendTelemetry } from '../../telemetry/sdk.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { ApiFailure, sendProblem } from './problems.js';
 
 afterEach(() => {

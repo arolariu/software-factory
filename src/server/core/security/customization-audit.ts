@@ -1,5 +1,5 @@
 import type SQLite from 'better-sqlite3';
-import { domainSyncOperation, recordCapabilityOperation } from '../../telemetry/domain.js';
+import { domainSyncOperation, recordCapabilityOperation } from '../telemetry/domain.js';
 
 /** Machine-readable customization mutation action recorded in `management_audit`. */
 export type AuditAction =

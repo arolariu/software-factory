@@ -1,9 +1,9 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { PROBLEM_TYPE_URI } from '../../../shared/core/constants.js';
 import type { ApiProblem } from '../../../shared/core/schemas.js';
-import { recordSafeFailure } from '../../telemetry/errors.js';
-import { isTelemetryExcludedPath } from '../../telemetry/fastify.js';
-import { logEvent } from '../../telemetry/logger.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
+import { isTelemetryExcludedPath } from '../telemetry/fastify.js';
+import { logEvent } from '../telemetry/logger.js';
 import { API_PROBLEMS, NO_STORE_CACHE_CONTROL, PROBLEM_CONTENT_TYPE } from './constants.js';
 
 /** Machine-readable problem code registered in {@link API_PROBLEMS}. */

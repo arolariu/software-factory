@@ -135,3 +135,103 @@ export const JSON_UNTRUSTED_ESCAPE_PATTERN = /[<@&]/g;
 
 /** Case-insensitive pattern matching `</untrusted-data` closing tags inside untrusted payloads. */
 export const UNTRUSTED_CLOSING_TAG_PATTERN = /<\/untrusted-data/gi;
+
+/** Default maximum inline character length for console and activity excerpt strings. */
+export const MAX_CONSOLE_INLINE_CHARS = 4_000;
+
+/** Maximum serialized JSON character length allowed for `run_activity_events.payload_json`. */
+export const MAX_ACTIVITY_PAYLOAD_JSON_CHARS = 16_000;
+
+/** Maximum character length for sanitized `run_activity_events.title` strings. */
+export const MAX_ACTIVITY_TITLE_CHARS = 300;
+
+/** Minimum known-secret length eligible for literal substring redaction. */
+export const MIN_KNOWN_SECRET_LENGTH = 8;
+
+/** Minimum base64-encoded secret length eligible for substring redaction. */
+export const MIN_KNOWN_SECRET_BASE64_LENGTH = 12;
+
+/** Minimum character ceiling accepted by `truncateConsoleText`. */
+export const MIN_CONSOLE_TRUNCATE_CHARS = 16;
+
+/** Minimum JSON character ceiling accepted by `fitActivityPayload`. */
+export const MIN_ACTIVITY_PAYLOAD_JSON_CHARS = 64;
+
+/** Maximum object/array recursion depth traversed when sanitizing activity payloads. */
+export const MAX_ACTIVITY_SANITIZE_DEPTH = 12;
+
+/** Redaction placeholder substituted for secrets and credentials in activity text and payloads. */
+export const ACTIVITY_REDACTED_PLACEHOLDER = '[REDACTED]';
+
+/** Truncation suffix appended when console or activity text exceeds its character budget. */
+export const ACTIVITY_TRUNCATION_SUFFIX = '\n… [truncated]';
+
+/** Regexes matching PEM private keys, GitHub tokens, JWTs, and `Authorization` header credentials. */
+export const ACTIVITY_SECRET_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g,
+  /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+  /((?:\\?["'])?\bAuthorization(?:\\?["'])?\s*:\s*(?:\\?["'])?(?:Bearer|Basic|token)\s+)[^\s"',}\\]+/gi,
+];
+
+/** Matches `user:password@` credentials embedded in URL userinfo components. */
+export const URL_USERINFO_SECRET_PATTERN =
+  /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s@:?#]+:)([^/\s@]+)(@)/gi;
+
+/** Matches sensitive HTTP credential and cookie headers in free-form text. */
+export const HEADER_CREDENTIAL_PATTERN =
+  /((?:\\?["'])?\b(?:x-api-key|api-key|x-auth-token|x-access-token|proxy-authorization|set-cookie|cookie)(?:\\?["'])?\s*:\s*(?:\\?["'])?)(\[REDACTED\]|[^\r\n"',}\\]+)/gi;
+
+/** Matches shell environment assignments carrying API keys, passwords, tokens, or secrets. */
+export const ENV_ASSIGNMENT_CREDENTIAL_PATTERN =
+  /((?:^|[\s;,({])(?:export\s+)?(?:[A-Za-z0-9_.-]{0,64}(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|passphrase|private[_-]?key|token|signing[_-]?key|credentials?))\s*=\s*)(?:(")((?:\\.|[^"\\])*)(")|(')((?:\\.|[^'\\])*)(')|(\[REDACTED\]|[^\s"'`,;)}\]\\]+))/gim;
+
+/** Matches sensitive query-string parameters (`token`, `access_token`, `api_key`, `secret`, `sig`, etc.) in URLs. */
+export const URL_QUERY_SECRET_PATTERN =
+  /([?&](?:token|access_token|refresh_token|oauth_token|auth_token|id_token|client_secret|key|api_key|apikey|secret|password|passwd|passphrase|private_key|sig|signature|auth|credential)=)(\[REDACTED\]|[^&#\s"'`)}\]>\\,;]+)/gi;
+
+/** Normalized (lowercase, separator-stripped) SDK and OAuth payload keys dropped outright from activity JSON. */
+export const DISALLOWED_ACTIVITY_PAYLOAD_KEYS = new Set([
+  'encryptedcontent',
+  'reasoningopaque',
+  'authorization',
+  'headers',
+  'oauthtoken',
+  'accesstoken',
+  'refreshtoken',
+  'clientsecret',
+  'oauth',
+]);
+
+/** Normalized object/Map keys whose scalar or nested values are replaced with `[REDACTED]`. */
+export const ACTIVITY_CREDENTIAL_VALUE_KEYS = new Set([
+  'password',
+  'passwd',
+  'pwd',
+  'passphrase',
+  'secret',
+  'secretkey',
+  'apikey',
+  'xapikey',
+  'token',
+  'authtoken',
+  'bearertoken',
+  'idtoken',
+  'sessiontoken',
+  'privatekey',
+  'credential',
+  'credentials',
+  'cookie',
+  'setcookie',
+  'webhooksecret',
+  'signingkey',
+  'clientassertion',
+  'authheader',
+]);
+
+/** Matches inline JSON string properties carrying credentials inside mixed or truncated log text. */
+export const INLINE_JSON_CREDENTIAL_PATTERN =
+  /((?:\\?")(?:[a-z0-9_-]{0,64}(?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|private[_-]?key|token)|pwd|signing[_-]?key|client[_-]?assertion|credentials?|set[_-]?cookie|cookie|authorization)(?:\\?")\s*:\s*(?:\\?"))((?:\\.|[^"\\])*)((?:\\?"))/gi;
+
+/** Object property names blocked to prevent prototype pollution during payload sanitization. */
+export const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

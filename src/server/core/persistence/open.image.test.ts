@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 
-const location = pathToFileURL(`${process.cwd()}/dist/server/persistence/open.js`);
+const location = pathToFileURL(`${process.cwd()}/dist/server/core/persistence/open.js`);
 const { openDatabase } = await import(location.href) as typeof import('./open.js');
 const db = openDatabase('/data/factory.sqlite');
 try {

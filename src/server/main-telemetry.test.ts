@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { Value } from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { TelemetryRecordSchema } from '../shared/api/telemetry-schemas.js';
+import { TelemetryRecordSchema } from '../shared/core/telemetry-schemas.js';
 import { classifyStartupFailureCode, DataDirectoryUnavailableError, runCli, startServer, StartupAssetsError } from './main.js';
-import { InstanceLockError, lockDataDirectory } from './persistence/instance-lock.js';
+import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
 import { ManagementVaultError, OwnerAppError } from './management/runtime.js';
-import { openDatabase } from './persistence/open.js';
-import { startBackendTelemetry } from './telemetry/sdk.js';
+import { openDatabase } from './core/persistence/open.js';
+import { startBackendTelemetry } from './core/telemetry/sdk.js';
 
 let root: string;
 let dataDir: string;
@@ -257,11 +257,11 @@ it('attaches stdout NDJSON and rolling file sink in normal HTTP server mode and 
 
 it('emits db.pre_migration_backup span when upgrading an older database schema', async () => {
   const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
-  const { migrate } = await import('./persistence/migrations.js');
+  const { migrate } = await import('./core/persistence/migrations.js');
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   migrate(db, [{
     version: 1,
-    sql: readFileSync(new URL('./persistence/001-foundation.sql', import.meta.url), 'utf8'),
+    sql: readFileSync(new URL('./core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8'),
   }]);
   db.close();
 

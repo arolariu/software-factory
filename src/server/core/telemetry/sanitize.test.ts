@@ -1,13 +1,26 @@
 import { SpanKind } from '@opentelemetry/api';
 import { describe, expect, it } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
-import { GitExecError } from '../runs/factory-managed/git-exec.js';
 import {
   normalizeError,
   redactString,
   sanitizeAttributes,
   sanitizeSpanName,
 } from './sanitize.js';
+
+class GitExecError extends Error {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+
+  constructor(message: string, details: { code: number; stdout: string; stderr: string }) {
+    super(message);
+    this.name = 'GitExecError';
+    this.code = details.code;
+    this.stdout = details.stdout;
+    this.stderr = details.stderr;
+  }
+}
 
 describe('sanitizeAttributes', () => {
   it('drops every hard-blocked key regardless of casing', () => {
@@ -277,7 +290,7 @@ describe('normalizeError', () => {
     expect(info.frames).toBeDefined();
     expect(info.frames!.length).toBeGreaterThan(0);
     expect(info.frames!.length).toBeLessThanOrEqual(6);
-    expect(info.frames![0]).toMatch(/^src\/server\/telemetry\/sanitize\.test\.ts:\d+$/);
+    expect(info.frames![0]).toMatch(/^src\/server\/core\/telemetry\/sanitize\.test\.ts:\d+$/);
     const serialized = JSON.stringify(info);
     expect(serialized).not.toContain('ghp_secret1234567890');
     expect(serialized).not.toContain('Bearer topsecret');

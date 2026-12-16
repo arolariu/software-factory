@@ -10,7 +10,7 @@ import {
   type MetricTelemetryRecord,
   type TelemetryRecord,
   type TraceTelemetryRecord,
-} from '../../shared/api/telemetry-schemas.js';
+} from '../../../shared/core/telemetry-schemas.js';
 import {
   createTelemetrySink,
   type TelemetryRecordInput,

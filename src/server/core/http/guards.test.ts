@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import { DESKTOP_ORIGIN } from '../constants.js';
 import { SESSION_COOKIE_NAME } from './constants.js';
-import { createSessionGuards } from './guards.js';
+import { createSessionGuards, readSessionId } from './guards.js';
 import { sendProblem } from './problems.js';
 
 const HTTPS_ORIGIN = DESKTOP_ORIGIN;
@@ -85,6 +85,7 @@ describe('createSessionGuards', () => {
     const rawApp = Fastify();
     rawApp.get('/sid', (req) => ({
       sid: rawGuards.readSessionId(req) ?? null,
+      standaloneSid: readSessionId(req) ?? null,
     }));
     try {
       const withHeader = await rawApp.inject({
@@ -92,10 +93,10 @@ describe('createSessionGuards', () => {
         url: '/sid',
         headers: { cookie: `other=1; ${SESSION_COOKIE_NAME}=raw_sid-99; trail=2` },
       });
-      expect(withHeader.json()).toEqual({ sid: 'raw_sid-99' });
+      expect(withHeader.json()).toEqual({ sid: 'raw_sid-99', standaloneSid: 'raw_sid-99' });
 
       const withoutHeader = await rawApp.inject({ method: 'GET', url: '/sid' });
-      expect(withoutHeader.json()).toEqual({ sid: null });
+      expect(withoutHeader.json()).toEqual({ sid: null, standaloneSid: null });
     } finally {
       await rawApp.close();
     }

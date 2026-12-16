@@ -4,13 +4,14 @@ import {
   backendTelemetry,
   backendTelemetryReady,
   shutdownBackendTelemetry,
-} from './bootstrap.js';
+} from './core/bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
-import { buildApp, type BuildAppOptions, type BuildMetadata } from './build-app.js';
+import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
+import { buildApp, type BuildAppOptions, type BuildMetadata } from './core/app.js';
 import {
   CLI_STOP_DEADLINE_MS,
   DEFAULT_GITHUB_CLIENT_ID,
@@ -21,27 +22,26 @@ import {
   MIN_TCP_PORT,
   SUPPORTED_CONTAINER_FILESYSTEMS,
 } from './core/constants.js';
-import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
+import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
+import { hasCurrentSchema, migrate, schemaVersion } from './core/persistence/migrations.js';
+import { openDatabase } from './core/persistence/open.js';
+import { recordSafeFailure } from './core/telemetry/errors.js';
+import type { BackendTelemetry } from './core/telemetry/sdk.js';
+import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
+import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
-import { hasCurrentSchema, migrate, schemaVersion } from './persistence/migrations.js';
-import { openDatabase } from './persistence/open.js';
-import { InstanceLockError, lockDataDirectory } from './persistence/instance-lock.js';
+import { createFactoryInstanceStore } from './management/instance.js';
+import { issueOperatorCode } from './management/operator.js';
+import { rebindManagedOwner } from './management/owner-rebind.js';
 import {
   ManagementVaultError,
   openManagementRuntime,
   OwnerAppError,
   type ManagementOptions,
 } from './management/runtime.js';
-import { createFactoryInstanceStore } from './management/instance.js';
-import { issueOperatorCode } from './management/operator.js';
-import { rebindManagedOwner } from './management/owner-rebind.js';
 import { createSetupStore } from './management/setup.js';
-import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
-import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
 import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
-import { recordSafeFailure } from './telemetry/errors.js';
-import type { BackendTelemetry } from './telemetry/sdk.js';
-import type { TelemetryStdoutStream } from './telemetry/sink.js';
+import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
 
 await backendTelemetryReady;
 

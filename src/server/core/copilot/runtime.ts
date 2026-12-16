@@ -2,7 +2,7 @@ import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { logEvent } from '../../telemetry/logger.js';
+import { logEvent } from '../telemetry/logger.js';
 import {
   COPILOT_FORCE_STOP_TIMEOUT_MS,
   COPILOT_ISOLATED_ENV_KEYS,

@@ -6,7 +6,8 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import { buildApp } from './build-app.js';
+import { buildApp } from './app.js';
+import { createSseSessionRegistry } from './http/sse-registry.js';
 import { migrate } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
 import { startBackendTelemetry } from './telemetry/sdk.js';
@@ -90,7 +91,7 @@ describe('Fastify foundation', () => {
       expect(errLog).toBeDefined();
       if (errLog?.signal !== 'log') throw new Error('expected log');
       expect(errLog.error?.type).toBe('TypeError');
-      expect(errLog.error?.frames?.some((f) => f.includes('src/server/build-app.test.ts:'))).toBe(true);
+      expect(errLog.error?.frames?.some((f) => f.includes('src/server/core/app.test.ts:'))).toBe(true);
       const errTrace = recordedTraces.find((r) => r.signal === 'trace' && r.error?.code === 'UNHANDLED_HTTP_ERROR');
       expect(errTrace).toBeDefined();
       if (errTrace?.signal !== 'trace') throw new Error('expected trace');
@@ -226,19 +227,25 @@ describe('Fastify foundation', () => {
     }
   });
 
-  it('registers telemetry routes with disabled fallback when telemetry is omitted and closes tracked streams on app close', async () => {
+  it('registers telemetry routes with disabled fallback when telemetry is omitted and invokes sseRegistry.closeAll() + sink.closeAllStreams() on app close', async () => {
     const server = await makeApp();
     const configRes = await server.inject('/api/telemetry/config');
     expect(configRes.statusCode).toBe(200);
     expect(configRes.json()).toMatchObject({ enabled: false, ingestPath: '/api/telemetry/ingest' });
 
     const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
-    const closedStream = vi.fn();
-    telemetry.sink.trackStream(closedStream);
-    const appWithTelemetry = await buildApp({ db, staticRoot: directory, build, telemetry });
+    const sseRegistry = createSseSessionRegistry();
+    const closeAllSpy = vi.spyOn(sseRegistry, 'closeAll');
+    const closedSinkStream = vi.fn();
+    const closedSessionStream = vi.fn();
+    telemetry.sink.trackStream(closedSinkStream);
+    sseRegistry.track('sess-1', closedSessionStream);
+    const appWithTelemetry = await buildApp({ db, staticRoot: directory, build, telemetry, sseRegistry });
     try {
       await appWithTelemetry.close();
-      expect(closedStream).toHaveBeenCalledOnce();
+      expect(closeAllSpy).toHaveBeenCalled();
+      expect(closedSessionStream).toHaveBeenCalledOnce();
+      expect(closedSinkStream).toHaveBeenCalledOnce();
     } finally {
       await telemetry.shutdown();
       trace.disable();

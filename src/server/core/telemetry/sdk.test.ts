@@ -9,8 +9,8 @@ import { AggregationTemporality, InMemoryMetricExporter } from '@opentelemetry/s
 import { InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan, type SpanExporter } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
+import { DEFAULT_HISTOGRAM_S_BOUNDARIES } from './constants.js';
 import { recordSafeFailure } from './errors.js';
-import { DEFAULT_HISTOGRAM_S_BOUNDARIES } from './exporters.js';
 import { logEvent } from './logger.js';
 import { isIgnoredTelemetryPath, startBackendTelemetry } from './sdk.js';
 
@@ -783,7 +783,7 @@ it('preserves trailing exception events past the 64-event cap into NdjsonSpanExp
     expect(sinkTrace.error).toBeDefined();
     expect(sinkTrace.error?.type).toBe('TypeError');
     expect(sinkTrace.error?.code).toBe('SESSION_FAILED');
-    expect(sinkTrace.error?.frames?.some((f) => f.includes('src/server/telemetry/sdk.test.ts:'))).toBe(true);
+    expect(sinkTrace.error?.frames?.some((f) => f.includes('src/server/core/telemetry/sdk.test.ts:'))).toBe(true);
     expect(sinkTrace.events).toHaveLength(63);
     expect(JSON.stringify(sinkTrace)).not.toContain('sensitive-session-message');
 
@@ -793,7 +793,7 @@ it('preserves trailing exception events past the 64-event cap into NdjsonSpanExp
     const exceptionEvent = otlpSpan!.events.find((e) => e.name === 'exception');
     expect(exceptionEvent?.attributes?.['exception.type']).toBe('TypeError');
     expect(exceptionEvent?.attributes?.['exception.message']).toBe('SESSION_FAILED');
-    expect(String(exceptionEvent?.attributes?.['exception.stacktrace'])).toContain('src/server/telemetry/sdk.test.ts:');
+    expect(String(exceptionEvent?.attributes?.['exception.stacktrace'])).toContain('src/server/core/telemetry/sdk.test.ts:');
   } finally {
     await telemetry.shutdown();
   }

@@ -3,12 +3,12 @@ import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@openteleme
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createGitHubRest } from '../runs/github/rest.js';
+import { createGitHubRest } from '../provider/github-rest.js';
 import {
   classifyProviderOperation,
   recordProviderRateLimit,
   sanitizeProviderOperation,
-} from '../provider-http.js';
+} from '../provider/http.js';
 import { recordSafeFailure } from './errors.js';
 import {
   domainOperation,
@@ -19,6 +19,8 @@ import {
   observeLocalSessions,
   observeMetadataOutbox,
   observeScheduler,
+  recordActivityEvent,
+  recordActivityTierCapped,
   recordAuthFlow,
   recordByocArtifactPublished,
   recordByocGatewayRestart,
@@ -208,6 +210,32 @@ it('exports GitHub job completion once with its terminal outcome, elapsed durati
         span_id: activeSpans[0]?.spanContext().spanId,
       }),
     }));
+
+    // Normal completion, markActiveDomainFailure, and thrown exception inside withGitHubJobExecuteSpan:
+    spans.reset();
+    const triggerSpan = trace.getTracer('test').startSpan('job.schedule');
+    triggerSpan.end();
+    await withGitHubJobExecuteSpan(
+      { 'job.id': 'job-ok' },
+      { links: [{ context: triggerSpan.spanContext() }] },
+      async () => 'done',
+    );
+    await withGitHubJobExecuteSpan({ 'job.id': 'job-marked-fail' }, {}, async () => {
+      markActiveDomainFailure();
+    });
+    await expect(
+      withGitHubJobExecuteSpan({ 'job.id': 'job-thrown' }, {}, async () => {
+        throw Object.assign(new Error('secret-job-error'), { code: 'PROVIDER_ERROR' });
+      }),
+    ).rejects.toThrow('secret-job-error');
+
+    const extraSpans = spans.getFinishedSpans().filter((s) => s.name === 'job.execute');
+    expect(extraSpans).toHaveLength(3);
+    expect(extraSpans[0]?.attributes['operation.outcome']).toBe('success');
+    expect(extraSpans[0]?.links).toHaveLength(1);
+    expect(extraSpans[1]?.attributes['operation.outcome']).toBe('failure');
+    expect(extraSpans[2]?.attributes['operation.outcome']).toBe('failure');
+    expect(extraSpans[2]?.status).toMatchObject({ code: 2, message: 'PROVIDER_ERROR' });
   } finally {
     await telemetry.shutdown();
   }
@@ -409,6 +437,8 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
 
     recordEffectOutcome('create_issue', 'needs_recovery');
     recordEffectOutcome('merge_pull', 'abandoned');
+    recordActivityEvent('tool', 'info', 'factory_managed');
+    recordActivityTierCapped('trace', 'byoc');
     recordLocalToolCall('powershell', true);
     recordLocalToolCall('edit', false);
     recordPermissionDecision('shell', 'reject');

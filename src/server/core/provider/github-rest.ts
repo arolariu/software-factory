@@ -3,7 +3,7 @@ import type { Static, TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiFailure } from '../http/problems.js';
 import { sha256Hex } from '../security/digest.js';
-import { domainOperation } from '../../telemetry/domain.js';
+import { domainOperation } from '../telemetry/domain.js';
 import {
   DEFAULT_GITHUB_API_ORIGIN,
   DEFAULT_GITHUB_API_VERSION,

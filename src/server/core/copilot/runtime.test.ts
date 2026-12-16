@@ -3,7 +3,7 @@ import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@ope
 import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
-import { startBackendTelemetry } from '../../telemetry/sdk.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { createSdk, raceWithAbort, startCopilotRuntime, withCopilotRuntime, type Runtime, type RuntimeOptions } from './runtime.js';
 
 vi.mock('node:fs', async (importOriginal) => {
