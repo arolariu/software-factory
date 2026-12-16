@@ -9,17 +9,142 @@ version: 1
 claimedByInstanceId: inst-ac77693e
 leaseExpiresAt: 2026-12-16T09:45:13.731Z
 startedAt: 2026-12-16T09:00:13.731Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-16T09:01:00.978Z
+durationSec: 47
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 13.918
+outcome: needs_decision
+summary: "The BYOC Runner workflow failed at the supplied main head and before PR #150 merged. Three drafts cover CI
+  diagnosis, draft recovery, and navigation that risks losing edits. The snapshot had no source tree or run logs, so
+  neither duplicated code nor a CI root cause was confirmed."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (6e71414): 13 open PRs, 19 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 4bc4d387e364e929b201db5fab4c68c1d1c6889d1eeab74252c731f7d968fec0
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2026-12-16
+
+
+    **Investigate BYOC Runner first.** It failed at `6e714148eeeb`, the supplied `main` head, but it also failed at
+    `62b88c211d99`, before PR #150 merged. The timing alone does not implicate that PR.
+
+
+    | Area | Evidence | Proposed work |
+
+    | --- | --- | --- |
+
+    | BYOC Runner and Desktop CI | The snapshot lists 5 BYOC Runner failures and 10 Desktop failures. Both workflows
+    failed on `2acbd1c1b03c` and `ae856df5cc5a`; only BYOC Runner has a listed failure at the supplied head. | Compare
+    the first failing steps on matching revisions before treating the failures as one defect. |
+
+    | Portal editor recovery | Separate fixes address agent drafts against newer versions (`a3ea155ced79`), plugin
+    drafts against the latest tree (`befda344d471`), and job instructions at their original version (`5b39284d8c94`). |
+    Compare how each editor identifies the saved draft and its base revision. Share only rules that produce the same
+    recovery decision. |
+
+    | Portal navigation | Repository switching (`ef3c4e1878e7`), logout and unavailable owner reads (`5374ad2bdd31`),
+    and Settings or gateway refreshes (`a01bd49194a2`) each needed edit-preservation fixes. | Check where navigation can
+    clear edits. Keep user-confirmed discard distinct from a failed read or refresh. |
+
+
+    **Scope:** No checkout or workflow logs were available. I could not pull `main`, inspect implementations project by
+    project, or verify code smells. The drafts identify what to inspect and when a refactor is justified. None proposes
+    new-issue draft storage or its resume dialog; those are already tracked by #132 and PR #136.
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: "Identify the first failing BYOC Runner step before and at the merge of PR #150"
+    summary: Compare BYOC Runner failures across the merge, then use a revision where Desktop also failed to determine
+      whether the workflows need separate fixes.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      Compare the [BYOC Runner failure at main
+      head](https://github.com/arolariu/software-factory/actions/runs/49757975826) with the [failure before PR #150
+      merged](https://github.com/arolariu/software-factory/actions/runs/49754593930). Record the first failing step and
+      diagnostic for each, rather than the final workflow status.
+
+
+      Use `2acbd1c1b03c` as a same-revision comparison: [BYOC
+      Runner](https://github.com/arolariu/software-factory/actions/runs/49364945342) and
+      [Desktop](https://github.com/arolariu/software-factory/actions/runs/49364945334) both failed there. Matching
+      revisions alone do not establish a shared cause.
+
+
+      **Done when:** The head failure is traced to a specific step, the comparison shows whether the earlier failures
+      match, and the affected workflow passes on the corrected revision. Track any distinct Desktop failure separately
+      rather than changing both workflows speculatively.
+    labels:
+      - bug
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-2
+    kind: issue
+    title: Compare base-revision handling in agent, plugin, and job-instruction draft recovery
+    summary: Determine which recovery decisions are identical across editors and can be maintained once without changing
+      original-version or latest-tree behavior.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      Trace the recovery paths changed by `a3ea155ced79` (agent), `befda344d471` (plugin), and `5b39284d8c94` (job
+      instructions). For each, identify what selects the draft, which revision it was edited against, and what the user
+      sees if a newer revision exists.
+
+
+      **Acceptance criteria:** Compare each path with an unchanged base and an advanced base. If two paths repeat the
+      same revision decision, extract that decision and cover both cases. Keep plugin tree comparison and
+      job-instruction original-version selection local where their behavior differs. If no decisions match, record the
+      differences and leave the implementations separate.
+
+
+      Out of scope: new-issue draft persistence and the resume dialog in #132 / PR #136.
+    labels:
+      - enhancement
+      - frontend
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-3
+    kind: issue
+    title: Separate confirmed edit discard from navigation and refresh failures
+    summary: Review the points where repository switching, logout, and Settings navigation can clear an edit; consolidate
+      identical guards without changing each screen's UX.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      Start with `ef3c4e1878e7` (repository switch), `5374ad2bdd31` (logout and unavailable owner reads), and
+      `a01bd49194a2` (Settings and gateway refresh). Trace where each transition decides to proceed and where it clears
+      or retains the edit. A failed read is not permission to discard.
+
+
+      **Acceptance criteria:** Canceling a repository switch or logout leaves the original edit intact. An unavailable
+      owner read or gateway refresh does not erase the draft. Confirmed navigation retains its existing screen-specific
+      behavior. Cover these outcomes at the affected transition points; share a guard only if the decision and its
+      timing match across callers.
+
+
+      This concerns leaving an active edit, not selecting a saved revision when reopening an editor.
+    labels:
+      - enhancement
+      - frontend
+      - ux
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
