@@ -1,7 +1,7 @@
 import type { ByocLeaseRole } from '../../byoc/leases.js';
 import type { ByocModule } from '../../byoc/module.js';
-import type { RunLoadoutRole } from '../../capabilities/run-loadouts.js';
 import type { RunStore } from '../../persistence/run-store.js';
+import type { RunLoadoutRole } from '../../slices/loadouts/module.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { LocalAuthor } from '../factory-managed/context.js';
 import { redactAndTruncate } from '../factory-managed/redact.js';

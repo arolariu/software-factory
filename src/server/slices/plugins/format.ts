@@ -16,8 +16,8 @@ import type {
   PluginPartsSummary,
 } from '../../../shared/slices/plugins/schemas.js';
 import { skillNameRegex } from '../../../shared/slices/skills/skill-name.js';
-import { parseImport, ServerInvalid, type ImportedServer } from '../../capabilities/mcp-format.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
+import { parseImport, ServerInvalid, type ImportedServer } from '../mcp-servers/module.js';
 import { parseSkill, SkillInvalid, type SkillFileInput } from '../skills/module.js';
 import {
   DEFAULT_PLUGIN_MCP_TIMEOUT_MS,

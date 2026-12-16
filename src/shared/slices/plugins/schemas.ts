@@ -1,6 +1,6 @@
 import Type, { type Static } from 'typebox';
-import { McpServerDetail } from '../../api/capability-schemas.js';
 import { at, id, nullable, page, strictObject } from '../../core/schemas.js';
+import { McpServerDetail } from '../mcp-servers/schemas.js';
 import { SkillListQuery } from '../skills/schemas.js';
 import { SKILL_NAME_PATTERN } from '../skills/skill-name.js';
 import {

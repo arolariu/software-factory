@@ -1,9 +1,9 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import type { RunLoadoutRole } from '../capabilities/run-loadouts.js';
 import { ApiFailure } from '../http/problems.js';
 import { isAdaptableApprovedPlan } from '../instructions/plan-v2.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import { localSessionEventRetentionMs, type RunStore } from '../persistence/run-store.js';
+import type { RunLoadoutRole } from '../slices/loadouts/module.js';
 import { byocConflicts, enterByocConflictStage } from './byoc/conflicts.js';
 import { retireByocSession, type ByocPhaseContext, type ByocRuntimePort } from './byoc/context.js';
 import { byocPieces } from './byoc/pieces.js';

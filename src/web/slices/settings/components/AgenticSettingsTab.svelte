@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { toolWarningThreshold } from '../../../../shared/loadout-limits.js';
+  import { TOOL_WARNING_THRESHOLD } from '../../../../shared/slices/loadouts/constants.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import { workModeLabel } from '../../../runs/labels.js';
-  import DefaultLoadouts, { type LoadoutRole, type LoadoutsSummary } from '../../../settings/DefaultLoadouts.svelte';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
+  import DefaultLoadouts, { type LoadoutRole, type LoadoutsSummary } from '../../loadouts/DefaultLoadouts.svelte';
   import {
     DEFAULT_PHASE_PANE_WIDTH_PX,
     MAX_PHASE_PANE_WIDTH_PX,
@@ -84,8 +84,8 @@
     <div class="station-head">
       <label for={selectId}>{label}</label>
       {#if summary}
-        <span class="status" data-family={summary.ready ? 'ready' : 'action'} data-numeric title={`Warn above ${toolWarningThreshold} tools`}>
-          {summary.tools}/{toolWarningThreshold}
+        <span class="status" data-family={summary.ready ? 'ready' : 'action'} data-numeric title={`Warn above ${TOOL_WARNING_THRESHOLD} tools`}>
+          {summary.tools}/{TOOL_WARNING_THRESHOLD}
         </span>
       {/if}
     </div>

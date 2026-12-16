@@ -1,5 +1,5 @@
 import type { ToolCallOutcome } from '../byoc/protocol.js';
-import type { RunLoadoutRole } from '../capabilities/run-loadouts.js';
+import type { RunLoadoutRole } from '../slices/loadouts/module.js';
 
 export type ToolAuditOutcome = 'ok' | 'refused' | 'error' | 'timeout';
 

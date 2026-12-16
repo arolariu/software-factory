@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ListingFailure, type HttpReply, type HttpTransport } from '../capabilities/mcp-listing.js';
-import { toToolDefinition } from '../capabilities/tool-definitions.js';
+import { ListingFailure, type HttpReply, type HttpTransport } from '../core/security/network-guard.js';
+import { toToolDefinition } from '../slices/mcp-servers/module.js';
 import { createRemoteMcpClient, RemoteMcpError } from './remote-client.js';
 
 interface RecordedRequest {

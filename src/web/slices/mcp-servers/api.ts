@@ -1,0 +1,63 @@
+import { context, type Context } from '@opentelemetry/api';
+import type { ApiDto } from '../../../shared/api/schemas.js';
+import { PortalReadError, readPortal } from '../../shell/http/client.js';
+import { tracedFetch } from '../../shell/telemetry/fetch.js';
+import {
+  MCP_LISTING_REASON_MESSAGES,
+  MCP_PLACE_FIELD_MESSAGES,
+  MCP_STATIC_FIELD_MESSAGES,
+  MCP_TEXT_INVALID_SUFFIX,
+} from './constants.js';
+
+/** Performs a traced JSON GET against an MCP servers store endpoint. */
+export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
+  return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
+}
+
+/** Performs a CSRF-protected JSON mutation against an MCP servers endpoint, returning `undefined` on `204`. */
+export async function sendStore<T>(
+  url: string,
+  method: 'POST' | 'PUT' | 'DELETE',
+  body: object | undefined,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<T | undefined> {
+  const parentCtx = traceContext ?? context.active();
+  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, parentCtx);
+  const response = await tracedFetch(
+    url,
+    {
+      method,
+      signal,
+      headers: { 'X-CSRF-Token': csrfToken, ...(body && { 'Content-Type': 'application/json' }) },
+      ...(body && { body: JSON.stringify(body) }),
+    },
+    parentCtx,
+  );
+  if (!response.ok) throw await PortalReadError.from(response);
+  return response.status === 204 ? undefined : ((await response.json()) as T);
+}
+
+/** Formats an MCP server validation field problem into an actionable sentence naming its server and field. */
+export function fieldMessage(problem: { field: string; code: string }): string {
+  const place = problem.field.replace(/^(servers\.[^.]+)\./, '$1 · ');
+  if (problem.code === 'TEXT_INVALID') {
+    return `${place} ${MCP_TEXT_INVALID_SUFFIX}`;
+  }
+  const placeMessage = MCP_PLACE_FIELD_MESSAGES[problem.code];
+  if (placeMessage !== undefined) {
+    return `${place}: ${placeMessage}`;
+  }
+  const message = MCP_STATIC_FIELD_MESSAGES[problem.code] ?? problem.code;
+  return /^servers\./.test(problem.field) && !message.startsWith(place) ? `${place}: ${message}` : message;
+}
+
+/** Translates a failed remote MCP tool-listing reason code into an actionable owner message. */
+export function listingMessage(reason: string): string {
+  return MCP_LISTING_REASON_MESSAGES[reason] ?? `The server's tools couldn't be listed (${reason}).`;
+}
+
+/** Formats a singular/plural hidden Unicode character count badge label. */
+export function hiddenCharactersLabel(count: number): string {
+  return count === 1 ? '1 hidden character' : `${count} hidden characters`;
+}

@@ -1,15 +1,19 @@
 import type { FastifyInstance } from 'fastify';
 import type { ByocModule } from '../byoc/module.js';
-import type { CapabilityStores } from '../capabilities/module.js';
 import { createSessionGuards } from '../core/http/guards.js';
+import type { ManagementCapabilityStores } from '../management/runtime.js';
 import type { AgentGenerator } from '../slices/agents/module.js';
+import { registerAgentRoutes } from '../slices/agents/routes.js';
+import { registerLoadoutRoutes } from '../slices/loadouts/routes.js';
+import { registerMcpServerRoutes } from '../slices/mcp-servers/routes.js';
+import { registerPluginRoutes } from '../slices/plugins/routes.js';
 import type { AuthorizationService } from '../slices/settings/authorization.js';
 import { registerSettingsRoutes } from '../slices/settings/routes.js';
 import type { ManagementSettings } from '../slices/settings/settings.js';
 import type { SetupStore } from '../slices/settings/setup.js';
 import type { SkillGenerator } from '../slices/skills/module.js';
+import { registerSkillRoutes } from '../slices/skills/routes.js';
 import { registerByocRoutes } from './byoc-routes.js';
-import { registerCapabilityRoutes } from './capability-routes.js';
 import type { PortalModules, Requester } from './portal-modules.js';
 
 export interface ManagementRoutes {
@@ -17,7 +21,7 @@ export interface ManagementRoutes {
   setup: SetupStore;
   authorization?: AuthorizationService | undefined;
   settings?: ManagementSettings | undefined;
-  stores?: CapabilityStores | undefined;
+  stores?: ManagementCapabilityStores | undefined;
   generateSkill?: SkillGenerator | undefined;
   generateAgent?: AgentGenerator | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
@@ -64,16 +68,32 @@ export function registerManagementRoutes(
   }
 
   if (management.stores) {
-    registerCapabilityRoutes(
-      app,
-      management.stores,
-      {
-        read: async (request) => (await guards.requireRead(request)).requester,
-        write: async (request) => (await guards.requireWrite(request)).requester,
-      },
-      management.generateSkill,
-      management.generateAgent,
-    );
+    const { assertOwner, skills, agents, servers, plugins, loadouts, listTools } = management.stores;
+    registerSkillRoutes(app, {
+      skills,
+      guards,
+      assertOwner,
+      generate: management.generateSkill,
+    });
+    registerAgentRoutes(app, {
+      agents,
+      guards,
+      assertOwner,
+      generateAgent: management.generateAgent,
+    });
+    registerMcpServerRoutes(app, {
+      servers,
+      listTools,
+      guards,
+    });
+    registerPluginRoutes(app, {
+      plugins,
+      guards,
+    });
+    registerLoadoutRoutes(app, {
+      loadouts,
+      guards,
+    });
   }
   if (management.byoc) {
     registerByocRoutes(app, { origin: management.origin, byoc: management.byoc, identity });

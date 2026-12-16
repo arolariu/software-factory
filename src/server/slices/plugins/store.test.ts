@@ -3,10 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import { createCapabilityStores } from '../../capabilities/module.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault } from '../identity/credentials.js';
+import { createLoadoutsModule } from '../loadouts/module.js';
+import { createMcpServersModule } from '../mcp-servers/module.js';
+import { assertInstanceOwner } from '../settings/module.js';
+import { createSkillsModule } from '../skills/module.js';
+import { createPluginsModule } from './module.js';
 
 const owner = { id: 'u1', provider: 'github' as const, issuer: 'github.com', subject: '42', displayName: 'Owner' };
 const outsider = { id: 'u2', provider: 'github' as const, issuer: 'github.com', subject: '99', displayName: 'Other' };
@@ -30,7 +34,13 @@ function setup() {
   `);
   const vault = openCredentialVault(join(dir, 'vault.sqlite'), Buffer.alloc(32, 7));
   let now = 1_700_000_000_000;
-  const stores = createCapabilityStores({ db, vault, release: '1.0.0', clock: () => (now += 1000) });
+  const clock = () => (now += 1000);
+  const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+  const { skills } = createSkillsModule({ db, assertOwner, release: '1.0.0', clock });
+  const { servers } = createMcpServersModule({ db, vault, assertOwner, release: '1.0.0', clock });
+  const { plugins } = createPluginsModule({ db, vault, servers, assertOwner, clock });
+  const { loadouts } = createLoadoutsModule({ db, skills, plugins, servers, clock });
+  const stores = { skills, servers, plugins, loadouts };
   cleanups.push(() => {
     db.close();
     vault.close();

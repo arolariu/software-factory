@@ -1,12 +1,16 @@
 import { addAbortListener } from 'node:events';
 import {
+  createGuardedTransport,
   ListingFailure,
-  supportedProtocolVersions,
   type HttpReply,
   type HttpTransport,
-} from '../capabilities/mcp-listing.js';
-import { createGuardedTransport } from '../capabilities/network-guard.js';
-import { toToolDefinition, type ListedToolInput, type ToolDefinition } from '../capabilities/tool-definitions.js';
+} from '../core/security/network-guard.js';
+import {
+  supportedProtocolVersions,
+  toToolDefinition,
+  type ListedToolInput,
+  type ToolDefinition,
+} from '../slices/mcp-servers/module.js';
 import { sanitizeErrorMessage } from './audit.js';
 
 export type RemoteMcpErrorCode =

@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { McpServerDetail } from '../../../shared/api/capability-schemas.js';
+import type { McpServerDetail } from '../../../shared/slices/mcp-servers/schemas.js';
 import type {
   PluginDetail, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';

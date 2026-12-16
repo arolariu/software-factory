@@ -3,12 +3,16 @@ import { recordSafeFailure } from '../telemetry/errors.js';
 import { createHmac } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
+import type { Requester } from '../../shared/core/types.js';
+import type { ToolListing } from '../../shared/slices/mcp-servers/schemas.js';
 import { createByocModule, type ByocModule } from '../byoc/module.js';
 import { parseAdvertiseAddresses, type GatewaySpawnFn } from '../byoc/gateway-supervisor.js';
-import { createCapabilityStores } from '../capabilities/module.js';
-import { createAgentGenerator } from '../slices/agents/module.js';
+import { createAgentsModule, createAgentGenerator, type AgentStore } from '../slices/agents/module.js';
 import { openCredentialVault } from '../slices/identity/credentials.js';
-import { createSkillGenerator } from '../slices/skills/module.js';
+import { createLoadoutsModule, type LoadoutStore, type RunLoadoutStore } from '../slices/loadouts/module.js';
+import { createMcpServersModule, type McpServerStore } from '../slices/mcp-servers/module.js';
+import { createPluginsModule, type PluginStore } from '../slices/plugins/module.js';
+import { createSkillsModule, createSkillGenerator, type SkillStore } from '../slices/skills/module.js';
 import { createRegistry } from '../slices/identity/github-hosts.js';
 import { createConfiguredPortal } from '../identity/portal.js';
 import { createRunnerCopilotGrantStore } from '../slices/identity/runner-grants.js';
@@ -17,6 +21,7 @@ import { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
 import { createMcpGateway, type McpGateway } from '../mcp-gateway/module.js';
 import { rescheduleVisualEvidenceHeldRuns } from '../persistence/run-store.js';
 import {
+  assertInstanceOwner,
   assertManagementData,
   createAuthorizationService,
   createManagementSettings,
@@ -32,6 +37,18 @@ import {
 } from '../repositories/sync.js';
 
 export { assertManagementData, managementOrigin, ManagementVaultError, OwnerAppError };
+
+/** Composed customization slice stores and guarded tool-listing handler exposed by {@link openManagementRuntime}. */
+export interface ManagementCapabilityStores {
+  readonly assertOwner: (requester: Requester) => void;
+  readonly skills: SkillStore;
+  readonly agents: AgentStore;
+  readonly servers: McpServerStore;
+  readonly plugins: PluginStore;
+  readonly loadouts: LoadoutStore;
+  readonly runLoadouts: RunLoadoutStore;
+  readonly listTools: (requester: Requester, serverId: string) => Promise<ToolListing>;
+}
 
 export interface ManagementOptions {
   publicOrigin: string;
@@ -92,10 +109,32 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
           onVisualEvidenceDisabled: (at) => rescheduleVisualEvidenceHeldRuns(db, at),
         })
       : undefined;
-    const stores = githubClientId
-      ? createCapabilityStores({
-        db, vault, release: options.release ?? 'development', agentsGitDir: join(dataDir, 'agents-git'),
-      })
+    const stores: ManagementCapabilityStores | undefined = githubClientId
+      ? (() => {
+          const release = options.release ?? 'development';
+          const assertOwner = (requester: Requester) => assertInstanceOwner(db, requester);
+          const { skills } = createSkillsModule({ db, assertOwner, release });
+          const { agents } = createAgentsModule({
+            db,
+            assertOwner,
+            release,
+            agentsGitDir: join(dataDir, 'agents-git'),
+          });
+          const { servers, listTools } = createMcpServersModule({
+            db,
+            vault,
+            assertOwner,
+            release,
+          });
+          const { plugins } = createPluginsModule({ db, vault, servers, assertOwner });
+          const { loadouts, runLoadouts } = createLoadoutsModule({
+            db,
+            skills,
+            plugins,
+            servers,
+          });
+          return { assertOwner, skills, agents, servers, plugins, loadouts, runLoadouts, listTools };
+        })()
       : undefined;
     let byocRef: ByocModule | undefined;
     let mcpGatewayRef: McpGateway | undefined;

@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMcpServerStore } from '../../capabilities/mcp-store.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { createMcpServerStore } from '../mcp-servers/module.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { MAX_PLUGIN_BODY_BYTES, MAX_PLUGIN_ZIP_BODY_BYTES } from './constants.js';
 import { createPluginsModule, type PluginMcpServerPort } from './module.js';
@@ -39,7 +39,7 @@ describe('registerPluginRoutes', () => {
     received = [];
 
     const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
-    const servers = createMcpServerStore(db, vault);
+    const servers = createMcpServerStore(db, vault, { assertOwner });
     const { plugins } = createPluginsModule({ db, vault, servers, assertOwner });
     const guards = createSessionGuards({
       origin: ORIGIN,

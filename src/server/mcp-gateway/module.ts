@@ -1,11 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { trace } from '@opentelemetry/api';
 import type { ToolCallOutcome, ToolCallResult } from '../byoc/protocol.js';
-import type { HttpTransport } from '../capabilities/mcp-listing.js';
-import type { McpServerStore } from '../capabilities/mcp-store.js';
-import { createGuardedTransport } from '../capabilities/network-guard.js';
-import type { BlobChunk, RunLoadoutRole, RunLoadoutStore } from '../capabilities/run-loadouts.js';
+import { createGuardedTransport, type HttpTransport } from '../core/security/network-guard.js';
 import { ApiFailure } from '../http/problems.js';
+import type { BlobChunk, RunLoadoutRole, RunLoadoutStore } from '../slices/loadouts/module.js';
+import type { McpServerStore } from '../slices/mcp-servers/module.js';
 import { domainOperation } from '../telemetry/domain.js';
 import { logEvent } from '../telemetry/logger.js';
 import {

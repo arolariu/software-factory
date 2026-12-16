@@ -1,6 +1,6 @@
 import type { ApiDto } from '../../../shared/api/schemas.js';
 import type { InstanceSettings } from '../../../shared/slices/settings/schemas.js';
-import type { LoadoutRole } from '../../settings/DefaultLoadouts.svelte';
+import type { LoadoutRole } from '../loadouts/DefaultLoadouts.svelte';
 
 /** Selectable role tab inside the Agentic Runs phase workspace. */
 export type PhaseTab = LoadoutRole | 'merger';

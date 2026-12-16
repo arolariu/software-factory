@@ -1,5 +1,5 @@
-import type { LoadoutPreview } from '../../shared/api/capability-schemas.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import type { LoadoutPreview } from '../../shared/slices/loadouts/schemas.js';
 import type { ByocRunOptionRunner } from '../byoc/module.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';

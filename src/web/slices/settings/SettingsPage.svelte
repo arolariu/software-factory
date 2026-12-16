@@ -5,7 +5,7 @@
   import type { ApiDto, AuthorizationIntent } from '../../../shared/api/schemas.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
   import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
-  import type { LoadoutsSummary } from '../../settings/DefaultLoadouts.svelte';
+  import type { LoadoutsSummary } from '../loadouts/DefaultLoadouts.svelte';
   import { readRunners, RunnerApiError } from '../../settings/runners-client.js';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog, readOwner, requestVersion } from '../../shell/http/client.js';

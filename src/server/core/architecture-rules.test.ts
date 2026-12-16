@@ -268,19 +268,52 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/slices/plugins/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/plugins/api.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/plugins/PluginsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/mcp-servers/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/mcp-servers/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/builtins.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/mcp-servers/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/mcp-servers/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/mcp-servers/McpServersPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/mcp-servers/McpServerDetail.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/mcp-servers/components/McpToolCatalogPanel.svelte'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/web/slices/mcp-servers/McpServerDetail.svelte'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(650);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/loadouts/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/loadouts/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/default-store.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/run-store.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/loadouts/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/loadouts/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/loadouts/DefaultLoadouts.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/module.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/credentials.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/shared/api/management-schemas.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/api/capability-schemas.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/api/plugin-schemas.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/api/skill-name.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/agent-format.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/loadout-limits.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/management/setup.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/management/desktop-sidecar.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/capabilities'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/http/capability-routes.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/settings/Management.svelte'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/capabilities/agent-store.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/capabilities/skill-store.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/capabilities/plugin-store.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/settings/AgentsPage.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/settings/SkillsPage.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/settings/SkillDetail.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/settings/PluginsPage.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/McpServersPage.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/McpServerDetail.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/DefaultLoadouts.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/capability-client.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/settings/line-diff.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/overview'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/information'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/format'))).toBe(false);
@@ -308,6 +341,12 @@ describe('scanArchitectureViolations', () => {
         'src/shared/slices/plugins',
         'src/server/slices/plugins',
         'src/web/slices/plugins',
+        'src/shared/slices/mcp-servers',
+        'src/server/slices/mcp-servers',
+        'src/web/slices/mcp-servers',
+        'src/shared/slices/loadouts',
+        'src/server/slices/loadouts',
+        'src/web/slices/loadouts',
       ],
     })).toEqual([]);
   });

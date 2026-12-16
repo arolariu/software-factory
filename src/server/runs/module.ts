@@ -12,10 +12,9 @@ import {
 import type { ByocLeaseRecord } from '../byoc/leases.js';
 import type { ByocModule, ByocRunPorts } from '../byoc/module.js';
 import { TokenBrokerError, type ReservePushBranchInput, type ValidatedLease } from '../byoc/token-broker.js';
-import type { LoadoutStore } from '../capabilities/loadouts.js';
-import type { RunLoadoutStore } from '../capabilities/run-loadouts.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import type { LoadoutStore, RunLoadoutStore } from '../slices/loadouts/module.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../slices/settings/instance.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
 import type { ToolAuditEntry } from '../mcp-gateway/audit.js';

@@ -2754,7 +2754,7 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
       byoc: {
         byoc: () => (byocAvailable ? (fakeByoc as unknown as import('../byoc/module.js').ByocModule) : undefined),
         mcpGateway: () => fakeMcp,
-        loadouts: { preview: previewLoadouts as unknown as import('../capabilities/loadouts.js').LoadoutStore['preview'] },
+        loadouts: { preview: previewLoadouts as unknown as import('../slices/loadouts/module.js').LoadoutStore['preview'] },
         runLoadouts: { pinForRun, getDigest: () => digestValue },
         onBridgeReady,
       },

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
-import type { McpServerDetail } from '../../../shared/api/capability-schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
+import type { McpServerDetail } from '../../../shared/slices/mcp-servers/schemas.js';
 import type {
   AddPluginVersion,
   CreatePlugin,

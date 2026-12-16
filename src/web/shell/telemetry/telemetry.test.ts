@@ -11,7 +11,6 @@ import JobsPage from '../../jobs/JobsPage.svelte';
 import { openRunActivityStream } from '../../runs/activity-client.js';
 import RunLaunch from '../../runs/RunLaunch.svelte';
 import RunView from '../../runs/RunView.svelte';
-import { sendStore } from '../../settings/capability-client.js';
 import { readRunners, updateByocSettings } from '../../settings/runners-client.js';
 import RunnersPage from '../../settings/RunnersPage.svelte';
 import Workbench from '../../Workbench.svelte';
@@ -1877,7 +1876,7 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     }
   });
 
-  it('routes standalone client fetches (capability-client, runners-client, jobs-model) through tracedFetch with traceparent', async () => {
+  it('routes standalone client fetches (runners-client, jobs-model) through tracedFetch with traceparent', async () => {
     const seen = new Map<string, string | null>();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1909,7 +1908,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     await activeHandle.ready;
 
     const controller = new AbortController();
-    await sendStore('/api/settings/skills/s-1', 'DELETE', undefined, controller.signal);
     await readRunners(controller.signal);
     await updateByocSettings({ version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 4 }, controller.signal);
     await loadFactoryCatalogs(async () => ({ models: [] }), controller.signal);
@@ -1917,7 +1915,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     await activeHandle.flush();
     const records = allIngestedRecords(fetchMock.mock.calls);
 
-    expect(seen.get('DELETE /api/settings/skills/s-1')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(seen.get('GET /api/runners')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(seen.get('PATCH /api/settings/byoc')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(seen.get('GET /api/settings/skills')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
@@ -1926,7 +1923,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     const httpRoutes = records
       .filter((r) => r.signal === 'trace' && r.name === 'ui.http.request')
       .map((r) => `${String(r.attrs['http.request.method'])} ${String(r.attrs['http.route'])}`);
-    expect(httpRoutes).toContain('DELETE /api/settings/skills/:id');
     expect(httpRoutes).toContain('GET /api/runners');
     expect(httpRoutes).toContain('PATCH /api/settings/byoc');
     expect(httpRoutes).toContain('GET /api/copilot/accounts');

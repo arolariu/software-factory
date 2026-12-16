@@ -11,11 +11,11 @@ import type {
   RunnerUnpairedDto,
   UpdateByocSettingsBody,
 } from '../../shared/api/byoc-schemas.js';
-import type { RunLoadoutStore } from '../capabilities/run-loadouts.js';
 import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault, Tokens } from '../slices/identity/credentials.js';
+import type { RunLoadoutStore } from '../slices/loadouts/module.js';
 import { githubDeviceApproval, type createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
 import {
   createRunnerCopilotGrantStore,

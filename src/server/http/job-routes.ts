@@ -18,9 +18,13 @@ import {
 } from '../../shared/api/job-schemas.js';
 import { ApiSchemas, strictObject } from '../../shared/api/schemas.js';
 import { jobIdPattern, JobRunDraftSchema, runKeyPattern } from '../../shared/jobs-schema.js';
-import type { CapabilityGuard } from './capability-routes.js';
-import type { JobsPort } from './portal-modules.js';
+import type { JobsPort, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
+
+export interface JobRouteGuard {
+  read(request: FastifyRequest): Promise<Requester>;
+  write(request: FastifyRequest): Promise<Requester>;
+}
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 type Request<P extends TSchema, Q extends TSchema, B extends TSchema> =
@@ -95,7 +99,7 @@ function send<S extends TSchema>(reply: FastifyReply, status: number, schema: S,
 export function registerJobRoutes(
   app: FastifyInstance,
   resolveJobs: () => JobsPort | undefined,
-  guard: CapabilityGuard,
+  guard: JobRouteGuard,
 ): void {
   function requireJobs(): JobsPort {
     const port = resolveJobs();

@@ -1,6 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { McpServerDetail, ToolListing } from '../../../shared/api/capability-schemas.js';
 import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { McpServerDetail, ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import type {
   AddPluginVersion,
   CreatePlugin,

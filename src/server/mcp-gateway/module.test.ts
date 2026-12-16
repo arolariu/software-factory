@@ -4,12 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createLoadoutStore } from '../capabilities/loadouts.js';
-import { ListingFailure, type HttpReply, type HttpTransport } from '../capabilities/mcp-listing.js';
-import { createMcpServerStore, type McpServerStore } from '../capabilities/mcp-store.js';
-import { createRunLoadoutStore, type RunLoadoutStore } from '../capabilities/run-loadouts.js';
-import { toToolDefinition, type ListedToolInput } from '../capabilities/tool-definitions.js';
+import { ListingFailure, type HttpReply, type HttpTransport } from '../core/security/network-guard.js';
 import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
+import {
+  createLoadoutStore,
+  createRunLoadoutStore,
+  type RunLoadoutStore,
+} from '../slices/loadouts/module.js';
+import {
+  createMcpServerStore,
+  toToolDefinition,
+  type ListedToolInput,
+  type McpServerStore,
+} from '../slices/mcp-servers/module.js';
 import { createPluginStore } from '../slices/plugins/module.js';
 import { assertInstanceOwner } from '../slices/settings/module.js';
 import { createSkillStore } from '../slices/skills/module.js';
@@ -69,7 +76,7 @@ function setupFixture(): Fixture {
 
   const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
   const skills = createSkillStore(db, { assertOwner });
-  const servers = createMcpServerStore(db, vault);
+  const servers = createMcpServerStore(db, vault, { assertOwner });
   servers.seedBuiltIn('rev-1');
   const plugins = createPluginStore(db, vault, servers, { assertOwner });
   const loadouts = createLoadoutStore(db, skills, servers, plugins);

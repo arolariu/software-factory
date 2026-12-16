@@ -17,13 +17,15 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type SQLite from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
-import { createLoadoutStore } from '../capabilities/loadouts.js';
-import type { HttpReply, HttpTransport } from '../capabilities/mcp-listing.js';
-import { createMcpServerStore } from '../capabilities/mcp-store.js';
-import { createRunLoadoutStore } from '../capabilities/run-loadouts.js';
-import { canonicalJson, type ListedToolInput } from '../capabilities/tool-definitions.js';
+import type { HttpReply, HttpTransport } from '../core/security/network-guard.js';
 import { openCredentialVault, type CredentialVault, type Tokens } from '../slices/identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
+import { createLoadoutStore, createRunLoadoutStore } from '../slices/loadouts/module.js';
+import {
+  canonicalJson,
+  createMcpServerStore,
+  type ListedToolInput,
+} from '../slices/mcp-servers/module.js';
 import { createPluginStore } from '../slices/plugins/module.js';
 import { assertInstanceOwner } from '../slices/settings/module.js';
 import { createSetupStore } from '../slices/settings/setup.js';
@@ -1003,7 +1005,7 @@ describe('BYOC full integrated Factory pipeline & secret-hygiene audit', () => {
     // 1. Seed real Skills, Plugins, MCP Server (with real vault secret), and Loadouts.
     const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
     const skillStore = createSkillStore(db, { assertOwner });
-    const serverStore = createMcpServerStore(db, vault);
+    const serverStore = createMcpServerStore(db, vault, { assertOwner });
     const pluginStore = createPluginStore(db, vault, serverStore, { assertOwner });
     skillStore.seedBuiltIns(builtInSkills, 'rev-e2e');
     serverStore.seedBuiltIn('rev-e2e');
