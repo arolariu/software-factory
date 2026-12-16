@@ -69,7 +69,7 @@ const { createPermissionGuard } = await importDist('server/runs/factory-managed/
 const { createLocalSessionSupervisor } = await importDist('server/runs/factory-managed/local-sessions.js');
 const { migrate } = await importDist('server/persistence/migrations.js');
 const { createRunStore } = await importDist('server/persistence/run-store.js');
-const { inspectCatalogWithSdk } = await importDist('server/identity/copilot-catalog.js');
+const { inspectCatalogWithSdk } = await importDist('server/slices/identity/copilot-catalog.js');
 
 function runBareGit(cwd, args, extraEnv = {}) {
   return execFileSync('git', args, {
