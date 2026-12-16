@@ -29,7 +29,7 @@ function mountReport(section: InformationSectionId, record: InformationRecordId,
 it('keeps exactly three accordion headers and one exposed report', async () => {
   const onSelectSection = mountReport('runtimes', 'runtime-contract');
 
-  const headers = page.getByRole('button');
+  const headers = page.elementLocator(target.querySelector('.report-headers')!).getByRole('button');
   await expect.element(headers.nth(0)).toHaveAccessibleName('The factory');
   await expect.element(headers.nth(1)).toHaveAccessibleName('The runtimes');
   await expect.element(headers.nth(2)).toHaveAccessibleName('Production path');
@@ -79,6 +79,14 @@ it('compares the two GitHub.com run modes with runner pairing, not BYOC executio
   expect(factory).toContain('not a container sandbox');
   expect(factory).toContain('file and shell access');
   expect(table.getByRole('row', { name: /BYOC/ }).element().textContent).toContain('Not available for issue runs or jobs.');
+  await page.getByRole('button', { name: 'Execution', exact: true }).click();
+  expect(table.getByRole('columnheader').elements().map((cell) => cell.textContent))
+    .toEqual(['Runtime', 'Session creation', 'Compute location', 'Communication', 'Session shape']);
+  await page.getByRole('button', { name: 'Delivery', exact: true }).click();
+  expect(table.getByRole('columnheader').elements().map((cell) => cell.textContent))
+    .toEqual(['Runtime', 'Plan', 'Review', 'Customizations', 'Pull-request output']);
+  await page.getByRole('button', { name: 'All fields' }).click();
+  expect(table.getByRole('columnheader').elements()).toHaveLength(11);
 });
 
 it('shows the Factory-managed plan stage on the production chain', async () => {

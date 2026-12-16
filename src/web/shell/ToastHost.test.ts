@@ -1,8 +1,9 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import ToastHost from './ToastHost.svelte';
 import { createToastQueue, toastDurationMs, type ToastQueue } from './toasts.svelte.js';
+import '../portal.css';
 
 let target: HTMLDivElement;
 let toasts: ToastQueue;
@@ -81,6 +82,8 @@ it('does not activate while an owner explicitly dismisses a toast', async () => 
 });
 
 it('auto-dismisses each toast on its own timer', async () => {
+  // A pointer left on the previous dismiss button pauses the next toast on entry.
+  await cdp().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await unmount(app!);
   app = undefined;
   toasts.dispose();

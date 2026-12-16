@@ -4,7 +4,7 @@ import { page } from 'vitest/browser';
 import PiecesBar from './PiecesBar.svelte';
 import {
   conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
-  resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, timeRangeLabel, timeRanges,
+  resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, stageOccupancy, timeRangeLabel, timeRanges,
   type ControlRoomRun, type RunsOverview, type TimeRange,
 } from './control-room-client.js';
 
@@ -37,6 +37,17 @@ const makeRun = (patch: Partial<ControlRoomRun> = {}): ControlRoomRun => ({
   hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
   createdAt: '2026-12-02T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
   ...patch,
+});
+
+it('does not advance a hold or call a stopped run merged', () => {
+  const counts = stageOccupancy([
+    makeRun({ stage: 'held' }), makeRun({ stage: 'review' }), makeRun({ state: 'stopped', stage: 'done' }),
+  ]);
+  expect(counts.get('held')).toBe(1);
+  expect(counts.get('review')).toBe(1);
+  expect(counts.get('build')).toBe(0);
+  expect(counts.get('merge')).toBe(0);
+  expect(counts.has('done')).toBe(false);
 });
 
 it('formats credits, stages, pull status chips, pending families, and progress ranks honestly', () => {

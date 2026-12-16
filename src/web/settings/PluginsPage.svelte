@@ -1,3 +1,18 @@
+<script module lang="ts">
+  class PluginDraft {
+    readonly base: PluginRevision;
+    readonly files: PluginFile[];
+    readonly note: string;
+    readonly path: string;
+    constructor(base: PluginRevision, files: PluginFile[], note: string, path: string) {
+      this.base = base;
+      this.files = files;
+      this.note = note;
+      this.path = path;
+    }
+  }
+</script>
+
 <script lang="ts">
   import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
@@ -8,6 +23,8 @@
   import { problemCode, problemFields } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
   import PageHeader from '../shell/PageHeader.svelte';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { useShell } from '../shell/context.js';
   import { pageTitles } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
   import {
@@ -16,7 +33,7 @@
     getPluginVersion, importPluginZip, listPlugins, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
     restorePlugin, setPluginServerSecret, starterPluginFiles,
   } from './plugin-client.js';
-  import PluginIde, { type BlueprintFilter, type IdeTab } from './PluginIde.svelte';
+  import PluginIde, { type BlueprintFilter, type IdeTab, type PluginRevision } from './PluginIde.svelte';
 
   type FilterMode = 'all' | 'needs-secret' | 'archived';
   type IntakeMode = 'upload' | 'new' | null;
@@ -25,6 +42,11 @@
   const previewTargetLabels = { byoc: 'BYOC', 'factory-managed': workModeLabel.factory_managed };
   const lifetime = new AbortController();
   const uid = $props.id();
+  const shell = useShell();
+  const drafts = shell.drafts;
+  const draftKey = (id: string) => JSON.stringify(['plugin', id]);
+  let width = $state(0);
+  let listWidth = $state(244);
 
   let plugins = $state<PluginRow[]>([]);
   let loaded = $state(false);
@@ -39,7 +61,10 @@
   let shownVersion = $state<PluginVersionFiles | null>(null);
   let previousVersion = $state<PluginVersionFiles | null>(null);
   let inspectedVersionNumber = $state<number | null>(null);
+  let draftBase = $state.raw<PluginRevision | null>(null);
   let draftFiles = $state<PluginFile[]>([]);
+  let versionNote = $state('');
+  let selectedPath = $state('');
   let dirty = $state(false);
   let blueprintFilter = $state<BlueprintFilter>(null);
   let activeTab = $state<IdeTab>('edit');
@@ -91,7 +116,7 @@
     ));
   }
 
-  async function loadPlugin(id: string, versionNumber?: number, preserveDraft = false, traceContext?: Context) {
+  async function loadPlugin(id: string, versionNumber?: number, traceContext?: Context) {
     const parentCtx = traceContext ?? context.active();
     const ticket = ++loadTicket;
     const det = await getPluginDetail(id, lifetime.signal, parentCtx);
@@ -100,17 +125,22 @@
     const prev = targetVersion > 1
       ? await getPluginVersion(id, targetVersion - 1, lifetime.signal, parentCtx)
       : null;
-    if (ticket !== loadTicket) return;
-    const keepingDraft = preserveDraft && selectedId === id;
+    if (ticket !== loadTicket || lifetime.signal.aborted) return;
+    const priorPath = detail?.plugin.id === id ? selectedPath : '';
     selectedId = id;
     detail = det;
     shownVersion = vf;
     previousVersion = prev;
     inspectedVersionNumber = targetVersion === det.plugin.latestVersion ? null : targetVersion;
-    if (!keepingDraft) {
-      draftFiles = versionFilesToDraft(vf);
-      dirty = false;
-    }
+    // Read-only inspections never consume or update the editable tree's slot.
+    const saved = isReadOnly ? undefined : drafts.read(draftKey(id), (value): value is PluginDraft => value instanceof PluginDraft);
+    draftBase = saved?.base ?? { version: det.plugin.latestVersion, treeHash: det.plugin.treeHash };
+    const currentFiles = versionFilesToDraft(vf);
+    draftFiles = saved?.files ?? currentFiles;
+    dirty = !!saved && JSON.stringify(saved.files) !== JSON.stringify(currentFiles);
+    selectedPath = saved?.path ?? priorPath;
+    versionNote = saved?.note ?? '';
+    if (staleBase) activeTab = 'diff';
     confirmingDelete = false;
   }
 
@@ -128,7 +158,7 @@
       const currentVisible = plugins.find((p) => p.id === selectedId);
       const nextTarget = currentVisible ?? plugins[0];
       if (nextTarget) {
-        await loadPlugin(nextTarget.id, undefined, false, parentCtx);
+        await loadPlugin(nextTarget.id, undefined, parentCtx);
       } else {
         selectedId = null;
         detail = null;
@@ -142,7 +172,8 @@
 
   onMount(() => {
     void perform(() => loadList());
-    return () => lifetime.abort();
+    const release = shell.guardLeave?.(() => !!intakeMode && !!(newName || newDescription || uploadZipBase64));
+    return () => { release?.(); lifetime.abort(); };
   });
 
   const visiblePlugins = $derived.by(() => {
@@ -159,6 +190,16 @@
     detail !== null && inspectedVersionNumber !== null && inspectedVersionNumber !== detail.plugin.latestVersion,
   );
   const isReadOnly = $derived(Boolean(detail?.plugin.archived) || isHistorical);
+  const staleBase = $derived(!isReadOnly && detail && draftBase &&
+    (draftBase.version !== detail.plugin.latestVersion || draftBase.treeHash !== detail.plugin.treeHash) ? draftBase : null);
+
+  $effect(() => {
+    if (!detail || !draftBase || isReadOnly) return;
+    const key = draftKey(detail.plugin.id);
+    if (dirty || versionNote || staleBase) {
+      drafts.put(key, new PluginDraft(draftBase, $state.snapshot(draftFiles), versionNote, selectedPath));
+    } else drafts.drop(key);
+  });
 
   function switchFilter(next: FilterMode) {
     const refetch = (filterMode === 'archived') !== (next === 'archived');
@@ -179,19 +220,30 @@
   }
 
   function handleSaveVersion(note: string): Promise<boolean> {
-    if (!detail) return Promise.resolve(false);
+    if (!detail || isReadOnly || !dirty || (staleBase && activeTab !== 'diff')) return Promise.resolve(false);
     const current = detail;
     return perform(() => trackAction('ui.action.capability.plugin_edit', {
       'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'edit', 'plugin.id': current.plugin.id,
     }, async (ctx) => {
-      const saved = await addPluginVersion(
-        current.plugin.id,
-        { baseVersion: current.plugin.latestVersion, files: draftFiles, ...(note ? { note } : {}) },
-        lifetime.signal,
-        ctx,
-      );
+      let saved: PluginSaved;
+      try {
+        saved = await addPluginVersion(
+          current.plugin.id,
+          { baseVersion: current.plugin.latestVersion, files: draftFiles, ...(note ? { note } : {}) },
+          lifetime.signal,
+          ctx,
+        );
+      } catch (error) {
+        if (problemCode(error) === 'PLUGIN_CHANGED' && !lifetime.signal.aborted && detail === current) {
+          await loadPlugin(current.plugin.id, undefined, ctx);
+        }
+        throw error;
+      }
+      if (lifetime.signal.aborted) return;
+      drafts.drop(draftKey(current.plugin.id));
+      activeTab = 'edit';
       await loadList(undefined, false, ctx);
-      await loadPlugin(saved.detail.plugin.id, undefined, false, ctx);
+      await loadPlugin(saved.detail.plugin.id, undefined, ctx);
       statusNotice = saved.created
         ? `Saved ${saved.detail.plugin.name} v${saved.version}.`
         : `Nothing changed: ${saved.detail.plugin.name} v${saved.version} already has these files.`;
@@ -199,9 +251,13 @@
   }
 
   function handleDiscard() {
-    if (!shownVersion) return;
+    if (!shownVersion || !detail || isReadOnly) return;
+    draftBase = { version: detail.plugin.latestVersion, treeHash: detail.plugin.treeHash };
     draftFiles = versionFilesToDraft(shownVersion);
+    versionNote = '';
     dirty = false;
+    activeTab = 'edit';
+    alertNotice = '';
     statusNotice = 'Discarded unsaved draft changes.';
   }
 
@@ -228,6 +284,7 @@
       'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete', 'plugin.id': target.id,
     }, async (ctx) => {
       await deletePlugin(target.id, lifetime.signal, ctx);
+      drafts.drop(draftKey(target.id));
       selectedId = null;
       statusNotice = `Deleted ${target.name}.`;
       await loadList(undefined, false, ctx);
@@ -257,7 +314,7 @@
       filterMode = 'all';
       selectedId = saved.detail.plugin.id;
       await loadList(undefined, false, ctx);
-      await loadPlugin(saved.detail.plugin.id, undefined, false, ctx);
+      await loadPlugin(saved.detail.plugin.id, undefined, ctx);
       statusNotice = `Created ${saved.detail.plugin.name} v1.`;
     }));
   }
@@ -305,7 +362,7 @@
       filterMode = 'all';
       selectedId = result.detail.plugin.id;
       await loadList(undefined, false, ctx);
-      await loadPlugin(result.detail.plugin.id, undefined, false, ctx);
+      await loadPlugin(result.detail.plugin.id, undefined, ctx);
       statusNotice = result.created
         ? `Installed ${result.detail.plugin.name} v${result.version} from archive.`
         : `Nothing changed: ${result.detail.plugin.name} v${result.version} already matches this archive.`;
@@ -317,7 +374,7 @@
       if (!detail) return;
       const id = detail.plugin.id;
       await loadList(undefined, true, traceContext);
-      await loadPlugin(id, inspectedVersionNumber ?? undefined, true, traceContext);
+      await loadPlugin(id, inspectedVersionNumber ?? undefined, traceContext);
       statusNotice = message;
     };
   }
@@ -455,7 +512,8 @@
     </form>
   </section>
 {:else}
-  <div class="workspace" class:collapsed={registerCollapsed}>
+  <div class="workspace" bind:clientWidth={width} class:collapsed={registerCollapsed}
+    style:grid-template-columns={!registerCollapsed && width >= 760 ? `${listWidth}px 8px minmax(0, 1fr)` : 'minmax(0, 1fr)'}>
     {#if !registerCollapsed}
       <section class="sheet register" aria-label="Installed plugins">
         <div class="register-head">
@@ -514,6 +572,10 @@
           </div>
         {/if}
       </section>
+      {#if width >= 760}
+        <PaneDivider label="Plugin register width" axis="x" min={198} max={Math.min(420, width - 548)}
+          initial={244} value={listWidth} onResize={(n) => { listWidth = n; }} />
+      {/if}
     {/if}
 
     <section class="sheet detail-sheet" aria-label="Plugin inspector">
@@ -526,7 +588,7 @@
             aria-label="Inspect plugin version"
             disabled={busy}
             value={String(currentVer.version)}
-            onchange={(event) => void perform(() => loadPlugin(plugin.id, Number(event.currentTarget.value), true))}
+            onchange={(event) => void perform(() => loadPlugin(plugin.id, Number(event.currentTarget.value)))}
           >
             {#each detail.versions as v (v.version)}
               <option value={String(v.version)}>{`v${v.version}${v.version === plugin.latestVersion ? ' (current)' : ''}`}</option>
@@ -606,12 +668,16 @@
           </div>
         </div>
 
+        {#key plugin.id}
         <PluginIde
           {detail}
+          bind:versionNote
+          bind:selectedPath
           shown={currentVer}
           previous={previousVersion}
           {draftFiles}
           {dirty}
+          {staleBase}
           readonly={isReadOnly}
           {busy}
           {blueprintFilter}
@@ -651,6 +717,7 @@
             await reloadCurrentAfterMcp('Accepted tool listing.', ctx)();
           }))}
         />
+        {/key}
       {:else if loaded}
         <div class="state-panel">
           <p class="state-heading">No plugin selected.</p>
@@ -672,14 +739,15 @@
 
   .workspace {
     display: grid;
-    grid-template-columns: 272px minmax(0, 1fr);
-    gap: var(--space-4);
+    row-gap: var(--space-3);
     align-items: stretch;
     min-block-size: calc(100dvh - 130px);
   }
   .workspace.collapsed { grid-template-columns: minmax(0, 1fr); }
 
-  .register, .detail-sheet { display: flex; flex-direction: column; overflow: hidden; }
+  .register, .detail-sheet { display: flex; flex-direction: column; min-inline-size: 0; overflow-wrap: anywhere; }
+  .detail-sheet { container-type: inline-size; }
+  .register { max-block-size: 82vh; }
   .register-head { padding: 8px 10px; background: var(--quiet); border-block-end: 1px solid var(--line); display: grid; gap: 6px; }
   .register-head input { inline-size: 100%; font-size: var(--text-label); }
   .filter-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -756,7 +824,7 @@
   .bp-seg:hover { background: var(--quiet); }
   .bp-seg.active { background: var(--selection); box-shadow: inset 0 -2px 0 var(--action); }
   .bp-label { font-size: var(--text-label); font-weight: 650; color: var(--muted); }
-  .bp-count { font-size: var(--text-title); font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .bp-count { font-size: var(--text-section); font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .bp-runtime { padding: 8px 10px; background: var(--canvas); display: grid; gap: 4px; align-content: start; }
   .bp-runtime-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
   .inspect-btn { min-block-size: 20px; padding: 0 4px; font-size: var(--text-label); }
@@ -790,17 +858,15 @@
   .intake-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
   .mono { font-family: var(--mono); }
-  .amber-chip { background: var(--amber-fill); border-color: var(--amber-mark); color: var(--amber-ink); }
+  .amber-chip { background: var(--surface); border-color: var(--stroke); color: var(--ink); }
   .green-chip { background: var(--green-fill); border-color: var(--green-mark); color: var(--green-ink); }
   .blue-chip { background: var(--blue-fill); border-color: var(--blue-mark); color: var(--blue-ink); }
 
-  @media (max-width: 1180px) {
-    .workspace { grid-template-columns: 224px minmax(0, 1fr); gap: var(--space-3); }
+  @container (max-width: 880px) {
     .blueprint-strip { grid-template-columns: repeat(4, minmax(0, 1fr)) 156px; }
     .plugin-hash { display: none; }
   }
-  @media (max-width: 900px) {
-    .workspace { grid-template-columns: 1fr; }
+  @container (max-width: 680px) {
     .blueprint-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .bp-runtime { grid-column: 1 / -1; border-block-start: 1px solid var(--line); }
   }

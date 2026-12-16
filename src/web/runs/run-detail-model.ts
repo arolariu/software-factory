@@ -1,15 +1,25 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { formatCreditsCompact, type PendingItem, type RunDetail } from './control-room-client.js';
+import { conflictStageLabel, formatCreditsCompact, isRunTerminal, type PendingItem, type RunDetail } from './control-room-client.js';
 import { pullStatus } from './labels.js';
 
 export type Piece = RunDetail['pieces'][number];
 export type Revision = NonNullable<RunDetail['revisions']>[number];
 export type LivePull = NonNullable<ApiDto<'runPull'>['pull']>;
-export type StationState = 'done' | 'active' | 'decision' | 'future';
+export const runTabs = ['overview', 'pieces', 'plan', 'files', 'sessions', 'activity', 'cost'] as const;
+export type TabId = typeof runTabs[number];
+
+export function runDestination(url: URL): TabId {
+  if (/^#piece-\d+$/.test(url.hash)) return 'pieces';
+  if (url.hash.startsWith('#session-')) return 'sessions';
+  if (url.hash === '#pending-plan') return 'plan';
+  const destination = url.searchParams.get('tab') ?? url.hash.slice(1);
+  return runTabs.find((tab) => tab === destination) ?? 'overview';
+}
+export type StationState = 'done' | 'active' | 'decision' | 'future' | 'failed' | 'skipped';
 export interface Station { id: string; label: string; state: StationState; fact: string }
 
 const pendingCopies: Partial<Record<PendingItem['type'], string>> = {
-  merge_ready: 'All planned pieces are ready. Review the live pull request checks and merge when ready.',
+  merge_ready: 'Check the current revision on GitHub or refresh the run before merging.',
   question: 'Copilot is waiting for your reply on GitHub. Answer it there and Software Factory will continue automatically.',
   checks_approval: 'Workflow changes on this pull request require your approval on GitHub before CI runs.',
   deployment_approval: 'A deployment environment gate is waiting for approval on GitHub.',
@@ -29,10 +39,16 @@ export function mergeabilityText(pull: Pick<LivePull, 'draft' | 'merged' | 'merg
   return 'Checking mergeability…';
 }
 
+export function liveChecksText({ passed, total, items }: LivePull['checks'], label: 'checks passed' | 'passed' = 'checks passed'): string {
+  if (!total) return 'No checks reported';
+  const other = items.filter(({ status, conclusion }) =>
+    status === 'completed' && (conclusion === 'neutral' || conclusion === 'skipped')).length;
+  return `${passed}/${total} ${label}${other ? ` · ${other} skipped or neutral` : ''}`;
+}
+
 export function mergeSummaryText(pull: LivePull): string {
-  const checks = pull.checks.total > 0 ? `${pull.checks.passed}/${pull.checks.total} checks passed` : 'No checks reported';
   const readyNote = pull.draft ? ' · Will mark ready for review before merging' : '';
-  return `${mergeabilityText(pull)} · ${checks}${readyNote}.`;
+  return `${mergeabilityText(pull)} · ${liveChecksText(pull.checks)}${readyNote}.`;
 }
 
 export function livePullDocText(pull: LivePull, active: 'plan' | 'adr'): string {
@@ -82,23 +98,22 @@ export interface GroupedCheck {
   count: number;
 }
 
-const passConclusions = new Set(['success', 'neutral', 'skipped']);
+const groupedConclusions = new Set(['success', 'neutral', 'skipped']);
 
 export function groupPullChecks(items: readonly LivePull['checks']['items'][number][]): GroupedCheck[] {
   const out: GroupedCheck[] = [];
-  const passedByKey = new Map<string, GroupedCheck>();
+  const grouped = new Map<string, GroupedCheck>();
   for (const item of items) {
-    const isPassed = item.conclusion !== null && passConclusions.has(item.conclusion);
-    if (isPassed) {
+    if (item.conclusion !== null && groupedConclusions.has(item.conclusion)) {
       const key = `${item.name}::${item.conclusion}`;
-      const existing = passedByKey.get(key);
+      const existing = grouped.get(key);
       if (existing) {
         existing.count += 1;
         if (item.url) existing.url = item.url;
         continue;
       }
       const entry: GroupedCheck = { name: item.name, status: item.status, conclusion: item.conclusion, url: item.url, count: 1 };
-      passedByKey.set(key, entry);
+      grouped.set(key, entry);
       out.push(entry);
     } else {
       out.push({ name: item.name, status: item.status, conclusion: item.conclusion, url: item.url, count: 1 });
@@ -114,6 +129,10 @@ export function checkBadgeFamily(status: string, conclusion: string | null): 're
   return status === 'in_progress' || status === 'queued' || status === 'pending' ? 'working' : 'waiting';
 }
 
+function pieceInProgress(piece: Piece) {
+  return piece.state === 'implementing' || piece.state === 'in_review' || piece.state === 'revising';
+}
+
 export function buildStations(
   detail: RunDetail,
   revisions: readonly Revision[],
@@ -122,7 +141,7 @@ export function buildStations(
 ): Station[] {
   const { run, pieces, plan, pull } = detail;
   const settled = (state: string) => state === 'ready' || state === 'merged' || state === 'skipped';
-  const activePiece = pieces.find((p) => p.state === 'implementing' || p.state === 'in_review' || p.state === 'revising')
+  const activePiece = pieces.find(pieceInProgress)
     ?? pieces.find((p) => p.blocker !== null)
     ?? pieces.find((p) => !settled(p.state));
   const approved = revisions.find((rev) => rev.decision === 'approve');
@@ -131,25 +150,29 @@ export function buildStations(
 
   const planDone = revisions.length > 0 && run.state !== 'planning';
   const approveDone = Boolean(approved);
-  const buildDone = pieces.length > 0 && pieces.every((p) => settled(p.state));
+  const finished = pieces.length > 0 && pieces.every((p) => settled(p.state));
+  const skipped = pieces.filter((piece) => piece.state === 'skipped').length;
+  const approvals = pieces.filter((piece) => piece.review?.verdict === 'approve').length;
+  const building = approveDone && !finished && (run.state === 'working' || run.state === 'filing');
   const mergeDone = run.state === 'completed';
   const conflict = detail.conflictStage;
 
   const planState: StationState = planDone ? 'done'
-    : detail.attention?.code === 'PLANNER_WAITING' ? 'decision' : 'active';
+    : detail.attention?.code === 'PLANNER_WAITING' ? 'decision' : run.state === 'planning' ? 'active' : 'future';
   const approveState: StationState = approveDone ? 'done'
     : run.state === 'awaiting_approval' ? 'decision' : 'future';
-  const buildState: StationState = buildDone ? 'done'
-    : approveDone && activePiece?.state !== 'in_review'
-      ? (anyDecision && run.state !== 'awaiting_approval' ? 'decision' : 'active')
-    : 'future';
-  const reviewState: StationState = buildDone ? 'done'
-    : approveDone && activePiece?.state === 'in_review'
+  const buildState: StationState = finished && !skipped ? 'done'
+    : building && activePiece?.state !== 'in_review'
       ? (anyDecision ? 'decision' : 'active')
     : 'future';
-  const conflictState: StationState = mergeDone && conflict === null || mergeDone && conflict === undefined ? 'future'
-    : mergeDone || conflict?.outcome === 'skipped' || conflict?.outcome === 'resolved' ? 'done'
-    : conflict?.outcome === 'failed' || (detail.attention?.code.startsWith('CONFLICT_') ?? false) ? 'decision'
+  const reviewState: StationState = finished && approvals === pieces.length ? 'done'
+    : building && activePiece?.state === 'in_review'
+      ? (anyDecision ? 'decision' : 'active')
+    : 'future';
+  const conflictState: StationState = conflict?.outcome === 'resolved' ? 'done'
+    : conflict?.outcome === 'failed' || conflict?.outcome === 'skipped' ? conflict.outcome
+    : isRunTerminal(run.state) ? 'future'
+    : detail.attention?.code.startsWith('CONFLICT_') ? 'decision'
     : conflict?.outcome === 'running' || run.state === 'resolving_conflicts' ? 'active' : 'future';
   const mergeState: StationState = mergeDone ? 'done'
     : run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? 'active' : 'future';
@@ -169,19 +192,19 @@ export function buildStations(
       id: 'build', label: 'Build', state: buildState,
       fact: activePiece
         ? `piece ${activePiece.ordinal} of ${pieces.length}${activePiece.blocker === 'agent_waiting' ? ' · waiting on you' : ''}`
-        : pieces.length > 0 ? `${pieces.length} of ${pieces.length} ready` : 'after approval',
+        : finished ? `${pieces.length - skipped} of ${pieces.length} ready${skipped ? ` · ${skipped} skipped` : ''}` : 'after approval',
     },
     {
       id: 'review', label: 'Review', state: reviewState,
       fact: activePiece
-        ? `piece ${activePiece.ordinal} · round ${Math.max(1, activePiece.round)} of 2`
-        : buildDone ? 'all pieces reviewed' : 'after build',
+        ? `piece ${activePiece.ordinal} · ${activePiece.round} of 2 rounds`
+        : !finished ? 'after build' : approvals ? `${approvals} of ${pieces.length} approved` : 'No review recorded',
     },
     {
       id: 'resolve_conflicts', label: 'Resolve conflicts', state: conflictState,
       fact: conflict?.outcome === 'skipped' ? 'Skipped · no conflicts'
         : conflict?.outcome === 'resolved' ? 'Resolved'
-        : conflict?.outcome === 'failed' ? `Failed · ${conflict.problemCode ?? 'resolution failed'}`
+        : conflict?.outcome === 'failed' ? conflictStageLabel(conflict)!
         : conflict?.outcome === 'running' ? `Running · attempt ${conflict.attempts} of ${conflict.maxAttempts}`
         : mergeDone ? 'Not recorded for this historical run' : run.state === 'resolving_conflicts'
           ? 'Checking mergeability' : 'after review',
@@ -190,7 +213,7 @@ export function buildStations(
       id: 'merge', label: 'Merge', state: mergeState,
       fact: pull
         ? (livePull && livePull.checks.total > 0 && !livePull.merged
-          ? `PR #${pull.number} · ${livePull.checks.passed}/${livePull.checks.total} checks`
+          ? `PR #${pull.number} · ${liveChecksText(livePull.checks)}`
           : `PR #${pull.number} · ${prLabel}`)
         : 'no PR yet',
     },
@@ -300,10 +323,13 @@ export function revisionDiff(prev: Revision, next: Revision) {
   };
 }
 
-export function activePieceProgress(pieces: readonly Piece[]): { label: string; round: string } {
-  if (pieces.length === 0) return { label: '—', round: '—' };
-  const current = pieces.find((p) => p.state !== 'ready' && p.state !== 'merged' && p.state !== 'skipped') ?? pieces.at(-1)!;
-  return { label: `${current.ordinal} of ${pieces.length}`, round: `${current.round} of 2 used` };
+export function activePieceProgress(pieces: readonly Piece[], state: RunDetail['run']['state']) {
+  if (pieces.length === 0) return { active: false, label: '—', round: '—' };
+  const current = !isRunTerminal(state) && pieces.find(pieceInProgress);
+  if (current) return { active: true, label: `${current.ordinal} of ${pieces.length}`, round: `${current.round} of 2 used` };
+  const ready = pieces.filter((piece) => piece.state === 'ready' || piece.state === 'merged').length;
+  const skipped = pieces.filter((piece) => piece.state === 'skipped').length;
+  return { active: false, label: `${ready} ready${skipped ? ` · ${skipped} skipped` : ''}`, round: '—' };
 }
 
 export function sortSessionsForRun(sessions: RunDetail['sessions']): RunDetail['sessions'] {

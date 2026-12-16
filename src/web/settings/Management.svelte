@@ -1,20 +1,22 @@
 <script lang="ts">
   import { context, type Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
   import type { RunnersResponseDto } from '../../shared/api/byoc-schemas.js';
   import type { ApiDto, ArtifactBranchStatus, AuthorizationIntent } from '../../shared/api/schemas.js';
   import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../shared/artifacts.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
   import { toolWarningThreshold } from '../../shared/loadout-limits.js';
   import When from '../format/When.svelte';
-  import { readCopilotCatalog, requestVersion } from '../portal-read.js';
+  import { readCopilotCatalog, readOwner, requestVersion } from '../portal-read.js';
   import { workModeLabel } from '../runs/labels.js';
   import { icons } from '../shell/icons.js';
   import PageHeader from '../shell/PageHeader.svelte';
-  import { shortcuts } from '../shell/preferences.svelte.js';
-  import ShortcutSetting from '../shell/ShortcutSetting.svelte';
+  import PaneDivider from '../shell/PaneDivider.svelte';
+  import { tabKeys } from '../shell/keys.js';
+  import RelaySettings from './RelaySettings.svelte';
+  import { readRunners, RunnerApiError } from './runners-client.js';
   import { useShell } from '../shell/context.js';
-  import { pageTitles } from '../shell/routes.js';
+  import { pageTitles, settingsSection, type SettingsTab } from '../shell/routes.js';
   import { trackAction } from '../telemetry/actions.js';
   import { tracedFetch } from '../telemetry/fetch.js';
   import { logUiEvent } from '../telemetry/logger.js';
@@ -22,18 +24,28 @@
 
   const shell = useShell();
 
-  type SettingsTab = 'connections' | 'crew' | 'compute' | 'preferences';
+  const { initialHash = location.hash, onSignOut }: { initialHash?: string; onSignOut: () => Promise<void> } = $props();
+  type PhaseTab = LoadoutRole | 'merger';
+  type RuntimeTab = 'github' | 'factory' | 'byoc';
   type StatusFamily = 'ready' | 'working' | 'action' | 'waiting' | 'failed';
   type Flow = { flowId: string; browserInstructions: { userCode: string } };
   type RunDefaults = ApiDto<'runDefaults'>;
   type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];
   type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'ready';
 
-  const tabOrder: readonly SettingsTab[] = ['connections', 'crew', 'compute', 'preferences'];
   let activeTab = $state<SettingsTab>('connections');
-  let activeCrewRole = $state<LoadoutRole>('planner');
-  let loadoutsSummary = $state<LoadoutsSummary>();
-  let runnersData = $state<RunnersResponseDto | null>(null);
+  const phases: readonly PhaseTab[] = ['planner', 'implementer', 'reviewer', 'merger'];
+  const runtimes: readonly RuntimeTab[] = ['github', 'factory', 'byoc'];
+  const runtimeTitles = { github: 'GitHub', factory: 'Factory', byoc: 'BYOC' };
+  let phase = $state<PhaseTab>('planner');
+  let runtime = $state<RuntimeTab>('github');
+  let width = $state(0);
+  let phaseWidth = $state(184);
+  const split = $derived(width >= 680);
+  let loadoutsSummary = $state<LoadoutsSummary | null>();
+  let runnersData = $state<RunnersResponseDto | null>();
+  let relaySettings = $state<RunnersResponseDto['settings']>();
+  const runnerReads = requestVersion();
 
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
@@ -122,16 +134,6 @@
     },
   ];
 
-  const hashTabs: Readonly<Record<string, SettingsTab>> = {
-    connections: 'connections',
-    crew: 'crew',
-    loadouts: 'crew',
-    compute: 'compute',
-    'team-runs': 'compute',
-    runners: 'compute',
-    preferences: 'preferences',
-    'keyboard-shortcuts': 'preferences',
-  };
   const artifactBranchFamilies: Record<ArtifactBranchState, StatusFamily> = {
     pending: 'waiting',
     provisioning: 'working',
@@ -145,19 +147,17 @@
     factory_managed: { text: 'Factory only', family: 'working' },
     off: { text: 'Off', family: 'waiting' },
   };
-  const shortcutBadges: Record<typeof shortcuts.mode, { text: string; family: StatusFamily; meta: string }> = {
-    on: { text: 'Keys On', family: 'ready', meta: 'Single-key /, R, G, ?' },
-    modifier: { text: 'Alt + Key', family: 'working', meta: 'Alt + /, R, G, ?' },
-    off: { text: 'Keys Off', family: 'waiting', meta: 'Ctrl K only' },
-  };
   const gatewayFamilies: Record<RunnersResponseDto['gateway']['state'], StatusFamily> = {
     ready: 'ready',
     starting: 'working',
     unavailable: 'waiting',
   };
 
-  function tabFromHash(hash: string): SettingsTab | null {
-    return hashTabs[hash.replace(/^#/, '').toLowerCase()] ?? null;
+  function followHash(hash: string) {
+    const next = settingsSection(hash);
+    if (next && next !== 'shortcuts') activeTab = next;
+    if (hash.toLowerCase() === '#runners') runtime = 'byoc';
+    if (['#compute', '#team-runs'].includes(hash.toLowerCase())) runtime = 'github';
   }
 
   function ownerInitials(name: string): string {
@@ -212,39 +212,18 @@
   function selectTab(tab: SettingsTab) {
     activeTab = tab;
     if (location.pathname === '/settings' || location.pathname === '/setup') {
-      history.replaceState(null, '', `${location.pathname}${location.search}#${tab}`);
+      history.replaceState(history.state, '', `${location.pathname}${location.search}#${tab}`);
+      shell.locationChanged();
     }
   }
 
-  function applyPlannerModelToAll() {
-    implementerModel = plannerModel;
-    reviewerModel = plannerModel;
-    mergerModel = plannerModel;
-    stagedModelNote = '';
-  }
-
-  function assignCatalogModelToCrew(model: CatalogModel) {
+  function assignCatalogModelToPhases(model: CatalogModel) {
     plannerModel = model.id;
     implementerModel = model.id;
     reviewerModel = model.id;
     mergerModel = model.id;
     stagedModelNote = `Staged ${model.name} for all roles — click Save to apply.`;
-    selectTab('crew');
-  }
-
-  function onTabKeydown(event: KeyboardEvent, index: number) {
-    const targets: Readonly<Record<string, number>> = {
-      ArrowRight: (index + 1) % tabOrder.length,
-      ArrowLeft: (index - 1 + tabOrder.length) % tabOrder.length,
-      Home: 0,
-      End: tabOrder.length - 1,
-    };
-    const next = targets[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    const targetTab = tabOrder[next]!;
-    selectTab(targetTab);
-    document.getElementById(`settings-tab-${targetTab}`)?.focus();
+    selectTab('agentic');
   }
 
   const MAX_ARTIFACT_POLL_ATTEMPTS = 10;
@@ -345,7 +324,8 @@
     ),
   );
   const crewTabBadge = $derived.by((): { text: string; family: StatusFamily } => {
-    if (runDefaultsDirty) return { text: 'Unsaved', family: 'action' };
+    if (runDefaultsDirty || loadoutsSummary?.unsaved) return { text: 'Unsaved', family: 'action' };
+    if (loadoutsSummary === null || runDefaultsStatus === 'failed') return { text: 'Unavailable', family: 'action' };
     if (loadoutsSummary && !loadoutsSummary.ready) {
       return { text: `${loadoutsSummary.blockedCount} blocked`, family: 'action' };
     }
@@ -356,26 +336,21 @@
     const modelPart = runDefaultsStatus === 'ready'
       ? (plannerModel ? modelNameFor(plannerModel) : 'No default model')
       : 'BYOC loadouts';
-    const toolsPart = loadoutsSummary ? `${loadoutsSummary.totalTools} tools` : '3 roles';
+    const toolsPart = loadoutsSummary ? plural(loadoutsSummary.totalTools, 'tool') : '4 phases';
     return `${modelPart} · ${toolsPart}`;
   });
   const computeTabBadge = $derived(computeBadges[teamRunsMode]);
+  const phaseModels = $derived({ planner: plannerModel, implementer: implementerModel, reviewer: reviewerModel, merger: mergerModel });
   const computeTabMeta = $derived.by(() => {
     const dev = settings?.deviceLabel || 'This host';
     return runnersData ? `${dev} · ${plural(runnersData.runners.length, 'runner')}` : `${dev} · BYOC runners`;
   });
-  const preferencesTabInfo = $derived(shortcutBadges[shortcuts.mode]);
 
   const tabItems = $derived([
     { id: 'connections' as const, label: 'Connections', icon: icons['pull-requests'], badge: connectionsTabBadge, meta: connectionsTabMeta },
-    { id: 'crew' as const, label: 'Crew & Loadouts', icon: icons.skills, badge: crewTabBadge, meta: crewTabMeta },
-    { id: 'compute' as const, label: 'Compute & Runs', icon: icons.runners, badge: computeTabBadge, meta: computeTabMeta },
-    { id: 'preferences' as const, label: 'Preferences', icon: icons.settings, badge: preferencesTabInfo, meta: preferencesTabInfo.meta },
+    { id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills, badge: crewTabBadge, meta: crewTabMeta },
+    { id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.runners, badge: computeTabBadge, meta: computeTabMeta },
   ]);
-
-  const canMatchAllModels = $derived(
-    !!plannerModel && (implementerModel !== plannerModel || reviewerModel !== plannerModel || mergerModel !== plannerModel),
-  );
 
   async function read<T>(url: string, init?: RequestInit, traceContext?: Context): Promise<T> {
     const response = await tracedFetch(url, { ...init, signal: lifetime.signal }, traceContext ?? context.active());
@@ -414,17 +389,22 @@
     return setup;
   }
 
+  function applyRelaySettings(next: RunnersResponseDto['settings']) {
+    if (!relaySettings || next.version >= relaySettings.version) relaySettings = next;
+  }
+
   async function loadRunnersSummary(traceContext?: Context) {
+    const ticket = runnerReads.next();
+    runnersData = undefined;
     try {
-      const response = await tracedFetch('/api/runners', { signal: lifetime.signal }, traceContext ?? context.active());
-      if (!response.ok) return;
-      const body: unknown = await response.json();
-      if (typeof body === 'object' && body !== null && 'runners' in body && Array.isArray(body.runners)
-        && 'gateway' in body && 'settings' in body) {
-        runnersData = body as RunnersResponseDto;
-      }
-    } catch {
-      // Optional telemetry: Settings stays usable even if the runners endpoint is unavailable.
+      const body = await readRunners(lifetime.signal, traceContext);
+      if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
+      runnersData = Array.isArray(body.runners) && body.gateway && body.settings ? body : null;
+      if (runnersData) applyRelaySettings(runnersData.settings);
+    } catch (error) {
+      if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
+      runnersData = null;
+      if (error instanceof RunnerApiError && (error.status === 401 || error.status === 403)) relaySettings = undefined;
     }
   }
 
@@ -434,15 +414,18 @@
     copilotAccounts = [];
     defaultCopilotAccount = null;
     runDefaultsStatus = 'hidden';
-    runnersData = null;
     if ((await loadSetup(parentCtx)).signInAvailable) {
       const active = await read<{ flow: Flow | null }>('/api/authorization/flows', undefined, parentCtx);
       flow = active.flow ?? undefined;
     }
-    const identity = await tracedFetch('/api/me', { signal: lifetime.signal }, parentCtx);
-    if (identity.status === 401) { me = undefined; return; }
-    if (!identity.ok) throw new Error('Could not load identity.');
-    me = await identity.json() as ApiDto<'me'>;
+    const owner = await readOwner(lifetime.signal, parentCtx);
+    if (!owner || me?.user.id !== owner.user.id) {
+      runnerReads.next();
+      runnersData = undefined;
+      relaySettings = undefined;
+    }
+    me = owner ?? undefined;
+    if (!me) return;
     settings = await read<InstanceSettings>('/api/settings/instance', undefined, parentCtx);
     showTeamRuns(settings);
     connections = (await read<ApiDto<'connections'>>('/api/connections', undefined, parentCtx)).items;
@@ -456,16 +439,17 @@
   }
 
   onMount(() => {
-    const fromHash = tabFromHash(location.hash);
-    if (fromHash) activeTab = fromHash;
-    const onHash = () => {
-      const next = tabFromHash(location.hash);
-      if (next) activeTab = next;
-    };
+    followHash(initialHash);
+    const onHash = () => followHash(location.hash);
+    const release = shell.guardLeave?.(() => runDefaultsDirty || !!settings && (
+      teamRunsMode !== settings.teamRuns || visualEvidenceEnabled !== settings.visualEvidenceEnabled ||
+      factoryManagedMaxConcurrent !== (settings.factoryManagedMaxConcurrent ?? 2) || deviceLabel !== settings.deviceLabel
+    ));
     window.addEventListener('hashchange', onHash);
     void perform(load);
     return () => {
       window.removeEventListener('hashchange', onHash);
+      release?.();
       lifetime.abort();
     };
   });
@@ -548,6 +532,11 @@
     visualEvidenceEnabled = current.visualEvidenceEnabled;
     factoryManagedMaxConcurrent = current.factoryManagedMaxConcurrent ?? 2;
     deviceLabel = current.deviceLabel;
+  }
+
+  function revealInvalidHost() {
+    // Native form validation focuses the first invalid input before the next Svelte update.
+    flushSync(() => { runtime = 'factory'; });
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
@@ -653,31 +642,30 @@
   <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={path} /></svg>
 {/snippet}
 
-{#snippet byocStation(role: LoadoutRole, stepTitle: string, label: string, selectId: string, value: string, onChange: (next: string) => void)}
+{#snippet byocStation(role: LoadoutRole, label: string, selectId: string, value: string, onChange: (next: string) => void)}
   {@const summary = loadoutsSummary?.roles[role]}
-  <div class="station" class:selected={activeCrewRole === role}>
+  <div class="station" hidden={phase !== role}>
     <div class="station-head">
-      <button type="button" class="station-pick" aria-pressed={activeCrewRole === role}
-        onclick={() => { activeCrewRole = role; }}>{stepTitle}</button>
+      <label for={selectId}>{label}</label>
       {#if summary}
         <span class="status" data-family={summary.ready ? 'ready' : 'action'} data-numeric title={`Warn above ${toolWarningThreshold} tools`}>
           {summary.tools}/{toolWarningThreshold}
         </span>
       {/if}
     </div>
-    <label for={selectId}>{label}</label>
     <select id={selectId} {value} aria-describedby={runModelsNote ? 'run-models-note' : undefined}
       onchange={(event) => onChange(event.currentTarget.value)}>
       {@render runModelOptions(value)}
     </select>
-    <span class="station-meta" data-numeric>
-      {summary ? `${plural(summary.skills, 'skill')} · ${plural(summary.tools, 'tool')}` : 'BYOC loadout'}
+    <span class="station-meta">
+      {role === 'planner' ? 'Proposes the plan and acceptance checks.' : role === 'implementer'
+        ? 'Implements the approved pieces.' : 'Reviews each piece against the plan.'}
     </span>
   </div>
 {/snippet}
 
 <div class="settings-wrap">
-  <PageHeader title={pageTitles.settings} context="Sign-in, repository connections, Copilot and team runs">
+  <PageHeader title={pageTitles.settings} context="Accounts, repositories and run configuration">
     {#snippet actions()}
       {#if me && settings}
         <span class="instance-pill">
@@ -713,31 +701,29 @@
           <button type="button" onclick={() => cancel(current)} disabled={busy}>Cancel authorization</button>
         </div>
       </div>
-      <div class="band" id="keyboard-shortcuts">
-        <ShortcutSetting />
-      </div>
     </div>
   {:else if me && settings}
     {@const currentSettings = settings}
-      <div class="folder-tabs" role="tablist" aria-label="Settings sections">
-        {#each tabItems as tab, index (tab.id)}
+      <div class="folder-tabs" bind:clientWidth={width} role="tablist" aria-label="Settings sections" use:tabKeys={(index) => selectTab(tabItems[index]!.id)}>
+        {#each tabItems as tab (tab.id)}
           <button
             type="button"
             role="tab"
             id={`settings-tab-${tab.id}`}
             class="ftab"
             class:active={activeTab === tab.id}
+            aria-label={tab.label}
+            aria-describedby={`tab-meta-${tab.id}`}
             aria-selected={activeTab === tab.id}
             aria-controls={`panel-${tab.id}`}
             tabindex={activeTab === tab.id ? 0 : -1}
             onclick={() => selectTab(tab.id)}
-            onkeydown={(event) => onTabKeydown(event, index)}
           >
             <span class="ftab-row">
               <span class="ftab-label">{@render tabIcon(tab.icon)} {tab.label}</span>
               <span class="status" data-family={tab.badge.family}>{tab.badge.text}</span>
             </span>
-            <span class="ftab-meta" data-numeric>{tab.meta}</span>
+            <span class="ftab-meta" id={`tab-meta-${tab.id}`} data-numeric>{tab.meta}</span>
           </button>
         {/each}
       </div>
@@ -757,11 +743,7 @@
               <div class="controls">
                 <button class="policy" type="button" disabled={busy}
                   onclick={() => toggle(currentSettings)}>{settings.repositoryEnabled ? 'Disable repository authorization' : 'Enable repository authorization'}</button>
-                <button type="button" disabled={busy} onclick={() => void perform(() => trackAction('ui.action.auth.logout', { 'ui.component': 'Management' }, async (ctx) => {
-                  await mutate('/api/auth/logout', 'POST', undefined, ctx);
-                  await load(ctx);
-                  shell.refreshSession?.();
-                }))}>Sign out</button>
+                <button type="button" disabled={busy} onclick={() => void perform(onSignOut)}>Sign out</button>
               </div>
             </div>
             <div class="owner-strip">
@@ -949,7 +931,7 @@
                                         <span class="muted model-pricing"></span>
                                       {/if}
                                       {#if runDefaultsStatus === 'ready' && model.policy === 'enabled'}
-                                        <button type="button" class="quick-assign" disabled={busy} onclick={() => assignCatalogModelToCrew(model)}>Use for crew</button>
+                                        <button type="button" class="quick-assign" disabled={busy} onclick={() => assignCatalogModelToPhases(model)}>Use for all phases</button>
                                       {/if}
                                     </li>
                                   {/each}
@@ -974,14 +956,32 @@
           </div>
         </div>
 
-        <!-- Tab 2: Crew & Loadouts -->
         <div
-          id="panel-crew"
+          id="panel-agentic"
           class="panel"
           role="tabpanel"
-          aria-labelledby="settings-tab-crew"
-          hidden={activeTab !== 'crew'}
+          aria-labelledby="settings-tab-agentic"
+          hidden={activeTab !== 'agentic'}
         >
+          <div class="phase-workspace" style:grid-template-columns={split ? `${phaseWidth}px 8px minmax(0, 1fr)` : undefined}>
+          <div class="proof-tabs phase-index" role="tablist" aria-label="Run phases"
+            aria-orientation={split ? 'vertical' : 'horizontal'} use:tabKeys={(index) => { phase = phases[index]!; }}>
+            {#each phases as role}
+              {@const name = role[0]!.toUpperCase() + role.slice(1)}
+              <button type="button" role="tab" aria-label={name} id={`phase-${role}`} aria-selected={phase === role}
+                aria-controls="phase-config" tabindex={phase === role ? 0 : -1} onclick={() => { phase = role; }}>
+                <strong>{name}</strong>
+                <span class="phase-meta">{runDefaultsStatus === 'ready'
+                  ? phaseModels[role] ? modelNameFor(phaseModels[role]) : 'No default'
+                  : role === 'merger' ? 'Model only' : 'BYOC loadout'}</span>
+              </button>
+            {/each}
+          </div>
+          {#if split}
+            <PaneDivider axis="x" label="Phase index width" value={phaseWidth} min={142} max={Math.min(312, width - 492)} initial={184}
+              onResize={(value) => { phaseWidth = value; }} />
+          {/if}
+          <div role="tabpanel" id="phase-config" aria-labelledby={`phase-${phase}`}>
           {#if settings.copilotEnabled && runDefaultsStatus !== 'hidden'}
             <div class="band run-defaults">
               {#if runDefaultsStatus === 'failed'}
@@ -1003,9 +1003,6 @@
                       {#if runDefaultsDirty}<span class="status" data-family="action">Unsaved changes</span>{/if}
                     </div>
                     <div class="controls">
-                      {#if canMatchAllModels}
-                        <button type="button" disabled={busy} onclick={applyPlannerModelToAll}>Match all to Planner</button>
-                      {/if}
                       <button class="primary" type="submit" disabled={busy}>Save</button>
                     </div>
                   </div>
@@ -1013,36 +1010,30 @@
                   {#if runModelsNote}<p class="muted model-note" id="run-models-note" role="status">{runModelsNote}</p>{/if}
 
                   <div class="crew-strip">
-                    {@render byocStation('planner', '1. Planner', 'Planner model', 'run-planner-model', plannerModel, (v) => { plannerModel = v; })}
-                    {@render byocStation('implementer', '2. Implementer', 'Implementer model', 'run-implementer-model', implementerModel, (v) => { implementerModel = v; })}
-                    {@render byocStation('reviewer', '3. Reviewer', 'Reviewer model', 'run-reviewer-model', reviewerModel, (v) => { reviewerModel = v; })}
+                    {@render byocStation('planner', 'Planner model', 'run-planner-model', plannerModel, (v) => { plannerModel = v; })}
+                    {@render byocStation('implementer', 'Implementer model', 'run-implementer-model', implementerModel, (v) => { implementerModel = v; })}
+                    {@render byocStation('reviewer', 'Reviewer model', 'run-reviewer-model', reviewerModel, (v) => { reviewerModel = v; })}
 
-                    <div class="station station-model-only">
-                      <div class="station-head">
-                        <span class="station-title">4. Merger</span>
-                        <span class="status" data-family="waiting">Model only</span>
-                      </div>
+                    <div class="station" hidden={phase !== 'merger'}>
                       <label for="run-merger-model">Merger model</label>
                       <select id="run-merger-model" bind:value={mergerModel} aria-describedby={runModelsNote ? 'run-models-note' : undefined}>
                         {@render runModelOptions(mergerModel)}
                       </select>
-                      <span class="station-meta">No BYOC loadout</span>
+                      <span class="station-meta">The merger resolves conflicts. Only you can authorize a merge.</span>
                     </div>
                   </div>
                 </form>
               {/if}
             </div>
+          {:else if phase === 'merger'}
+            <p class="notice">Run models are unavailable. Enable Copilot access to configure the conflict resolver.</p>
           {/if}
 
-          <div class="band">
-            <DefaultLoadouts
-              bind:activeRole={activeCrewRole}
-              showRoleSwitcher={!(settings.copilotEnabled && runDefaultsStatus === 'ready')}
-              onSummary={(summary) => { loadoutsSummary = summary; }}
-            />
+          <div class="band" hidden={phase === 'merger'}>
+            <DefaultLoadouts activeRole={phase === 'merger' ? 'planner' : phase} onSummary={(summary) => { loadoutsSummary = summary; }} />
           </div>
 
-          <div class="band directory-band">
+          <div class="band directory-band" hidden={phase === 'merger'}>
             <div class="band-head">
               <div>
                 <h2>Agent capabilities</h2>
@@ -1054,17 +1045,34 @@
               </div>
             </div>
           </div>
+          </div>
+          </div>
         </div>
 
-        <!-- Tab 3: Compute & Runs -->
         <div
-          id="panel-compute"
+          id="panel-runtimes"
           class="panel"
           role="tabpanel"
-          aria-labelledby="settings-tab-compute"
-          hidden={activeTab !== 'compute'}
+          aria-labelledby="settings-tab-runtimes"
+          hidden={activeTab !== 'runtimes'}
         >
-          <div class="band">
+          <div class="proof-tabs" role="tablist" aria-label="Runtime" use:tabKeys={(index) => { runtime = runtimes[index]!; }}>
+            {#each runtimes as value}
+              <button type="button" role="tab" id={`runtime-${value}`} aria-selected={runtime === value} aria-controls="runtime-config"
+                tabindex={runtime === value ? 0 : -1} onclick={() => { runtime = value; }}>{runtimeTitles[value]}</button>
+            {/each}
+          </div>
+          <div id="runtime-config" role="tabpanel" aria-labelledby={`runtime-${runtime}`}>
+          <div class="band" hidden={runtime === 'byoc'}>
+            {#if runtime === 'github'}
+              <div class="runtime-note">
+                <strong>GitHub-managed</strong>
+                <span>Requires checked GitHub.com access and permission to assign Copilot. GitHub chooses the model for cloud work on the pull request.</span>
+                <button type="button" class="quiet-action" onclick={() => selectTab('connections')}>Check connections</button>
+              </div>
+            {:else}
+              <div class="runtime-note"><strong>Factory-managed</strong><span>Local Copilot SDK sessions run on this host with file and shell access. Use trusted repositories only.</span></div>
+            {/if}
             <form class="team-runs" onsubmit={(event) => { event.preventDefault(); saveTeamRuns(currentSettings); }}>
               <div class="band-head">
                 <div>
@@ -1074,10 +1082,10 @@
                 <button class="primary" type="submit" disabled={busy}>Save team runs</button>
               </div>
 
-              <div class="device-row">
+              <div class="device-row" hidden={runtime !== 'factory'}>
                 <label class="field-pair" for="device-label">
                   <span>Device name</span>
-                  <input id="device-label" type="text" bind:value={deviceLabel} maxlength="64" required />
+                  <input id="device-label" type="text" bind:value={deviceLabel} maxlength="64" required oninvalid={revealInvalidHost} />
                 </label>
                 <label class="field-pair" for="factory-max-concurrent">
                   <span>Max concurrent local sessions (1–8)</span>
@@ -1088,12 +1096,13 @@
                     max="8"
                     step="1"
                     bind:value={factoryManagedMaxConcurrent}
+                    oninvalid={revealInvalidHost}
                     aria-describedby="factory-max-concurrent-hint"
                     required
                   />
                 </label>
               </div>
-              <p class="hint" id="factory-max-concurrent-hint">
+              <p class="hint" id="factory-max-concurrent-hint" hidden={runtime !== 'factory'}>
                 Instance-wide limit for parallel Factory-managed Copilot SDK sessions on this host (each run uses at most 1 active session; extra turns wait in a FIFO queue).
               </p>
 
@@ -1143,27 +1152,33 @@
             </form>
           </div>
 
-          <div class="band">
+          <div class="band" hidden={runtime !== 'byoc'}>
             <div class="band-head">
               <div>
-                <h2>BYOC runners</h2>
+                <h2>BYOC Setup</h2>
                 <p class="muted desc">Pair a runner and check its connection. Pairing does not enable BYOC execution.</p>
               </div>
               <a class="control-link" href="/settings/runners">Manage runners</a>
             </div>
+            {#if relaySettings}
+              <RelaySettings settings={relaySettings} component="Management" stale={!runnersData} onSaved={applyRelaySettings} />
+            {/if}
             <div class="runner-ledger">
               <div class="runner-head">
                 <div class="runner-head-meta">
                   <strong>iroh QUIC gateway</strong>
-                  {#if runnersData}
+                  {#if runnersData && relaySettings}
                     <span class="status" data-family={gatewayFamilies[runnersData.gateway.state]}>
                       {runnersData.gateway.state}
                     </span>
                     <span class="muted" data-numeric>
-                      {`${plural(runnersData.runners.length, 'runner')} paired · session limit ${runnersData.settings.accountSessionLimit}`}
+                      {`${plural(runnersData.runners.length, 'runner')} paired · session limit ${relaySettings.accountSessionLimit}`}
                     </span>
-                  {:else}
+                  {:else if runnersData === null}
                     <span class="muted">Runner status unavailable</span>
+                    <button type="button" onclick={() => void loadRunnersSummary()}>Retry BYOC setup</button>
+                  {:else}
+                    <span role="status" class="muted">Loading BYOC setup…</span>
                   {/if}
                 </div>
               </div>
@@ -1192,6 +1207,7 @@
               {/if}
             </div>
           </div>
+          </div>
 
           <div class="band directory-band">
             <div class="band-head">
@@ -1205,18 +1221,6 @@
           </div>
         </div>
 
-        <!-- Tab 4: Preferences -->
-        <div
-          id="panel-preferences"
-          class="panel"
-          role="tabpanel"
-          aria-labelledby="settings-tab-preferences"
-          hidden={activeTab !== 'preferences'}
-        >
-          <div class="band" id="keyboard-shortcuts">
-            <ShortcutSetting />
-          </div>
-        </div>
       </div>
   {:else if setup}
     <div class="sheet">
@@ -1234,29 +1238,17 @@
           <p>Public GitHub sign-in is not configured on this instance.</p>
         {/if}
       </div>
-      <div class="band" id="keyboard-shortcuts">
-        <ShortcutSetting />
-      </div>
     </div>
   {:else if busy}
     <div class="sheet">
       <p class="notice" role="status">Loading Factory settings...</p>
-      <div class="band" id="keyboard-shortcuts">
-        <ShortcutSetting />
-      </div>
-    </div>
-  {:else}
-    <div class="sheet">
-      <div class="band" id="keyboard-shortcuts">
-        <ShortcutSetting />
-      </div>
     </div>
   {/if}
   </section>
 </div>
 
 <style>
-  .settings-wrap { max-inline-size: 70rem; min-inline-size: 0; overflow-wrap: anywhere; }
+  .settings-wrap { min-inline-size: 0; overflow-wrap: anywhere; }
   .settings { min-inline-size: 0; }
   .banner-notice { margin-block-end: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
   .instance-pill {
@@ -1274,7 +1266,7 @@
   /* Flush Folder Blueprint Tabs */
   .folder-tabs {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 4px;
     position: relative;
     z-index: 2;
@@ -1305,12 +1297,12 @@
     padding-top: 7px;
     padding-bottom: 10px;
   }
-  .ftab-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .ftab-label { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-body); font-weight: 700; min-inline-size: 0; white-space: nowrap; }
+  .ftab-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+  .ftab-label { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-body); font-weight: 700; }
   .ftab .status { flex: none; white-space: nowrap; }
   .tab-icon { inline-size: 14px; block-size: 14px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
   .ftab.active .tab-icon { color: var(--action); }
-  .ftab-meta { font-family: var(--mono); font-size: var(--text-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ftab-meta { font-size: var(--text-label); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* Single-column flush ruled ledger */
   .ledger {
@@ -1320,8 +1312,8 @@
     border-radius: 0 0 var(--radius) var(--radius);
     background: var(--surface);
   }
-  .panel[hidden] { display: none; }
-  .band { display: grid; gap: var(--space-3); padding: 12px 14px; border-top: 1px solid var(--line); }
+  .panel[hidden], .band[hidden], .station[hidden], .device-row[hidden] { display: none; }
+  .band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: 12px 14px; border-top: 1px solid var(--line); }
   .band:first-child { border-top: 0; }
   .band-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
@@ -1446,7 +1438,13 @@
   .model-reasoning, .model-pricing { font-size: var(--text-label); }
   .quick-assign { min-height: 24px; padding: 1px 8px; font-size: var(--text-label); justify-self: end; }
 
-  /* Tab 2: Run defaults & 4-station Crew Pipeline */
+  .phase-workspace { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .phase-index { padding: var(--space-2); background: var(--canvas); align-content: start; }
+  .phase-index[aria-orientation='vertical'] { flex-wrap: nowrap; }
+  .phase-index button { display: grid; min-width: 0; gap: 3px; text-align: start; }
+  .phase-meta { overflow-wrap: anywhere; color: var(--muted); font-size: var(--text-label); font-weight: 400; }
+  .runtime-note { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3); background: var(--canvas); }
+  .runtime-note span { flex: 1 1 270px; color: var(--muted); }
   .crew-form { display: grid; gap: var(--space-3); }
   .crew-head-left { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
   .inline-select { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--text-label); font-weight: 600; }
@@ -1454,7 +1452,7 @@
   .model-note { margin: 0; font-size: var(--text-label); }
   .crew-strip {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--canvas);
@@ -1465,26 +1463,10 @@
     gap: 5px;
     align-content: start;
     padding: 9px 10px;
-    border-inline-start: 1px solid var(--line);
-    transition: background-color var(--motion);
   }
-  .station:first-child { border-inline-start: 0; }
-  .station.selected { background: var(--selection); box-shadow: inset 0 2px 0 var(--action); }
   .station-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .station-pick {
-    min-height: 24px;
-    padding: 0 2px;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font-size: var(--text-body);
-    font-weight: 700;
-    text-align: start;
-  }
-  .station-pick:hover { background: transparent; color: var(--action); }
-  .station-title { font-size: var(--text-body); font-weight: 700; color: var(--ink); }
   .station label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
-  .station select { inline-size: 100%; font-size: var(--text-label); }
+  .station select { inline-size: min(100%, 390px); font-size: var(--text-body); }
   .station-meta { font-size: var(--text-label); color: var(--muted); }
 
   /* Tab 3: Team runs lanes, Visual evidence preview, BYOC runners */
@@ -1606,16 +1588,12 @@
   .device-code::selection { background: var(--action); color: var(--surface); }
 
   @media (max-width: 1020px) {
-    .folder-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ftab .status { display: none; }
     .ftab { border-bottom: 1px solid var(--line); border-radius: var(--radius); }
     .ftab.active { margin-bottom: 0; padding-bottom: 9px; border-bottom-color: var(--action); }
     .ledger { border-radius: var(--radius); margin-top: 6px; }
   }
   @media (max-width: 860px) {
-    .crew-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .station { border-inline-start: 0; border-top: 1px solid var(--line); }
-    .station:nth-child(even) { border-inline-start: 1px solid var(--line); }
-    .station:nth-child(-n+2) { border-top: 0; }
     .lanes { grid-template-columns: 1fr; }
     .quota-cell { border-inline-start: 0; border-top: 1px solid var(--line); }
     .quota-cell:first-child { border-top: 0; }
@@ -1625,9 +1603,9 @@
   }
   @media (max-width: 560px) {
     .folder-tabs { grid-template-columns: 1fr; }
-    .crew-strip { grid-template-columns: 1fr; }
-    .station:nth-child(even) { border-inline-start: 0; }
-    .station:nth-child(2) { border-top: 1px solid var(--line); }
+    .ftab .status { display: inline-flex; }
+    .ftab-meta, .phase-meta { display: none; }
+    .phase-index { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .field-pair { flex: 1 1 100%; }
     .band { padding: 10px 11px; }
     .rail-actions { margin-inline-start: 0; }

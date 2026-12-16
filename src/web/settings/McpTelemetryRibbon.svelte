@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { McpServerRow } from '../../shared/api/capability-schemas.js';
   import { toolWarningThreshold } from '../../shared/loadout-limits.js';
+  import { plural } from '../work/scope-sync.js';
   import { gatewayCircuitState, summarizeMcpFleet } from './mcp-infographic.js';
 
   const {
@@ -32,7 +33,7 @@
 
     <div class="vault-figure" data-numeric>
       {#if summary.totalSecrets > 0}
-        <strong class="metric-value">{summary.readySecrets} / {summary.totalSecrets}</strong>
+        <strong class="metric-value">{`${summary.readySecrets} / ${summary.totalSecrets}`}</strong>
         <span class="metric-unit">secrets set</span>
       {:else}
         <strong class="metric-value">0</strong>
@@ -42,13 +43,13 @@
 
     <div class="zone-pills">
       {#if summary.reviewCount > 0}
-        <span class="pill pill-decision" data-numeric>{summary.reviewCount} review</span>
+        <span class="pill pill-decision" data-numeric>{`${summary.reviewCount} review`}</span>
       {/if}
       {#if summary.incompleteCount > 0}
-        <span class="pill pill-danger" data-numeric>{summary.incompleteCount} incomplete</span>
+        <span class="pill pill-danger" data-numeric>{`${summary.incompleteCount} incomplete`}</span>
       {/if}
       <span class="pill pill-ready" data-numeric>
-        {summary.readyCount} {archived ? 'archived' : 'ready'}
+        {`${summary.readyCount} ${archived ? 'archived' : 'ready'}`}
       </span>
     </div>
   </div>
@@ -171,19 +172,19 @@
   <div class="ribbon-zone gauge-zone">
     <div class="zone-head">
       <span class="zone-title">Tool mix</span>
-      <span class="pill" data-numeric>{summary.totalTools} {summary.totalTools === 1 ? 'tool' : 'tools'} · Warn above {toolWarningThreshold}/role</span>
+      <span class="pill" data-numeric>{`${plural(summary.totalTools, 'tool', 'tools')} · Warn above ${toolWarningThreshold}/role`}</span>
     </div>
 
-    <div class="segment-bar" role="img" aria-label={`${summary.totalTools} tools across ${summary.totalServers} servers: ${summary.builtInTools} built-in, ${summary.listedTools} listed, ${summary.declaredTools} declared.`}>
+    <div class="segment-bar" role="img" aria-label={`${plural(summary.totalTools, 'tool', 'tools')} across ${plural(summary.totalServers, 'server', 'servers')}: ${summary.builtInTools} built-in, ${summary.listedTools} listed, ${summary.declaredTools} declared.`}>
       {#each summary.segments as kind, index (index)}
         <span class={`seg seg-${kind}`}></span>
       {/each}
     </div>
 
     <div class="mix-legend" data-numeric>
-      <span class="legend-item"><i class="dot dot-builtin"></i>Built-in {summary.builtInTools}</span>
-      <span class="legend-item"><i class="dot dot-listed"></i>Listed {summary.listedTools}</span>
-      <span class="legend-item"><i class="dot dot-declared"></i>Declared {summary.declaredTools}</span>
+      <span class="legend-item"><i class="dot dot-builtin"></i>{`Built-in ${summary.builtInTools}`}</span>
+      <span class="legend-item"><i class="dot dot-listed"></i>{`Listed ${summary.listedTools}`}</span>
+      <span class="legend-item"><i class="dot dot-declared"></i>{`Declared ${summary.declaredTools}`}</span>
     </div>
   </div>
 </section>
@@ -206,9 +207,7 @@
     border-inline-end: 1px solid var(--line);
   }
   .circuit-zone {
-    background:
-      radial-gradient(color-mix(in srgb, var(--line) 85%, transparent) 1px, transparent 1px) 0 0 / 16px 16px,
-      #fbfcff;
+    background: var(--canvas);
   }
   .zone-head {
     display: flex;

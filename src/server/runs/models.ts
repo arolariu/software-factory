@@ -1,13 +1,8 @@
-const families: readonly (readonly [RegExp, string])[] = [
-  [/^(gpt|o\d|chatgpt|codex)/i, 'openai'],
-  [/^claude/i, 'anthropic'],
-  [/^gemini/i, 'google'],
-  [/^grok/i, 'xai'],
-  [/^(mai|phi)/i, 'microsoft'],
-];
+import { modelProvider } from '../../shared/analytics.js';
 
 export function modelFamily(modelId: string): string {
-  return families.find(([pattern]) => pattern.test(modelId))?.[1] ?? modelId.toLowerCase().replace(/[-.].*/s, '');
+  const provider = modelProvider(modelId);
+  return provider === 'other' || provider === 'unknown' ? modelId.toLowerCase().replace(/[-.].*/s, '') : provider;
 }
 
 export function pickReviewer(implementer: string, enabled: readonly string[]): { model: string; sameFamily: boolean } {

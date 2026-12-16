@@ -569,6 +569,8 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   Object.assign(pull, { title: 'Add plan for #42', mergeable: true, mergeableState: 'clean', additions: 40, deletions: 2, changedFiles: 2 });
   ports.state.checkRuns.set(pull.headSha, [
     { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/org/repo/runs/1' },
+    { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
+    { name: 'analysis', status: 'completed', conclusion: 'neutral', url: null },
   ]);
   store.setPull(runId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(runId, ['planning'], 'ready_for_review');
@@ -579,7 +581,7 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   expect(live.pull).toMatchObject({
     number: pullNumber, title: 'Add plan for #42', draft: true, mergeable: true, mergeableState: 'clean',
     additions: 40, deletions: 2, changedFiles: 2,
-    checks: { passed: 1, failed: 0, pending: 0, total: 1 },
+    checks: { passed: 1, failed: 0, pending: 0, total: 3 },
     documents: { plan: expect.stringContaining('# Plan'), adr: '# ADR\n\nDecision.' },
   });
 
@@ -607,6 +609,56 @@ it('refreshes a run immediately, reads live PR details & plan docs, and merges t
   openSpy.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2))
     .mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
   await expect(runs.port.pull!(alice, runId)).rejects.toMatchObject({ code: 'GRANT_REAUTH_REQUIRED' });
+});
+
+async function displayedPullFile() {
+  const { db, clock, runs, ports } = fixture();
+  const store = createRunStore(db, () => clock.now);
+  const run = seedRun(db, store);
+  ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '' } });
+  const pull = ports.state.pulls[0]!;
+  pull.baseSha = fakeBaseMainSha;
+  store.setPull(run.id, { number: pull.number, url: pull.url, headSha: pull.headSha });
+  const displayed = (await runs.port.pull!(alice, run.id)).pull!;
+  const row = displayed.files[0]!;
+  const query = {
+    headSha: displayed.headSha, baseSnapshot: displayed.baseSnapshot!, fileId: row.fileId!, fileProof: row.fileProof!,
+  };
+  return { runs, ports, run, pull, query };
+}
+
+it.each([
+  { change: 'base commit', patch: { baseSha: 'b'.repeat(40) } },
+  { change: 'base branch', patch: { baseRef: 'release' } },
+])('invalidates a displayed listing when the $change moves before a file read with the same head', async ({ patch }) => {
+  const { runs, ports, run, pull, query } = await displayedPullFile();
+  Object.assign(pull, patch);
+  await expect(runs.port.pullFile!({ id: 'bob' }, run.id, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pullFile!(alice, run.id, { ...query, fileId: 'f'.repeat(64) }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect((await runs.port.pull!(alice, run.id)).pull?.files[0]?.fileId).toBe(query.fileId);
+  await expect(runs.port.pullFile!(alice, run.id, query)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  expect(ports.calls).not.toContain('github.previewPullFile');
+  const fresh = (await runs.port.pull!(alice, run.id)).pull!;
+  expect(fresh.headSha).toBe(query.headSha);
+  expect(fresh.baseSnapshot).not.toBe(query.baseSnapshot);
+  expect(fresh.files[0]?.fileId).not.toBe(query.fileId);
+});
+
+it.each([
+  { change: 'head', patch: { headSha: 'c'.repeat(40) } },
+  { change: 'base', patch: { baseSha: 'b'.repeat(40) } },
+])('invalidates a missing preview when the $change moves during the provider listing', async ({ patch }) => {
+  const { runs, ports, run, pull, query } = await displayedPullFile();
+  ports.github.previewPullFile = async () => {
+    Object.assign(pull, patch);
+    pull.files = [{ path: 'src/renamed.ts', previousPath: 'src/a.ts' }];
+    throw new ApiFailure('NOT_FOUND');
+  };
+  await expect(runs.port.pullFile!(alice, run.id, query)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  const fresh = (await runs.port.pull!(alice, run.id)).pull!;
+  expect(fresh.files[0]?.path).toBe('src/renamed.ts');
+  expect(fresh.files[0]?.fileId).not.toBe(query.fileId);
 });
 
 it('covers live pull caching, eviction, statuses, access failures, refresh on terminal runs, uncertain merge, connections, and cost hydration', async () => {
@@ -683,8 +735,9 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   expect(openRepository).toHaveBeenCalledOnce();
 
   // Open a PR with no plan/adr files, optional metadata omitted, and pending/success/failure commit statuses.
-  const { pullNumber: prA } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '1' } });
+  const { pullNumber: prA } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': '' } });
   const pullA = ports.state.pulls.find((p) => p.number === prA)!;
+  pullA.baseSha = fakeBaseMainSha;
   delete pullA.title;
   delete pullA.mergeable;
   delete pullA.mergeableState;
@@ -708,6 +761,51 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
     checks: { passed: 1, failed: 1, pending: 1, total: 3 },
     documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
   });
+
+  const row = liveA.pull!.files[0]!;
+  const query = { fileId: row.fileId!, fileProof: row.fileProof!, headSha: pullA.headSha, baseSnapshot: liveA.pull!.baseSnapshot! };
+  expect(query.fileId).toMatch(/^[a-f0-9]{64}$/);
+  await expect(runs.port.pullFile!(alice, runA, query)).resolves.toEqual({
+    headSha: query.headSha, fileId: query.fileId, source: { state: 'text', text: '' }, diff: { state: 'unavailable' },
+  });
+  await expect(runs.port.pullFile!(alice, runA, { ...query, fileId: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(runs.port.pullFile!(alice, runA, { ...query, baseSnapshot: 'b'.repeat(64) })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  const files = pullA.files;
+  pullA.files = [];
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  pullA.files = files;
+  await expect(runs.port.pullFile!(alice, runB, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'denied';
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  grantState = 'valid';
+  pullA.headRepoId = 'fork';
+  await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  pullA.headRepoId = '7';
+  await expect(runs.port.pullFile!(alice, runA, { ...query, headSha: 'a'.repeat(40) })).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  const preview = ports.github.previewPullFile;
+  for (const [move, code] of [
+    [() => { pullA.baseSha = 'b'.repeat(40); }, 'SNAPSHOT_CHANGED'],
+    [() => { pullA.baseRef = 'release'; }, 'SNAPSHOT_CHANGED'],
+    [() => { pullA.headSha = 'c'.repeat(40); }, 'SNAPSHOT_CHANGED'],
+    [() => { grantState = 'denied'; }, 'NOT_FOUND'],
+  ] as const) {
+    ports.github.previewPullFile = async (...args) => {
+      const data = await preview(...args);
+      move();
+      return data;
+    };
+    await expect(runs.port.pullFile!(alice, runA, query)).rejects.toMatchObject({ code });
+    if (code === 'SNAPSHOT_CHANGED') {
+      const fresh = await runs.port.pull!(alice, runA);
+      expect(fresh.pull?.headSha).toBe(pullA.headSha);
+      expect(fresh.pull?.files[0]?.fileId).not.toBe(query.fileId);
+    }
+    pullA.headSha = query.headSha;
+    pullA.baseSha = fakeBaseMainSha;
+    pullA.baseRef = liveA.pull!.baseRef;
+    grantState = 'valid';
+  }
+  ports.github.previewPullFile = preview;
 
   // After TTL expires (without clearing run caches), filesBySha and docsBySha serve cached entries.
   clock.now += 20_000;

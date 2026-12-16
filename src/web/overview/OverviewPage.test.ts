@@ -1,9 +1,11 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import AppShell from '../AppShell.svelte';
 import type { RunsOverview } from '../runs/control-room-client.js';
 import { shellContext } from '../shell/context.js';
 import OverviewPage from './OverviewPage.svelte';
+import '../portal.css';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -78,6 +80,118 @@ const sampleOverview: RunsOverview = {
     friction: { usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 1, strayChanges: 0, retries: 2 },
   },
 };
+
+it('fits a busy decision and its action above the laptop fold and the analytical strip on desktop', async () => {
+  await page.viewport(1080, 720);
+  const previous = location.href;
+  history.replaceState(null, '', '/overview');
+  const first = sampleOverview.runs[0]!;
+  const other = sampleOverview.runs[1]!;
+  const runs = Array.from({ length: 12 }, (_, index) => ({
+    ...(index < 5 ? first : other), runId: `run-${index + 1}`, workItemKey: String(42 + index),
+  }));
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.startsWith('/api/runs?')) return Response.json({ ...sampleOverview, runs, summary: {
+      ...sampleOverview.summary, runsInFlight: 12, needsYouRuns: 5, prsOpened: 15, prsMerged: 9, prsClosedUnmerged: 1,
+    } });
+    if (url.startsWith('/api/runs/')) return Response.json({
+      run: { runId: url.split('/').at(-1) }, plan: {
+        revision: 2, summary: 'Track the next cursor per request and report any timeouts.',
+        pieces: ['Validate the cursor', 'Count the imports', 'Test partial responses'].map((title) => ({
+          id: title, title, scope: 'Cover duplicate and out-of-order results.',
+        })),
+      },
+    });
+    return new Response(null, { status: 401 });
+  });
+  try {
+    instance = mount(AppShell, { target });
+    const decision = page.getByRole('region', { name: 'Next decision' });
+    await expect.element(decision.getByText('Validate the cursor')).toBeVisible();
+    expect(decision.getByRole('link', { name: 'Review plan' }).element().getBoundingClientRect().bottom).toBeLessThanOrEqual(720);
+    await expect.element(page.getByRole('region', { name: 'In progress' }).first()).toMatchTextContent('8 of 12');
+    await page.viewport(1440, 900);
+    await expect.element(page.getByRole('img', { name: 'Closed pull requests: 9 merged, 1 unmerged' })).toBeVisible();
+    const usage = page.getByRole('img', { name: /^Weekly usage/ });
+    expect(usage.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(900);
+  } finally {
+    history.replaceState(null, '', previous);
+  }
+});
+
+it('distinguishes a zero-credit measurement from a day with no measurement', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({
+    ...sampleOverview, runs: [], summary: { ...sampleOverview.summary, dailyCredits: [
+      { date: '2026-12-02', credits: 0, unmeasuredSessions: 0, partial: false },
+      { date: '2026-12-03', credits: null, unmeasuredSessions: 1, partial: true },
+    ] },
+  }));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  const chart = page.getByRole('img', { name: /2026-12-02 0, 2026-12-03 unmeasured/ });
+  await expect.element(chart).toBeVisible();
+  expect(chart.element().querySelectorAll('rect')).toHaveLength(0);
+  await expect.element(page.getByText(/latest observation\. Last period is partial\./)).toBeVisible();
+});
+
+it('rejects mismatched plan evidence and shows the actual recovery work when priorities change', async () => {
+  const first = sampleOverview.runs[0]!;
+  const working = sampleOverview.runs[1]!;
+  const stale = Promise.withResolvers<Response>();
+  let refreshes = 0;
+  let readSignal: AbortSignal | null | undefined;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/runs/run-1') {
+      if (++refreshes === 1) {
+        readSignal = init?.signal;
+        return stale.promise;
+      }
+      return Response.json({ run: first, plan: { revision: 4, summary: 'Mismatched revision' } });
+    }
+    if (url.includes('range=30d')) return Response.json({ ...sampleOverview, runs: [
+      { ...working, pull: null, attention: { code: 'BUILD_FAILED', note: 'Check the recorded build failure.' },
+        pieces: [{ ...working.pieces[1], checks: null }], pendingItems: [{
+          ...first.pendingItems[0], kind: 'action', type: 'retry_piece', label: 'Retry', actionLabel: 'Inspect failure',
+        }] },
+    ] });
+    return Response.json(sampleOverview);
+  });
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Loading the plan…')).toBeVisible();
+  const range = page.getByLabelText('Date range');
+  await range.selectOptions('30d');
+  const recovery = page.getByRole('region', { name: 'Next action' });
+  await expect.element(recovery.getByText('Check the recorded build failure.')).toBeVisible();
+  await expect.element(recovery.getByText(/No check results/)).toBeVisible();
+  expect(readSignal?.aborted).toBe(true);
+  stale.resolve(Response.json({ run: first, plan: { revision: 2, summary: 'Obsolete revision', pieces: [] } }));
+  await range.selectOptions('7d');
+  await expect.element(page.getByText(/Revision unavailable/)).toBeVisible();
+  expect(target.textContent).not.toMatch(/Obsolete revision|Mismatched revision/);
+});
+
+it('keeps the first decision above the fold and shows only the selected revision and scoped costs', async () => {
+  await page.viewport(1080, 720);
+  target.style.width = '838px';
+  const first = sampleOverview.runs[0]!;
+  const title = 'Coordinate pagination with ' + 'internal-service-'.repeat(8);
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url === '/api/runs/run-1'
+    ? { run: { runId: 'run-1' }, plan: { revision: 2, summary: 'Validate token lifetime', pieces: [
+      { id: 'p', title: 'Bound search', scope: 'Only reads', acceptanceChecks: [] },
+    ] } }
+    : { ...sampleOverview, runs: [
+      { ...first, title, usage: { measured: null, unmeasuredSessions: 1, premiumRequests: null } },
+      { ...first, runId: 'other', repoId: 'repo-2' },
+    ] }));
+  instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-1' }) });
+  const decision = page.getByRole('region', { name: 'Next decision', exact: true });
+  await expect.element(decision.getByText('Validate token lifetime')).toBeVisible();
+  await expect.element(decision.getByText('Bound search')).toBeVisible();
+  await expect.element(decision.getByText(/Not yet measured/)).toBeVisible();
+  await expect.element(page.getByText(/1 more run needs you/)).toBeVisible();
+  expect(decision.getByRole('link', { name: 'Review plan' }).element().getBoundingClientRect().bottom).toBeLessThanOrEqual(720);
+  expect(decision.getByText(title).element().scrollWidth).toBeLessThanOrEqual(decision.element().clientWidth);
+  expect(target.scrollWidth).toBe(target.clientWidth);
+});
 
 it('renders the full control room Overview, stage filtering, CreditsChart table toggle, and date-range reload', async () => {
   const fetchMock = vi.fn(async (url: string) => Response.json(url.includes('range=30d') ? { ...sampleOverview, days: 30, range: '30d' } : sampleOverview));

@@ -14,6 +14,19 @@ export type InformationStageId = NonNullable<InformationRecord['stage']>;
 export type EvidenceChainStepId = 'intent' | 'route' | 'work' | 'review' | 'proof';
 export type SwitchyardDirection = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown';
 
+export const comparisonFields = [
+  { key: 'repositorySupport', label: 'Repository support', group: 'Access', size: 'compact' },
+  { key: 'recommendedUse', label: 'Best fit', group: 'Access', size: 'medium' },
+  { key: 'sessionCreation', label: 'Session creation', group: 'Execution', size: 'wide' },
+  { key: 'computeLocation', label: 'Compute location', group: 'Execution', size: 'compact' },
+  { key: 'communication', label: 'Communication', group: 'Execution', size: 'medium' },
+  { key: 'sessionModel', label: 'Session shape', group: 'Execution', size: 'wide' },
+  { key: 'plan', label: 'Plan', group: 'Delivery', size: 'wide' },
+  { key: 'review', label: 'Review', group: 'Delivery', size: 'wide' },
+  { key: 'customizations', label: 'Customizations', group: 'Delivery', size: 'medium' },
+  { key: 'pullRequestOutput', label: 'Pull-request output', group: 'Delivery', size: 'compact' },
+] as const;
+
 export interface InformationSelection {
   section: InformationSectionId;
   record: InformationRecordId;

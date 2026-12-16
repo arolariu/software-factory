@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import AppShell from '../AppShell.svelte';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
@@ -58,6 +58,7 @@ function mountSetup() {
 }
 
 const json = (value: unknown) => Response.json(value);
+const ownerResponse = (displayName = 'Owner') => json({ user: { id: 'owner', displayName, avatarUrl: null }, accounts: [] });
 const noContent = () => new Response(null, { status: 204 });
 // The default loadouts section loads with the instance settings: the initial defaults, with nothing to choose from yet.
 const emptyRole = { skills: [], tools: [] };
@@ -74,8 +75,7 @@ const loadoutReads: Record<string, unknown> = {
   '/api/settings/mcp-servers': { items: [], nextCursor: null },
   '/api/runners': emptyRunners,
 };
-const openTab = (name: 'Connections' | 'Crew & Loadouts' | 'Compute & Runs' | 'Preferences') =>
-  page.getByRole('tab', { name: new RegExp(name) }).click();
+const openTab = (name: string) => page.getByRole('tab', { name, exact: true }).click();
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
 const copilotAccount = (id: string, state: Accounts['items'][number]['state'] = 'connected') =>
   ({ id, accountLabel: id, state, host: 'github.com', entitlement: 'unverified' }) as const;
@@ -104,7 +104,7 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<
     const catalog = /^\/api\/copilot\/accounts\/([^/]+)\/catalog$/.exec(path)?.[1];
     if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
     if (path === '/api/authorization/flows') return json({ flow: null });
-    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/me') return ownerResponse();
     if (path === '/api/connections') return json({ items: [] });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
     if (path === '/api/copilot/accounts') return json(accounts);
@@ -131,7 +131,7 @@ it('titles the page Settings, and says what it holds', async () => {
   signedInOwner();
   mountSetup();
   await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('Settings');
-  await expect.element(page.getByText('Sign-in, repository connections, Copilot and team runs', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Accounts, repositories and run configuration', { exact: true })).toBeVisible();
 });
 
 it('links Copilot separately and shows models and account quota in their reported units', async () => {
@@ -142,7 +142,7 @@ it('links Copilot separately and shows models and account quota in their reporte
     const path = String(url);
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
-    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/me') return ownerResponse();
     if (path === '/api/connections') return json({ items: [] });
     if (path === '/api/settings/instance') return json({
       version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: true, teamRuns: 'off',
@@ -269,7 +269,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
     const method = init?.method ?? 'GET';
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/setup/status') return json({ state: claimed ? 'claimed' : 'unclaimed', pairingAvailable: true, signInAvailable: true });
-    if (path === '/api/me') return signed ? json({ user: { displayName: 'Owner' } }) : new Response(null, { status: 401 });
+    if (path === '/api/me') return signed ? ownerResponse() : new Response(null, { status: 401 });
     if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
     if (path === '/api/setup/pair') return noContent();
     if (path === '/api/authorization/flows' && method === 'GET') return json({ flow: null });
@@ -324,7 +324,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
 it('links the owner to the skill and MCP server stores', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: false });
-    if (path === '/api/me') return json({ user: { displayName: 'Owner' } });
+    if (path === '/api/me') return ownerResponse();
     if (path === '/api/settings/instance') return json({
       version: 0, repositoryEnabled: true, githubClientId: 'app', copilotEnabled: false, teamRuns: 'all',
       visualEvidenceEnabled: false, instanceId: '11111111-1111-4111-8111-111111111111', deviceLabel: 'Test-Workstation',
@@ -335,14 +335,110 @@ it('links the owner to the skill and MCP server stores', async () => {
   }));
   const root = mountSetup();
   await vi.waitFor(() => expect(root.textContent).toContain('Signed in as Owner'));
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const section = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'Agent capabilities')?.closest('.band');
   expect(section?.querySelector('a[href="/settings/skills"]')?.textContent).toContain('Skills');
   expect(section?.querySelector('a[href="/settings/mcp-servers"]')?.textContent).toContain('MCP servers');
-  await openTab('Compute & Runs');
-  const runnersSection = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'BYOC runners')?.closest('.band');
+  await openTab('Managed Runtimes');
+  await openTab('BYOC');
+  const runnersSection = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'BYOC Setup')?.closest('.band');
   expect(runnersSection?.querySelector('a[href="/settings/runners"]')?.textContent).toBe('Manage runners');
   expect(runnersSection?.textContent).toContain('Pairing does not enable BYOC execution.');
+});
+
+it('retries a failed BYOC read and saves the account limit separately from unsaved host settings', async () => {
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  const writes: unknown[] = [];
+  let available = false;
+  wire.mockImplementation(async (url, init) => {
+    if (String(url) === '/api/runners' && !available) return new Response(null, { status: 503 });
+    if (String(url) === '/api/settings/byoc' && init?.method === 'PATCH') {
+      writes.push(JSON.parse(String(init.body)));
+      return json({ version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 8 });
+    }
+    return base(url, init);
+  });
+  mountSetup();
+  await openTab('Managed Runtimes');
+  await openTab('Factory');
+  await page.getByLabelText('Max concurrent local sessions (1–8)').fill('6');
+  await openTab('BYOC');
+  await expect.element(page.getByText('Runner status unavailable')).toBeVisible();
+  available = true;
+  await page.getByRole('button', { name: 'Retry BYOC setup' }).click();
+  const form = page.getByRole('form', { name: 'Relay settings' });
+  await form.getByLabelText('Account session limit').fill('8');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect.element(page.getByText('0 runners paired · session limit 8')).toBeVisible();
+  expect(writes).toEqual([{ version: 0, relayMode: 'none', relayUrl: null, accountSessionLimit: 8 }]);
+  await openTab('Factory');
+  await expect.element(page.getByLabelText('Max concurrent local sessions (1–8)')).toHaveValue(6);
+});
+
+it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the signed-in owner when disconnecting a repository refreshes BYOC (%s)', async (status) => {
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  let disconnected = false;
+  let retry = false;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/connections') return json({ items: [{
+      id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
+      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
+    }] });
+    if (url === '/api/connections/sample/authorization' && init?.method === 'DELETE') {
+      disconnected = true;
+      return noContent();
+    }
+    if (url === '/api/me' && disconnected && status === 'incomplete owner') {
+      return json({ user: { displayName: 'Unknown' }, accounts: [] });
+    }
+    if (url === '/api/runners' && disconnected && typeof status === 'number') {
+      if (status !== 200 && !retry) return new Response(null, { status });
+      return json({ ...emptyRunners, settings: { ...emptyRunners.settings, version: 1, accountSessionLimit: 6 } });
+    }
+    return base(url, init);
+  });
+  mountSetup();
+  const guarded = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  const limit = page.getByLabelText('Account session limit');
+  const save = page.getByRole('form', { name: 'Relay settings' }).getByRole('button', { name: 'Save' });
+  await openTab('Managed Runtimes');
+  await openTab('BYOC');
+  await limit.fill('9');
+  await openTab('Connections');
+  expect(guarded()).toBe(true);
+  await page.getByRole('button', { name: 'Disconnect Sample' }).click();
+  if (status === 'incomplete owner') {
+    await expect.element(page.getByRole('alert')).toBeVisible();
+    await openTab('Managed Runtimes');
+    await expect.element(limit).toHaveValue(9);
+    expect(guarded()).toBe(true);
+    return;
+  }
+  await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
+  await openTab('Managed Runtimes');
+  if (status !== 200) {
+    await expect.element(page.getByText('Runner status unavailable')).toBeVisible();
+    if (status === 401) {
+      expect(guarded()).toBe(false);
+      await expect.element(limit).not.toBeInTheDocument();
+      return;
+    }
+    expect(guarded()).toBe(true);
+    await expect.element(limit).toHaveValue(9);
+    await expect.element(save).toBeDisabled();
+    retry = true;
+    await page.getByRole('button', { name: 'Retry BYOC setup' }).click();
+  }
+  await expect.element(page.getByText('0 runners paired · session limit 6')).toBeVisible();
+  expect(guarded()).toBe(true);
+  await expect.element(limit).toHaveValue(9);
+  await expect.element(save).toBeEnabled();
+  await page.getByRole('button', { name: 'Revert relay changes' }).click();
+  await expect.element(limit).toHaveValue(6);
+  expect(guarded()).toBe(false);
 });
 
 it('makes an unavailable setup visible without exposing the response body', async () => {
@@ -416,10 +512,32 @@ it('allows entering a fresh host code after cancelling an expired pairing', asyn
   await vi.waitFor(() => expect(root.textContent).toContain('WXYZ-ABCD'));
 });
 
+it.each([
+  ['Device name', '', 'Build host'],
+  ['Max concurrent local sessions (1–8)', '9', '3'],
+])('reveals and focuses an invalid Factory %s when saving from GitHub', async (label, invalid, valid) => {
+  const wire = signedInOwner();
+  mountSetup();
+  await openTab('Managed Runtimes');
+  await openTab('Factory');
+  const input = page.getByLabelText(label);
+  await input.fill(invalid);
+  await openTab('GitHub');
+  const save = page.getByRole('button', { name: 'Save team runs' });
+  await save.click();
+  await expect.element(page.getByRole('tab', { name: 'Factory', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(input).toBeVisible();
+  await expect.element(input).toHaveFocus();
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+  await input.fill(valid);
+  await save.click();
+  await expect.element(page.getByText('Settings saved.')).toBeVisible();
+});
+
 it('saves the team runs mode and visual evidence toggle without a repository list', async () => {
   const wire = signedInOwner();
   const root = mountSetup();
-  await openTab('Compute & Runs');
+  await openTab('Managed Runtimes');
   const teamGroup = page.getByRole('group', { name: 'Team runs' });
   const offLane = teamGroup.getByRole('radio', { name: /^Off\b/ });
   const factoryLane = teamGroup.getByRole('radio', { name: /Factory-managed only/ });
@@ -465,7 +583,7 @@ it("lists enabled models in run defaults and saves each role independently", asy
   });
   let root = mountSetup();
   await expect.element(page.getByRole('heading', { level: 2, name: 'Account', exact: true })).toBeVisible();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const mode = page.getByRole('combobox', { name: 'Work mode' });
   const planner = page.getByLabelText('Planner model');
   const implementer = page.getByLabelText('Implementer model');
@@ -473,7 +591,9 @@ it("lists enabled models in run defaults and saves each role independently", asy
   const merger = page.getByLabelText('Merger model');
   // The models load in the background, so the rest of Settings stays usable meanwhile.
   await expect.element(planner).toHaveAccessibleDescription('Loading models...');
+  await openTab('Merger');
   await expect.element(merger).toHaveAccessibleDescription('Loading models...');
+  await openTab('Planner');
   await expect.element(page.getByRole('heading', { level: 2, name: 'Run defaults' })).toBeVisible();
   await expect.element(mode).toHaveValue('github_managed');
   await expect.element(planner).toHaveValue('gpt-5');
@@ -500,7 +620,9 @@ it("lists enabled models in run defaults and saves each role independently", asy
   const saves = () => wire.mock.calls.filter(([path, init]) => path === '/api/copilot/run-defaults' && init?.method === 'PUT');
   await mode.selectOptions('Factory-managed');
   await planner.selectOptions('Claude Sonnet 4.5');
+  await openTab('Reviewer');
   await reviewer.selectOptions('GPT-5');
+  await openTab('Merger');
   await merger.selectOptions('Claude Sonnet 4.5');
   await click(root, 'Save');
   await vi.waitFor(() => expect(saves()).toHaveLength(1));
@@ -509,11 +631,14 @@ it("lists enabled models in run defaults and saves each role independently", asy
   await cleanup?.();
   cleanup = undefined;
   root = mountSetup();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const reloadedMerger = page.getByLabelText('Merger model');
   await expect.element(reloadedMerger).toHaveValue('claude-sonnet-4.5');
-  for (const select of [page.getByRole('combobox', { name: 'Work mode' }), page.getByLabelText('Planner model'),
-    page.getByLabelText('Implementer model'), page.getByLabelText('Reviewer model'), reloadedMerger]) await select.selectOptions('No default');
+  await page.getByRole('combobox', { name: 'Work mode' }).selectOptions('No default');
+  for (const phase of ['Planner', 'Implementer', 'Reviewer', 'Merger']) {
+    await openTab(phase);
+    await page.getByLabelText(`${phase} model`).selectOptions('No default');
+  }
   await click(root, 'Save');
   await vi.waitFor(() => expect(saves()).toHaveLength(2));
   expect(saves().map(([, init]) => init?.headers)).toEqual([
@@ -540,7 +665,7 @@ it('reports a team-runs error response without showing save success', async () =
     return original(url, init);
   });
   const root = mountSetup();
-  await openTab('Compute & Runs');
+  await openTab('Managed Runtimes');
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
   await click(root, 'Save team runs');
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
@@ -563,7 +688,7 @@ it('reports a rejected team-runs save without showing save success', async () =>
     return original(url, init);
   });
   const root = mountSetup();
-  await openTab('Compute & Runs');
+  await openTab('Managed Runtimes');
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
   await click(root, 'Save team runs');
   await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent)
@@ -587,7 +712,7 @@ it('ignores a repeated run-default save while the PUT is pending and reports rej
     catalog: () => json({ models: [], quota: null }),
   });
   const root = mountSetup();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const button = page.getByRole('button', { name: 'Save', exact: true });
   await expect.element(button).toBeEnabled();
   (button.element() as HTMLButtonElement).click();
@@ -616,7 +741,7 @@ it('reports a run-default error response without showing save success', async ()
     catalog: () => json({ models: [], quota: null }),
   });
   const root = mountSetup();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const button = page.getByRole('button', { name: 'Save', exact: true });
   await expect.element(button).toBeEnabled();
   await click(root, 'Save');
@@ -640,9 +765,10 @@ it.each([
     accounts: { items: [copilotAccount('work')], defaultAccountId: 'work' }, catalog,
   });
   const root = mountSetup();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const planner = page.getByLabelText('Planner model');
   await expect.element(planner).toHaveAccessibleDescription("Models couldn't be loaded. Reload this page to try again.");
+  await openTab('Merger');
   await expect.element(page.getByLabelText('Merger model')).toHaveAccessibleDescription("Models couldn't be loaded. Reload this page to try again.");
   expect(optionNames(planner.element())).toEqual(['No default', 'gpt-5']);
   await expect.element(planner).toHaveValue('gpt-5');
@@ -665,12 +791,12 @@ it("lists the first usable account's models without a default, and reloads them 
     catalog: (accountId) => replies[accountId]?.shift() ?? new Response(null, { status: 500 }),
   });
   const root = mountSetup();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const planner = page.getByLabelText('Planner model');
   await expect.element(planner).toHaveAccessibleDescription('Loading models...');
   await openTab('Connections');
   await click(root, 'Use work as default');
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(['No default', 'Work model']));
   // The first account's late reply doesn't replace the new default's models.
   const late = json({ models: [catalogModel('late-model', 'Late model')], quota: null });
@@ -687,7 +813,7 @@ it("lists the first usable account's models without a default, and reloads them 
   expect(optionNames(planner.element())).toEqual(['No default', 'Work model']);
   await openTab('Connections');
   await click(root, 'Clear default');
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   await vi.waitFor(() => expect(optionNames(planner.element())).toEqual(['No default', 'Personal model']));
   expect(wire.mock.calls.filter(([path]) => String(path).endsWith('/catalog')).map(([path]) => path)).toEqual([
     '/api/copilot/accounts/personal/catalog', '/api/copilot/accounts/work/catalog', '/api/copilot/accounts/personal/catalog',
@@ -704,7 +830,7 @@ it.each([
     accounts: { items: [...items], defaultAccountId }, catalog: () => json({ models: [], quota: null }),
   });
   mountSetup();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   const planner = page.getByLabelText('Planner model');
   await expect.element(planner).toHaveAccessibleDescription(note);
   expect(optionNames(planner.element())).toEqual(['No default', 'gpt-5']);
@@ -718,7 +844,7 @@ it('hides run defaults when runs are unavailable', async () => {
   // Settings finish loading, run defaults included, before Link GitHub Copilot is enabled.
   await expect.element(page.getByRole('button', { name: 'Link GitHub Copilot' })).toBeEnabled();
   expect(wire.mock.calls.filter(([path]) => path === '/api/copilot/run-defaults')).toHaveLength(1);
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   await expect.element(page.getByRole('heading', { name: 'Run defaults' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('combobox', { name: 'Work mode' })).not.toBeInTheDocument();
   expect(root.querySelector('[role=alert]')).toBeNull();
@@ -727,15 +853,16 @@ it('hides run defaults when runs are unavailable', async () => {
 it('explains when run defaults cannot be read', async () => {
   signedInOwner(() => new Response(null, { status: 503 }));
   const root = mountSetup();
-  await openTab('Crew & Loadouts');
+  await openTab('Agentic Runs');
   await expect.element(page.getByRole('alert')).toHaveTextContent('Run defaults could not be read. Reload this page to try again.');
-  await openTab('Compute & Runs');
+  await openTab('Managed Runtimes');
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
   expect(root.textContent).not.toContain('That action could not be completed');
   await expect.element(page.getByRole('combobox', { name: 'Work mode' })).not.toBeInTheDocument();
 });
 
-it('shows the Keyboard shortcuts group while signed out', async () => {
+it('keeps signed-out shortcuts in the footer and out of Settings', async () => {
+  await page.viewport(1080, 720);
   vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
     const path = String(url);
     if (path === '/api/setup/status') return json({ state: 'claimed', signInAvailable: true });
@@ -743,7 +870,9 @@ it('shows the Keyboard shortcuts group while signed out', async () => {
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
   mountSetup();
-  await expect.element(page.getByRole('group', { name: 'Keyboard shortcuts' })).toBeVisible();
+  await expect.element(page.getByRole('group', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
   await expect.element(page.getByRole('radio', { name: /On: press \/, R, G and \?/ })).toBeChecked();
 });
 
@@ -806,7 +935,8 @@ it('reports non-401 identity errors and ignores aborts after unmount', async () 
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
   mountSetup();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
+  const settings = page.getByRole('region', { name: 'Settings workspace' });
+  await expect.element(settings.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
   await cleanup?.();
   cleanup = undefined;
 
@@ -1181,7 +1311,8 @@ it('displays and saves the editable Device name and shows pending metadata count
 
   const root = mountSetup();
   await expect.element(page.getByText('3 metadata updates pending')).toBeVisible();
-  await openTab('Compute & Runs');
+  await openTab('Managed Runtimes');
+  await openTab('Factory');
   const deviceInput = page.getByLabelText('Device name');
   await expect.element(deviceInput).toHaveValue('Test-Workstation');
 
@@ -1202,7 +1333,8 @@ it('displays and saves the editable Device name and shows pending metadata count
   await expect.element(deviceInput).toHaveValue('Work-Laptop');
 });
 
-it('supports blueprint tab keyboard navigation, quick model assignment, runtime lanes, and paired runner status', async () => {
+it('preserves independent phase and runtime drafts while switching by keyboard and deep links', async () => {
+  await page.viewport(1080, 720);
   const wire = signedInOwner(() => json({
     workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: null, reviewerModel: null, mergerModel: null,
   }), {
@@ -1214,7 +1346,7 @@ it('supports blueprint tab keyboard navigation, quick model assignment, runtime 
   });
   const base = wire.getMockImplementation()!;
   wire.mockImplementation(async (url, init) => {
-    if (String(url) === '/api/me') return json({ user: { displayName: 'Alexandru-Razvan Olariu' } });
+    if (String(url) === '/api/me') return ownerResponse('A-Test Operator');
     if (String(url) === '/api/runners') {
       return json({
         gateway: { state: 'ready', reason: null, endpointId: 'node-1', directAddresses: [], relayUrl: null },
@@ -1284,68 +1416,85 @@ it('supports blueprint tab keyboard navigation, quick model assignment, runtime 
   await expect.element(connTab).toHaveAttribute('aria-selected', 'true');
   expect(root.querySelector('.avatar')?.textContent).toBe('AO');
 
-  // Quick-assign a catalog model directly to the entire crew and jump to Crew & Loadouts with unsaved notice.
+  // Quick-assign a catalog model directly to the entire crew and jump to Agentic Runs with unsaved notice.
   await click(root, 'Check Copilot catalog for work');
   await expect.element(page.getByText('25%')).toBeVisible();
-  await page.getByRole('button', { name: 'Use for crew' }).nth(1).click();
-  await expect.element(page.getByRole('tab', { name: /Crew & Loadouts/ })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: 'Use for all phases' }).nth(1).click();
+  await expect.element(page.getByRole('tab', { name: 'Agentic Runs' })).toHaveAttribute('aria-selected', 'true');
   await expect.element(page.getByText('Staged Claude Sonnet 5 for all roles — click Save to apply.')).toBeVisible();
   await expect.element(page.getByText('Unsaved changes')).toBeVisible();
   await expect.element(page.getByLabelText('Planner model')).toHaveValue('claude-sonnet-5');
   await expect.element(page.getByLabelText('Merger model')).toHaveValue('claude-sonnet-5');
 
-  // Crew pipeline role station buttons sync the active BYOC role bench below.
-  await page.getByRole('button', { name: '2. Implementer' }).click();
-  await expect.element(page.getByRole('button', { name: '2. Implementer' })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: '3. Reviewer' }).click();
-  await expect.element(page.getByRole('button', { name: '3. Reviewer' })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: '1. Planner' }).click();
-  await expect.element(page.getByRole('button', { name: '1. Planner' })).toHaveAttribute('aria-pressed', 'true');
-
-  // Change Planner model and use "Match all to Planner" to sync the pipeline.
-  await page.getByLabelText('Planner model').selectOptions('GPT-5');
-  await page.getByRole('button', { name: 'Match all to Planner' }).click();
-  await expect.element(page.getByLabelText('Implementer model')).toHaveValue('gpt-5');
-  await expect.element(page.getByLabelText('Reviewer model')).toHaveValue('gpt-5');
-  await expect.element(page.getByLabelText('Merger model')).toHaveValue('gpt-5');
+  const phases = page.getByRole('tablist', { name: 'Run phases' });
+  expect(phases.element().getBoundingClientRect().right).toBeLessThan(page.getByLabelText('Planner model').element().getBoundingClientRect().left);
+  await openTab('Implementer');
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.element(page.getByRole('tab', { name: 'Reviewer' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByLabelText('Reviewer model').selectOptions('GPT-5');
+  await openTab('Merger');
+  await expect.element(page.getByRole('region', { name: 'Default loadouts' })).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('Merger model')).toHaveValue('claude-sonnet-5');
+  expect(root.textContent).not.toContain('Match all to Planner');
 
   // Keyboard navigation across the flush folder tabs (ArrowRight, ArrowLeft, End, Home, non-nav key).
-  const crewTab = page.getByRole('tab', { name: /Crew & Loadouts/ });
+  const crewTab = page.getByRole('tab', { name: /Agentic Runs/ });
   (crewTab.element() as HTMLButtonElement).focus();
   crewTab.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   crewTab.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-  await expect.element(page.getByRole('tab', { name: /Compute & Runs/ })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByRole('tab', { name: /Managed Runtimes/ })).toHaveAttribute('aria-selected', 'true');
 
   // Clicking a visual runtime lane updates the Team runs radio group, and paired runner status is visible.
   const factoryLane = page.getByRole('group', { name: 'Team runs' }).getByRole('radio', { name: /Factory-managed only/ });
   await factoryLane.click();
   await expect.element(factoryLane).toBeChecked();
+  await openTab('Factory');
+  const local = page.getByLabelText('Max concurrent local sessions (1–8)');
+  await local.fill('6');
+  await openTab('BYOC');
+  const account = page.getByLabelText('Account session limit');
+  await account.fill('9');
   await expect.element(page.getByText('devbox-runner')).toBeVisible();
   await expect.element(page.getByText('1/4 sessions')).toBeVisible();
   await expect.element(page.getByText('Needs Copilot')).toBeVisible();
   await expect.element(page.getByText('Offline')).toBeVisible();
 
-  const computeTab = page.getByRole('tab', { name: /Compute & Runs/ });
+  const computeTab = page.getByRole('tab', { name: /Managed Runtimes/ });
   computeTab.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
-  await expect.element(page.getByRole('tab', { name: /Preferences/ })).toHaveAttribute('aria-selected', 'true');
-  await expect.element(page.getByRole('group', { name: 'Keyboard shortcuts' })).toBeVisible();
-
-  const prefTab = page.getByRole('tab', { name: /Preferences/ });
-  prefTab.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-  await expect.element(page.getByRole('tab', { name: /Compute & Runs/ })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(computeTab).toHaveAttribute('aria-selected', 'true');
+  await userEvent.keyboard('{ArrowLeft}');
+  await openTab('Reviewer');
+  await expect.element(page.getByLabelText('Reviewer model')).toHaveValue('gpt-5');
+  await openTab('Managed Runtimes');
+  await expect.element(account).toHaveValue(9);
+  await openTab('Factory');
+  await expect.element(local).toHaveValue(6);
+  expect(page.getByRole('tablist', { name: 'Settings sections' }).getByRole('tab').elements()).toHaveLength(3);
   computeTab.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
   await expect.element(connTab).toHaveAttribute('aria-selected', 'true');
 
   // Hash navigation switches tabs directly.
-  const prevHash = location.hash;
+  const prevUrl = location.href;
   try {
-    location.hash = '#preferences';
+    history.replaceState(null, '', '/setup#connections');
+    location.hash = '#runners';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
-    await expect.element(page.getByRole('tab', { name: /Preferences/ })).toHaveAttribute('aria-selected', 'true');
+    await expect.element(page.getByRole('tab', { name: 'BYOC' })).toHaveAttribute('aria-selected', 'true');
     location.hash = '#unknown';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
-    await expect.element(page.getByRole('tab', { name: /Preferences/ })).toHaveAttribute('aria-selected', 'true');
+    await expect.element(computeTab).toHaveAttribute('aria-selected', 'true');
+    location.hash = '#team-runs';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    const github = page.getByRole('tab', { name: 'GitHub', exact: true });
+    await expect.element(github).toHaveAttribute('aria-selected', 'true');
+    (github.element() as HTMLElement).focus();
+    await userEvent.keyboard('{ArrowRight}');
+    await expect.element(local).toHaveValue(6);
+    await openTab('BYOC');
+    await expect.element(account).toHaveValue(9);
+    await page.getByRole('button', { name: 'Revert relay changes' }).click();
+    await expect.element(account).toHaveValue(4);
   } finally {
-    history.replaceState(null, '', `${location.pathname}${prevHash}`);
+    history.replaceState(null, '', prevUrl);
   }
 });

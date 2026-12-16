@@ -8,11 +8,13 @@ let originalUrl: string;
 let navigation: Navigation;
 const where = () => `${location.pathname}${location.search}`;
 
-function back() {
+function traverse(delta: number) {
   const popped = new Promise<void>((resolve) => addEventListener('popstate', () => resolve(), { once: true }));
-  history.back();
+  history.go(delta);
   return popped;
 }
+
+const back = () => traverse(-1);
 
 beforeEach(() => {
   originalUrl = location.href;
@@ -57,6 +59,55 @@ it('keeps the page mounted with remount: false', () => {
   expect(navigation.visit).toBe(0);
 });
 
+it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {
+  navigation.go('/editing');
+  const release = navigation.guardLeave(() => true);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    navigation.go('/other');
+    expect(where()).toBe('/editing');
+    history.replaceState(null, '', '/editing#section');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(navigation.url.hash).toBe('#section');
+    await back();
+    await expect.poll(where).toBe('/editing');
+    confirm.mockReturnValue(true);
+    navigation.go('/other');
+    expect(where()).toBe('/other');
+    release();
+    confirm.mockReturnValue(false);
+    navigation.go('/free');
+    expect(where()).toBe('/free');
+  } finally { confirm.mockRestore(); }
+});
+
+it.each(['Back', 'Forward'] as const)('restores the original history entry after cancelling %s without truncating either side', async (direction) => {
+  navigation.go('/queue', { state: { queue: 'first' } });
+  navigation.go('/editing', { state: { scope: 'repo' } });
+  navigation.go('/later');
+  navigation.go('/end');
+  await traverse(-2);
+  const size = history.length;
+  const release = navigation.guardLeave(() => true);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    await traverse(direction === 'Back' ? -2 : 1);
+    await expect.poll(where).toBe('/editing');
+    expect(history.state.scope).toBe('repo');
+    expect(history.length).toBe(size);
+    expect(navigation.visit).toBe(4);
+    expect(confirm).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    confirm.mockRestore();
+  }
+  await back();
+  expect(where()).toBe('/queue');
+  expect(history.state.queue).toBe('first');
+  await traverse(3);
+  expect(where()).toBe('/end');
+});
+
 it('reads the address and state a page pushed itself', () => {
   history.pushState({ scope: 'ra' }, '', '/pushed?view=x');
   expect(navigation.url.pathname).toBe('/start');
@@ -65,6 +116,30 @@ it('reads the address and state a page pushed itself', () => {
   expect(`${navigation.url.pathname}${navigation.url.search}`).toBe('/pushed?view=x');
   expect(navigation.state).toEqual({ scope: 'ra' });
   expect(navigation.visit).toBe(0);
+});
+
+it('reverses a cancelled multi-entry traversal without the Navigation API, including a workbench push and a replacement', async () => {
+  navigation.dispose();
+  vi.stubGlobal('navigation', undefined);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    navigation = createNavigation();
+    history.pushState({ scope: 'ra' }, '', '/connections/a/issues');
+    navigation.sync();
+    navigation.go('/settings');
+    navigation.go('/settings#connections', { replace: true, state: { scope: 'rb' } });
+    const release = navigation.guardLeave(() => true);
+    await traverse(-2);
+    await expect.poll(() => location.hash).toBe('#connections');
+    expect(history.state.scope).toBe('rb');
+    release();
+    await back();
+    expect(where()).toBe('/connections/a/issues');
+    expect(history.state.scope).toBe('ra');
+  } finally {
+    confirm.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 it('writes the state it is given to the entry, and exposes it', () => {

@@ -646,6 +646,7 @@ it('keeps the built-in server read-only and shows the tools its release declares
     declaredTools: [
       { name: 'get_run_context', description: 'Returns the run context.', roles: ['planner', 'implementer', 'reviewer'] },
       { name: 'submit_plan', roles: ['planner'] },
+      { name: 'read_notes' },
     ],
     author: 'release', note: null, createdAt: at, sourceRelease,
   });
@@ -661,9 +662,13 @@ it('keeps the built-in server read-only and shows the tools its release declares
   for (const action of ['Edit', 'Archive', 'Restore', 'Delete', 'List tools']) expect(buttons(root)).not.toContain(action);
   expect(group(root, 'Tools')?.textContent).toContain('Tools are declared, not listed.');
   const declared = listingBlock(root, 'Declared tools');
-  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan']);
+  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan', 'read_notes']);
   expect(declared?.textContent).toContain('Returns the run context.');
   expect(declared?.textContent).toContain('for planner, implementer, reviewer');
+  await page.getByRole('button', { name: 'Reviewer', exact: true }).click();
+  expect(texts(declared, 'code')).toEqual(['get_run_context', 'read_notes']);
+  await page.getByRole('button', { name: 'All roles' }).click();
+  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan', 'read_notes']);
   expect(texts(group(root, 'Versions'), '.chip')).toEqual(['release 0.3.0', 'release 0.2.0']);
   expect(field(group(root, 'Settings'), 'Target')?.textContent).toBe('builtin:software-factory');
   expect(field(group(root, 'Settings'), 'URL')).toBeUndefined();
@@ -685,6 +690,7 @@ it('sets a secret without leaving its value anywhere on the page', async () => {
   });
   const root = mountServers();
   await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
   expect(chips(secretRow(root, 'AUTHORIZATION')!)).toEqual(['not set']);
   expect(buttons(root)).not.toContain('Remove');
   await page.getByRole('button', { name: 'Set AUTHORIZATION…' }).click();
@@ -725,6 +731,7 @@ it('clears a value the server refused, and removes a secret the server no longer
   });
   const root = mountServers();
   await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
   expect(chips(secretRow(root, 'OLD_TOKEN')!)).toEqual(['set', 'not referenced']);
   expect(texts(secretRow(root, 'OLD_TOKEN'), 'button')).toEqual(['Remove']);
   expect(texts(secretRow(root, 'AUTHORIZATION'), 'button')).toEqual(['Set…', 'Remove']);
@@ -762,6 +769,7 @@ it('shows the settings that use a secret, so the owner enters only what replaces
   });
   const root = mountServers();
   await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
   await page.getByRole('button', { name: 'Set TOKEN…' }).click();
   expect(texts(root.querySelector('.secret-form'), 'li')).toEqual(['headers.Authorization: Bearer ${TOKEN}']);
   await expect.element(page.getByLabelText('Value for TOKEN'))
@@ -769,6 +777,7 @@ it('shows the settings that use a secret, so the owner enters only what replaces
 
   await page.getByRole('button', { name: 'Back to MCP servers' }).click();
   await open(root, 'docs');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
   await page.getByRole('button', { name: 'Set API_KEY…' }).click();
   expect(texts(root.querySelector('.secret-form'), 'li')).toEqual(['args[1]: --key=${API_KEY}', 'env.API_KEY: ${API_KEY}']);
   expect(root.querySelector('.secret-form')?.textContent).toContain('The value replaces ${API_KEY} exactly.');
@@ -786,6 +795,7 @@ it('explains a value refused because a header sends the secret', async () => {
   });
   const root = mountServers();
   await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
   await page.getByRole('button', { name: 'Set AUTHORIZATION…' }).click();
   await page.getByLabelText('Value for AUTHORIZATION').fill('sk-☃');
   await page.getByRole('button', { name: 'Save secret' }).click();
@@ -819,6 +829,7 @@ it('confirms a secret after the server moved to a new target', async () => {
   const root = mountServers();
   await open(root, 'sentry');
   await expect.element(page.getByText('This server moved to a new address. List its tools again and accept them.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Secrets' }).click();
   expect(chips(secretRow(root, 'AUTHORIZATION')!)).toEqual(['unconfirmed']);
   expect(secretRow(root, 'AUTHORIZATION')?.textContent)
     .toContain('Confirmed for https://old.example. Confirm it for the new address, or set a new value.');
@@ -831,7 +842,7 @@ it('confirms a secret after the server moved to a new target', async () => {
   expect(root.textContent).not.toContain('Confirm for');
 });
 
-it('lists tools, shows what changed and accepts the listing', async () => {
+it('does not list tools on selection, and separates the proposed listing from acceptance', async () => {
   const accepted = toolListing('l-1', [tool('get_issue', 'Gets an issue.')], {}, at);
   const listed = toolListing('l-2', [
     tool('get_issue', 'Gets one issue.', { definitionHash: 'b'.repeat(64) }),
@@ -864,6 +875,11 @@ it('lists tools, shows what changed and accepts the listing', async () => {
   expect(texts(listingBlock(root, 'Accepted listing'), 'tbody code')).toEqual(['get_issue']);
   expect(listingBlock(root, 'Listing to review')).toBeUndefined();
   expect(root.textContent).not.toContain('This server moved');
+  for (const name of ['Versions', 'Settings', 'Secrets', 'Tools']) {
+    await page.getByRole('tab', { name }).click();
+    await expect.element(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  }
+  expect(writes).toEqual([]);
 
   await page.getByRole('button', { name: 'List tools' }).click();
   await vi.waitFor(() => expect(listingBlock(root, 'Listing to review')).toBeDefined());
@@ -1082,6 +1098,42 @@ it.each([
   expect(root.querySelector('h2')?.textContent).toBe('MCP server');
   await page.getByRole('button', { name: 'Back to MCP servers' }).click();
   await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
+});
+
+it('asks before the server register, import or setup guide replaces an unsaved server edit', async () => {
+  await page.viewport(1080, 720);
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(docs, sentry),
+    [`GET ${base}/docs-id`]: () => json(detailOf(docs, [localVersion(1, 'npx')])),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion])),
+  });
+  const root = mountServers();
+  await open(root, 'docs');
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const command = page.getByLabelText('Command');
+    await command.fill('local-docs');
+    await page.getByRole('button', { name: 'sentry', exact: true }).click();
+    await expect.element(command).toHaveValue('local-docs');
+    await page.getByRole('button', { name: 'Import JSON…' }).click();
+    await page.getByRole('button', { name: 'New server' }).click();
+    await page.getByLabelText('Archived').click();
+    await expect.element(page.getByLabelText('Archived')).not.toBeChecked();
+    const setup = page.getByRole('button', { name: 'Setup guide' });
+    await setup.click();
+    await expect.element(command).toHaveValue('local-docs');
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    confirm.mockReturnValue(true);
+    await setup.click();
+    await expect.element(page.getByRole('button', { name: 'Add HTTPS server' })).toBeVisible();
+    await expect.element(command).not.toBeInTheDocument();
+    await open(root, 'docs');
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await open(root, 'sentry');
+    await expect.element(command).not.toBeInTheDocument();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+  } finally { confirm.mockRestore(); }
 });
 
 it('updates the telemetry ribbon and keeps the server index beside the detail inspector', async () => {

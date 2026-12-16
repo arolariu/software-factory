@@ -2,6 +2,17 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 
 export type ActivityLevelName = ApiDto<'runActivityLevel'>;
 export type ActivityCategory = ApiDto<'runActivityCategory'>;
+export interface ActivityFilters {
+  minLevel: ActivityLevelName;
+  selectedCategories: ActivityCategory[];
+  pieceFilter: string | null;
+  viewMode: 'timeline' | 'raw';
+  collapsed: boolean;
+}
+
+export function activityDefaults(): ActivityFilters {
+  return { minLevel: 'info', selectedCategories: [], pieceFilter: null, viewMode: 'timeline', collapsed: false };
+}
 export type ActivityStatus = ApiDto<'runActivityStatus'>;
 export type RuntimeSource = ApiDto<'runActivityEvent'>['runtimeSource'];
 

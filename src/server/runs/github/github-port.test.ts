@@ -2,6 +2,7 @@ import { expect, it, vi, type Mock } from 'vitest';
 import type { GitHubPort } from '../types.js';
 import { createGitHubPort } from './github-port.js';
 import { createGitHubRest } from './rest.js';
+import { fileIdFor } from '../pull-file.js';
 
 const api = 'https://api.github.com';
 const repo = `${api}/repos/octo-org/widgets`;
@@ -548,6 +549,43 @@ it('reads fresh issue labels and pull descriptions and labels without changing t
     ...Array.from({ length: 3 }, () => ({ method: 'GET', url: `${repo}/issues/12` })),
     ...Array.from({ length: 3 }, () => ({ method: 'GET', url: `${repo}/pulls/15` })),
   ]);
+});
+
+const reviewed = {
+  number: 15, headRef: 'work', baseRef: 'main', headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), headRepoId: '81',
+  state: 'open', url: pull.html_url, draft: true, merged: false, authorLogin: null,
+} as const;
+const file = { filename: 'a b/new', previous_filename: 'old', status: 'renamed', sha: 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391' };
+const fileId = fileIdFor(reviewed, { path: file.filename, previousPath: 'old' });
+const source = { type: 'file', encoding: 'base64', content: '', sha: file.sha, size: 0, path: file.filename };
+
+it('resolves a rename at the exact head, preserving an empty file and the provider patch', async () => {
+  const { port, fetcher } = github(Response.json([{ ...file, patch: '@@' }]), Response.json(source));
+  expect(await port.previewPullFile(reviewed, fileId)).toEqual({
+    fileId, headSha: reviewed.headSha, source: { state: 'text', text: '' }, diff: { state: 'text', text: '@@' },
+  });
+  expect(sent(fetcher)[1]).toEqual({ method: 'GET', url: `${repo}/contents/a%20b/new?ref=${reviewed.headSha}` });
+});
+
+it('does not read source outside the first file page, on deletion or through a traversal', async () => {
+  const { port, fetcher } = github(Response.json([]), Response.json([{ ...file, status: 'removed' }]),
+    Response.json([{ ...file, filename: '../outside' }]), new Response(null, { status: 500 }));
+  await expect(port.previewPullFile(reviewed, fileId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect((await port.previewPullFile(reviewed, fileId)).source.state).toBe('removed');
+  const bad = fileIdFor(reviewed, { path: '../outside', previousPath: 'old' });
+  await expect(port.previewPullFile(reviewed, bad)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  await expect(port.previewPullFile(reviewed, fileId)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it.each([
+  [{ type: 'symlink' }, 'unavailable'], [{ type: 'submodule' }, 'unavailable'],
+  [{ ...source, encoding: 'none', size: 2 ** 20 }, 'too_large'],
+  [{ ...source, content: '!' }, 'unavailable'], [{ ...source, sha: 'd'.repeat(40) }, 'unavailable'],
+  [{ ...source, path: 'elsewhere' }, 'unavailable'],
+] as const)('does not present ambiguous contents as empty text (%#)', async (contents, state) => {
+  const { port } = github(Response.json([file]), Response.json(contents));
+  expect(await port.previewPullFile(reviewed, fileId)).toMatchObject({ source: { state }, diff: { state: 'unavailable' } });
 });
 
 it('lists pull request files with their previous paths', async () => {

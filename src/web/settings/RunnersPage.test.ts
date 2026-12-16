@@ -106,13 +106,94 @@ afterEach(async () => {
 });
 
 function mountPage() {
+  let unsafe = () => false;
   app = mount(RunnersPage, {
     target,
-    context: shellContext({ showToast, refreshSession, refreshSummary }),
+    context: shellContext({
+      showToast, refreshSession, refreshSummary,
+      guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; },
+    }),
   });
+  return () => unsafe();
 }
 
 describe('RunnersPage', () => {
+  it('shows a reachable recovery when the gateway is missing', async () => {
+    vi.stubGlobal('fetch', async () => Response.json(makePayload({
+      gateway: { state: 'unavailable', reason: 'GATEWAY_BINARY_MISSING', endpointId: null, directAddresses: [], relayUrl: null },
+    })));
+    mountPage();
+    await expect.element(page.getByText('FACTORY_GATEWAY_BIN', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Add runner', exact: true })).toBeDisabled();
+    expect(target.textContent).not.toMatch(/GATEWAY_BINARY_MISSING|click Add runner/i);
+    await expect.element(page.getByRole('button', { name: 'Check gateway' })).toBeEnabled();
+    const input = page.getByLabelText('Account session limit').element() as HTMLInputElement;
+    expect([input.min, input.max]).toEqual(['1', '64']);
+  });
+
+  it('keeps relay edits guarded through a failed gateway check and retry', async () => {
+    let payload = makePayload({
+      gateway: { state: 'unavailable', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
+      runners: [makeRunner()],
+    });
+    let failed = false;
+    vi.stubGlobal('fetch', async () => failed ? new Response(null, { status: 503 }) : Response.json(payload));
+    const guarded = mountPage();
+    const limit = page.getByLabelText('Account session limit');
+    const url = page.getByLabelText('Custom relay URL');
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await page.getByLabelText(/Custom iroh-relay URL/i).click();
+    await url.fill('https://relay.example.com');
+    await limit.fill('9');
+    expect(guarded()).toBe(true);
+
+    failed = true;
+    await page.getByRole('button', { name: 'Check gateway' }).click();
+    await expect.element(page.getByRole('alert')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Add runner' })).toBeDisabled();
+    await expect.element(page.getByRole('button', { name: 'Unpair' })).not.toBeInTheDocument();
+    expect(guarded()).toBe(true);
+    await expect.element(url).toHaveValue('https://relay.example.com');
+    await expect.element(limit).toHaveValue(9);
+    await expect.element(save).toBeDisabled();
+
+    failed = false;
+    payload.settings = { ...defaultSettings, version: 2, accountSessionLimit: 6 };
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect.element(page.getByRole('button', { name: 'Unpair' })).toBeVisible();
+    await expect.element(url).toHaveValue('https://relay.example.com');
+    await expect.element(limit).toHaveValue(9);
+    await expect.element(save).toBeEnabled();
+    expect(guarded()).toBe(true);
+    await page.getByRole('button', { name: 'Revert relay changes' }).click();
+    await expect.element(limit).toHaveValue(6);
+    expect(guarded()).toBe(false);
+
+    payload = makePayload({ settings: { ...defaultSettings, version: 3, accountSessionLimit: 8 } });
+    await page.getByRole('button', { name: 'Check gateway' }).click();
+    await expect.element(page.getByRole('button', { name: 'Add runner' })).toBeEnabled();
+    await expect.element(limit).toHaveValue(8);
+  });
+
+  it('retires relay edits and their saved version when runner access is lost', async () => {
+    let read = () => Response.json(makePayload({
+      gateway: { state: 'unavailable', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
+      settings: { ...defaultSettings, version: 4, accountSessionLimit: 7 },
+    }));
+    vi.stubGlobal('fetch', async () => read());
+    const guarded = mountPage();
+    const limit = page.getByLabelText('Account session limit');
+    await limit.fill('9');
+    read = () => new Response(null, { status: 401 });
+    await page.getByRole('button', { name: 'Check gateway' }).click();
+    await expect.element(page.getByRole('alert')).toBeVisible();
+    await expect.element(limit).not.toBeInTheDocument();
+    expect(guarded()).toBe(false);
+    read = () => Response.json(makePayload());
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect.element(limit).toHaveValue(3);
+  });
+
   it('shows unavailable gateway precondition banner, disables Add runner, and renders empty state', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === '/api/runners') {
@@ -1187,6 +1268,11 @@ describe('RunnersPage', () => {
       relayUrl: null,
       accountSessionLimit: 5,
     }]);
+    await page.getByRole('button', { name: 'Revert relay changes' }).click();
+    await expect.element(limitInput).toHaveValue(8);
+    await expect.element(page.getByLabelText(/n0 public relay/i)).toBeChecked();
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+    expect(patchBodies).toHaveLength(1);
   });
 
   it('keeps pairing polling and countdown running across transient errors, recovers cleanly, and halts on terminal errors', async () => {

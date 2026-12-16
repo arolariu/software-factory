@@ -1,3 +1,4 @@
+import type { ApiDto } from '../../shared/api/schemas.js';
 import type { LocalAuthor } from './factory-managed/context.js';
 import type { GitAuth } from './factory-managed/git-exec.js';
 import type { PullRequestHostPort } from './factory-managed/host-port.js';
@@ -327,6 +328,7 @@ export interface GitHubPort {
   updatePull(pullNumber: number, input: { body: string }): Promise<PullInfo>;
   findPullByHead(input: { head: string; base: string }): Promise<PullInfo | null>;
   pullFiles(pullNumber: number): Promise<{ files: PullFile[]; complete: boolean }>;
+  previewPullFile(pull: PullInfo, fileId: string): Promise<ApiDto<'runPullFile'>>;
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.
   markReadyForReview(pullNumber: number): Promise<void>;

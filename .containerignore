@@ -365,6 +365,8 @@ src/server/runs/**
 !src/server/runs/access.test.ts
 !src/server/runs/module.ts
 !src/server/runs/module.test.ts
+!src/server/runs/pull-file.ts
+!src/server/runs/pull-file.test.ts
 !src/server/runs/snapshot-codec.ts
 !src/server/runs/snapshot-codec.test.ts
 !src/server/runs/snapshot-hydrator.ts
@@ -477,12 +479,15 @@ src/web/shell/**
 !src/web/shell/Freshness.svelte
 !src/web/shell/PageHeader.svelte
 !src/web/shell/PageHeader.test.ts
+!src/web/shell/PaneDivider.svelte
+!src/web/shell/PaneDivider.test.ts
 !src/web/shell/PlaceholderPage.svelte
 !src/web/shell/Rail.svelte
 !src/web/shell/RailCredits.svelte
 !src/web/shell/RailCredits.test.ts
 !src/web/shell/ScopePicker.svelte
 !src/web/shell/ScopePicker.test.ts
+!src/web/shell/ShareRing.svelte
 !src/web/shell/SignedOutPanel.svelte
 !src/web/shell/ShortcutSetting.svelte
 !src/web/shell/ShortcutSetting.test.ts
@@ -504,6 +509,9 @@ src/web/shell/**
 !src/web/shell/icons.ts
 !src/web/shell/keys.test.ts
 !src/web/shell/keys.ts
+!src/web/shell/file-tree.ts
+!src/web/shell/file-tree.test.ts
+!src/web/shell/FileTree.svelte
 !src/web/shell/navigation.svelte.ts
 !src/web/shell/navigation.test.ts
 !src/web/shell/preferences.svelte.ts
@@ -525,6 +533,7 @@ src/web/settings/**
 !src/web/settings/line-diff.test.ts
 !src/web/settings/AgentDetail.svelte
 !src/web/settings/AgentEditor.svelte
+!src/web/settings/AgentSource.svelte
 !src/web/settings/AgentsPage.svelte
 !src/web/settings/AgentsPage.test.ts
 !src/web/settings/SkillsPage.svelte
@@ -533,6 +542,8 @@ src/web/settings/**
 !src/web/settings/SkillEditor.svelte
 !src/web/settings/skills-infographic.ts
 !src/web/settings/skills-infographic.test.ts
+!src/web/settings/skill-inspection.ts
+!src/web/settings/skill-inspection.test.ts
 !src/web/settings/McpServersPage.svelte
 !src/web/settings/McpServersPage.test.ts
 !src/web/settings/plugin-client.ts
@@ -550,6 +561,7 @@ src/web/settings/**
 !src/web/settings/runners-client.ts
 !src/web/settings/runners-client.test.ts
 !src/web/settings/RunnersPage.svelte
+!src/web/settings/RelaySettings.svelte
 !src/web/settings/RunnersPage.test.ts
 !src/web/AppShell.test.ts
 !src/web/AppShell.e2e.test.ts
@@ -595,6 +607,8 @@ src/web/runs/**
 !src/web/runs/RunsPage.test.ts
 !src/web/runs/RunDetailPage.svelte
 !src/web/runs/RunDetailPage.test.ts
+!src/web/runs/RunOverview.svelte
+!src/web/runs/RunFiles.svelte
 !src/web/runs/RunActivityTab.svelte
 !src/web/runs/RunActivityTab.test.ts
 !src/web/runs/activity-client.ts
@@ -653,6 +667,7 @@ src/web/jobs/**
 !src/web/jobs/jobs-model.ts
 !src/web/jobs/jobs-model.test.ts
 !src/web/jobs/JobsPage.svelte
+!src/web/jobs/JobRunEvidence.svelte
 !src/web/jobs/JobsPage.test.ts
 !src/web/jobs/JobsPage.e2e.test.ts
 !src/web/telemetry/

@@ -62,6 +62,8 @@ it('validates and authorizes Insights reads', async () => {
   expect(invalidCursor.json()).toMatchObject({ code: 'INVALID_REQUEST' });
   expect(insights).toHaveBeenCalledWith(requester, { range: '1h' });
   expect(insightsRuns).toHaveBeenCalledWith(requester, { range: '1h' });
+  expect((await serverApp.inject({ url: '/api/insights/runs?range=1h&provider=anthropic', headers: { cookie } })).statusCode).toBe(200);
+  expect(insightsRuns).toHaveBeenCalledWith(requester, { range: '1h', provider: 'anthropic' });
 });
 
 it('serves real Insights pages without exposing another requester', async () => {
@@ -107,6 +109,10 @@ it('serves real Insights pages without exposing another requester', async () => 
     expect(response.statusCode).toBe(200);
     const page: ApiDto<'insightsRuns'> = response.json();
     expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({
+      selection: { credits: null, sessions: 1, unmeasuredSessions: 1 },
+      wholeRun: { credits: null, sessions: 1, unmeasuredSessions: 1 },
+    });
     seen.push(page.items[0]!.runId);
     cursor = page.nextCursor;
     firstCursor ??= cursor;
@@ -740,6 +746,22 @@ it('reads and saves run defaults', async () => {
   }
   expect(runs.saveDefaults).toHaveBeenCalledTimes(2);
   expect((await app.inject('/api/copilot/run-defaults')).statusCode).toBe(401);
+});
+
+it('serves listed file previews without caching or accepting paths', async () => {
+  const row = { headSha: 'a'.repeat(40), fileId: 'b'.repeat(64) };
+  const query = { ...row, baseSnapshot: 'c'.repeat(64), fileProof: 'd'.repeat(64) };
+  const preview = { ...row, source: { state: 'text', text: '' }, diff: { state: 'binary' } } as const;
+  const pullFile = vi.fn(() => preview);
+  const app = await server({ ...fixtures(), runs: { ...runFixtures(), pullFile } });
+  const url = `/api/runs/run%3A1/pull/file?${new URLSearchParams(query)}`;
+  expect((await app.inject(url)).statusCode).toBe(401);
+  expect((await app.inject({ url: `/api/runs/run%3A1/pull/file?${new URLSearchParams(row)}`, headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ url: `${url}&path=x`, headers: { cookie } })).statusCode).toBe(400);
+  const result = await app.inject({ url, headers: { cookie } });
+  expect(result.json()).toEqual(preview);
+  expect(result.headers['cache-control']).toBe('no-store');
+  expect(pullFile).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', query);
 });
 
 it('serves run refresh, live PR details, and merge routes with auth and CSRF', async () => {

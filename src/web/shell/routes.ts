@@ -52,6 +52,17 @@ export const viewTitles: Readonly<Record<WorkbenchView, string>> = { issues: 'Is
 const page = (id: Exclude<PageId, 'workbench'>, rail: RailId | null, scoped = false, runId: string | null = null): Route =>
   ({ page: id, rail, title: pageTitles[id], scoped, connectionId: null, view: null, runId });
 const settings = page('settings', 'settings');
+export type SettingsTab = 'connections' | 'agentic' | 'runtimes';
+const settingsLinks = new Map<string, SettingsTab | 'shortcuts'>([
+  ['connections', 'connections'], ['agentic', 'agentic'], ['crew', 'agentic'], ['loadouts', 'agentic'],
+  ['runtimes', 'runtimes'], ['compute', 'runtimes'], ['team-runs', 'runtimes'], ['runners', 'runtimes'],
+  ['preferences', 'shortcuts'], ['keyboard-shortcuts', 'shortcuts'],
+]);
+
+export function settingsSection(hash: string) {
+  return settingsLinks.get(hash.replace(/^#/, '').toLowerCase()) ?? null;
+}
+
 const overview = page('overview', 'overview', true);
 const insights = page('insights', 'insights', true);
 const pages = new Map<string, Route>([

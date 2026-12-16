@@ -2,40 +2,56 @@
 version: 1
 slug: "src-web-settings-management-svelte"
 primary_target: "src/web/settings/Management.svelte"
-related_targets: ["src/web/settings/DefaultLoadouts.svelte","src/web/shell/ShortcutSetting.svelte"]
+related_targets: ["src/web/settings/DefaultLoadouts.svelte","src/web/settings/RelaySettings.svelte"]
 ---
 
 # Software Factory Settings page
 
-Mode: operate. [Settings](../../src/web/settings/Management.svelte) at `/settings`
-and `/setup` covers identity, repository connections, Copilot access and quota,
-model defaults, loadout previews, run policy, visual evidence and shortcuts.
+Mode: operate. Selected design for [Settings](../../src/web/settings/Management.svelte)
+at `/settings` and `/setup`. See the [portal](portal.md) for shortcuts.
 
 ## Direction contract
 
-**THESIS:** Organize related settings into four tabs on a single ruled sheet.
-Keep each status and save action next to the settings it describes.
+**THESIS:** Separate account access, agent responsibilities and execution
+boundaries. Keep each save action next to the settings it affects.
 
 **OWN-WORLD:** Follow the [portal](portal.md). Use a neutral outline when
 action is needed. Do not use amber for operational status. Keep identifiers,
 branches, tool names and keycaps in monospace.
 
-**STORY:** Show four model selectors, but only the planner, implementer and
-reviewer have [loadout previews](../../src/web/settings/DefaultLoadouts.svelte).
-The tool count is advisory. Team runs has three policies: off, factory-managed
-only or both available modes. Pairing a BYOC runner does not enable another mode.
+**STORY:** Inspect a connection, select one lifecycle phase and configure
+its model. Check the runtime prerequisites without losing those edits.
+Keep run defaults, role loadouts, team policy and runner settings separate.
 
-**FIRST VIEWPORT:** Beneath the Settings header, attach `Connections`,
-`Crew & Loadouts`, `Compute & Runs` and `Preferences` directly to the active
-panel. Keep the tabs and their status badges visible above the panel content.
+**FIRST VIEWPORT:** Attach `Connections`, `Agentic Runs` and `Managed Runtimes`
+to the sheet. Use a resizable phase index beside the active configuration,
+and a compact horizontal runtime selector above aligned settings rows.
+Reflow the controls without colliding labels or status badges.
 
-**FORM:** Flush Folder Blueprint Tabs + Ruled Ledger, owner-selected from Round 2 & Round 3 drafts inside Production Proof; `seed:1f1eb6ae02f32b3d`.
+**FORM:** Compact controls, first final card, `seed:a5991beb34404c3e`.
+Selected target: `managed-compact.html`. Combine Configuration index and
+Settings ledger. This replaces the four-tab design (`seed:1f1eb6ae02f32b3d`).
 
 **FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
 
 ## Surface specifics
 
-- Keep all four stations strictly single-column inside one full-width ruled ledger (`max-inline-size: 70rem`), with compact instrument density.
-- Tabpanels preserve unsaved state across tab switches and support full WAI-ARIA `tablist`/`tab`/`tabpanel` keyboard navigation (ArrowLeft, ArrowRight, Home, End) plus URL hash sync (`#connections`, `#crew`, `#compute`, `#preferences` / `#keyboard-shortcuts`).
-- No fake controls or decorative chrome: every meter, badge, lane pill, and keycap reflects live portal state or real configuration.
-- Respect all existing security, CSRF, optimistic-concurrency (`version`), and accessibility invariants (including amber reserved for attention/warnings, visible focus rings, and keyboard shortcuts available while signed out).
+- Connections keeps identity, GitHub App access, repository and artifact
+  branch status, Copilot accounts, catalog, quota and recovery controls.
+- Agentic Runs has Planner, Implementer, Reviewer and Merger sub-tabs, each
+  with its own model. Do not offer `Match all to Planner`. Keep the work
+  mode and role model save separate from the three
+  [loadout previews](../../src/web/settings/DefaultLoadouts.svelte). Merger
+  is model-only. Tool counts are advisory. Saved loadouts are not mounted
+  by current issue runtimes.
+- Managed Runtimes has GitHub, Factory and BYOC sub-tabs. Keep permissions
+  and cloud model restrictions visible. Keep host and local concurrency
+  (1-8) distinct from the runner account limit (1-64). Show BYOC Setup
+  inside BYOC, not as a fourth primary tab. Share the existing
+  [Runners](src-web-settings-runnerspage-svelte.md) settings and behavior.
+  Pairing does not enable dispatch. Keep the three team policies and
+  frontend evidence requirement available.
+- The shell footer opens the shortcut dialog instead of Preferences. Preserve
+  signed-out access, keyboard navigation, visible focus, unsaved fields,
+  prior deep links, version conflicts and CSRF protection. Route old
+  shortcut hashes to the dialog, not an empty panel.

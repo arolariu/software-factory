@@ -1,18 +1,36 @@
+<script module lang="ts">
+  export const asLf = (text: string) => text.replace(/\r\n?/g, '\n');
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  // Textareas return LF. An undo restores the opened bytes, even for mixed line endings.
+  export function skillMdText(opened: readonly SkillFile[], path: string, value: string): string {
+    const original = opened.find((file) => file.path === path);
+    if (!original || !('text' in original)) return value;
+    const text = asLf(value);
+    if (text === asLf(original.text)) return original.text;
+    const crlf = 2 * count(original.text, '\r\n') > count(original.text, '\n');
+    return crlf ? text.replaceAll('\n', '\r\n') : text;
+  }
+</script>
+
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import type { SkillFile } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { safeMarkdown } from '../markdown.js';
   import { trackAction } from '../telemetry/actions.js';
   import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './capability-client.js';
 
-  const { files, note: openedNote = '', saving, onsave, oncancel, allowGeneration = false }: {
+  const { files, originals, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false, submitLabel = 'Save' }: {
     files: SkillFile[];
+    originals?: SkillFile[];
     note?: string;
     saving: boolean;
     onsave: (files: SkillFile[], note: string) => void;
     oncancel: () => void;
+    onbuffer?: (files: SkillFile[], note: string, originals: SkillFile[]) => void;
     allowGeneration?: boolean;
+    submitLabel?: string;
   } = $props();
 
   // Frontmatter runs from an opening `---` line to the next `---` or `...` line, as the server splits SKILL.md.
@@ -20,16 +38,10 @@
   const id = $props.id();
   // The editor keeps its own draft, so it only reads the files and note it opens with. SKILL.md is always text: the server refuses it
   // as base64.
-  // svelte-ignore state_referenced_locally
-  const opened = files.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join('');
-  // A text area gives its text back with LF line breaks. When only the line breaks differ from the opened SKILL.md, it goes back byte
-  // for byte; otherwise it gets the line ending most of the opened file's breaks had: CRLF only if most were CRLF.
-  const asLf = (text: string) => text.replace(/\r\n?/g, '\n');
-  const count = (text: string, part: string) => text.split(part).length - 1;
-  const crlf = 2 * count(opened, '\r\n') > count(opened, '\n');
-  let skillMd = $state(opened);
-  // svelte-ignore state_referenced_locally
-  let others = $state(files.filter((file) => file.path !== 'SKILL.md'));
+  const initial = untrack(() => files);
+  let opened = $state(untrack(() => originals ?? initial));
+  let skillMd = $state(initial.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join(''));
+  let others = $state(initial.filter((file) => file.path !== 'SKILL.md'));
   // svelte-ignore state_referenced_locally
   let note = $state(openedNote);
   let previewing = $state(false);
@@ -39,7 +51,7 @@
   let generationStatus = $state('');
   let generationError = $state('');
   let generationFields = $state<string[]>([]);
-  let previousDraft = $state<{ skillMd: string; others: SkillFile[]; note: string } | undefined>();
+  let previousDraft = $state<{ skillMd: string; others: SkillFile[]; opened: SkillFile[]; note: string }>();
   let destroyed = false;
 
   const generationProblems: Record<string, string> = {
@@ -63,13 +75,22 @@
     const picked = pickSkillFiles(input.files!);
     input.value = '';
     const added = toSkillFiles(await readSelection(picked));
+    opened = [...opened.filter((file) => !added.some((next) => next.path === file.path)), ...added];
     others = [...others.filter((file) => !added.some((next) => next.path === file.path)), ...added];
   }
 
-  function skillMdText(): string {
-    if (asLf(skillMd) === asLf(opened)) return opened;
-    return crlf ? asLf(skillMd).replaceAll('\n', '\r\n') : asLf(skillMd);
+  function buffer(): SkillFile[] {
+    const result = [...others];
+    const index = initial.findIndex((file) => file.path === 'SKILL.md');
+    result.splice(Math.max(0, index), 0, { path: 'SKILL.md', text: skillMdText(opened, 'SKILL.md', skillMd) });
+    return result;
   }
+
+  $effect(() => {
+    const next = buffer();
+    const changeNote = note;
+    untrack(() => onbuffer?.(next, changeNote, opened));
+  });
 
   async function generate() {
     const controller = new AbortController();
@@ -82,7 +103,7 @@
         'ui.component': 'SkillEditor', 'capability.kind': 'skill', 'capability.action': 'ai_generate',
       }, () => generateSkill(description, controller.signal));
       if (controller.signal.aborted || destroyed) return;
-      previousDraft = { skillMd: skillMdText(), others: [...others], note };
+      previousDraft = { skillMd, others, opened, note };
       skillMd = proposal;
       generationStatus = 'Proposal added to SKILL.md. Review it and choose Save to keep it.';
     } catch (error) {
@@ -105,9 +126,10 @@
     generationStatus = 'Generation cancelled. Your description and draft are unchanged.';
   }
 
-  function undoGeneration(draft: { skillMd: string; others: SkillFile[]; note: string }) {
+  function undoGeneration(draft: NonNullable<typeof previousDraft>) {
     skillMd = draft.skillMd;
     others = draft.others;
+    opened = draft.opened;
     note = draft.note;
     previousDraft = undefined;
     generationStatus = 'Restored the draft from before the latest AI replacement.';
@@ -118,7 +140,7 @@
 
 <form class="editor" onsubmit={(event) => {
   event.preventDefault();
-  onsave([{ path: 'SKILL.md', text: skillMdText() }, ...others], note);
+  onsave(buffer(), note);
 }}>
   {#if allowGeneration}
   <section class="generation" aria-label="Generate a skill with AI">
@@ -166,6 +188,13 @@
         <span>{file.path}</span>
         <button type="button" aria-label={`Remove ${file.path}`} onclick={() => (others = others.filter((other) => other.path !== file.path))}>Remove</button>
       </li>
+      {#if 'text' in file}
+        <li><textarea class="companion" aria-label={`Edit ${file.path}`} value={asLf(file.text)} spellcheck="false"
+          disabled={saving} oninput={(event) => {
+            const text = skillMdText(opened, file.path, event.currentTarget.value);
+            others = others.map((entry) => entry.path === file.path ? { path: file.path, text } : entry);
+          }}></textarea></li>
+      {/if}
     {:else}
       <li class="muted">No other files.</li>
     {/each}
@@ -176,7 +205,7 @@
   <label for={`${id}-note`}>Note</label>
   <input id={`${id}-note`} bind:value={note} maxlength="500" autocomplete="off" />
   <div class="controls">
-    <button class="primary" type="submit" disabled={saving}>Save</button>
+    <button class="primary" type="submit" disabled={saving}>{submitLabel}</button>
     <button type="button" onclick={oncancel}>Cancel</button>
   </div>
 </form>
@@ -206,6 +235,7 @@
     resize: vertical;
   }
   .prompt-area { min-block-size: 5.5rem; font: var(--text-body)/1.5 var(--font-ui); }
+  .companion { min-block-size: 7rem; }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
   .preview { padding: .65rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); overflow-wrap: anywhere; }
   h4 { margin: .5rem 0 0; font-size: var(--text-roomy); }

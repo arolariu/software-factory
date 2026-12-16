@@ -9,6 +9,8 @@
   import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
   import { rolePips } from './mcp-infographic.js';
+  import { tabKeys } from '../shell/keys.js';
+  import { useShell } from '../shell/context.js';
   import McpServerEditor from './McpServerEditor.svelte';
 
   const {
@@ -42,6 +44,16 @@
   const uid = $props.id();
   const path = $derived(`/api/settings/mcp-servers/${encodeURIComponent(id)}`);
   let detail = $state<McpServerDetail>();
+  const shell = useShell();
+  const tabs = ['Tools', 'Secrets', 'Settings', 'Versions'] as const;
+  let tab = $state<typeof tabs[number]>('Tools');
+  const roles = ['planner', 'implementer', 'reviewer'] as const;
+  let role = $state<typeof roles[number] | null>(null);
+
+  function selectTab(next: typeof tab) {
+    if (next !== 'Secrets') closeSecret();
+    tab = next;
+  }
   let editing = $state<{ baseVersion: number; initial: McpServerVersion }>();
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
@@ -51,6 +63,12 @@
   let status = $state('');
   let alert = $state('');
   let fields = $state<string[]>([]);
+
+  const unsaved = () => !!editing || !!secretValue;
+
+  export function allowClose() {
+    return !unsaved() || window.confirm('Discard unsaved changes to this MCP server?');
+  }
 
   function explain(error: unknown, sentences: Record<string, string> = problems): Explanation {
     return {
@@ -117,7 +135,8 @@
 
   onMount(() => {
     void perform(() => load());
-    return () => lifetime.abort();
+    const release = shell.guardLeave?.(unsaved);
+    return () => { release?.(); lifetime.abort(); };
   });
 
   // Reloads the server when the problem means the page shows an outdated one, then reports the problem.
@@ -309,7 +328,7 @@
 <div class="detail-workbench" class:editing-mode={editing !== undefined}>
   <section class="sheet server-main" aria-labelledby="server-heading">
     <div class="server-head">
-      <button type="button" class="quiet-action" onclick={onback}>Back to MCP servers</button>
+      <button type="button" class="quiet-action" onclick={() => { if (allowClose()) onback(); }}>Back to MCP servers</button>
       <div class="title">
         <h2 class="sheet-title" id="server-heading">{detail?.server.name ?? 'MCP server'}</h2>
         {#if detail}
@@ -361,27 +380,32 @@
           {:else}
             <p>The built-in server is read-only. Its declared tools appear in role loadout previews.</p>
           {/if}
-          <span class="toolbar-meta" data-numeric>v{server.latestVersion} · {latest.timeoutMs / 1000} s timeout</span>
+          <span class="toolbar-meta" data-numeric>{`v${server.latestVersion} · ${latest.timeoutMs / 1000} s timeout`}</span>
         </div>
 
         {#if detail.pendingListing}
           {@const pendingBanner = detail.pendingListing}
           <div class="wayfind-banner" data-numeric>
             <span>
-              Pending tool review:
-              +{pendingBanner.changes.added.length} added ·
-              {pendingBanner.changes.removed.length} removed ·
-              {pendingBanner.changes.changed.length} changed
+              {`Pending tool review: +${pendingBanner.changes.added.length} added · ${pendingBanner.changes.removed.length} removed · ${pendingBanner.changes.changed.length} changed`}
             </span>
           </div>
         {/if}
 
-        <div class="group">
+        <div class="proof-tabs" role="tablist" aria-label="Server configuration" use:tabKeys={(index) => selectTab(tabs[index]!)}>
+          {#each tabs as name}
+            <button type="button" role="tab" aria-selected={tab === name} tabindex={tab === name ? 0 : -1}
+              aria-controls={`${uid}-${name}`} onclick={() => selectTab(name)}>{name}</button>
+          {/each}
+        </div>
+
+        <div class="group" hidden={tab !== 'Tools'} id={`${uid}-Tools`} role="tabpanel" aria-label="Tools">
           <h3>Tools</h3>
           {#if server.transport === 'http'}
             {#if server.listingNeeded}
               <p class="moved-banner">This server moved to a new address. List its tools again and accept them.</p>
             {/if}
+            <p class="muted">Listing contacts this HTTPS server with its configured headers. Review the result before accepting it.</p>
             <button type="button" disabled={busy} onclick={listTools}>List tools</button>
           {:else}
             <p class="muted">Tools are declared, not listed.</p>
@@ -428,8 +452,16 @@
           {#if latest.declaredTools.length > 0}
             <div class="listing">
               <h4>Declared tools</h4>
+              {#if latest.declaredTools.some((tool) => tool.roles?.length)}
+                <div class="role-filter" role="group" aria-label="Declared tool role">
+                  <button type="button" aria-pressed={role === null} onclick={() => { role = null; }}>All roles</button>
+                  {#each roles as name}
+                    <button type="button" aria-pressed={role === name} onclick={() => { role = name; }}>{rolePips([name])[0]!.label}</button>
+                  {/each}
+                </div>
+              {/if}
               <ul class="declared">
-                {#each latest.declaredTools as tool (tool.name)}
+                {#each latest.declaredTools.filter((item) => !role || item.roles === undefined || item.roles.includes(role)) as tool (tool.name)}
                   {@const pips = rolePips(tool.roles)}
                   <li class="declared-specimen">
                     <div class="specimen-top">
@@ -445,6 +477,8 @@
                     {#if tool.description}<p class="specimen-desc">{tool.description}</p>{/if}
                     {#if tool.roles}<span class="muted specimen-roles">{`for ${tool.roles.join(', ')}`}</span>{/if}
                   </li>
+                {:else}
+                  <li class="muted">No tools declared for this role.</li>
                 {/each}
               </ul>
             </div>
@@ -457,15 +491,15 @@
   {#if detail && !editing}
     {@const server = detail.server}
     {@const latest = detail.versions[0]!}
-    <aside class="sheet server-spine" aria-label="Vault cartridges and version spine">
+    <aside class="sheet server-spine" hidden={tab === 'Tools'} aria-label="Configuration details">
       <div class="spine-head">
-        <span class="spine-title">Vault &amp; version spine</span>
+        <span class="spine-title">{server.target}</span>
         <span class="spine-badge" data-numeric>
           {detail.secrets.length === 0 ? 'No secrets' : `${server.secrets.ready}/${server.secrets.total} set`}
         </span>
       </div>
 
-      <div class="group">
+      <div class="group" hidden={tab !== 'Secrets'} id={`${uid}-Secrets`} role="tabpanel" aria-label="Secrets">
         <h3>Secrets</h3>
         <ul class="secrets">
           {#each detail.secrets as secret (secret.name)}
@@ -526,7 +560,7 @@
         </ul>
       </div>
 
-      <div class="group">
+      <div class="group" hidden={tab !== 'Settings'} id={`${uid}-Settings`} role="tabpanel" aria-label="Settings">
         <h3>Settings</h3>
         <dl class="settings">
           <dt>Target</dt><dd><code>{server.target}</code></dd>
@@ -545,7 +579,7 @@
         </dl>
       </div>
 
-      <div class="group">
+      <div class="group" hidden={tab !== 'Versions'} id={`${uid}-Versions`} role="tabpanel" aria-label="Versions">
         <h3>Versions</h3>
         <ol class="history">
           {#each detail.versions as entry, index (entry.version)}
@@ -568,8 +602,8 @@
 <style>
   .detail-workbench {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 304px;
-    gap: var(--space-4);
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
     align-items: start;
     min-inline-size: 0;
   }
@@ -581,7 +615,10 @@
     min-inline-size: 0;
     overflow-wrap: anywhere;
   }
-  .server-spine { background: #fafbfe; }
+  .server-spine { background: var(--surface); }
+  .role-filter { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-3); }
+  .role-filter button { min-height: var(--target); font-size: var(--text-label); border-color: var(--line); }
+  .role-filter [aria-pressed='true'] { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
   .server-head {
     display: grid;
     justify-items: start;

@@ -2,7 +2,6 @@ import type { CheckRun, ChecksState, CommitStatus, PullFile, WorkflowRunInfo } f
 
 const heldEvents = ['pull_request', 'push'];
 const failedConclusions: readonly (string | null)[] = ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required'];
-const passedConclusions: readonly (string | null)[] = ['success', 'neutral', 'skipped'];
 const workflowsDirectory = '.github/workflows/';
 
 export function isHeldRun(run: WorkflowRunInfo): boolean {
@@ -39,16 +38,16 @@ export function classifyChecks(input: {
   checkRuns: readonly CheckRun[]; statuses: readonly CommitStatus[]; heldRuns: number; runningRuns?: number; gatedRuns?: number;
 }): { state: ChecksState; passed: number; total: number; failing: { name: string; url: string | null }[] } {
   const { checkRuns, statuses, heldRuns, runningRuns = 0, gatedRuns = 0 } = input;
-  const concluded = (run: CheckRun, conclusions: readonly (string | null)[]) =>
-    run.status === 'completed' && conclusions.includes(run.conclusion);
   const failing = [
-    ...checkRuns.filter((run) => concluded(run, failedConclusions)).map(({ name, url }) => ({ name, url })),
+    ...checkRuns.filter(({ status, conclusion }) => status === 'completed' && failedConclusions.includes(conclusion))
+      .map(({ name, url }) => ({ name, url })),
     ...statuses.filter(({ state }) => state === 'error' || state === 'failure').map(({ context, url }) => ({ name: context, url })),
   ];
   // A workflow run that hasn't concluded may not have created its check runs yet, so its checks are still to come.
   const pending = runningRuns > 0 || checkRuns.some((run) => run.status !== 'completed') ||
     statuses.some(({ state }) => state === 'pending');
-  const passed = checkRuns.filter((run) => concluded(run, passedConclusions)).length +
+  // Skipped and neutral checks don't block the piece, but neither is a success.
+  const passed = checkRuns.filter(({ status, conclusion }) => status === 'completed' && conclusion === 'success').length +
     statuses.filter(({ state }) => state === 'success').length;
   const total = checkRuns.length + statuses.length;
   const state: ChecksState = heldRuns > 0 || gatedRuns > 0 ? 'awaiting_approval'

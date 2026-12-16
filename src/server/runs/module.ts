@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { runSnapshotPath } from '../../shared/artifacts.js';
@@ -34,6 +34,7 @@ import {
 import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
 import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
 import { documentPaths } from './github-managed/documents.js';
+import { baseSnapshotFor, fileIdFor, maxLiveFiles } from './pull-file.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
 import {
@@ -451,11 +452,9 @@ export function createRuns(deps: {
   const insights = createInsightsReads({ store, cursorKey, access: identity.readGrant,
     connections: (requester) => identity.connections?.(requester) ?? { items: [] }, now });
 
-  const maxLiveFiles = 100;
   const maxLiveDocChars = 65_536;
   const maxCacheEntries = 64;
   const livePullTtlMs = 15_000;
-  const passConclusions = new Set(['success', 'neutral', 'skipped']);
   const clipDoc = (text: string | null) => text === null ? null : text.slice(0, maxLiveDocChars);
 
   type CachedFiles = { files: { path: string; previousPath: string | null }[]; complete: boolean };
@@ -463,6 +462,10 @@ export function createRuns(deps: {
   const filesBySha = new Map<string, CachedFiles>();
   const docsBySha = new Map<string, CachedDocs>();
   const livePullCache = new Map<string, { at: number; value: ApiDto<'runPull'> }>();
+
+  // Distinguish a stale listed row from an arbitrary ID even after cache eviction. This never replaces live membership checks.
+  const fileProofFor = (runId: string, number: number, baseSnapshot: string, fileId: string) =>
+    createHmac('sha256', cursorKey).update('run-pull-file.').update(JSON.stringify([runId, number, baseSnapshot, fileId])).digest();
 
   function cacheSet<V>(map: Map<string, V>, key: string, value: V) {
     if (map.size >= maxCacheEntries) {
@@ -472,8 +475,12 @@ export function createRuns(deps: {
     map.set(key, value);
   }
 
-  function clearRunCaches(runId: string) {
+  function invalidateLivePull(runId: string) {
     for (const key of livePullCache.keys()) if (key.includes(`:${runId}:`)) livePullCache.delete(key);
+  }
+
+  function clearRunCaches(runId: string) {
+    invalidateLivePull(runId);
     for (const key of filesBySha.keys()) if (key.startsWith(`${runId}:`)) filesBySha.delete(key);
   }
 
@@ -512,6 +519,16 @@ export function createRuns(deps: {
       throw new ApiFailure('NOT_FOUND');
     }
     return run;
+  }
+
+  function checkedPullRun(requester: Requester, runId: string) {
+    const run = visibleRun(requester, runId);
+    const connection = identity.repositoryContext(run.connectionId, requester);
+    if (!run.pull || !connection || connection.id !== run.connectionId || connection.repoId !== run.repoId ||
+        connection.identityId !== run.identityId || connection.repositoryId !== run.providerRepoId ||
+        connection.provider !== 'github') throw new ApiFailure('NOT_FOUND');
+    if (identity.readGrant(run.connectionId, requester) !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+    return { run, number: run.pull.number, generation: connection.generation };
   }
 
   const port: NonNullable<PortalModules['runs']> = {
@@ -654,7 +671,7 @@ export function createRuns(deps: {
       const paths = documentPaths(run.parentIssueNumber);
       // Read plan preview documents at the stored revision's SHA so the preview matches what Approve launches.
       const planSha = storedPlanSha || live.headSha;
-      const filesKey = `${runId}:${live.baseRef}:${live.headSha}`;
+      const filesKey = `${runId}:${live.number}:${live.baseRef}:${live.baseSha}:${live.headSha}`;
       const docsKey = `${runId}:${planSha}`;
       const cachedFiles = filesBySha.get(filesKey);
       const cachedDocs = docsBySha.get(docsKey);
@@ -693,9 +710,10 @@ export function createRuns(deps: {
       let pending = 0;
       for (const item of items) {
         if (item.status !== 'completed') pending += 1;
-        else if (item.conclusion && passConclusions.has(item.conclusion)) passed += 1;
-        else failed += 1;
+        else if (item.conclusion === 'success') passed += 1;
+        else if (item.conclusion !== 'neutral' && item.conclusion !== 'skipped') failed += 1;
       }
+      const baseSnapshot = live.baseSha && baseSnapshotFor(live);
       const value: ApiDto<'runPull'> = {
         pull: {
           number: live.number,
@@ -708,11 +726,17 @@ export function createRuns(deps: {
           mergeableState: live.mergeableState ?? null,
           headRef: live.headRef,
           baseRef: live.baseRef,
+          ...(baseSnapshot && { baseSnapshot }),
           headSha: live.headSha,
           additions: live.additions ?? null,
           deletions: live.deletions ?? null,
           changedFiles: live.changedFiles ?? fileListing.files.length,
-          files: fileListing.files.slice(0, maxLiveFiles),
+          files: fileListing.files.slice(0, maxLiveFiles).map(({ path, previousPath }) => {
+            const row = { path, previousPath };
+            if (!baseSnapshot || live.headRepoId !== run.providerRepoId || live.number !== run.pull?.number) return row;
+            const fileId = fileIdFor(live, row);
+            return { ...row, fileId, fileProof: fileProofFor(runId, live.number, baseSnapshot, fileId).toString('hex') };
+          }),
           filesComplete: fileListing.complete && fileListing.files.length <= maxLiveFiles,
           checks: { passed, failed, pending, total: items.length, items },
           documents: docs,
@@ -720,6 +744,39 @@ export function createRuns(deps: {
       };
       cacheSet(livePullCache, cacheKey, { at: now(), value });
       return value;
+    },
+    async pullFile(requester, runId, { headSha, baseSnapshot, fileId, fileProof }) {
+      const { run, number, generation } = checkedPullRun(requester, runId);
+      const expected = fileProofFor(runId, number, baseSnapshot, fileId);
+      const given = Buffer.from(fileProof, 'hex');
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new ApiFailure('NOT_FOUND');
+      const github = await openForLivePull(run);
+      const changed = () => {
+        invalidateLivePull(runId);
+        return new ApiFailure('SNAPSHOT_CHANGED');
+      };
+      const readRevision = async () => {
+        const live = await github.pull(number);
+        const current = checkedPullRun(requester, runId);
+        if (!live || live.number !== number || live.headRepoId !== run.providerRepoId ||
+            current.run.connectionId !== run.connectionId || current.run.identityId !== run.identityId ||
+            current.run.repoId !== run.repoId) throw new ApiFailure('NOT_FOUND');
+        if (current.number !== number || current.generation !== generation ||
+            !live.baseSha || live.headSha !== headSha || baseSnapshotFor(live) !== baseSnapshot) throw changed();
+        return live;
+      };
+      const before = await readRevision();
+      let evidence: ApiDto<'runPullFile'>;
+      try {
+        evidence = await github.previewPullFile(before, fileId);
+      } catch (error) {
+        // The provider lists files by PR number, so a new revision can remove the selected path.
+        if (error instanceof ApiFailure && error.code === 'NOT_FOUND') await readRevision();
+        throw error;
+      }
+      await readRevision();
+      if (evidence.headSha !== headSha || evidence.fileId !== fileId) throw changed();
+      return evidence;
     },
     async refresh(requester, runId) {
       const run = visibleRun(requester, runId);

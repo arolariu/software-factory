@@ -267,6 +267,65 @@ it('renders 5-tier Log Level selector with levelCounts badges, 13 category chips
   expect(statusEl?.getAttribute('aria-live')).toBe('polite');
 });
 
+it('keeps activity scope when collapsed, and resets the entire intersection without another live subscription', async () => {
+  const reads: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    reads.push(url);
+    return Response.json(makeActivityResponse({ events: [] }));
+  });
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await page.getByRole('button', { name: /Debug/ }).click();
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await page.getByLabelText('Filter activity by session').selectOptions('sess-2');
+  await page.getByLabelText('Filter activity by piece').selectOptions('p1');
+  await vi.waitFor(() => expect(reads.at(-1)).toContain('pieceId=p1'));
+  const count = reads.length;
+  const toggle = page.getByRole('button', { name: 'Filters', exact: true });
+  await toggle.click();
+  await expect.element(page.getByRole('group', { name: 'Log level' })).not.toBeInTheDocument();
+  await toggle.click();
+  expect(reads.length).toBe(count);
+  for (const term of ['categories=tool', 'minLevel=debug', 'sessionId=sess-2', 'pieceId=p1']) expect(reads.at(-1)).toContain(term);
+  await page.getByRole('button', { name: 'Reset filters' }).click();
+  await vi.waitFor(() => expect(reads.at(-1)).toContain('minLevel=info'));
+  expect(reads.at(-1)).not.toMatch(/categories=|sessionId=|pieceId=/);
+  await vi.waitFor(() => expect(FakeEventSource.instances.filter((source) => !source.closed)).toHaveLength(1));
+});
+
+it('replays earlier events within the filter intersection and ignores history from the previous selection', async () => {
+  const pending = Promise.withResolvers<Response>();
+  let historyReads = 0;
+  const latest = makeEvent({ seq: 8, eventId: 'sdk:8', title: 'Latest check' });
+  const earlier = makeEvent({ seq: 5, eventId: 'sdk:5', title: 'Earlier check' });
+  const urls: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    const params = new URL(url, location.origin).searchParams;
+    if (params.has('beforeSeq')) {
+      urls.push(params);
+      historyReads++;
+      if (historyReads === 2) return pending.promise;
+      return Response.json(makeActivityResponse({ events: [earlier, latest], hasEarlier: true }));
+    }
+    return Response.json(makeActivityResponse({ events: [latest], hasEarlier: true }));
+  });
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await page.getByRole('button', { name: 'Tools', exact: true }).click();
+  await page.getByLabelText('Filter activity by session').selectOptions('sess-1');
+  const more = page.getByRole('button', { name: 'Load earlier' });
+  await more.click();
+  await expect.element(page.getByText('Earlier check')).toBeVisible();
+  expect(page.getByText('Latest check').elements()).toHaveLength(1);
+  expect(Object.fromEntries(urls[0]!)).toMatchObject({ categories: 'tool', sessionId: 'sess-1', beforeSeq: '8' });
+  await more.click();
+  await vi.waitFor(() => expect(urls[1]?.get('beforeSeq')).toBe('5'));
+  await page.getByRole('button', { name: 'Reset filters' }).click();
+  await expect.element(more).toBeEnabled();
+  pending.resolve(Response.json(makeActivityResponse({ events: [earlier] })));
+  await page.getByRole('button', { name: 'Raw log', exact: true }).click();
+  await expect.element(page.getByText('Earlier check')).not.toBeInTheDocument();
+  expect(FakeEventSource.instances.filter((source) => !source.closed)).toHaveLength(1);
+});
+
 it('folds paired start/complete events, nests sub-agent trees with collapse toggle, re-parents live orphans, and switches to Raw log mode', async () => {
   const initialEvents: ApiDto<'runActivityEvent'>[] = [
     makeEvent({

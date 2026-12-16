@@ -11,6 +11,9 @@ flowchart LR
   Work --> P["Pull requests · /pull-requests"]
   Work --> A["Insights · /insights"]
   R --> Detail["Run · /runs/:runId"]
+  O & I & P & A --> Detail
+  Detail --> Ledger["Overview · Pieces · Plan · Files · Sessions · Activity · Cost"]
+  Shell --> Shortcuts["Keyboard shortcuts · dialog"]
   Shell --> Factory["Factory · unscoped"]
   Factory --> Info["Information · /information"]
   Factory --> Jobs["Jobs · /jobs"]
@@ -20,9 +23,19 @@ flowchart LR
   Factory --> MCP["MCP servers · /settings/mcp-servers"]
   Factory --> Runner["Runners · /settings/runners"]
   Factory --> Settings["Settings · /settings"]
+  Settings --> Connections["Connections"]
+  Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
+  Settings --> Managed["Managed Runtimes · GitHub / Factory / BYOC"]
+  Managed --> Relay["BYOC setup"]
+  Runner --> Relay
 ```
 
 `/` selects Overview. `/setup` opens Settings. The [router](../../../src/web/shell/routes.ts)
 also handles `/statistics`, `/active-sessions`, connection workbench deep links and
-settings aliases. They are not extra rail entries. See [AppShell](../../../src/web/AppShell.svelte)
+settings aliases. They are not extra rail entries. The old crew and compute
+fragments open the matching section; shortcut fragments open the rail dialog.
+Run links keep the originating queue's scope on its history entry. Both sign-out
+controls and user-initiated scope changes on scoped pages consult the active
+editor's leave guard before changing the session or scope. Revoked access does
+not wait for confirmation. See [AppShell](../../../src/web/AppShell.svelte)
 and [ADR 0002](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md).

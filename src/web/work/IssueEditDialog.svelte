@@ -4,6 +4,7 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { safeMarkdown } from '../markdown.js';
   import { PortalReadError, problemCode, readPortal } from '../portal-read.js';
+  import { useShell } from '../shell/context.js';
   import { trackAction } from '../telemetry/actions.js';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
@@ -15,6 +16,7 @@
   type Field = 'title' | 'description' | 'labels' | 'assignees';
   type Values = { title: string; description: string; labels: string[]; assignees: string[] };
   const uid = $props.id();
+  const shell = useShell();
   const path = $derived(`/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(issueKey)}`);
   let dialog: HTMLDialogElement;
   let detail = $state<ApiDto<'issue'> | null>(null);
@@ -63,9 +65,10 @@
 
   onMount(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const release = shell.guardLeave?.(() => changed || !!candidate || saving || aiBusy || anyBusy);
     dialog.showModal();
     void load();
-    return () => { controller.abort(); if (dialog.open) dialog.close(); if (previous?.isConnected) previous.focus(); };
+    return () => { release?.(); controller.abort(); if (dialog.open) dialog.close(); if (previous?.isConnected) previous.focus(); };
   });
 
   async function load() {
@@ -132,7 +135,7 @@
           body: JSON.stringify({ requestId: pending!.id, expectedRevision: detail!.edit.available ? detail!.edit.revision : '', changes }),
         }, ctx);
       });
-      onSaved(result.issue, detail.edit.revision);
+      if (!signal.aborted) onSaved(result.issue, detail.edit.revision);
     } catch (e) {
       const code = problemCode(e);
       const terminal = writeStarted && e instanceof PortalReadError && e.effectFailed;
@@ -289,10 +292,11 @@
   dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
   .head, .body, .actions { padding: var(--space-4) var(--space-5); }
   .head { border-block-end: 1px solid var(--line); }
-  .body, .field { display: grid; gap: var(--space-2); }
-  .actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+  .body, .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); border-top: 1px solid var(--line); background: var(--canvas); }
+  h2 { font-size: var(--text-section); }
   h2, p { margin: 0; }
   textarea, input { font: inherit; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  fieldset { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  fieldset { min-inline-size: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); border: 1px solid var(--line); }
 </style>

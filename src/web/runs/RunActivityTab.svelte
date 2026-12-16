@@ -10,6 +10,7 @@
   } from './activity-client.js';
   import {
     buildActivityTimeline,
+    activityDefaults, type ActivityFilters,
     sortActivityEventsChronologically,
     type ActivityCategory,
     type ActivityLevelName,
@@ -20,7 +21,6 @@
 
   type ActivityEvent = ApiDto<'runActivityEvent'>;
   type LevelCounts = ApiDto<'runActivity'>['levelCounts'];
-  type ViewMode = 'timeline' | 'raw';
 
   const MAX_CLIENT_EVENTS = 2_000;
   const COLLAPSE_CHARS = 800;
@@ -65,7 +65,7 @@
 
   const EMPTY_COUNTS: LevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
 
-  const {
+  let {
     runId,
     runState,
     workMode,
@@ -73,9 +73,14 @@
     pieces,
     sessions,
     selectedSessionId = null,
+    minLevel = $bindable('info'),
+    selectedCategories = $bindable([]),
+    pieceFilter = $bindable(null),
+    viewMode = $bindable('timeline'),
+    collapsed = $bindable(false),
     onSelectSession,
     maxEvents = MAX_CLIENT_EVENTS,
-  }: {
+  }: Partial<ActivityFilters> & {
     runId: string;
     runState: string;
     workMode: string;
@@ -89,11 +94,8 @@
 
   let events = $state<ActivityEvent[]>([]);
   let levelCounts = $state<LevelCounts>({ ...EMPTY_COUNTS });
-  let minLevel = $state<ActivityLevelName>('info');
-  let selectedCategories = $state<ActivityCategory[]>([]);
+  const uid = $props.id();
   let localSessionFilter = $state<string | null>(null);
-  let pieceFilter = $state<string | null>(null);
-  let viewMode = $state<ViewMode>('timeline');
 
   let loading = $state(false);
   let loadingEarlier = $state(false);
@@ -130,7 +132,7 @@
     levelCounts.error + levelCounts.warn + levelCounts.info + levelCounts.debug + levelCounts.trace,
   );
   const hasActiveFilters = $derived(
-    selectedCategories.length > 0 || activeSessionFilter !== null || pieceFilter !== null,
+    minLevel !== 'info' || selectedCategories.length > 0 || activeSessionFilter !== null || pieceFilter !== null,
   );
 
   const badgeText = $derived.by(() => {
@@ -162,6 +164,11 @@
 
   function clearCategories(): void {
     selectedCategories = [];
+  }
+
+  function resetFilters() {
+    ({ minLevel, selectedCategories, pieceFilter } = activityDefaults());
+    selectSession('');
   }
 
   function selectSession(value: string): void {
@@ -538,7 +545,7 @@
   </div>
 {/snippet}
 
-<section class="sheet activity-panel" aria-label="Run activity">
+<section class="sheet activity-panel" class:collapsed aria-label="Run activity">
   <div class="activity-header">
     <div class="header-left">
       <h2>Activity</h2>
@@ -548,6 +555,8 @@
       </span>
     </div>
     <div class="header-right">
+      <button type="button" aria-expanded={!collapsed} aria-controls={`${uid}-filters`} onclick={() => { collapsed = !collapsed; }}>Filters</button>
+      {#if hasActiveFilters}<button class="quiet-action" type="button" onclick={resetFilters}>Reset filters</button>{/if}
       <div class="segmented" role="group" aria-label="Activity view mode">
         <button
           type="button"
@@ -569,9 +578,9 @@
     </div>
   </div>
 
-  <div class="controls-bar">
+  <aside class="controls-bar" id={`${uid}-filters`} aria-label="Activity filters" hidden={collapsed}>
     <div class="control-row">
-      <span class="control-label">Level</span>
+      <span class="control-label">Level and above</span>
       <div class="chip-group" role="group" aria-label="Log level">
         {#each LEVELS as lv (lv.id)}
           <button
@@ -648,7 +657,7 @@
         </select>
       </div>
     </div>
-  </div>
+  </aside>
 
   {#if loadError}
     <div class="state-panel error-panel" role="alert">
@@ -766,10 +775,15 @@
 <style>
   .activity-panel {
     display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
     gap: 0;
     overflow: hidden;
   }
+  .activity-panel.collapsed { grid-template-columns: minmax(0, 1fr); }
+  .controls-bar[hidden] { display: none; }
   .activity-header {
+    grid-column: 1 / -1;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -795,7 +809,7 @@
     align-items: center;
     gap: 6px;
     padding: 3px 10px;
-    border-radius: 99px;
+    border-radius: var(--radius);
     font-size: var(--text-label);
     font-weight: 600;
     background: var(--slate-fill);
@@ -839,17 +853,19 @@
   }
   .controls-bar {
     display: grid;
-    gap: var(--space-2);
-    padding: var(--space-3) var(--space-4);
-    border-block-end: 1px solid var(--line);
-    background: var(--quiet);
+    align-content: start;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+    padding: var(--space-3);
+    border-inline-end: 1px solid var(--line);
+    background: var(--canvas);
   }
   .control-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-2);
   }
+  .scope-row { order: -1; }
   .control-label {
     font-size: var(--text-label);
     font-weight: 650;
@@ -858,40 +874,49 @@
   }
   .chip-group,
   .scope-selects {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-1);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
   }
   .scope-selects {
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-2);
   }
+  .scope-selects select { min-inline-size: 0; font-size: var(--text-label); }
+  .level-btn { justify-content: space-between; }
   .level-btn,
   .chip-btn {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     min-height: var(--target);
-    padding: 2px 9px;
+    padding: 2px 6px;
     font-size: var(--text-label);
-    border: 1px solid var(--stroke);
-    border-radius: 99px;
-    background: var(--surface);
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
     color: var(--muted);
   }
   .level-btn[aria-pressed='true'],
   .chip-btn[aria-pressed='true'] {
-    background: var(--action);
-    color: var(--surface);
+    background: var(--selection);
+    color: var(--action-hover);
     border-color: var(--action);
   }
   .level-btn[data-level='error'][aria-pressed='true'] {
-    background: var(--red-ink);
+    background: var(--red-fill);
+    color: var(--red-ink);
     border-color: var(--red-ink);
   }
   .level-btn[data-level='warn'][aria-pressed='true'] {
-    background: var(--amber-ink);
-    border-color: var(--amber-ink);
+    background: var(--selection);
+    border-color: var(--action);
+  }
+  .chip-btn:hover, .level-btn:hover { background: var(--selection); color: var(--action-hover); }
+  @media (max-width: 970px) {
+    .activity-panel { grid-template-columns: minmax(0, 1fr); }
+    .controls-bar { border: 0; border-block-end: 1px solid var(--line); }
+    .chip-group { grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); }
   }
   .level-count {
     font-size: var(--text-label);

@@ -15,9 +15,10 @@ stay together in the repository.
    Publishing an issue and starting a run are separate actions.
 2. **Review the plan.** Start a run on an open issue. Read the plan on the draft
    pull request, request changes, reject it or approve implementation.
-3. **Follow the run.** Review progress, checks and fixes on the same pull request.
-   **Overview** collects decisions across repositories. **Insights** shows measured
-   usage and costs, distinguishing missing measurements from zero.
+3. **Follow the run.** **Overview** collects decisions across repositories. Open a
+   run to inspect its plan, pieces, checks, sessions and activity. **Files** shows
+   read-only evidence at the PR head. In **Insights**, select a flow or time
+   interval to compare its contribution with the run's measured cost.
 4. **Decide whether to merge.** Review the final head and merge on GitHub or confirm
    the merge in the portal. A completed review never triggers an automatic merge.
 
@@ -74,7 +75,7 @@ For a hosted installation or the desktop application, follow the
 
 ## Check Copilot access
 
-In **Settings**, select **Link GitHub Copilot**, approve the device code and
+In **Settings → Connections**, select **Link GitHub Copilot**, approve the device code and
 choose **Check Copilot catalog** for the account. This checks models and available
 quota without starting a run. A missing quota is not a zero balance.
 

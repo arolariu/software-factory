@@ -104,9 +104,9 @@
     color: var(--ink);
     font-size: var(--text-label);
     font-weight: 700;
-    transition: transform var(--motion), box-shadow var(--motion);
+    transition: background-color var(--motion);
   }
-  .avatar:hover { transform: scale(1.06); box-shadow: 0 0 0 2px var(--selection); }
+  .avatar:hover { background: var(--selection); border-color: var(--action); }
   .avatar.has-photo { border-color: var(--action); }
   .avatar-img { inline-size: 100%; block-size: 100%; object-fit: cover; display: block; }
   .profile-head { display: flex; align-items: center; gap: var(--space-3); }
