@@ -596,7 +596,7 @@ it('compares two versions and saves an edit against the latest version', async (
   expect(field(root, 'Compatibility')).toBe('Node 24');
   expect(field(root, 'Metadata: team')).toBe('platform');
   expect(field(root, 'Allowed tools')).toContain('Bash Read');
-  expect(field(root, 'Allowed tools')).toContain('This field does not grant tool access.');
+  expect(field(root, 'Allowed tools')).toContain("Advisory: only a role's BYOC loadout grants tools.");
   expect(root.textContent).not.toContain('Compare v');
   expect(root.querySelector('del')).toBeNull();
 
@@ -1548,7 +1548,7 @@ it('switches playbook layers by keyboard, inspects companion files and diffs his
   const root = mountSkills();
   await open(root, 'repo-conventions');
   await vi.waitFor(() => expect(root.querySelector('.skill .qc-stamp')?.textContent).toBe('INSPECT'));
-  expect(root.querySelector('.callouts')?.textContent).toContain('2 companion files');
+  expect(root.querySelector('.callouts')?.textContent).toContain('2 side-files mounted');
 
   const plateTab = page.getByRole('tab', { name: 'Playbook' });
   await plateTab.click();

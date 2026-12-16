@@ -27,7 +27,7 @@ export const runLimits = {
   maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
   maxConflictAttempts: 3, conflictStageMs: 1_800_000,
 } as const;
-export const workModes = ['github_managed', 'factory_managed'] as const;
+export const workModes = ['github_managed', 'factory_managed', 'byoc'] as const;
 export type WorkMode = (typeof workModes)[number];
 export type RunSyncMode = 'owned' | 'mirrored';
 export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
@@ -185,7 +185,7 @@ export interface RunRecord {
   id: string; requesterId: string; connectionId: string; repoId: string; identityId: string; connectionGeneration: number;
   copilotAccountId: string; repoOwner: string; repoName: string; providerRepoId: string; defaultBranch: string;
   requesterLogin: string; requesterGithubId: string; workItemKey: string; parentIssueNumber: number; title: string;
-  issueUrl: string; workMode: WorkMode; customInstructions: string | null;
+  issueUrl: string; workMode: WorkMode; runnerId?: string | null; customInstructions: string | null;
   planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean }; merger: ModelChoice;
   conflictLimits: { maxAttempts: number; timeoutMs: number };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;

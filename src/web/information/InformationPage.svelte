@@ -57,7 +57,7 @@
     <div class="thesis-copy">
       <h2 id="information-thesis">You approve the plan and decide when to merge.</h2>
       <p>
-        Start with an open GitHub.com issue. Copilot can work on GitHub or on your factory host.
+        Start with an open GitHub.com issue. Copilot can work on GitHub, on your factory host or on a paired BYOC runner.
         Follow the plan, commits and reviews on one pull request.
       </p>
     </div>

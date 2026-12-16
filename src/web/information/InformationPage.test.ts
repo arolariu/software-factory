@@ -40,7 +40,7 @@ it('renders the field report from local data without changing product state', as
   await expect.element(page.getByRole('heading', {
     name: 'You approve the plan and decide when to merge.',
   })).toBeVisible();
-  await expect.element(page.getByRole('heading', { name: 'Two runtimes can work on GitHub issues.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
 
   const switchyard = target.querySelector('[aria-label="Software Factory runtime switchyard"]');
   const report = target.querySelector('[aria-label="Software Factory Information report"]');
@@ -53,7 +53,8 @@ it('renders the field report from local data without changing product state', as
   await expect.element(table).toBeVisible();
   expect(table.getByRole('columnheader').elements()).toHaveLength(11);
 
-  expect(switchyard?.textContent).toContain('BYOC (planned)');
+  expect(switchyard?.textContent).not.toContain('BYOC (planned)');
+  expect(switchyard?.textContent).toContain('BYOC');
   expect(target.textContent).not.toContain('Azure DevOps');
   expect(fetchMock).not.toHaveBeenCalled();
   expect(location.href).toBe(href);
@@ -71,7 +72,7 @@ it('traces every station without dispatch and keeps the BYOC boundary in short d
     visited.add(record);
     expect(target.querySelector(`article[data-record="${record}"]:not([inert])`)).not.toBeNull();
     if (record.startsWith('byoc')) expect(target.querySelector('.switchyard-status')?.textContent)
-      .toContain('Not available for issue runs or jobs.');
+      .toContain('Open GitHub.com issues (Team runs set to all, runner online).');
   }
   expect(visited.size).toBe(15);
   await page.getByRole('button', { name: 'Full descriptions' }).click();
@@ -84,9 +85,10 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
   vi.stubGlobal('fetch', fetchMock);
   app = mount(InformationPage, { target });
 
-  clickImmediately('Open BYOC runtime information (execution planned)');
-  await expect.element(page.getByRole('heading', { name: 'You can pair a BYOC runner, but not start a run on it.' })).toBeVisible();
-  expect(target.textContent).toContain('An online runner cannot execute issue runs or scheduled jobs.');
+  clickImmediately('Open BYOC runtime information');
+  await expect.element(page.getByRole('heading', { name: 'BYOC runs containers on your compute.' })).toBeVisible();
+  expect(target.textContent).toContain('iroh QUIC');
+  expect(target.textContent).toContain('local stdio MCP awaits sandbox proof');
   expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
   expect(target.querySelectorAll('path[data-runtime-route][data-active="true"]')).toHaveLength(1);
 
@@ -103,7 +105,7 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
 
   await page.getByRole('button', { name: 'Open the BYOC implementation stage' }).click();
   await expect.element(page.getByRole('heading', {
-    name: 'Proposed BYOC implementation',
+    name: 'Runner containers implement each approved piece.',
   })).toBeVisible();
   expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
 
@@ -161,7 +163,7 @@ it('reveals records without blanking or resizing the report', async () => {
   const openPanel = () => target.querySelector<HTMLElement>('[data-report-panel][data-open="true"]')!;
   const initialHeight = openPanel().getBoundingClientRect().height;
 
-  clickImmediately('Open BYOC runtime information (execution planned)');
+  clickImmediately('Open BYOC runtime information');
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   const transitioningRecords = [...target.querySelectorAll<HTMLElement>('.report-record')];
   expect(transitioningRecords).toHaveLength(2);
@@ -190,9 +192,9 @@ it('clears outgoing content when reduced motion starts during a reveal', async (
   });
   vi.spyOn(window, 'matchMedia').mockReturnValue(query);
   app = mount(InformationPage, { target });
-  await expect.element(page.getByRole('heading', { name: 'Two runtimes can work on GitHub issues.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
 
-  clickImmediately('Open BYOC runtime information (execution planned)');
+  clickImmediately('Open BYOC runtime information');
   expect(target.querySelectorAll('.record-outgoing')).toHaveLength(1);
 
   reducedMotion = true;
@@ -208,7 +210,7 @@ it('keeps presentation independent from the route fragment', async () => {
 
   app = mount(InformationPage, { target });
 
-  await expect.element(page.getByRole('heading', { name: 'Two runtimes can work on GitHub issues.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
   expect(scrollIntoView).not.toHaveBeenCalled();
   expect(location.hash).toBe('#information-report');
 });
@@ -223,11 +225,11 @@ it('syncs the thesis evidence chain, stage rail and comparison table with the sw
   expect(target.textContent).toContain('Uploading screenshots can write to the artifact branch before you publish.');
 
   await page.getByRole('button', { name: 'BYOC (Bring-Your-Own-Compute)' }).click();
-  await expect.element(page.getByRole('heading', { name: 'You can pair a BYOC runner, but not start a run on it.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'BYOC runs containers on your compute.' })).toBeVisible();
   expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
 
   await page.getByRole('button', { name: 'Stage 4: Review' }).click();
-  await expect.element(page.getByRole('heading', { name: 'Proposed BYOC review' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Runner review, conflict resolution and owner merge.' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Step 4: Review — open review stage' }).element().getAttribute('aria-pressed'))
     .toBe('true');
 

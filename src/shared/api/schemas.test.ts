@@ -827,3 +827,123 @@ it('validates unified runActivity schemas (levels, categories, statuses, query, 
   expect(Value.Check(sessionLocalSchema, { ...localDetail, agentSkills: [''] })).toBe(false);
   expect(Value.Check(sessionLocalSchema, { ...localDetail, agentScripts: [''] })).toBe(false);
 });
+
+it('validates BYOC work mode, runnerId, runOptions BYOC fields, runDetail questions, and answerRunQuestion', () => {
+  const runnerId = '11111111-2222-4333-8444-555555555555';
+  const baseStart = {
+    startRequestId: 'req-byoc-1',
+    workItemKey: '42',
+    copilotAccountId: 'copilot-1',
+    workMode: 'byoc',
+  };
+  expect(Value.Check(s.startRun, baseStart)).toBe(true);
+  expect(Value.Check(s.startRun, { ...baseStart, runnerId })).toBe(true);
+  expect(Value.Check(s.startRun, { ...baseStart, runnerId: 'not-a-uuid' })).toBe(false);
+
+  expect(Value.Check(s.runDefaults, {
+    workMode: 'byoc', plannerModel: 'gpt-5', implementerModel: 'gpt-5', reviewerModel: 'claude-sonnet-4.6',
+  })).toBe(true);
+
+  const byocRunner = {
+    id: runnerId,
+    name: 'build-box-1',
+    online: true,
+    linkPath: 'direct',
+    capacity: 4,
+    runningSessions: 1,
+    engineAvailable: true,
+    isDefault: true,
+  };
+  const runOptions = {
+    copilotAccountId: 'copilot-1',
+    start: { available: true },
+    workModes: {
+      github_managed: { available: true },
+      factory_managed: { available: true },
+      byoc: { available: true },
+    },
+    byocRunners: [byocRunner],
+    models: {
+      availability: { available: true },
+      items: [{ id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['high'], workModes: ['github_managed', 'factory_managed', 'byoc'] }],
+    },
+    defaults: {
+      workMode: 'byoc',
+      planner: { model: 'gpt-5' },
+      implementer: { model: 'gpt-5' },
+      reviewer: { model: 'gpt-5' },
+    },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2, maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
+  };
+  expect(Value.Check(s.runOptions, runOptions)).toBe(true);
+  expect(Value.Check(s.runOptions, { ...runOptions, byocRunners: [{ ...byocRunner, id: 'bad' }] })).toBe(false);
+
+  const unavailable = { available: false, reasonCode: 'STATE_CHANGED' };
+  const byocDetail = {
+    run: {
+      runId: 'run-byoc-1',
+      workItemKey: '42',
+      title: 'BYOC run',
+      issueUrl: 'https://github.com/org/repo/issues/42',
+      state: 'working',
+      workMode: 'byoc',
+      pieceCounts: {},
+      liveSessions: 1,
+      usage: { measured: null, unmeasuredSessions: 1 },
+      updatedAt: '2026-12-13T10:00:00Z',
+    },
+    runnerId,
+    byocQuestions: [{
+      id: 'q-1',
+      leaseId: 'lease-1',
+      sessionRowId: 'sess-1',
+      question: 'Which color?',
+      choices: ['blue', 'green'],
+      state: 'open',
+      answer: null,
+      createdAt: '2026-12-13T10:00:00Z',
+      answeredAt: null,
+    }],
+    pull: null,
+    planner: { model: 'gpt-5', reasoningEffort: null },
+    implementer: { model: 'gpt-5', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
+    attention: null,
+    plan: null,
+    previousPlan: null,
+    revisionsLeft: 3,
+    pieces: [],
+    sessions: [],
+    actions: {
+      approve: unavailable, requestChanges: unavailable, reject: unavailable,
+      retryPlanning: unavailable, recheck: unavailable, stop: unavailable,
+    },
+    activity: [],
+    observedAt: '2026-12-13T10:00:00Z',
+  };
+  expect(Value.Check(s.runDetail, byocDetail)).toBe(true);
+  expect(Value.Check(s.runDetail, {
+    ...byocDetail,
+    byocQuestions: [{
+      ...byocDetail.byocQuestions[0]!,
+      choices: Array.from({ length: 64 }, (_, i) => `choice-${i + 1}`),
+    }],
+  })).toBe(true);
+  expect(Value.Check(s.runDetail, {
+    ...byocDetail,
+    byocQuestions: [{
+      ...byocDetail.byocQuestions[0]!,
+      choices: Array.from({ length: 65 }, (_, i) => `choice-${i + 1}`),
+    }],
+  })).toBe(false);
+  expect(Value.Check(s.runDetail, { ...byocDetail, runnerId: null })).toBe(true);
+  expect(Value.Check(s.runDetail, { ...byocDetail, runnerId: 'not-a-uuid' })).toBe(false);
+
+  expect(Value.Check(s.answerRunQuestion, { answer: 'blue' })).toBe(true);
+  expect(Value.Check(s.answerRunQuestion, { answer: '   ' })).toBe(false);
+  expect(Value.Check(s.answerRunQuestion, { answer: '' })).toBe(false);
+  expect(Value.Check(s.answerRunQuestion, { answer: 'a'.repeat(4001) })).toBe(false);
+  expect(Value.Check(s.answerRunQuestion, { answer: 'blue', extra: true })).toBe(false);
+});

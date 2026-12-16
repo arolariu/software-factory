@@ -261,7 +261,7 @@
   <div class="comparison-heading">
     <h3 id={`${uid}-runtime-comparison`}>Runtime comparison</h3>
     <span>
-      GitHub-managed and factory-managed support issue runs. BYOC supports pairing.
+      All three runtimes support GitHub.com issue runs under one contract.
       {#if tableCanScrollLeft || tableCanScrollRight}
         · Scroll table horizontally for all criteria
       {/if}

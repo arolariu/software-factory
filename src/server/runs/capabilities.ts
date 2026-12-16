@@ -1,4 +1,6 @@
+import type { LoadoutPreview } from '../../shared/api/capability-schemas.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import type { ByocRunOptionRunner } from '../byoc/module.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../management/settings.js';
@@ -27,6 +29,8 @@ export interface CapabilityDeps {
   // The pieces of the repository's nonterminal runs, whoever started them.
   activePieces(repoId: string): readonly ActivePiece[];
   probeGit?: () => Promise<GitProbeResult>;
+  byocRunners?: (requester: Requester) => readonly ByocRunOptionRunner[];
+  previewLoadouts?: (requester: Requester) => LoadoutPreview;
   now?: () => number;
 }
 export type RunCapabilities = ReturnType<typeof createRunCapabilities>;
@@ -39,6 +43,7 @@ interface Probe { start: string | null; githubManaged: string | null; factoryMan
 // Everything a start needs once shared checks have passed.
 interface Offer {
   connection: RunConnection; accountId: string; githubManaged: string | null; factoryManaged: string | null;
+  byoc: string | null; byocRunners: readonly ByocRunOptionRunner[];
   models: CatalogModel[] | null; saved: RunDefaults | undefined;
 }
 type Refusal = { accountId: string | null; reason: string };
@@ -56,11 +61,60 @@ const granted = (permissions: Readonly<Record<string, string>>, name: string, le
   permissions[name] === 'write' || permissions[name] === level;
 const onGitHubCom = (connection: RepositoryAccess) => connection.provider === 'github' && connection.target.host === 'github.com';
 const issueNumber = /^[1-9][0-9]*$/;
+const loadoutRoles = ['planner', 'implementer', 'reviewer'] as const;
+
+function isRunnerEligible(runner: ByocRunOptionRunner): boolean {
+  return runner.state === 'paired'
+    && runner.copilotGrantState === 'active'
+    && runner.online
+    && runner.engineAvailable;
+}
+
+function evaluateByoc(
+  requester: Requester,
+  byocRunners: CapabilityDeps['byocRunners'],
+  previewLoadouts: CapabilityDeps['previewLoadouts'],
+): { reason: string | null; runners: readonly ByocRunOptionRunner[] } {
+  const runners = byocRunners ? byocRunners(requester) : [];
+  if (runners.length === 0) return { reason: 'BYOC_NO_RUNNER', runners };
+  const withCopilot = runners.filter((r) => r.state === 'paired' && r.copilotGrantState === 'active');
+  if (withCopilot.length === 0) return { reason: 'BYOC_RUNNER_NEEDS_COPILOT', runners };
+  const online = withCopilot.filter((r) => r.online);
+  if (online.length === 0) return { reason: 'BYOC_RUNNER_OFFLINE', runners };
+  const ready = online.filter((r) => r.engineAvailable);
+  if (ready.length === 0) return { reason: 'BYOC_ENGINE_UNAVAILABLE', runners };
+  if (previewLoadouts) {
+    const preview = previewLoadouts(requester);
+    const problems = loadoutRoles.flatMap((role) => preview.roles[role].problems);
+    if (problems.some((problem) => problem.code === 'LOCAL_MCP_UNSUPPORTED')) {
+      return { reason: 'BYOC_LOCAL_MCP_UNSUPPORTED', runners };
+    }
+    if (problems.length > 0) {
+      return { reason: 'BYOC_LOADOUT_INVALID', runners };
+    }
+  }
+  return { reason: null, runners };
+}
+
+function toRunnerOptionDto(runner: ByocRunOptionRunner): NonNullable<Options['byocRunners']>[number] {
+  return {
+    id: runner.id,
+    name: runner.name,
+    online: runner.online,
+    linkPath: runner.linkPath,
+    capacity: runner.capacity,
+    runningSessions: runner.runningSessions,
+    engineAvailable: runner.engineAvailable,
+    isDefault: runner.isDefault,
+  };
+}
 
 function closed({ accountId, reason }: Refusal): Options {
   const refused = unavailable(reason);
   return {
-    copilotAccountId: accountId, start: refused, workModes: { github_managed: refused, factory_managed: refused },
+    copilotAccountId: accountId, start: refused,
+    workModes: { github_managed: refused, factory_managed: refused, byoc: refused },
+    byocRunners: [],
     models: { availability: refused, items: [] }, defaults: null, limits: { ...runLimits },
   };
 }
@@ -190,31 +244,44 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
     const found = await probe(requester, connection, account.id, mode === 'all' && probeGithubManaged);
     if (found.start !== null) return { accountId: account.id, reason: found.start };
+    const byocStatus = mode === 'all'
+      ? evaluateByoc(requester, deps.byocRunners, deps.previewLoadouts)
+      : { reason: 'MODE_DISABLED', runners: [] };
     return {
       connection, accountId: account.id, githubManaged: found.githubManaged, factoryManaged: found.factoryManaged,
+      byoc: byocStatus.reason, byocRunners: byocStatus.runners,
       models: await enabledModels(requester, account.id), saved: deps.defaults(requester),
     };
   }
 
-  function present({ accountId, githubManaged, factoryManaged, models, saved }: Offer): Options {
+  function present({ accountId, githubManaged, factoryManaged, byoc, byocRunners, models, saved }: Offer): Options {
     const items = (models ?? []).map(({ id, name, supportedEfforts }) => ({
       id, name, family: modelFamily(id), supportedEfforts, workModes: [...workModes],
     }));
     const modes = {
       github_managed: githubManaged === null ? available : unavailable(githubManaged),
       factory_managed: factoryManaged === null ? available : unavailable(factoryManaged),
+      byoc: byoc === null ? available : unavailable(byoc),
     };
     const enabled = items.map(({ id }) => id);
     const implementer = enabled.find((id) => id === saved?.implementerModel) ?? enabled[0];
     const workMode = workModes.find((mode) => mode === saved?.workMode && modes[mode].available)
-      ?? (modes.github_managed.available ? 'github_managed' : 'factory_managed');
-    const anyAvailable = githubManaged === null || factoryManaged === null;
+      ?? (modes.github_managed.available
+        ? 'github_managed'
+        : modes.factory_managed.available
+          ? 'factory_managed'
+          : 'byoc');
+    const anyAvailable = githubManaged === null || factoryManaged === null || byoc === null;
     const primaryReason = githubManaged === 'MODE_DISABLED'
-      ? (factoryManaged as string)
-      : (githubManaged ?? (factoryManaged as string));
+      ? (factoryManaged ?? (byoc as string))
+      : (githubManaged ?? factoryManaged ?? (byoc as string));
     const start = anyAvailable ? available : unavailable(primaryReason);
+    const selectableByocRunners = byocRunners.filter(
+      (runner) => runner.state === 'paired' && runner.copilotGrantState === 'active',
+    );
     return {
       copilotAccountId: accountId, start, workModes: modes,
+      byocRunners: selectableByocRunners.map(toRunnerOptionDto),
       models: { availability: models ? available : unavailable('MODELS_UNAVAILABLE'), items },
       defaults: implementer === undefined ? null : {
         workMode, planner: { model: plannerFor(implementer, enabled, saved) }, implementer: { model: implementer },
@@ -235,12 +302,27 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         requester,
         connectionId,
         { copilotAccountId: input.copilotAccountId },
-        input.workMode !== 'factory_managed',
+        input.workMode === 'github_managed',
       );
       if ('reason' in offer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const options = present(offer);
-      const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode].available);
+      const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode]?.available);
       if (!workMode || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+
+      let boundRunnerId: string | null = null;
+      if (workMode === 'byoc') {
+        if (input.runnerId !== undefined) {
+          const requested = offer.byocRunners.find((candidate) => candidate.id === input.runnerId);
+          if (!requested) throw new ApiFailure('INVALID_REQUEST');
+          if (!isRunnerEligible(requested)) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+          boundRunnerId = requested.id;
+        } else {
+          const eligible = offer.byocRunners.filter(isRunnerEligible);
+          const chosen = eligible.find((candidate) => candidate.isDefault) ?? eligible[0];
+          if (!chosen) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+          boundRunnerId = chosen.id;
+        }
+      }
 
       let planner: ModelChoice;
       let implementer: ModelChoice;
@@ -298,7 +380,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         connectionGeneration: connection.generation, copilotAccountId: offer.accountId, repoOwner: connection.target.scope,
         repoName: connection.target.name, providerRepoId: repository.id, defaultBranch: repository.defaultBranch,
         requesterLogin: viewer.login, requesterGithubId: viewer.id, workItemKey: input.workItemKey, parentIssueNumber: issue.number,
-        title: issue.title, issueUrl: issue.url, workMode,
+        title: issue.title, issueUrl: issue.url, workMode, runnerId: boundRunnerId,
         customInstructions: input.customInstructions?.trim() || null,
         planner, implementer, reviewer, merger,
       };
@@ -307,7 +389,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     // enables it too. The engine holds a run that is no longer offered.
     offered(requester: Requester, connectionId: string, workMode?: WorkMode): boolean {
       const { mode } = deps.settings();
-      if (mode === 'off' || (workMode === 'github_managed' && mode !== 'all')) return false;
+      if (mode === 'off' || ((workMode === 'github_managed' || workMode === 'byoc') && mode !== 'all')) return false;
       const connection = deps.connection(requester, connectionId);
       return connection !== undefined && onGitHubCom(connection);
     },

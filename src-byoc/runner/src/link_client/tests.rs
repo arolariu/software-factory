@@ -10,15 +10,17 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use factory_link::{LinkAddr, LinkEndpoint, RelayChoice, generate_secret, public_id_from_secret};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio::{
     io::BufReader,
-    sync::{RwLock, watch},
+    sync::{Notify, RwLock, watch},
     time::{Instant, sleep, timeout},
 };
 use zeroize::Zeroizing;
@@ -28,14 +30,29 @@ use super::{
     format_unix_rfc3339, pair_with_gateway, sanitize_runner_name, unpair_runner,
 };
 use crate::{
+    engine::{ContainerSpec, Labeled, Started},
+    factory_tools::{Question, QuestionSource},
     keystore::{KeyStore, KeyringProbeError, OsKeyringAdapter, RunnerSecretKey},
     pairing::{PAIRING_FILE, PAIRING_VERSION, PairingRecord, PairingState},
     protocol::{
-        ERR_METHOD_NOT_FOUND, HeartbeatParams, HeartbeatResult, HelloParams, JsonRpcId,
-        JsonRpcMessage, METHOD_HEARTBEAT, METHOD_HELLO, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED,
-        METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, PROTOCOL_VERSION, PairClaimParams,
-        PairClaimResult, PairingUpdatedParams, UnpairParams, WelcomeResult, host_arch,
-        host_platform, read_frame, write_frame,
+        BlobGetParams, BlobGetResult, CommitAuthor, ERR_METHOD_NOT_FOUND, GitChangedFile,
+        HeartbeatParams, HeartbeatResult, HelloParams, JsonRpcId, JsonRpcMessage,
+        LeaseNotCurrentDetail, LeaseOfferParams, LeaseOfferResult, LeaseRevokeParams,
+        LoadoutFileEntry, LoadoutGetResult, LoadoutManifest, METHOD_BLOB_GET, METHOD_GIT_PUSHED,
+        METHOD_HEARTBEAT, METHOD_HELLO, METHOD_LEASE_OFFER, METHOD_LEASE_REVOKE,
+        METHOD_LOADOUT_GET, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED, METHOD_QUESTION_ANSWER,
+        METHOD_QUESTION_ASK, METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, METHOD_SESSION_EVENTS,
+        METHOD_SESSION_STATE, METHOD_TOKEN_GET, METHOD_TOKEN_ROTATED, METHOD_TOOL_CALL,
+        METHOD_USAGE_REPORT, OkResult, PROTOCOL_VERSION, PairClaimParams, PairClaimResult,
+        PairingUpdatedParams, QuestionAnswerParams, ReadoptedSession, SessionEventsParams,
+        SessionEventsResult, TokenGetParams, TokenGetResult, TokenKind, TokenPurpose,
+        TokenRotatedKind, TokenRotatedParams, ToolCallOutcome, ToolCallParams, ToolCallResult,
+        UnpairParams, WelcomeResult, host_arch, host_platform, read_frame, write_frame,
+    },
+    session_manager::{
+        BackendError, CommitInContainerRequest, CopiedBranchDiff, CopyAndDiffRequest,
+        PrepareWorkspaceRequest, PreparedWorkspace, PushBranchRequest, RawSessionEvent,
+        RunSessionOutcome, RunSessionRequest, SessionBackend, SessionManager,
     },
     settings::Settings,
     ticket::PairingTicket,
@@ -67,6 +84,78 @@ impl OsKeyringAdapter for MemoryKeyring {
 
 fn test_key_store(dir: &Path) -> KeyStore {
     KeyStore::with_adapter(dir, true, false, Box::new(MemoryKeyring::default()))
+}
+
+struct IdleTestBackend;
+
+#[async_trait]
+impl SessionBackend for IdleTestBackend {
+    async fn probe_engine(&self) -> bool {
+        true
+    }
+    async fn list_labeled(&self, _runner_ids: &[String]) -> Result<Vec<Labeled>, BackendError> {
+        Ok(Vec::new())
+    }
+    async fn stop_and_remove_container(&self, _container_id: &str) -> Result<(), BackendError> {
+        Ok(())
+    }
+    async fn ensure_image(
+        &self,
+        _on_progress: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String, BackendError> {
+        Ok("factory-runner-session:test".to_owned())
+    }
+    async fn prepare_workspace(
+        &self,
+        req: PrepareWorkspaceRequest,
+    ) -> Result<PreparedWorkspace, BackendError> {
+        fs::create_dir_all(&req.paths.checkout).unwrap();
+        fs::create_dir_all(req.paths.checkout.join(".git")).unwrap();
+        fs::create_dir_all(&req.paths.push_repo).unwrap();
+        Ok(PreparedWorkspace {
+            base_commit: req.base_sha.clone(),
+            head_sha: req.base_sha,
+            merge_base_head: None,
+        })
+    }
+    async fn start_container(&self, spec: ContainerSpec) -> Result<Started, BackendError> {
+        Ok(Started {
+            id: format!("ctr-{}", spec.session_id),
+            port: 44111,
+        })
+    }
+    async fn run_session(
+        &self,
+        _req: RunSessionRequest,
+    ) -> Result<RunSessionOutcome, BackendError> {
+        Ok(RunSessionOutcome::default())
+    }
+    async fn commit_uncommitted_in_container(
+        &self,
+        _req: CommitInContainerRequest,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+    async fn copy_and_diff_branch(
+        &self,
+        req: CopyAndDiffRequest,
+    ) -> Result<CopiedBranchDiff, BackendError> {
+        Ok(CopiedBranchDiff {
+            head_sha: req.base_commit,
+            changed_files: Vec::new(),
+            inherited_workflow_paths: std::collections::BTreeSet::new(),
+        })
+    }
+    async fn push_branch(&self, _req: PushBranchRequest) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
+fn test_session_manager(dir: &Path) -> Arc<SessionManager> {
+    Arc::new(SessionManager::new(
+        dir.to_path_buf(),
+        Arc::new(IdleTestBackend),
+    ))
 }
 
 async fn bind_loopback_gateway(secret: [u8; 32], addr: Option<SocketAddr>) -> LinkEndpoint {
@@ -361,6 +450,9 @@ async fn worker_connects_exchanges_hello_welcome_updates_state_and_heartbeats() 
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 1,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -437,6 +529,7 @@ async fn worker_connects_exchanges_hello_welcome_updates_state_and_heartbeats() 
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     // Wait until connected and heartbeat acknowledged.
@@ -508,6 +601,9 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
                     pairing_state: PairingState::Paired,
                     heartbeat_interval_secs: 30,
                     runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -530,6 +626,7 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
             Arc::clone(&status),
             reload_rx,
             shutdown_rx,
+            test_session_manager(dir.path()),
         ));
 
         wait_until(Duration::from_secs(10), || {
@@ -537,10 +634,11 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
             let status = Arc::clone(&status);
             let adapter = adapter.clone();
             async move {
+                if status.read().await.state != LinkState::Unpaired {
+                    return false;
+                }
                 let store = KeyStore::with_adapter(&dir_path, true, false, Box::new(adapter));
-                PairingRecord::load(&dir_path).unwrap().is_none()
-                    && store.load().unwrap().is_none()
-                    && status.read().await.state == LinkState::Unpaired
+                PairingRecord::load(&dir_path).unwrap().is_none() && store.load().unwrap().is_none()
             }
         })
         .await;
@@ -581,6 +679,7 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
             Arc::clone(&status),
             reload_rx,
             shutdown_rx,
+            test_session_manager(dir.path()),
         ));
 
         wait_until(Duration::from_secs(10), || {
@@ -588,10 +687,11 @@ async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
             let status = Arc::clone(&status);
             let adapter = adapter.clone();
             async move {
+                if status.read().await.state != LinkState::Unpaired {
+                    return false;
+                }
                 let store = KeyStore::with_adapter(&dir_path, true, false, Box::new(adapter));
-                PairingRecord::load(&dir_path).unwrap().is_none()
-                    && store.load().unwrap().is_none()
-                    && status.read().await.state == LinkState::Unpaired
+                PairingRecord::load(&dir_path).unwrap().is_none() && store.load().unwrap().is_none()
             }
         })
         .await;
@@ -648,6 +748,7 @@ async fn worker_preserves_pairing_on_unsupported_protocol_error() {
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     wait_until(Duration::from_secs(10), || {
@@ -704,6 +805,9 @@ async fn worker_reconnects_after_gateway_drop() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 30,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -733,6 +837,9 @@ async fn worker_reconnects_after_gateway_drop() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 30,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -753,6 +860,7 @@ async fn worker_reconnects_after_gateway_drop() {
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     // Wait for first connection.
@@ -893,6 +1001,7 @@ async fn worker_handles_reload_from_unpaired_to_paired_and_settings_update() {
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     // Starts unpaired.
@@ -925,6 +1034,9 @@ async fn worker_handles_reload_from_unpaired_to_paired_and_settings_update() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 60,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -1058,6 +1170,9 @@ async fn worker_unpaired_preserves_cleanup_error_and_stops_reconnecting() {
                         pairing_state: PairingState::Paired,
                         heartbeat_interval_secs: 30,
                         runner_id: None,
+                        capabilities: None,
+                        gateway_addr: None,
+                        readopted_sessions: None,
                     },
                 )
                 .unwrap();
@@ -1082,6 +1197,7 @@ async fn worker_unpaired_preserves_cleanup_error_and_stops_reconnecting() {
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     // Wait for `runner.unpaired` to remove pairing.json and transition to Unpaired with error.
@@ -1172,6 +1288,9 @@ async fn worker_welcome_preserves_pairing_save_error() {
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 30,
                 runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
+                readopted_sessions: None,
             },
         )
         .unwrap();
@@ -1191,6 +1310,7 @@ async fn worker_welcome_preserves_pairing_save_error() {
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     wait_until(Duration::from_secs(10), || {
@@ -1324,6 +1444,9 @@ async fn worker_keeps_pending_claim_when_welcome_omits_runner_id() {
                     pairing_state: PairingState::Paired,
                     heartbeat_interval_secs: 30,
                     runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -1343,6 +1466,7 @@ async fn worker_keeps_pending_claim_when_welcome_omits_runner_id() {
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     timeout(Duration::from_secs(5), welcomed_rx)
@@ -1463,6 +1587,7 @@ async fn pair_timeout_after_send_keeps_provisional_identity_and_worker_reconcile
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     timeout(Duration::from_secs(10), reconciled_rx)
@@ -1516,6 +1641,9 @@ async fn worker_reconnects_when_gateway_stops_acknowledging_heartbeats() {
                     pairing_state: PairingState::Paired,
                     heartbeat_interval_secs: 1,
                     runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
+                    readopted_sessions: None,
                 },
             )
             .unwrap();
@@ -1541,6 +1669,7 @@ async fn worker_reconnects_when_gateway_stops_acknowledging_heartbeats() {
         Arc::clone(&status),
         reload_rx,
         shutdown_rx,
+        test_session_manager(dir.path()),
     ));
 
     timeout(Duration::from_secs(10), reconnected_rx)
@@ -1682,6 +1811,8 @@ fn rfc3339_formatting_and_snapshot_wire_serialization() {
         last_heartbeat_at: Some("2026-12-10T12:00:00Z".to_owned()),
         last_error: Some("UNSUPPORTED_PROTOCOL".to_owned()),
         pairing_state: Some(PairingState::NeedsCopilot),
+        running_sessions: 0,
+        engine_available: None,
     };
     let val = serde_json::to_value(&snap).unwrap();
     assert_eq!(val["state"], "update_required");
@@ -1778,4 +1909,1267 @@ async fn unpair_cleans_up_corrupt_pairing_and_runner_key_files() {
         .expect_err("locked OS keyring must error on delete");
     assert!(matches!(err, LinkClientError::KeyStore(_)));
     assert!(!pairing_path.exists());
+}
+
+#[tokio::test]
+async fn worker_updates_pairing_on_welcome_gateway_addr_and_relay_updated_notification() {
+    use crate::protocol::{
+        CAPABILITY_MCP_SHIM_V1, CAPABILITY_SESSIONS_V1, GatewayRelayUpdatedParams,
+        METHOD_GATEWAY_RELAY_UPDATED,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_record, _, runner_public_id) = seed_pairing(
+        dir.path(),
+        &key_store,
+        gateway_addr.clone(),
+        PairingState::Paired,
+    );
+
+    let refreshed_addr = LinkAddr {
+        id: gateway_addr.id.clone(),
+        direct: gateway_addr.direct.clone(),
+        relay: Some("https://welcome-relay.example.com".to_owned()),
+    };
+    let refreshed_for_gw = refreshed_addr.clone();
+    let expected_public_id = runner_public_id.clone();
+
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway
+            .accept(&|id| id == expected_public_id)
+            .await
+            .unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+
+        let hello_frame = read_frame(&mut reader).await.unwrap().expect("hello frame");
+        let (hello_id, hello_params) = match hello_frame {
+            JsonRpcMessage::Request { id, method, params } => {
+                assert_eq!(method, METHOD_HELLO);
+                (id, serde_json::from_value::<HelloParams>(params).unwrap())
+            }
+            other => panic!("expected hello request, got {other:?}"),
+        };
+        assert_eq!(
+            hello_params.capabilities.as_deref(),
+            Some(
+                &[
+                    CAPABILITY_SESSIONS_V1.to_owned(),
+                    CAPABILITY_MCP_SHIM_V1.to_owned()
+                ][..]
+            )
+        );
+
+        let welcome = JsonRpcMessage::response(
+            hello_id,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 30,
+                runner_id: None,
+                capabilities: Some(vec![
+                    CAPABILITY_SESSIONS_V1.to_owned(),
+                    CAPABILITY_MCP_SHIM_V1.to_owned(),
+                ]),
+                gateway_addr: Some(refreshed_for_gw),
+                readopted_sessions: None,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &welcome).await.unwrap();
+
+        // Wait briefly so the runner persists welcome.gatewayAddr, then push gateway.relay_updated.
+        sleep(Duration::from_millis(200)).await;
+        let relay_notif = JsonRpcMessage::notification(
+            METHOD_GATEWAY_RELAY_UPDATED,
+            &GatewayRelayUpdatedParams {
+                relay: Some("https://migrated-relay.example.com".to_owned()),
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &relay_notif).await.unwrap();
+
+        // Invalid relay URL notification must be ignored without clobbering pairing.json.
+        let invalid_notif = JsonRpcMessage::notification(
+            METHOD_GATEWAY_RELAY_UPDATED,
+            &GatewayRelayUpdatedParams {
+                relay: Some("not a valid url".to_owned()),
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &invalid_notif).await.unwrap();
+
+        sleep(Duration::from_millis(300)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        test_key_store_clone_from(&key_store, dir.path()),
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+        test_session_manager(dir.path()),
+    ));
+
+    // First verify welcome.gatewayAddr persisted the welcome relay URL.
+    wait_until(Duration::from_secs(10), || {
+        let dir_path = dir.path().to_path_buf();
+        async move {
+            PairingRecord::load(&dir_path)
+                .ok()
+                .flatten()
+                .and_then(|r| r.gateway.relay)
+                .is_some_and(|relay| {
+                    relay == "https://welcome-relay.example.com"
+                        || relay == "https://migrated-relay.example.com"
+                })
+        }
+    })
+    .await;
+
+    // Then verify gateway.relay_updated persisted the migrated relay URL before reconnect.
+    wait_until(Duration::from_secs(10), || {
+        let dir_path = dir.path().to_path_buf();
+        async move {
+            PairingRecord::load(&dir_path)
+                .ok()
+                .flatten()
+                .and_then(|r| r.gateway.relay)
+                .as_deref()
+                == Some("https://migrated-relay.example.com")
+        }
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly on shutdown")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_keeps_pending_claim_error_when_welcome_updates_gateway_addr_without_runner_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_adapter = MemoryKeyring::default();
+    let key_store =
+        KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let runner_secret = Zeroizing::new(generate_secret());
+    key_store.store(&runner_secret).unwrap();
+    let runner_pub = public_id_from_secret(&runner_secret);
+
+    PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: String::new(),
+        instance_name: "Factory".to_owned(),
+        runner_name: "workstation".to_owned(),
+        gateway: gateway_addr.clone(),
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::PendingClaim,
+    }
+    .save(dir.path())
+    .unwrap();
+
+    let updated_addr = LinkAddr {
+        id: gateway_addr.id.clone(),
+        direct: gateway_addr.direct.clone(),
+        relay: Some("https://updated-relay.example.com".to_owned()),
+    };
+    let updated_addr_for_gw = updated_addr.clone();
+
+    let (welcomed_tx, welcomed_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_pub;
+        let conn = gateway.accept(&allow).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        if let Some(JsonRpcMessage::Request { id, .. }) = read_frame(&mut reader).await.unwrap() {
+            let welcome = JsonRpcMessage::response(
+                id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 30,
+                    runner_id: None,
+                    capabilities: None,
+                    gateway_addr: Some(updated_addr_for_gw),
+                    readopted_sessions: None,
+                },
+            )
+            .unwrap();
+            write_frame(&mut send, &welcome).await.unwrap();
+            let _ = welcomed_tx.send(());
+        }
+        sleep(Duration::from_millis(150)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+        test_session_manager(dir.path()),
+    ));
+
+    timeout(Duration::from_secs(5), welcomed_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    let still_pending = PairingRecord::load(dir.path()).unwrap().unwrap();
+    assert_eq!(still_pending.state, PairingState::PendingClaim);
+    assert!(
+        still_pending.runner_id.is_empty(),
+        "runner_id must remain empty when welcome omits runnerId"
+    );
+    assert_eq!(
+        still_pending.gateway, updated_addr,
+        "welcome.gatewayAddr update should still be persisted"
+    );
+    let last_error = status.read().await.last_error.clone();
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("runnerId")),
+        "expected pending-claim runnerId error to be preserved after saving gatewayAddr, got: {last_error:?}"
+    );
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+type LinkTurnHook = Arc<
+    dyn Fn(
+            RunSessionRequest,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<RunSessionOutcome, BackendError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+struct DuplexTestBackend {
+    hook: Mutex<Option<LinkTurnHook>>,
+    stopped: Mutex<Vec<String>>,
+    pushed: AtomicUsize,
+}
+
+impl DuplexTestBackend {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            hook: Mutex::new(None),
+            stopped: Mutex::new(Vec::new()),
+            pushed: AtomicUsize::new(0),
+        })
+    }
+
+    fn set_hook<F, Fut>(&self, hook: F)
+    where
+        F: Fn(RunSessionRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<RunSessionOutcome, BackendError>> + Send + 'static,
+    {
+        *self.hook.lock().unwrap() = Some(Arc::new(move |req| Box::pin(hook(req))));
+    }
+}
+
+#[async_trait]
+impl SessionBackend for DuplexTestBackend {
+    async fn probe_engine(&self) -> bool {
+        true
+    }
+    async fn list_labeled(&self, _runner_ids: &[String]) -> Result<Vec<Labeled>, BackendError> {
+        Ok(Vec::new())
+    }
+    async fn stop_and_remove_container(&self, container_id: &str) -> Result<(), BackendError> {
+        self.stopped.lock().unwrap().push(container_id.to_owned());
+        Ok(())
+    }
+    async fn ensure_image(
+        &self,
+        _on_progress: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Result<String, BackendError> {
+        Ok("factory-runner-session:test".to_owned())
+    }
+    async fn prepare_workspace(
+        &self,
+        req: PrepareWorkspaceRequest,
+    ) -> Result<PreparedWorkspace, BackendError> {
+        fs::create_dir_all(&req.paths.checkout).unwrap();
+        fs::create_dir_all(req.paths.checkout.join(".git")).unwrap();
+        fs::create_dir_all(&req.paths.push_repo).unwrap();
+        Ok(PreparedWorkspace {
+            base_commit: req.base_sha.clone(),
+            head_sha: req.base_sha,
+            merge_base_head: None,
+        })
+    }
+    async fn start_container(&self, spec: ContainerSpec) -> Result<Started, BackendError> {
+        Ok(Started {
+            id: format!("ctr-{}", spec.session_id),
+            port: 44112,
+        })
+    }
+    async fn run_session(&self, req: RunSessionRequest) -> Result<RunSessionOutcome, BackendError> {
+        let hook = self.hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(req).await
+        } else {
+            Ok(RunSessionOutcome::default())
+        }
+    }
+    async fn commit_uncommitted_in_container(
+        &self,
+        _req: CommitInContainerRequest,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+    async fn copy_and_diff_branch(
+        &self,
+        _req: CopyAndDiffRequest,
+    ) -> Result<CopiedBranchDiff, BackendError> {
+        Ok(CopiedBranchDiff {
+            head_sha: "3333333333333333333333333333333333333333".to_owned(),
+            changed_files: vec![GitChangedFile {
+                path: "README.md".to_owned(),
+                status: "M".to_owned(),
+            }],
+            inherited_workflow_paths: std::collections::BTreeSet::new(),
+        })
+    }
+    async fn push_branch(&self, _req: PushBranchRequest) -> Result<(), BackendError> {
+        self.pushed.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn duplex_sample_offer(lease_id: &str, session_id: &str, digest: &str) -> LeaseOfferParams {
+    LeaseOfferParams {
+        lease_id: lease_id.to_owned(),
+        epoch: 1,
+        run_id: "run-duplex".to_owned(),
+        session_id: session_id.to_owned(),
+        role: "implementer".to_owned(),
+        pass_kind: "implement".to_owned(),
+        repo_url: "https://github.com/example/repo.git".to_owned(),
+        default_branch: "main".to_owned(),
+        branch_name: "factory/run-duplex/piece-1".to_owned(),
+        base_sha: "1111111111111111111111111111111111111111".to_owned(),
+        expected_head_sha: Some("1111111111111111111111111111111111111111".to_owned()),
+        head_must_exist: false,
+        allowed_write_prefixes: None,
+        model: "claude-sonnet-4".to_owned(),
+        reasoning_effort: "medium".to_owned(),
+        instructions: "Work carefully.".to_owned(),
+        prompt: "Do the task.".to_owned(),
+        loadout_digest: digest.to_owned(),
+        author: CommitAuthor {
+            name: "Bot".to_owned(),
+            email: "bot@example.com".to_owned(),
+        },
+        commit_message: "feat: duplex".to_owned(),
+        push_branch: true,
+        timeout_secs: 120,
+    }
+}
+
+#[tokio::test]
+async fn worker_multiplexes_lease_offer_without_blocking_and_reports_held_sessions_on_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let skill_bytes = b"# Skill\n".to_vec();
+    let skill_hash = hex::encode(Sha256::digest(&skill_bytes));
+    let digest = hex::encode(Sha256::digest(b"duplex-loadout"));
+    let manifest = LoadoutGetResult {
+        digest: digest.clone(),
+        manifest: LoadoutManifest {
+            digest: Some(digest.clone()),
+            files: vec![LoadoutFileEntry {
+                path: "skills/s1/SKILL.md".to_owned(),
+                sha256: skill_hash.clone(),
+                size: skill_bytes.len() as u64,
+                mode: "0644".to_owned(),
+            }],
+            mcp_tools: Vec::new(),
+            builtin_tools: vec!["get_run_context".to_owned()],
+        },
+    };
+
+    let backend = DuplexTestBackend::new();
+    let emit_after_drop = Arc::new(Notify::new());
+    let emit_after_drop_hook = Arc::clone(&emit_after_drop);
+    let got_answer = Arc::new(Mutex::new(None::<String>));
+    let got_answer_hook = Arc::clone(&got_answer);
+
+    backend.set_hook(move |req| {
+        let emit_after_drop = Arc::clone(&emit_after_drop_hook);
+        let got_answer = Arc::clone(&got_answer_hook);
+        async move {
+            let _ = req.events.send(RawSessionEvent::simple(
+                "status",
+                json!({"step": "online-1"}),
+            ));
+            emit_after_drop.notified().await;
+            let _ = req.events.send(RawSessionEvent::simple(
+                "status",
+                json!({"step": "buffered-while-offline"}),
+            ));
+            let ans = req
+                .questions
+                .ask(Question {
+                    session_id: req.plan.session_id.clone(),
+                    question_id: "q-quic-1".to_owned(),
+                    text: "Proceed?".to_owned(),
+                    choices: vec!["yes".to_owned()],
+                    source: QuestionSource::AskOwner,
+                })
+                .await
+                .unwrap();
+            *got_answer.lock().unwrap() = Some(ans);
+            let tool_res = req
+                .forwarder
+                .call_tool(
+                    &req.plan.session_id,
+                    "call-quic-reconn",
+                    "get_run_context",
+                    json!({}),
+                )
+                .await
+                .expect("post-reconnect tool.call must use bumped epoch 2");
+            assert_eq!(tool_res.outcome, ToolCallOutcome::Ok);
+            Ok(RunSessionOutcome {
+                ai_credits: Some(0.5),
+                premium_requests: Some(1),
+            })
+        }
+    });
+
+    let session_manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+
+    let emit_after_drop_gw = Arc::clone(&emit_after_drop);
+    let digest_gw = digest.clone();
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_public_id;
+        let mut acked_seq: u64 = 0;
+
+        // --- Connection 1: offer lease, handle loadout/token/events, then drop QUIC stream ---
+        {
+            let conn = gateway.accept(&allow).await.unwrap();
+            let (mut send, recv) = conn.accept_stream().await.unwrap();
+            let mut reader = BufReader::new(recv);
+
+            let hello = read_frame(&mut reader).await.unwrap().unwrap();
+            let (hello_id, hello_params) = match hello {
+                JsonRpcMessage::Request { id, method, params } => {
+                    assert_eq!(method, METHOD_HELLO);
+                    (id, serde_json::from_value::<HelloParams>(params).unwrap())
+                }
+                other => panic!("expected hello, got {other:?}"),
+            };
+            assert_eq!(hello_params.engine_available, Some(true));
+            assert_eq!(hello_params.held_sessions.as_deref(), Some(&[][..]));
+
+            let welcome = JsonRpcMessage::response(
+                hello_id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 1,
+                    runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
+                    readopted_sessions: None,
+                },
+            )
+            .unwrap();
+            write_frame(&mut send, &welcome).await.unwrap();
+
+            // Offer lease from factory -> runner.
+            let offer = duplex_sample_offer("lease-q1", "sess-q1", &digest_gw);
+            let offer_req = JsonRpcMessage::request(100u64, METHOD_LEASE_OFFER, &offer).unwrap();
+            write_frame(&mut send, &offer_req).await.unwrap();
+
+            let mut saw_offer_accepted = false;
+            let mut saw_heartbeat_running = false;
+            while !(saw_offer_accepted && acked_seq >= 1 && saw_heartbeat_running) {
+                let frame = read_frame(&mut reader).await.unwrap().unwrap();
+                match frame {
+                    JsonRpcMessage::Response {
+                        id: JsonRpcId::Number(100),
+                        result,
+                    } => {
+                        let parsed: LeaseOfferResult = serde_json::from_value(result).unwrap();
+                        assert!(parsed.accepted);
+                        saw_offer_accepted = true;
+                    }
+                    JsonRpcMessage::Request { id, method, params } => {
+                        let reply = match method.as_str() {
+                            METHOD_LOADOUT_GET => JsonRpcMessage::response(id, &manifest).unwrap(),
+                            METHOD_BLOB_GET => {
+                                let req: BlobGetParams = serde_json::from_value(params).unwrap();
+                                assert_eq!(req.sha256, skill_hash);
+                                JsonRpcMessage::response(
+                                    id,
+                                    &BlobGetResult {
+                                        data_base64: STANDARD.encode(&skill_bytes),
+                                        total_size: skill_bytes.len() as u64,
+                                        eof: true,
+                                    },
+                                )
+                                .unwrap()
+                            }
+                            METHOD_TOKEN_GET => JsonRpcMessage::response(
+                                id,
+                                &TokenGetResult {
+                                    token: Zeroizing::new("gho_CLONE_TOK".to_owned()),
+                                    expires_in_secs: 3600,
+                                },
+                            )
+                            .unwrap(),
+                            METHOD_SESSION_STATE => {
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap()
+                            }
+                            METHOD_SESSION_EVENTS => {
+                                let ev: SessionEventsParams =
+                                    serde_json::from_value(params).unwrap();
+                                for item in ev.events {
+                                    acked_seq = acked_seq.max(item.seq);
+                                }
+                                JsonRpcMessage::response(id, &SessionEventsResult { acked_seq })
+                                    .unwrap()
+                            }
+                            METHOD_HEARTBEAT => {
+                                let hb: HeartbeatParams = serde_json::from_value(params).unwrap();
+                                assert_eq!(hb.engine_available, Some(true));
+                                if hb.running_sessions == Some(1) {
+                                    saw_heartbeat_running = true;
+                                }
+                                JsonRpcMessage::response(
+                                    id,
+                                    &HeartbeatResult {
+                                        ok: Some(true),
+                                        pairing_state: None,
+                                    },
+                                )
+                                .unwrap()
+                            }
+                            other => panic!("unexpected rpc on conn 1: {other}"),
+                        };
+                        write_frame(&mut send, &reply).await.unwrap();
+                    }
+                    other => panic!("unexpected frame on conn 1: {other:?}"),
+                }
+            }
+            // Drop connection 1 abruptly!
+            drop(send);
+            drop(reader);
+            drop(conn);
+        }
+
+        // Let active session buffer offline events & ask its question while disconnected.
+        emit_after_drop_gw.notify_waiters();
+
+        // --- Connection 2: verify `hello.heldSessions`, flush buffered events, deliver answer ---
+        let conn2 = gateway.accept(&allow).await.unwrap();
+        let (mut send2, recv2) = conn2.accept_stream().await.unwrap();
+        let mut reader2 = BufReader::new(recv2);
+
+        let hello2 = read_frame(&mut reader2).await.unwrap().unwrap();
+        let (hello2_id, hello2_params) = match hello2 {
+            JsonRpcMessage::Request { id, method, params } => {
+                assert_eq!(method, METHOD_HELLO);
+                (id, serde_json::from_value::<HelloParams>(params).unwrap())
+            }
+            other => panic!("expected reconnect hello, got {other:?}"),
+        };
+        let held = hello2_params
+            .held_sessions
+            .expect("hello2 must include heldSessions");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].lease_id, "lease-q1");
+        assert_eq!(held[0].epoch, 1);
+        assert_eq!(held[0].session_id, "sess-q1");
+        assert_eq!(held[0].last_acked_seq, acked_seq);
+
+        let welcome2 = JsonRpcMessage::response(
+            hello2_id,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 30,
+                runner_id: None,
+                capabilities: None,
+                gateway_addr: None,
+                readopted_sessions: Some(vec![ReadoptedSession {
+                    lease_id: "lease-q1".to_owned(),
+                    epoch: 2,
+                }]),
+            },
+        )
+        .unwrap();
+        write_frame(&mut send2, &welcome2).await.unwrap();
+
+        let mut saw_buffered_event = false;
+        let mut saw_tool_call = false;
+        let mut saw_git_pushed = false;
+        let mut saw_usage = false;
+        let mut saw_ended = false;
+        let mut answered_question = false;
+
+        while !saw_ended {
+            let frame = read_frame(&mut reader2).await.unwrap().unwrap();
+            match frame {
+                JsonRpcMessage::Request { id, method, params } => {
+                    // Every post-reconnect session RPC must use the bumped readoption epoch = 2.
+                    if method != METHOD_HEARTBEAT
+                        && params.get("epoch").and_then(|v| v.as_u64()) != Some(2)
+                    {
+                        let err = JsonRpcMessage::lease_not_current_error(
+                            Some(id),
+                            LeaseNotCurrentDetail::EpochStale,
+                            "Epoch stale on reconnected link",
+                        );
+                        write_frame(&mut send2, &err).await.unwrap();
+                        panic!(
+                            "post-reconnect {method} used stale epoch {:?} instead of 2",
+                            params.get("epoch")
+                        );
+                    }
+                    match method.as_str() {
+                        METHOD_SESSION_EVENTS => {
+                            let ev: SessionEventsParams = serde_json::from_value(params).unwrap();
+                            assert_eq!(ev.epoch, 2);
+                            for item in ev.events {
+                                if item.payload.get("step").and_then(|v| v.as_str())
+                                    == Some("buffered-while-offline")
+                                {
+                                    saw_buffered_event = true;
+                                }
+                                acked_seq = acked_seq.max(item.seq);
+                            }
+                            let reply =
+                                JsonRpcMessage::response(id, &SessionEventsResult { acked_seq })
+                                    .unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_TOOL_CALL => {
+                            let tc: ToolCallParams = serde_json::from_value(params).unwrap();
+                            assert_eq!(tc.epoch, 2);
+                            saw_tool_call = true;
+                            let reply = JsonRpcMessage::response(
+                                id,
+                                &ToolCallResult {
+                                    call_id: tc.call_id,
+                                    outcome: ToolCallOutcome::Ok,
+                                    code: None,
+                                    message: None,
+                                    content: Some(json!([{"type": "text", "text": "ok"}])),
+                                    structured_content: None,
+                                    result_blob: None,
+                                },
+                            )
+                            .unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_QUESTION_ASK => {
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                            if !answered_question {
+                                answered_question = true;
+                                let answer_req = JsonRpcMessage::request(
+                                    200u64,
+                                    METHOD_QUESTION_ANSWER,
+                                    &QuestionAnswerParams {
+                                        lease_id: "lease-q1".to_owned(),
+                                        epoch: 2,
+                                        session_id: "sess-q1".to_owned(),
+                                        question_id: "q-quic-1".to_owned(),
+                                        answer: "yes-quic".to_owned(),
+                                    },
+                                )
+                                .unwrap();
+                                write_frame(&mut send2, &answer_req).await.unwrap();
+                            }
+                        }
+                        METHOD_TOKEN_GET => {
+                            let reply = JsonRpcMessage::response(
+                                id,
+                                &TokenGetResult {
+                                    token: Zeroizing::new("gho_PUSH_TOK".to_owned()),
+                                    expires_in_secs: 3600,
+                                },
+                            )
+                            .unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_GIT_PUSHED => {
+                            saw_git_pushed = true;
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_USAGE_REPORT => {
+                            saw_usage = true;
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_SESSION_STATE => {
+                            if params.get("state").and_then(|v| v.as_str()) == Some("ended") {
+                                saw_ended = true;
+                            }
+                            let reply =
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        METHOD_HEARTBEAT => {
+                            let reply = JsonRpcMessage::response(
+                                id,
+                                &HeartbeatResult {
+                                    ok: Some(true),
+                                    pairing_state: None,
+                                },
+                            )
+                            .unwrap();
+                            write_frame(&mut send2, &reply).await.unwrap();
+                        }
+                        other => panic!("unexpected rpc on conn 2: {other}"),
+                    }
+                }
+                JsonRpcMessage::Response {
+                    id: JsonRpcId::Number(200),
+                    ..
+                } => {}
+                other => panic!("unexpected frame on conn 2: {other:?}"),
+            }
+        }
+
+        assert!(
+            saw_buffered_event,
+            "buffered offline event must flush on reconnect"
+        );
+        assert!(
+            saw_tool_call,
+            "post-reconnect tool.call must succeed with bumped epoch 2"
+        );
+        assert!(saw_git_pushed, "git.pushed must be sent");
+        assert!(saw_usage, "usage.report must be sent");
+        // Allow the QUIC reply frame for `session.state: ended` to be delivered before
+        // sending `CONNECTION_CLOSE` via `gateway.close()`.
+        sleep(Duration::from_millis(150)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+        Arc::clone(&session_manager),
+    ));
+
+    timeout(Duration::from_secs(15), gw_task)
+        .await
+        .expect("duplex reconnect test timed out")
+        .unwrap();
+
+    wait_until(Duration::from_secs(5), || async {
+        session_manager.telemetry().await.running_sessions == 0
+    })
+    .await;
+
+    assert_eq!(got_answer.lock().unwrap().as_deref(), Some("yes-quic"));
+    assert_eq!(backend.pushed.load(Ordering::SeqCst), 1);
+    assert!(
+        backend
+            .stopped
+            .lock()
+            .unwrap()
+            .contains(&"ctr-sess-q1".to_owned())
+    );
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn worker_routes_token_rotated_and_lease_revoke_and_aborts_on_runner_unpaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let digest = hex::encode(Sha256::digest(b"empty-loadout"));
+    let manifest = LoadoutGetResult {
+        digest: digest.clone(),
+        manifest: LoadoutManifest {
+            digest: Some(digest.clone()),
+            files: Vec::new(),
+            mcp_tools: Vec::new(),
+            builtin_tools: Vec::new(),
+        },
+    };
+
+    let backend = DuplexTestBackend::new();
+    let saw_refreshed = Arc::new(Notify::new());
+    let saw_refreshed_hook = Arc::clone(&saw_refreshed);
+    let entered_turn = Arc::new(Notify::new());
+    let entered_turn_hook = Arc::clone(&entered_turn);
+
+    backend.set_hook(move |mut req| {
+        let saw_refreshed = Arc::clone(&saw_refreshed_hook);
+        let entered_turn = Arc::clone(&entered_turn_hook);
+        async move {
+            entered_turn.notify_waiters();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = req.cancel.changed() => {
+                        return Err(BackendError::Aborted("cancelled".to_owned()));
+                    }
+                    Some(tok) = req.token_refresh_rx.recv() => {
+                        assert_eq!(tok.expose(), "ghu_ROTATED_LIVE");
+                        saw_refreshed.notify_waiters();
+                    }
+                }
+            }
+        }
+    });
+
+    let session_manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+
+    let entered_gw = Arc::clone(&entered_turn);
+    let saw_refreshed_gw = Arc::clone(&saw_refreshed);
+    let digest_gw = digest.clone();
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+
+        let hello = read_frame(&mut reader).await.unwrap().unwrap();
+        let hello_id = match hello {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("expected hello, got {other:?}"),
+        };
+        write_frame(
+            &mut send,
+            &JsonRpcMessage::response(
+                hello_id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 30,
+                    runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
+                    readopted_sessions: None,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        // Offer lease 1 -> rotate token -> revoke lease 1.
+        let offer1 = duplex_sample_offer("lease-r1", "sess-r1", &digest_gw);
+        write_frame(
+            &mut send,
+            &JsonRpcMessage::request(10u64, METHOD_LEASE_OFFER, &offer1).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mut sent_rotate = false;
+        let mut sent_revoke = false;
+        let mut saw_revoke_ok = false;
+
+        while !saw_revoke_ok {
+            tokio::select! {
+                _ = entered_gw.notified(), if !sent_rotate => {
+                    sent_rotate = true;
+                    write_frame(
+                        &mut send,
+                        &JsonRpcMessage::notification(
+                            METHOD_TOKEN_ROTATED,
+                            &TokenRotatedParams { kind: TokenRotatedKind::Copilot },
+                        ).unwrap(),
+                    ).await.unwrap();
+                }
+                _ = saw_refreshed_gw.notified(), if sent_rotate && !sent_revoke => {
+                    sent_revoke = true;
+                    write_frame(
+                        &mut send,
+                        &JsonRpcMessage::request(
+                            11u64,
+                            METHOD_LEASE_REVOKE,
+                            &LeaseRevokeParams {
+                                lease_id: "lease-r1".to_owned(),
+                                epoch: 1,
+                                reason: "stop".to_owned(),
+                            },
+                        ).unwrap(),
+                    ).await.unwrap();
+                }
+                frame = read_frame(&mut reader) => {
+                    let frame = frame.unwrap().unwrap();
+                    match frame {
+                        JsonRpcMessage::Request { id, method, params } => {
+                            let reply = match method.as_str() {
+                                METHOD_LOADOUT_GET => JsonRpcMessage::response(id, &manifest).unwrap(),
+                                METHOD_TOKEN_GET => {
+                                    let req: TokenGetParams = serde_json::from_value(params).unwrap();
+                                    let tok = if req.kind == TokenKind::Copilot && req.purpose == Some(TokenPurpose::Refresh) {
+                                        "ghu_ROTATED_LIVE"
+                                    } else {
+                                        "gho_CLONE_TOK"
+                                    };
+                                    JsonRpcMessage::response(
+                                        id,
+                                        &TokenGetResult {
+                                            token: Zeroizing::new(tok.to_owned()),
+                                            expires_in_secs: 3600,
+                                        },
+                                    ).unwrap()
+                                }
+                                METHOD_SESSION_STATE => JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap(),
+                                METHOD_SESSION_EVENTS => JsonRpcMessage::response(id, &SessionEventsResult { acked_seq: 1 }).unwrap(),
+                                other => panic!("unexpected rpc: {other}"),
+                            };
+                            write_frame(&mut send, &reply).await.unwrap();
+                        }
+                        JsonRpcMessage::Response { id: JsonRpcId::Number(11), .. } => {
+                            saw_revoke_ok = true;
+                        }
+                        JsonRpcMessage::Response { id: JsonRpcId::Number(10), .. } => {}
+                        other => panic!("unexpected frame: {other:?}"),
+                    }
+                }
+            }
+        }
+
+        // Offer lease 2, then push `runner.unpaired` -> must abort & clean up.
+        let offer2 = duplex_sample_offer("lease-r2", "sess-r2", &digest_gw);
+        write_frame(
+            &mut send,
+            &JsonRpcMessage::request(12u64, METHOD_LEASE_OFFER, &offer2).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mut sent_unpaired = false;
+        while !sent_unpaired {
+            tokio::select! {
+                _ = entered_gw.notified() => {
+                    sent_unpaired = true;
+                    write_frame(
+                        &mut send,
+                        &JsonRpcMessage::notification(METHOD_RUNNER_UNPAIRED, &json!({})).unwrap(),
+                    ).await.unwrap();
+                }
+                frame = read_frame(&mut reader) => {
+                    let frame = frame.unwrap().unwrap();
+                    if let JsonRpcMessage::Request { id, method, .. } = frame {
+                        let reply = match method.as_str() {
+                            METHOD_LOADOUT_GET => JsonRpcMessage::response(id, &manifest).unwrap(),
+                            METHOD_TOKEN_GET => JsonRpcMessage::response(
+                                id,
+                                &TokenGetResult {
+                                    token: Zeroizing::new("gho_CLONE_TOK".to_owned()),
+                                    expires_in_secs: 3600,
+                                },
+                            ).unwrap(),
+                            METHOD_SESSION_STATE => JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap(),
+                            METHOD_SESSION_EVENTS => JsonRpcMessage::response(id, &SessionEventsResult { acked_seq: 1 }).unwrap(),
+                            other => panic!("unexpected rpc during lease 2: {other}"),
+                        };
+                        write_frame(&mut send, &reply).await.unwrap();
+                    }
+                }
+            }
+        }
+
+        sleep(Duration::from_millis(150)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+        Arc::clone(&session_manager),
+    ));
+
+    timeout(Duration::from_secs(15), gw_task)
+        .await
+        .expect("revoke/unpair test timed out")
+        .unwrap();
+
+    wait_until(Duration::from_secs(5), || {
+        let status = Arc::clone(&status);
+        let session_manager = Arc::clone(&session_manager);
+        async move {
+            status.read().await.state == LinkState::Unpaired
+                && session_manager.telemetry().await.running_sessions == 0
+        }
+    })
+    .await;
+
+    assert_eq!(backend.pushed.load(Ordering::SeqCst), 0);
+    assert!(
+        backend
+            .stopped
+            .lock()
+            .unwrap()
+            .contains(&"ctr-sess-r1".to_owned())
+    );
+    assert!(
+        backend
+            .stopped
+            .lock()
+            .unwrap()
+            .contains(&"ctr-sess-r2".to_owned())
+    );
+    assert!(PairingRecord::load(dir.path()).unwrap().is_none());
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn inbound_revoke_applies_even_when_stream_drops_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let digest = hex::encode(Sha256::digest(b"revoke-eof-loadout"));
+    let manifest = LoadoutGetResult {
+        digest: digest.clone(),
+        manifest: LoadoutManifest {
+            digest: Some(digest.clone()),
+            files: Vec::new(),
+            mcp_tools: Vec::new(),
+            builtin_tools: Vec::new(),
+        },
+    };
+
+    let entered = Arc::new(Notify::new());
+    let entered_hook = Arc::clone(&entered);
+    let backend = DuplexTestBackend::new();
+    backend.set_hook(move |mut req| {
+        let entered = Arc::clone(&entered_hook);
+        async move {
+            entered.notify_waiters();
+            let _ = req.cancel.changed().await;
+            Err(BackendError::Aborted("revoked".to_owned()))
+        }
+    });
+    let session_manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+
+    let entered_gw = Arc::clone(&entered);
+    let digest_gw = digest.clone();
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+
+        let hello = read_frame(&mut reader).await.unwrap().unwrap();
+        let hello_id = match hello {
+            JsonRpcMessage::Request { id, method, .. } => {
+                assert_eq!(method, METHOD_HELLO);
+                id
+            }
+            other => panic!("expected hello, got {other:?}"),
+        };
+        write_frame(
+            &mut send,
+            &JsonRpcMessage::response(
+                hello_id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 30,
+                    runner_id: None,
+                    capabilities: None,
+                    gateway_addr: None,
+                    readopted_sessions: None,
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let offer = duplex_sample_offer("lease-drop-rev", "sess-drop-rev", &digest_gw);
+        write_frame(
+            &mut send,
+            &JsonRpcMessage::request(10u64, METHOD_LEASE_OFFER, &offer).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        loop {
+            tokio::select! {
+                _ = entered_gw.notified() => break,
+                frame = read_frame(&mut reader) => {
+                    if let Ok(Some(JsonRpcMessage::Request { id, method, .. })) = frame {
+                        let reply = match method.as_str() {
+                            METHOD_LOADOUT_GET => JsonRpcMessage::response(id, &manifest).unwrap(),
+                            METHOD_TOKEN_GET => JsonRpcMessage::response(
+                                id,
+                                &TokenGetResult {
+                                    token: Zeroizing::new("gho_CLONE_TOK".to_owned()),
+                                    expires_in_secs: 3600,
+                                },
+                            )
+                            .unwrap(),
+                            METHOD_SESSION_STATE => {
+                                JsonRpcMessage::response(id, &OkResult { ok: true }).unwrap()
+                            }
+                            METHOD_SESSION_EVENTS => {
+                                JsonRpcMessage::response(id, &SessionEventsResult { acked_seq: 1 })
+                                    .unwrap()
+                            }
+                            other => panic!("unexpected rpc: {other}"),
+                        };
+                        write_frame(&mut send, &reply).await.unwrap();
+                    }
+                }
+            }
+        }
+
+        // Write `lease.revoke` and IMMEDIATELY finish the QUIC stream (FIN right after the frame)
+        // without waiting for the response, triggering immediate stream EOF teardown on the
+        // runner. Keep the QUIC connection open briefly so the `lease.revoke + FIN` packet is
+        // delivered instead of being aborted in-flight by `CONNECTION_CLOSE`.
+        write_frame(
+            &mut send,
+            &JsonRpcMessage::request(
+                11u64,
+                METHOD_LEASE_REVOKE,
+                &LeaseRevokeParams {
+                    lease_id: "lease-drop-rev".to_owned(),
+                    epoch: 1,
+                    reason: "revoke-then-eof".to_owned(),
+                },
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let _ = send.finish();
+        drop(send);
+        drop(reader);
+        sleep(Duration::from_millis(250)).await;
+        drop(conn);
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+        Arc::clone(&session_manager),
+    ));
+
+    timeout(Duration::from_secs(15), gw_task)
+        .await
+        .expect("revoke-then-eof test timed out")
+        .unwrap();
+
+    wait_until(Duration::from_secs(5), || async {
+        session_manager.telemetry().await.running_sessions == 0
+    })
+    .await;
+
+    assert_eq!(backend.pushed.load(Ordering::SeqCst), 0);
+    assert!(
+        backend
+            .stopped
+            .lock()
+            .unwrap()
+            .contains(&"ctr-sess-drop-rev".to_owned())
+    );
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
 }

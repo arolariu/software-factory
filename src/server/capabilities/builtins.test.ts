@@ -127,9 +127,12 @@ describe('builtins disk-backed package loader', () => {
     }
 
     expect(builtInServer.name).toBe('software-factory');
-    expect(requiredTools.planner).toContain('submit_plan');
+    expect(builtInServer.declaredTools.map((tool) => tool.name)).toContain('ask_owner');
+    expect(builtInServer.declaredTools.map((tool) => tool.name)).toContain('submit_plan');
+    expect(builtInServer.declaredTools.map((tool) => tool.name)).toContain('submit_review');
+    expect(requiredTools.planner).toContain('get_run_context');
     expect(requiredTools.implementer).toContain('get_run_context');
-    expect(requiredTools.reviewer).toContain('submit_review');
+    expect(requiredTools.reviewer).toContain('get_run_context');
   });
 
   it('resolves explicit rootDir, compiled dist/agents layout, and repo agents fallback', () => {

@@ -193,7 +193,7 @@
 </script>
 
 <div class="skills-page">
-  <PageHeader title={pageTitles.skills} context="Save and compare skill versions, then preview them in a role’s default loadout.">
+  <PageHeader title={pageTitles.skills} context="Versioned playbooks mounted read-only at /loadout/skills on BYOC runs. Every save adds a version, and built-in skills are read-only.">
     {#snippet actions()}
       {#if !creating}
         <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
@@ -390,11 +390,11 @@
                   <div class="byoc-lanes">
                     <div class="lane lane-on">
                       <strong>BYOC Runner</strong>
-                      <span>Delivery to runner sessions is planned. Saving a loadout does not start a session.</span>
+                      <span>Mounts pinned skill folders read-only at <code>/loadout/skills</code> inside each runner container.</span>
                     </div>
                     <div class="lane lane-off">
                       <strong>GitHub &amp; Factory runtimes</strong>
-                      <span>Neither runtime loads your saved skills into issue runs.</span>
+                      <span>Neither runtime loads your saved skills into issue runs; no skill files are committed to target repos.</span>
                     </div>
                   </div>
                 </div>

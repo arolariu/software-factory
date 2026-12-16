@@ -9,8 +9,9 @@ related_targets: ["src/web/settings/SkillDetail.svelte","src/web/settings/SkillE
 
 Mode: operate. [Skills](../../src/web/settings/SkillsPage.svelte) at
 `/settings/skills` lets the owner inspect built-in playbooks and version custom
-skill bundles. Settings can preview them in role loadouts. No current run
-mounts these bundles.
+skill bundles. Settings previews them in role loadouts, and BYOC runs pin and
+mount them read-only under `/loadout/plugin`; GitHub-managed and factory-managed
+runs never mount owner skill bundles.
 
 ## Direction contract
 

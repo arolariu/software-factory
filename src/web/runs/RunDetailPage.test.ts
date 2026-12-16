@@ -2168,3 +2168,194 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
   expect(target.querySelector('#pending-visual-evidence textarea')).toBeNull();
   expect(target.querySelector('#pending-review-p1 textarea')).toBeNull();
 });
+
+it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQuestions answer cards', async () => {
+  class StubEventSource {
+    addEventListener() {}
+    close() {}
+  }
+  vi.stubGlobal('EventSource', StubEventSource);
+
+  const runnerId = '11111111-1111-4111-8111-111111111111';
+  const posts: { url: string; body: unknown; csrf: string | null }[] = [];
+  let questions: NonNullable<RunDetail['byocQuestions']> = [
+    {
+      id: 'q-choice',
+      leaseId: 'lease-1',
+      sessionRowId: 'sess-byoc-1',
+      question: 'Which migration strategy should I apply?',
+      choices: ['Expand and contract', 'In-place alter'],
+      state: 'open',
+      answer: null,
+      createdAt: '2026-12-14T10:02:00.000Z',
+      answeredAt: null,
+    },
+    {
+      id: 'q-free',
+      leaseId: 'lease-1',
+      sessionRowId: 'sess-byoc-1',
+      question: 'What timeout budget should the retry loop use?',
+      choices: null,
+      state: 'open',
+      answer: null,
+      createdAt: '2026-12-14T10:03:00.000Z',
+      answeredAt: null,
+    },
+    {
+      id: 'q-done',
+      leaseId: 'lease-1',
+      sessionRowId: 'sess-byoc-1',
+      question: 'Already answered question',
+      choices: null,
+      state: 'answered',
+      answer: 'Done',
+      createdAt: '2026-12-14T10:00:00.000Z',
+      answeredAt: '2026-12-14T10:01:00.000Z',
+    },
+  ];
+
+  const makeByocDetail = (): RunDetail => ({
+    ...sampleDetail,
+    runnerId,
+    byocQuestions: questions,
+    run: { ...sampleDetail.run, state: 'working', workMode: 'byoc' },
+    pull: null,
+    plan: null,
+    revisions: [],
+    pieces: [],
+    pendingItems: [],
+    sessions: [{
+      id: 'sess-byoc-1',
+      sessionId: 'byoc-sdk-1',
+      role: 'planner',
+      pieceId: null,
+      model: 'claude-opus-4.6',
+      state: 'waiting_for_user',
+      observedAt: '2026-12-14T10:02:00.000Z',
+      url: null,
+      usage: null,
+    }],
+  });
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-byoc' });
+    if (url.startsWith('/api/runs/run-43/activity')) {
+      return Response.json({
+        runId: 'run-43',
+        workMode: 'byoc',
+        live: true,
+        finalized: false,
+        mirrored: false,
+        sessions: [],
+        levelCounts: { error: 0, warn: 0, info: 1, debug: 0, trace: 0 },
+        events: [{
+          seq: 1,
+          eventId: 'byoc:1',
+          parentEventId: null,
+          pieceId: null,
+          sessionRowId: 'sess-byoc-1',
+          runtimeSource: 'byoc',
+          sdkType: 'assistant.message',
+          category: 'message',
+          level: 'info',
+          status: 'info',
+          title: 'Waiting on owner answer from BYOC runner',
+          occurredAt: '2026-12-14T10:02:00.000Z',
+          payload: {},
+        }],
+        firstSeq: 1,
+        nextSeq: 1,
+        hasEarlier: false,
+        hasMore: false,
+      });
+    }
+    const qMatch = /^\/api\/runs\/run-43\/questions\/([^/]+)\/answer$/.exec(url);
+    if (qMatch && init?.method === 'POST') {
+      const qId = decodeURIComponent(qMatch[1]!);
+      const body = JSON.parse(String(init.body)) as { answer: string };
+      posts.push({ url, body, csrf: new Headers(init.headers).get('X-CSRF-Token') });
+      questions = questions.map((q) => q.id === qId
+        ? { ...q, state: 'answered', answer: body.answer, answeredAt: '2026-12-14T10:04:00.000Z' }
+        : q);
+      return Response.json(questions.find((q) => q.id === qId)!);
+    }
+    return Response.json(makeByocDetail());
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  // Bound runner badge & BYOC mode text
+  await expect.element(page.getByText('BYOC', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Runner 11111111', { exact: true })).toBeVisible();
+
+  // Only open questions render as answer cards
+  await expect.element(page.getByText('Which migration strategy should I apply?')).toBeVisible();
+  await expect.element(page.getByText('What timeout budget should the retry loop use?')).toBeVisible();
+  await expect.element(page.getByText('Already answered question')).not.toBeInTheDocument();
+
+  // Quick-select choice button submits immediately with CSRF token
+  await page.getByRole('button', { name: 'Expand and contract', exact: true }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]).toEqual({
+    url: '/api/runs/run-43/questions/q-choice/answer',
+    body: { answer: 'Expand and contract' },
+    csrf: 'tok-byoc',
+  });
+  await expect.element(page.getByText('Answer sent to BYOC runner.')).toBeVisible();
+  await expect.element(page.getByText('Which migration strategy should I apply?')).not.toBeInTheDocument();
+
+  // Free-text answer form ignores whitespace-only submit, then submits trimmed reply
+  await page.getByLabelText('Your answer').fill('   ');
+  const qForm = target.querySelector('form.feedback-form') as HTMLFormElement;
+  qForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  expect(posts).toHaveLength(1);
+  await page.getByLabelText('Your answer').fill('  30 seconds max  ');
+  await page.getByRole('button', { name: 'Send answer', exact: true }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]).toEqual({
+    url: '/api/runs/run-43/questions/q-free/answer',
+    body: { answer: '30 seconds max' },
+    csrf: 'tok-byoc',
+  });
+  await expect.element(page.getByText('What timeout budget should the retry loop use?')).not.toBeInTheDocument();
+
+  // Activity tab streams live BYOC output
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+  await expect.element(page.getByText('Waiting on owner answer from BYOC runner')).toBeVisible();
+
+  // Sessions tab displays BYOC runner badge and Inspect activity button when session has no local detail
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+  await expect.element(page.getByText('BYOC runner', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Inspect activity', exact: true })).toBeVisible();
+
+  // Plan tab and Stop confirmation display BYOC-specific copy
+  await page.getByRole('tab', { name: /Plan/ }).click();
+  await expect.element(page.getByText(/BYOC runner planner writes plan\.md and adr\.md/)).toBeVisible();
+  await page.getByRole('button', { name: 'Stop run' }).click();
+  await expect.element(page.getByText(/cancels any active BYOC runner lease/)).toBeVisible();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await unmount(instance);
+
+  // BYOC planning copy (no PR yet) + BYOC plan_approval consequence copy
+  const byocPlanningDetail: RunDetail = {
+    ...sampleDetail,
+    runnerId,
+    run: { ...sampleDetail.run, state: 'planning', workMode: 'byoc' },
+    pull: null,
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(byocPlanningDetail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Running BYOC runner planner')).toBeVisible();
+  await expect.element(page.getByText('Approve starts a BYOC runner session to implement piece 1 of 2.')).toBeVisible();
+  await unmount(instance);
+
+  // Factory-managed plan_approval consequence copy
+  const factoryApprovalDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'awaiting_approval', workMode: 'factory_managed' },
+    pull: null,
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(factoryApprovalDetail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Approve starts a local Copilot SDK session to implement piece 1 of 2.')).toBeVisible();
+});

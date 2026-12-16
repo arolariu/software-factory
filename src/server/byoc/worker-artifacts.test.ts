@@ -66,6 +66,8 @@ function makeRunner(overrides?: Partial<RunnerRecord>): RunnerRecord {
     capacity: 2,
     runningSessions: 0,
     parkedSessions: 0,
+    engineAvailable: true,
+    copilotTokenLent: false,
     linkPath: 'direct',
     connectedAt: 1_700_000_001_000,
     lastHeartbeatAt: 1_700_000_002_000,

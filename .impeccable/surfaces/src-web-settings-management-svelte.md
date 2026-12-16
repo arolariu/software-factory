@@ -20,8 +20,11 @@ action is needed. Do not use amber for operational status. Keep identifiers,
 branches, tool names and keycaps in monospace.
 
 **STORY:** Inspect a connection, select one lifecycle phase and configure
-its model. Check the runtime prerequisites without losing those edits.
-Keep run defaults, role loadouts, team policy and runner settings separate.
+its model (with [loadout previews](../../src/web/settings/DefaultLoadouts.svelte)
+for planner, implementer and reviewer pinned into BYOC runs when started). Check
+the runtime prerequisites without losing those edits. Keep run defaults, role
+loadouts, team policy (`off`, `factory_managed` only, or `all` enabling
+GitHub-managed, factory-managed and BYOC) and runner settings separate.
 
 **FIRST VIEWPORT:** Attach `Connections`, `Agentic Runs` and `Managed Runtimes`
 to the sheet. Use a resizable phase index beside the active configuration,
@@ -42,15 +45,16 @@ Settings ledger. This replaces the four-tab design (`seed:1f1eb6ae02f32b3d`).
   with its own model. Do not offer `Match all to Planner`. Keep the work
   mode and role model save separate from the three
   [loadout previews](../../src/web/settings/DefaultLoadouts.svelte). Merger
-  is model-only. Tool counts are advisory. Saved loadouts are not mounted
-  by current issue runtimes.
+  is model-only. Tool counts are advisory. Saved loadouts are pinned into
+  BYOC runs at start (GitHub-managed and factory-managed runs ignore them).
 - Managed Runtimes has GitHub, Factory and BYOC sub-tabs. Keep permissions
   and cloud model restrictions visible. Keep host and local concurrency
   (1-8) distinct from the runner account limit (1-64). Show BYOC Setup
   inside BYOC, not as a fourth primary tab. Share the existing
   [Runners](src-web-settings-runnerspage-svelte.md) settings and behavior.
-  Pairing does not enable dispatch. Keep the three team policies and
-  frontend evidence requirement available.
+  BYOC dispatch requires Team runs set to `all`, an online paired runner
+  with an active Copilot grant, and a working container engine. Keep the
+  three team policies and frontend evidence requirement available.
 - The shell footer opens the shortcut dialog instead of Preferences. Preserve
   signed-out access, keyboard navigation, visible focus, unsaved fields,
   prior deep links, version conflicts and CSRF protection. Route old

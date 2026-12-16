@@ -4,6 +4,7 @@ import { page } from 'vitest/browser';
 import type {
   DefaultLoadouts, LoadoutPreview, McpServerDetail, McpServerRow, McpServerVersion, RolePreview, SkillRow, ToolDto, ToolListing,
 } from '../../shared/api/capability-schemas.js';
+import type { PluginRow } from '../../shared/api/plugin-schemas.js';
 import AppShell from '../AppShell.svelte';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../telemetry/bootstrap.js';
 
@@ -161,14 +162,32 @@ const sentry = detail(row('sentry', { target: 'https://mcp.sentry.dev' }), [remo
   acceptedListing: listing([tool('get_issue'), tool('search_events')]),
 });
 
+const plugin = (name: string, extra: Partial<PluginRow> = {}): PluginRow => ({
+  id: `${name}-id`,
+  name,
+  description: `About ${name}`,
+  sourceKind: 'authored',
+  archived: false,
+  latestVersion: 1,
+  treeHash: 'd'.repeat(64),
+  parts: { agents: 0, skills: 1, mcpServers: 0, docs: 0, scripts: 0, unsupported: 0 },
+  secrets: { total: 0, ready: 0 },
+  needsSecret: false,
+  hiddenCharacters: 0,
+  updatedAt: at,
+  ...extra,
+});
+const releaseKit = plugin('release-kit', { latestVersion: 2 });
+const securityPack = plugin('security-pack', { latestVersion: 1, hiddenCharacters: 3 });
+
 const factoryTool = (name: string) => ({ serverId: 'software-factory-id', name });
 const sentryTool = (name: string) => ({ serverId: 'sentry-id', name });
 const initial: DefaultLoadouts = {
   version: 3,
   roles: {
-    planner: { skills: ['factory-planner-id'], tools: [factoryTool('get_run_context'), factoryTool('submit_plan')] },
-    implementer: { skills: ['factory-implementer-id', 'factory-visual-evidence-id'], tools: [factoryTool('get_run_context')] },
-    reviewer: { skills: ['factory-reviewer-id'], tools: [factoryTool('get_run_context'), factoryTool('submit_review')] },
+    planner: { skills: ['factory-planner-id'], plugins: [], tools: [factoryTool('get_run_context'), factoryTool('submit_plan')] },
+    implementer: { skills: ['factory-implementer-id', 'factory-visual-evidence-id'], plugins: [], tools: [factoryTool('get_run_context')] },
+    reviewer: { skills: ['factory-reviewer-id'], plugins: [], tools: [factoryTool('get_run_context'), factoryTool('submit_review')] },
   },
 };
 const withRole = (loadouts: DefaultLoadouts, role: Role, entries: Partial<DefaultLoadouts['roles'][Role]>): DefaultLoadouts =>
@@ -200,16 +219,17 @@ const initialPreview: LoadoutPreview = {
 };
 const withPreview = (role: Role, preview: RolePreview): LoadoutPreview => ({ roles: { ...initialPreview.roles, [role]: preview } });
 
-interface Stores { skills?: SkillRow[]; servers?: McpServerDetail[]; loadouts?: DefaultLoadouts; preview?: LoadoutPreview }
+interface Stores { skills?: SkillRow[]; plugins?: PluginRow[]; servers?: McpServerDetail[]; loadouts?: DefaultLoadouts; preview?: LoadoutPreview }
 
-// The reads the section makes: the skills and active servers to choose from, each server's detail, the stored defaults and the
+// The reads the section makes: the skills, plugins, and active servers to choose from, each server's detail, the stored defaults and the
 // preview of what they resolve to.
 function stores({
-  skills = [plannerSkill, implementerSkill, visualEvidenceSkill, reviewerSkill, mergerSkill, conventions], servers = [factory, sentry],
+  skills = [plannerSkill, implementerSkill, visualEvidenceSkill, reviewerSkill, mergerSkill, conventions], plugins = [releaseKit], servers = [factory, sentry],
   loadouts = initial, preview = initialPreview,
 }: Stores = {}): Routes {
   return {
     'GET /api/settings/skills': () => json({ items: skills, nextCursor: null }),
+    'GET /api/settings/plugins': () => json({ items: plugins, nextCursor: null }),
     'GET /api/settings/mcp-servers': () => json({ items: servers.map((entry) => entry.server), nextCursor: null }),
     ...Object.fromEntries(servers.map((entry) => [`GET /api/settings/mcp-servers/${entry.server.id}`, () => json(entry)])),
     [`GET ${loadoutsUrl}`]: () => json(loadouts),
@@ -513,6 +533,7 @@ const moved = detail(row('moved', { target: 'https://moved.example', latestVersi
   [remote(2, 'https://moved.example'), remote(1, 'https://old.example')]);
 const troubledRoles: DefaultLoadouts['roles']['reviewer'] = {
   skills: ['factory-reviewer-id', 'release-notes-id', 'gone-id'],
+  plugins: [],
   tools: [
     factoryTool('get_run_context'), factoryTool('submit_review'), sentryTool('get_issue'), sentryTool('resolve_issue'),
     { serverId: 'legacy-id', name: 'search' }, { serverId: 'moved-id', name: 'fetch' }, { serverId: 'gone-id', name: 'lookup' },
@@ -520,6 +541,7 @@ const troubledRoles: DefaultLoadouts['roles']['reviewer'] = {
 };
 const troubled: Required<Stores> = {
   skills: [plannerSkill, implementerSkill, reviewerSkill, conventions],
+  plugins: [releaseKit],
   servers: [factory, sentry, moved],
   loadouts: withRole(initial, 'reviewer', troubledRoles),
   preview: withPreview('reviewer', rolePreview({
@@ -602,6 +624,7 @@ it('keeps held entries that are no longer offered, with their problems, until th
   expect(puts[0]?.version).toBe(3);
   expect(puts[0]?.roles.reviewer).toEqual({
     skills: ['factory-reviewer-id', 'gone-id'],
+    plugins: [],
     tools: [
       factoryTool('get_run_context'), factoryTool('submit_review'), sentryTool('get_issue'), sentryTool('resolve_issue'),
       { serverId: 'gone-id', name: 'lookup' }, { serverId: 'moved-id', name: 'fetch' },
@@ -850,9 +873,9 @@ it('keeps the rest of the settings working while the loadouts can\'t be read, an
 });
 
 it('says when there is nothing to choose and nothing to resolve', async () => {
-  const empty = { skills: [], tools: [] };
+  const empty = { skills: [], plugins: [], tools: [] };
   serve(stores({
-    skills: [], servers: [], loadouts: { version: 0, roles: { planner: empty, implementer: empty, reviewer: empty } },
+    skills: [], plugins: [], servers: [], loadouts: { version: 0, roles: { planner: empty, implementer: empty, reviewer: empty } },
     preview: { roles: { planner: rolePreview(), implementer: rolePreview(), reviewer: rolePreview() } },
   }));
   const root = mountSetup();
@@ -860,6 +883,7 @@ it('says when there is nothing to choose and nothing to resolve', async () => {
   for (const role of ['Planner', 'Implementer', 'Reviewer'] as const) {
     await selectRole(role);
     await expect.element(roleGroup(role).getByText('No skills to choose from.')).toBeVisible();
+    await expect.element(roleGroup(role).getByText('No plugins to choose from.')).toBeVisible();
     await expect.element(roleGroup(role).getByText('No tools to choose from.')).toBeVisible();
   }
   await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
@@ -867,7 +891,8 @@ it('says when there is nothing to choose and nothing to resolve', async () => {
   for (const label of ['Planner', 'Implementer', 'Reviewer']) {
     const resolved = resolvedRole(root, label);
     expect(texts(resolved, '.status, .chip')).toEqual(['Ready']);
-    expect(['Skills', 'Tools', 'Secrets'].map((name) => term(resolved, name)?.textContent?.trim())).toEqual(['None', 'None', 'None']);
+    expect(['Skills', 'Plugins', 'Tools', 'Secrets'].map((name) => term(resolved, name)?.textContent?.trim()))
+      .toEqual(['None', 'None', 'None', 'None']);
   }
 });
 
@@ -894,4 +919,137 @@ it('surfaces a failed preview without a save toast and ignores rejections after 
   cleanup = undefined;
   pendingPreview.reject(new DOMException('aborted', 'AbortError'));
   await pendingPreview.promise.catch(() => {});
+});
+
+it('renders per-role plugin picker, saves plugins in PUT /api/copilot/default-loadouts, and displays PLUGIN_ARCHIVED, PLUGIN_MISSING, and LOCAL_MCP_UNSUPPORTED problems', async () => {
+  const localDocs = detail(
+    row('local-docs', { transport: 'local', target: '["local-docs-mcp"]' }),
+    [local('local-docs-mcp', ['read_doc'])],
+  );
+  const puts: DefaultLoadouts[] = [];
+  const loadoutsWithIssues = withRole(
+    withRole(initial, 'planner', {
+      plugins: ['release-kit-id', 'archived-kit-id', 'missing-kit-id'],
+    }),
+    'implementer',
+    {
+      plugins: [],
+      tools: [factoryTool('get_run_context'), { serverId: 'local-docs-id', name: 'read_doc' }],
+    },
+  );
+  const previewWithIssues: LoadoutPreview = {
+    roles: {
+      ...initialPreview.roles,
+      planner: rolePreview({
+        ready: false,
+        skills: [resolvedSkill(plannerSkill)],
+        plugins: [
+          { pluginId: 'release-kit-id', name: 'release-kit', version: 2, treeHash: 'd'.repeat(64), hiddenCharacters: 0 },
+          { pluginId: 'archived-kit-id', name: 'archived-kit', version: 1, treeHash: 'e'.repeat(64), hiddenCharacters: 1 },
+          { pluginId: 'missing-kit-id', name: 'missing-kit-id', version: null, treeHash: null, hiddenCharacters: 0 },
+        ],
+        tools: [required('get_run_context'), required('submit_plan')],
+        problems: [
+          { code: 'PLUGIN_ARCHIVED', subject: 'archived-kit' },
+          { code: 'PLUGIN_MISSING', subject: 'missing-kit-id' },
+        ],
+      }),
+      implementer: rolePreview({
+        ready: false,
+        skills: [resolvedSkill(implementerSkill)],
+        plugins: [],
+        tools: [required('get_run_context'), resolvedTool('local-docs', 'read_doc')],
+        problems: [
+          { code: 'LOCAL_MCP_UNSUPPORTED', subject: 'local-docs' },
+        ],
+      }),
+    },
+  };
+
+  serve({
+    ...stores({
+      plugins: [releaseKit, securityPack],
+      servers: [factory, sentry, localDocs],
+      loadouts: loadoutsWithIssues,
+      preview: previewWithIssues,
+    }),
+    [`PUT ${loadoutsUrl}`]: (body) => {
+      puts.push(body as DefaultLoadouts);
+      return json({ ...(body as DefaultLoadouts), version: 4 });
+    },
+  });
+  const root = mountSetup();
+
+  // Planner role shows active and held-problem plugins
+  const pluginsGroup = roleGroup('Planner').getByRole('group', { name: 'Plugins', exact: true });
+  await expect.element(pluginsGroup).toBeVisible();
+  await expect.element(choice('Planner', 'release-kit')).toBeChecked();
+  await expect.element(choice('Planner', 'release-kit')).toHaveAccessibleName('release-kit v2');
+  await expect.element(choice('Planner', 'security-pack')).not.toBeChecked();
+  await expect.element(choice('Planner', 'security-pack')).toHaveAccessibleName('security-pack v1 3 hidden characters');
+  await expect.element(choice('Planner', 'archived-kit')).toBeChecked();
+  await expect.element(choice('Planner', 'archived-kit')).toHaveAccessibleDescription('Plugin archived-kit is archived.');
+  await expect.element(choice('Planner', 'missing-kit-id')).toBeChecked();
+  await expect.element(choice('Planner', 'missing-kit-id')).toHaveAccessibleDescription('Plugin missing-kit-id no longer exists.');
+
+  // Implementer shows LOCAL_MCP_UNSUPPORTED problem inline on the held local MCP tool
+  await selectRole('Implementer');
+  await expect.element(toolChoice('Implementer', 'local-docs', 'read_doc')).toHaveAccessibleDescription(
+    'Local MCP server local-docs is not supported on BYOC.',
+  );
+
+  // Preview resolved loadouts renders all three problem sentences and resolved Plugins
+  await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
+  await expect.element(page.getByRole('region', { name: 'Resolved loadouts' })).toBeVisible();
+  const plannerResolved = resolvedRole(root, 'Planner');
+  expect(texts(plannerResolved, '.problems li')).toEqual([
+    'Plugin archived-kit is archived.',
+    'Plugin missing-kit-id no longer exists.',
+  ]);
+  expect(entries(term(plannerResolved, 'Plugins'))).toEqual([
+    'release-kit v2',
+    'archived-kit v1 1 hidden character',
+    'missing-kit-id',
+  ]);
+  const implementerResolved = resolvedRole(root, 'Implementer');
+  expect(texts(implementerResolved, '.problems li')).toEqual([
+    'Local MCP server local-docs is not supported on BYOC.',
+  ]);
+
+  // Toggle plugins on Planner and save: PUT body carries updated plugins array
+  await selectRole('Planner');
+  await choice('Planner', 'archived-kit').click();
+  await choice('Planner', 'missing-kit-id').click();
+  await choice('Planner', 'security-pack').click();
+  await save();
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]?.roles.planner.plugins).toEqual(['release-kit-id', 'security-pack-id']);
+});
+
+it('explains refused plugin loadout field errors for PLUGIN_ARCHIVED and PLUGIN_MISSING', async () => {
+  const recordLog = await enableTelemetryLogSpy();
+  serve({
+    ...stores({ plugins: [releaseKit, securityPack] }),
+    [`PUT ${loadoutsUrl}`]: () => problem(422, 'INVALID_LOADOUT', {
+      fields: [
+        { field: 'roles.planner.plugins[0]', code: 'PLUGIN_ARCHIVED' },
+        { field: 'roles.planner.plugins[1]', code: 'PLUGIN_MISSING' },
+      ],
+    }),
+  });
+  mountSetup();
+  await choice('Planner', 'release-kit').click();
+  await choice('Planner', 'security-pack').click();
+  await save();
+  const alert = region().getByRole('alert');
+  await expect.element(alert).toMatchTextContent(refused);
+  expect(texts(alert.element(), 'li')).toEqual([
+    'Planner · release-kit: This plugin is archived. Restore it in Plugins, or untick it.',
+    'Planner · security-pack: This plugin no longer exists.',
+  ]);
+  expect(recordLog).toHaveBeenCalledWith(expect.objectContaining({
+    level: 'error',
+    event: 'UI_SETTINGS_SAVE_FAILED',
+    attrs: { 'ui.component': 'DefaultLoadouts' },
+  }));
 });

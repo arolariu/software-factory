@@ -753,3 +753,42 @@ it('covers sessions/usd/runs metrics, multi-segment timelines, sankey overflow, 
   );
   await expect.element(page.getByText('No attributed model sessions recorded in this period.')).toBeVisible();
 });
+
+it('renders BYOC-only buckets in the "By runtime" timeline series with runs, sessions, and credits', async () => {
+  const byocBucket = {
+    id: '2026-12-12',
+    label: 'Dec 12',
+    shortLabel: 'Dec 12',
+    startAt: '2026-12-12T00:00:00.000Z',
+    endAt: '2026-12-13T00:00:00.000Z',
+    partial: false,
+    credits: 9.5,
+    sessions: 3,
+    runs: 2,
+    measuredRuns: 2,
+    unmeasuredSessions: 0,
+    byStage: [{ stage: 'implementation' as const, credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
+    byModel: [{ model: 'gpt-5', credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
+    byRuntime: [{ workMode: 'byoc' as const, credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
+  };
+  const byocOnlySummary: InsightsSummary = {
+    ...summary,
+    runtimes: [{ workMode: 'byoc', runs: 2, measuredRuns: 2, sessions: 3, credits: 9.5, unmeasuredSessions: 0 }],
+    timeline: [byocBucket],
+  };
+
+  render(byocOnlySummary, vi.fn(), null, { metric: 'credits' });
+  const tl = page.getByRole('region', { name: 'Spend & activity over time' });
+  await tl.getByRole('button', { name: 'By runtime' }).click();
+  await expect.element(tl.getByText('BYOC')).toBeVisible();
+  const segments = tl.element().querySelectorAll('rect.bar-seg');
+  expect(segments.length).toBeGreaterThan(0);
+
+  await unmount(instance!);
+  instance = undefined;
+  render(byocOnlySummary, vi.fn(), null, { metric: 'runs' });
+  const tlRuns = page.getByRole('region', { name: 'Spend & activity over time' });
+  await tlRuns.getByRole('button', { name: 'By runtime' }).click();
+  await expect.element(tlRuns.getByText('BYOC')).toBeVisible();
+  expect(tlRuns.element().querySelectorAll('rect.bar-seg').length).toBeGreaterThan(0);
+});

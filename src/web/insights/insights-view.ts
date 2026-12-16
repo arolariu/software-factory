@@ -147,11 +147,13 @@ export const stageColors: Record<string, string> = {
 export const runtimeNames: Record<string, string> = {
   github_managed: 'GitHub-managed',
   factory_managed: 'Factory-managed',
+  byoc: 'BYOC',
 };
 
 export const runtimeColors: Record<string, string> = {
   github_managed: '#413a9d',
   factory_managed: '#2f5fa7',
+  byoc: '#2456a5',
 };
 
 const modelPalette = ['#413a9d', '#2f5fa7', '#5a6a8a', '#2f7d4a', '#7c74d6'] as const;

@@ -21,6 +21,7 @@ pub mod policy;
 pub mod protocol;
 pub mod service;
 pub mod session;
+pub mod session_manager;
 pub mod settings;
 pub mod ticket;
 pub mod token;

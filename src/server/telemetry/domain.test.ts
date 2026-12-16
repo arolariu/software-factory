@@ -389,6 +389,9 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
     expect(domainOperations).toContain('byoc.gateway.spawn');
     expect(domainOperations).toContain('byoc.gateway.restart');
     expect(domainOperations).toContain('byoc.artifact.publish');
+    expect(domainOperations).toContain('byoc.lease');
+    expect(domainOperations).toContain('byoc.token');
+    expect(domainOperations).toContain('byoc.mcp_call');
     expect(domainOperations).toContain('capability.operation');
     expect(domainOperations).toContain('mcp.list_tools');
     expect(domainOperations).toContain('capability.ai_generate');

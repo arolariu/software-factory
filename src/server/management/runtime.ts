@@ -14,6 +14,7 @@ import { createConfiguredPortal } from '../identity/portal.js';
 import { createRunnerCopilotGrantStore } from '../identity/runner-grants.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubDeviceFlow } from '../identity/device-flow.js';
+import { createMcpGateway, type McpGateway } from '../mcp-gateway/module.js';
 import { createAuthorizationService } from './authorization.js';
 import { createManagementSettings } from './settings.js';
 import { createSetupStore } from './setup.js';
@@ -104,9 +105,22 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         db, vault, release: options.release ?? 'development', agentsGitDir: join(dataDir, 'agents-git'),
       })
       : undefined;
+    let byocRef: ByocModule | undefined;
+    let mcpGatewayRef: McpGateway | undefined;
     // Team runs follow the owner's setting; the cloud trial never serves them.
     const teamRuns = settings && !trialTarget
-      ? { settings: settings.teamRuns, workspacesRoot: join(dataDir, 'workspaces') }
+      ? {
+        settings: settings.teamRuns,
+        workspacesRoot: join(dataDir, 'workspaces'),
+        ...(stores && {
+          byoc: {
+            byoc: () => byocRef,
+            mcpGateway: () => mcpGatewayRef,
+            loadouts: stores.loadouts,
+            runLoadouts: stores.runLoadouts,
+          },
+        }),
+      }
       : undefined;
     const configured = githubClientId ? createConfiguredPortal(db, { origin, registry }, vault, cursorKey, fetchWhileOpen, inspectCopilot,
       trialTarget && { approvedTarget: trialTarget }, teamRuns,
@@ -116,6 +130,18 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
       db, vault, setup, registry, identity: configured.identity, transport: configured.transport, device,
       repositoryAllowed: settings.repositoryAllowed, copilotEnabled,
     }) : undefined;
+    const byocBridge = configured?.byocBridge;
+    const mcpGateway: McpGateway | undefined = configured && stores && settings && !trialTarget
+      ? createMcpGateway({
+        runLoadouts: stores.runLoadouts,
+        servers: stores.servers,
+        isRunActive: (runId) => byocBridge?.isRunActive(runId) ?? false,
+        auditSink: { record: (entry) => byocRef?.recordToolAudit(entry) },
+        onToolChanged: (runId, serverName, diff) => byocBridge?.onToolChanged(runId, serverName, diff),
+        onToolActivity: (entry) => byocBridge?.onToolActivity(entry),
+      })
+      : undefined;
+    mcpGatewayRef = mcpGateway;
     const byoc: ByocModule | undefined = configured && settings && githubClientId && !trialTarget ? (() => {
       const portalRegistration = registry.registration('github.com', 'portal');
       const resolveIdentity = db.prepare<[string, string, string, string, string], { id: string }>(
@@ -144,10 +170,18 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
           resolveIdentity.get(userId, host, `portal:${host}`, subject, host)?.id ?? null,
         branches: configured.artifactBranches,
         artifacts: configured.artifactGitHub,
+        ...(stores ? { runLoadouts: stores.runLoadouts } : {}),
+        ...(mcpGateway ? { mcpGateway } : {}),
+        ...(byocBridge ? {
+          verifyRepositoryAccess: byocBridge.verifyRepositoryAccess,
+          reservePushBranch: byocBridge.reservePushBranch,
+          runPorts: byocBridge.runPorts,
+        } : {}),
         ...(options.gatewaySpawn !== undefined ? { spawn: options.gatewaySpawn } : {}),
         fetcher: fetchWhileOpen,
       });
     })() : undefined;
+    byocRef = byoc;
     const generateSkill = configured ? createSkillGenerator({
       async token(requester) {
         const account = configured.identity.copilotLaunchAccount(requester);
@@ -189,6 +223,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         stop();
         await pending;
         await byoc?.close();
+        mcpGateway?.closeAll();
         if (configured) await configured.close();
         else { cursorKey.fill(0); vault.close(); }
       },

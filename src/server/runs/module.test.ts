@@ -5,6 +5,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import { TokenBrokerError } from '../byoc/token-broker.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
@@ -476,9 +477,9 @@ it('offers only the enabled catalog models, and saves run defaults', async () =>
   expect(options.models).toEqual({
     availability: { available: true },
     items: [
-      { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: ['github_managed', 'factory_managed'] },
+      { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: ['github_managed', 'factory_managed', 'byoc'] },
       { id: 'claude-sonnet-4', name: 'CLAUDE-SONNET-4', family: 'anthropic', supportedEfforts: [],
-        workModes: ['github_managed', 'factory_managed'] },
+        workModes: ['github_managed', 'factory_managed', 'byoc'] },
     ],
   });
   expect(catalog).toHaveBeenCalledWith(alice, 'copilot');
@@ -2447,6 +2448,637 @@ it('exposes activity and activityStream on runs.port for both factory_managed an
   expect(onClose2).toHaveBeenCalledOnce();
 });
 
+it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions, tool audit/changes, and runner loss) through createRuns', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const runnerId = '11111111-1111-4111-8111-111111111111';
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerId}','alice','dev-box','pk-1','linux','x64','1.0.0',1,'paired',1,2,1,1);
+  `);
+  const clock = { now: 500_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const answeredRecord = {
+    id: 'q-1', runId: '', leaseId: 'lease-1', sessionRowId: '', question: 'Continue?',
+    choices: ['Yes', 'No'], state: 'answered' as const, answer: 'Yes', delivered: true,
+    createdAt: 500_000, answeredAt: 500_100,
+  };
+  const leasesById = new Map<string, { sessionRowId: string }>();
+  const fakeByoc = {
+    availableRunnersForRun: vi.fn(() => [{
+      id: runnerId, name: 'dev-box', online: true, linkPath: 'direct' as const,
+      capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true,
+      state: 'paired' as const, copilotGrantState: 'active' as const,
+    }]),
+    enqueueLease: vi.fn(),
+    getLease: vi.fn((leaseId: string) => leasesById.get(leaseId) ?? null),
+    getActiveLeaseForSession: vi.fn(() => null),
+    revokeRunLeases: vi.fn(async () => {}),
+    listOpenQuestions: vi.fn(() => []),
+    answerQuestion: vi.fn((_req, runId, _qId, answer) => ({ ...answeredRecord, runId, answer })),
+  };
+  const fakeMcp = { closeForRun: vi.fn() };
+  const pinForRun = vi.fn(() => ({
+    planner: { digest: 'd-plan' },
+    implementer: { digest: 'd-impl' },
+    reviewer: { digest: 'd-rev' },
+  }));
+
+  const runs = createRuns({
+    db,
+    options: {
+      settings: () => offered,
+      byoc: {
+        byoc: () => fakeByoc as unknown as import('../byoc/module.js').ByocModule,
+        mcpGateway: () => fakeMcp,
+        runLoadouts: { pinForRun, getDigest: () => 'd-plan' },
+      },
+    },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity: {
+      repositoryContext: (id) => (id === 'conn' ? connection : undefined),
+      readGrant: () => 'valid',
+      readTokens: async () => ({ accessToken: 'repo-access-token-test' }),
+      readCopilotToken: async () => 'copilot-token-unused',
+      copilotLaunchAccount: () => ({ id: 'copilot', identityId: 'identity' }),
+      copilotAccounts: () => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    now: () => clock.now,
+  });
+
+  const runId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+    title: 'BYOC wired run', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'byoc', runnerId,
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  const sess = store.addSession({
+    runId, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: fakeBaseMainSha, pendingTurnId: 'planner_initial',
+  });
+  store.addLocalTurn({ sessionRowId: sess.id, runId, passKind: 'planner_initial', baseSha: fakeBaseMainSha });
+
+  const bridge = runs.byocBridge;
+  expect(bridge.isRunActive(runId)).toBe(true);
+  // ADR 0022: verifyRepositoryAccess checks ownership/connection access without reading or lending the owner connection grant.
+  expect(() => bridge.verifyRepositoryAccess({
+    leaseId: 'lease-1', runId, epoch: 1, sessionId: sess.id, branchName: 'factory/issue-42-abcd1234', pushBranch: true,
+  })).not.toThrow();
+
+  const headSha = 'a'.repeat(40);
+  leasesById.set('lease-1', { sessionRowId: sess.id });
+  bridge.reservePushBranch({ runId, leaseId: 'lease-1', branch: 'factory/issue-42-abcd1234', headSha });
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${headSha}`)).toMatchObject({
+    state: 'in_flight',
+    pieceId: null,
+  });
+
+  // Piece-scoped push resolves pieceId from the lease's sessionRowId consistently with confirmPush
+  store.createPieces(runId, plan);
+  const implSess = store.addSession({
+    runId, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: fakeBaseMainSha, pendingTurnId: 'implement_piece',
+  });
+  leasesById.set('lease-piece-1', { sessionRowId: implSess.id });
+  const pieceSha = 'b'.repeat(40);
+  bridge.reservePushBranch({ runId, leaseId: 'lease-piece-1', branch: 'factory/issue-42-abcd1234', headSha: pieceSha });
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${pieceSha}`)).toMatchObject({
+    state: 'in_flight',
+    pieceId: 'p1',
+  });
+
+  // Unsettled ('uncertain' or 'failed') push_branch effects must throw TokenBrokerError instead of permitting blind retry
+  const pieceEffect = effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${pieceSha}`)!;
+  effects.uncertain(pieceEffect.id, 'PROVIDER_ERROR');
+  expect(() => bridge.reservePushBranch({
+    runId, leaseId: 'lease-piece-1', branch: 'factory/issue-42-abcd1234', headSha: pieceSha,
+  })).toThrow(new TokenBrokerError('PROVIDER_ERROR', 'Push branch effect is unsettled and cannot be retried blindly.'));
+
+  const failedSha = 'c'.repeat(40);
+  const failedEff = effects.reserve({
+    runId, pieceId: 'p1', kind: 'push_branch', subject: `push:factory/issue-42-abcd1234:${failedSha}`, generation: 1,
+  });
+  effects.begin(failedEff.id);
+  effects.fail(failedEff.id, 'PROVIDER_ERROR');
+  expect(() => bridge.reservePushBranch({
+    runId, leaseId: 'lease-piece-1', branch: 'factory/issue-42-abcd1234', headSha: failedSha,
+  })).toThrow(new TokenBrokerError('PROVIDER_ERROR', 'Push branch effect is unsettled and cannot be retried blindly.'));
+
+  // BYOC runs are excluded from cross-device branch snapshot serialization and backfill
+  expect(runs.serializeRunForBranch(runId)).toBeNull();
+  expect(store.listRunsPendingBackfill()).toEqual([]);
+
+  bridge.runPorts.confirmPush!({
+    runId, leaseId: 'lease-1', sessionRowId: sess.id,
+    branch: 'factory/issue-42-abcd1234', baseSha: fakeBaseMainSha, headSha, changedFiles: [],
+  });
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${headSha}`)?.state).toBe('confirmed');
+  // Confirmed push effect returns idempotently on subsequent reservePushBranch calls
+  expect(() => bridge.reservePushBranch({
+    runId, leaseId: 'lease-1', branch: 'factory/issue-42-abcd1234', headSha,
+  })).not.toThrow();
+  expect(store.localTurn(sess.id)!.resultSha).toBe(headSha);
+
+  const ctx = bridge.runPorts.getRunContext!(runId, sess.id, 'planner');
+  expect(ctx).toMatchObject({ runId, parentIssueNumber: 42, role: 'planner' });
+
+  bridge.runPorts.recordProgress!(runId, sess.id, 'Halfway done');
+  bridge.runPorts.recordFinding!(runId, sess.id, { path: 'src/a.ts', summary: 'Watch nulls', suggestion: 'Guard null' });
+  bridge.runPorts.appendSessionEvent!({
+    runId, sessionRowId: sess.id, seq: 1, kind: 'assistant_message', payload: { text: 'hello' }, occurredAt: clock.now,
+  });
+  // SDK-normalized BYOC event (with sdkType/eventId/parentEventId) + idempotent reconnect dedup on seq
+  bridge.runPorts.appendSessionEvent!({
+    runId, sessionRowId: sess.id, seq: 2, kind: 'tool_start',
+    sdkType: 'tool.execution_start', eventId: 'ev-byoc-2', parentEventId: 'sub-1',
+    payload: { toolCallId: 'tc-byoc-1', toolName: 'view' }, occurredAt: clock.now,
+  });
+  bridge.runPorts.appendSessionEvent!({
+    runId, sessionRowId: sess.id, seq: 2, kind: 'tool_start',
+    sdkType: 'tool.execution_start', eventId: 'ev-byoc-2', parentEventId: 'sub-1',
+    payload: { toolCallId: 'tc-byoc-1', toolName: 'view' }, occurredAt: clock.now,
+  });
+  bridge.runPorts.recordUsage!({
+    runId, sessionRowId: sess.id, role: 'planner', aiCredits: 1.5, premiumRequests: 2, source: 'sdk',
+  });
+  bridge.onToolChanged(runId, 'docs-mcp', { added: [], removed: [], changed: ['search'] });
+  bridge.onToolActivity({
+    id: 'audit-1', runId, sessionRowId: sess.id, role: 'planner', serverId: 'srv-1',
+    toolName: 'docs__search', outcome: 'ok', errorCode: null, durationMs: 42,
+    requestBytes: 20, responseBytes: 100, occurredAt: clock.now,
+  });
+  bridge.runPorts.onQuestionAsked!({
+    id: 'q-1', runId, leaseId: 'lease-1', sessionRowId: sess.id,
+    question: 'Continue?', choices: ['Yes', 'No'], state: 'open', answer: null,
+    delivered: false, createdAt: clock.now, answeredAt: null,
+  });
+  const ans = await runs.port.answerQuestion!(alice, runId, 'q-1', { answer: 'Yes' });
+  expect(ans.state).toBe('answered');
+  expect(ans.answer).toBe('Yes');
+
+  bridge.runPorts.onLeaseChanged!({
+    id: 'lease-1', runId, sessionRowId: sess.id, runnerId, epoch: 1, role: 'planner', passKind: 'planner_initial',
+    state: 'completed', offer: {} as never, lastAckedSeq: 1, resultSha: headSha,
+    errorCode: null, errorCategory: null, errorNote: null, consecutiveDeclines: 0,
+    offeredAt: clock.now, acceptedAt: clock.now, lapsedAt: null, lapseDeadlineAt: null,
+    endedAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+  });
+  expect(store.localTurn(sess.id)!.status).toBe('completed');
+
+  bridge.runPorts.onRunnerLost!(runId, runnerId, ['lease-1']);
+  expect(store.run(runId)).toMatchObject({ state: 'needs_recovery', attentionCode: 'RUNNER_LOST' });
+
+  const activitySnap = await runs.port.activity!(alice, runId, { minLevel: 'trace' });
+  expect(activitySnap.events.length).toBeGreaterThanOrEqual(5);
+  expect(activitySnap.events.filter((e) => e.sdkType === 'tool.execution_start')).toHaveLength(1);
+  expect(activitySnap.events.find((e) => e.sdkType === 'tool.execution_start')).toMatchObject({
+    runtimeSource: 'byoc',
+    category: 'tool',
+    status: 'running',
+  });
+  expect(activitySnap.events.some((e) => e.sdkType === 'byoc.assistant_message' && e.runtimeSource === 'byoc')).toBe(true);
+});
+
+it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, and answerQuestion guards', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const runnerDefault = '11111111-1111-4111-8111-111111111111';
+  const runnerAlt = '22222222-2222-4222-8222-222222222222';
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerDefault}','alice','dev-box','pk-1','linux','x64','1.0.0',1,'paired',1,2,1,1);
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerAlt}','alice','alt-box','pk-2','linux','x64','1.0.0',1,'paired',0,2,1,1);
+  `);
+  const clock = { now: 600_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  ports.state.issues.push(
+    { ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' },
+    { ...ports.state.issues[0]!, number: 44, id: '100044', url: 'https://github.com/org/repo/issues/44' },
+    { ...ports.state.issues[0]!, number: 45, id: '100045', url: 'https://github.com/org/repo/issues/45' },
+  );
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+
+  let grantState: 'valid' | 'denied' = 'valid';
+  let tokenExpiresAt: number | undefined = 999_999;
+  let byocAvailable = true;
+  let digestValue: string | null = 'digest-plan-v1';
+  let runnersList: Array<{
+    id: string; name: string; online: boolean; linkPath: 'direct' | 'relay' | null;
+    capacity: number; runningSessions: number; engineAvailable: boolean; isDefault: boolean;
+    state: 'paired' | 'needs_copilot' | 'unpaired'; copilotGrantState: 'active' | 'none' | 'needs_reauth';
+  }> = [
+    {
+      id: runnerDefault, name: 'dev-box', online: true, linkPath: 'direct',
+      capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true,
+      state: 'paired', copilotGrantState: 'active',
+    },
+    {
+      id: runnerAlt, name: 'alt-box', online: true, linkPath: 'relay',
+      capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: false,
+      state: 'paired', copilotGrantState: 'active',
+    },
+  ];
+  const activeLeasesBySession = new Map<string, import('../byoc/leases.js').ByocLeaseRecord>();
+  const fakeByoc = {
+    availableRunnersForRun: vi.fn(() => runnersList),
+    enqueueLease: vi.fn((input: {
+      runId: string; sessionRowId: string; runnerId: string; role: 'planner' | 'implementer' | 'reviewer' | 'resolver';
+      passKind: string; offer: unknown;
+    }) => {
+      const rec = {
+        id: `lease-${input.sessionRowId}`, runId: input.runId, sessionRowId: input.sessionRowId,
+        runnerId: input.runnerId, epoch: 1, role: input.role, passKind: input.passKind,
+        state: 'queued' as const, offer: input.offer, lastAckedSeq: 0, resultSha: null,
+        errorCode: null, errorCategory: null, errorNote: null, consecutiveDeclines: 0,
+        offeredAt: null, acceptedAt: null, lapsedAt: null, lapseDeadlineAt: null,
+        endedAt: null, createdAt: clock.now, updatedAt: clock.now,
+      } as unknown as import('../byoc/leases.js').ByocLeaseRecord;
+      activeLeasesBySession.set(input.sessionRowId, rec);
+      return rec;
+    }),
+    getLease: vi.fn(() => null),
+    getActiveLeaseForSession: vi.fn((sessionRowId: string) => activeLeasesBySession.get(sessionRowId) ?? null),
+    revokeRunLeases: vi.fn(async () => {}),
+    listOpenQuestions: vi.fn(() => []),
+    answerQuestion: vi.fn((_req: unknown, runId: string, questionId: string, answer: string) => ({
+      id: questionId, runId, leaseId: 'lease-1', sessionRowId: 's-1', question: 'Q?',
+      choices: null, state: 'answered' as const, answer, delivered: true,
+      createdAt: clock.now, answeredAt: clock.now,
+    })),
+  };
+  const fakeMcp = { closeForRun: vi.fn() };
+  const pinForRun = vi.fn(() => ({
+    planner: { digest: 'digest-plan-v1' },
+    implementer: { digest: 'digest-impl-v1' },
+    reviewer: { digest: 'digest-rev-v1' },
+  }));
+  const previewLoadouts = vi.fn(() => ({
+    ready: true,
+    roles: {
+      planner: { ready: true, skills: [], plugins: [], tools: [], problems: [] },
+      implementer: { ready: true, skills: [], plugins: [], tools: [], problems: [] },
+      reviewer: { ready: true, skills: [], plugins: [], tools: [], problems: [] },
+    },
+  }));
+  const onBridgeReady = vi.fn();
+
+  const runs = createRuns({
+    db,
+    options: {
+      settings: () => offered,
+      byoc: {
+        byoc: () => (byocAvailable ? (fakeByoc as unknown as import('../byoc/module.js').ByocModule) : undefined),
+        mcpGateway: () => fakeMcp,
+        loadouts: { preview: previewLoadouts as unknown as import('../capabilities/loadouts.js').LoadoutStore['preview'] },
+        runLoadouts: { pinForRun, getDigest: () => digestValue },
+        onBridgeReady,
+      },
+    },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity: {
+      repositoryContext: (id) => (id === 'conn' ? connection : undefined),
+      readGrant: () => grantState,
+      readTokens: async () => (tokenExpiresAt !== undefined
+        ? { accessToken: 'repo-tok-exp', expiresAt: tokenExpiresAt }
+        : { accessToken: 'repo-tok-no-exp' }),
+      readCopilotToken: async () => 'copilot-token-unused',
+      copilotLaunchAccount: () => ({ id: 'copilot', identityId: 'identity' }),
+      copilotAccounts: () => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    catalog: async () => ({
+      models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled')],
+      quota: null, credits: null,
+    }),
+    access: {
+      open: async () => ports,
+      forRequester: async () => ports,
+      openLocal: async (r) => ({
+        host: toPullRequestHostPort(ports.github),
+        github: ports.github,
+        gitAuth: async () => ({ username: 'x-access-token', token: 'ghu_repo' }),
+        copilotToken: async () => 'ghu_copilot',
+        remoteUrl: `https://github.com/${r.repoOwner}/${r.repoName}.git`,
+        author: { name: r.requesterLogin, email: `${r.requesterGithubId}+${r.requesterLogin}@users.noreply.github.com` },
+      }),
+    },
+    now: () => clock.now,
+  });
+
+  expect(onBridgeReady).toHaveBeenCalledWith(runs.byocBridge);
+  const bridge = runs.byocBridge;
+
+  // 1. Options calls byocRunners and previewLoadouts (both when byoc is present and undefined)
+  const opts = await runs.port.options(alice, 'conn', {});
+  expect(opts.workModes.byoc).toEqual({ available: true });
+  expect(previewLoadouts).toHaveBeenCalled();
+
+  // 2. Start a BYOC run choosing explicit runnerAlt, then another choosing default runnerDefault, then fallback to first eligible
+  const startedAlt = await runs.port.start(alice, 'conn', startRun({
+    startRequestId: 'byoc-alt', workItemKey: '42', workMode: 'byoc', runnerId: runnerAlt,
+    planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+  }));
+  expect(store.run(startedAlt.runId)?.runnerId).toBe(runnerAlt);
+  expect(pinForRun).toHaveBeenCalledWith(alice, startedAlt.runId);
+
+  const startedDefault = await runs.port.start(alice, 'conn', startRun({
+    startRequestId: 'byoc-def', workItemKey: '43', workMode: 'byoc',
+    planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+  }));
+  expect(store.run(startedDefault.runId)?.runnerId).toBe(runnerDefault);
+
+  // Fallback to first eligible when no runner is marked default
+  runnersList = [{ ...runnersList[1]!, isDefault: false }];
+  const startedFirst = await runs.port.start(alice, 'conn', startRun({
+    startRequestId: 'byoc-first', workItemKey: '44', workMode: 'byoc',
+    planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
+  }));
+  expect(store.run(startedFirst.runId)?.runnerId).toBe(runnerAlt);
+
+  // 3. Advance BYOC run through engine -> exercises loadoutDigest, enqueueLease, getActiveLeaseForSession, listOpenQuestions
+  await runs.runNext();
+  expect(fakeByoc.enqueueLease).toHaveBeenCalled();
+  // Advance remaining queued runs once, then tick startedAlt again while its lease is still active to hit getActiveLeaseForSession
+  await runs.runNext();
+  await runs.runNext();
+  clock.now += pollMs.active;
+  await runs.runNext();
+  expect(fakeByoc.getActiveLeaseForSession).toHaveBeenCalled();
+  expect((await runs.port.detail(alice, startedAlt.runId)).runnerId).toBe(runnerAlt);
+  expect(fakeByoc.listOpenQuestions).toHaveBeenCalledWith(startedAlt.runId);
+
+  // 4. Stop BYOC run -> exercises onStopByoc, revokeRunLeases, onTerminal, and mcpGateway.closeForRun
+  await runs.port.stop(alice, startedDefault.runId);
+  expect(fakeByoc.revokeRunLeases).toHaveBeenCalledWith(startedDefault.runId, 'RUN_STOPPED');
+  clock.now += pollMs.active;
+  for (let i = 0; i < 4 && store.run(startedDefault.runId)?.state !== 'stopped'; i += 1) {
+    await runs.runNext();
+  }
+  expect(store.run(startedDefault.runId)?.state).toBe('stopped');
+  expect(fakeMcp.closeForRun).toHaveBeenCalledWith(startedDefault.runId);
+
+  // 5. Reject BYOC plan -> exercises onRejected BYOC lease revocation + mcpGateway.closeForRun
+  const rejectRunId = startedFirst.runId;
+  store.appendRevision(rejectRunId, plan, { headSha: 'a'.repeat(40), outsideFiles: 0 });
+  store.transition(rejectRunId, ['planning'], 'awaiting_approval');
+  await runs.port.decide(alice, rejectRunId, { requestId: 'rej-byoc-1', revision: 1, decision: 'reject' });
+  expect(fakeByoc.revokeRunLeases).toHaveBeenCalledWith(rejectRunId, 'PLAN_REJECTED');
+  expect(fakeMcp.closeForRun).toHaveBeenCalledWith(rejectRunId);
+
+  // 6. Bridge edge cases on startedAlt.runId
+  const runId = startedAlt.runId;
+  expect(bridge.runPorts.isRunActive!(runId)).toBe(true);
+  expect(bridge.runPorts.isRunActive!('missing-run')).toBe(false);
+
+  // verifyRepositoryAccess checks active run + non-denied grant without lending connection tokens
+  expect(() => bridge.verifyRepositoryAccess({
+    leaseId: 'l1', runId, epoch: 1, sessionId: 's1', branchName: 'factory/issue-42-12345678', pushBranch: false,
+  })).not.toThrow();
+
+  grantState = 'denied';
+  expect(() => bridge.verifyRepositoryAccess({
+    leaseId: 'l1', runId, epoch: 1, sessionId: 's1', branchName: 'factory/issue-42-12345678', pushBranch: false,
+  })).toThrow(TokenBrokerError);
+  grantState = 'valid';
+  expect(() => bridge.verifyRepositoryAccess({
+    leaseId: 'l1', runId: startedDefault.runId, epoch: 1, sessionId: 's1', branchName: 'factory/issue-43-12345678', pushBranch: false,
+  })).toThrow(TokenBrokerError);
+
+  // reservePushBranch ignores unknown run and falls back to pieceId: null when lease not found
+  bridge.reservePushBranch({ runId: 'missing', leaseId: 'l-missing', branch: 'b', headSha: 'd'.repeat(40) });
+  bridge.reservePushBranch({ runId, leaseId: 'l-missing', branch: 'factory/issue-42-12345678', headSha: 'd'.repeat(40) });
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-12345678:${'d'.repeat(40)}`)?.pieceId).toBeNull();
+
+  // getRunContext: missing run -> null; run with pull, approved plan, and piece session -> full context
+  expect(bridge.runPorts.getRunContext!('missing', 's', 'planner')).toBeNull();
+  store.setPull(runId, { number: 88, url: 'https://github.com/org/repo/pull/88', headSha: 'e'.repeat(40) });
+  store.appendRevision(runId, plan, { headSha: 'e'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(runId, 1, 'approve', null);
+  store.createPieces(runId, plan);
+  const pieceSess = store.addSession({
+    runId, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: 'e'.repeat(40), pendingTurnId: 'implement_piece',
+  });
+  store.addLocalTurn({ sessionRowId: pieceSess.id, runId, passKind: 'implement_piece', baseSha: 'e'.repeat(40) });
+  expect(bridge.runPorts.getRunContext!(runId, pieceSess.id, 'implementer')).toMatchObject({
+    runId,
+    pull: { number: 88, url: 'https://github.com/org/repo/pull/88', headSha: 'e'.repeat(40) },
+    planSummary: plan.summary,
+    piece: { id: 'p1', title: 'Page cursor encoding' },
+  });
+
+  // recordFinding with severity & line, early returns on missing run / missing session
+  bridge.runPorts.recordFinding!(runId, pieceSess.id, {
+    path: 'src/cursor.ts', summary: 'Null check', suggestion: 'Add guard', severity: 'high', line: 12,
+  });
+  bridge.runPorts.appendSessionEvent!({
+    runId: 'missing', sessionRowId: 's', seq: 1, kind: 'status', payload: {}, occurredAt: clock.now,
+  });
+  bridge.runPorts.recordUsage!({
+    runId, sessionRowId: 'missing-session', role: 'implementer', aiCredits: 1, premiumRequests: 1, source: 'sdk',
+  });
+  // Persisting BYOC sessionId before captureCost records durable cost checkpoints for run totals & Insights
+  expect(store.sessions(runId).find((item) => item.id === pieceSess.id)?.sessionId).toBeNull();
+  bridge.runPorts.recordUsage!({
+    runId, sessionRowId: pieceSess.id, role: 'implementer', aiCredits: 4.5, premiumRequests: 2, source: 'sdk',
+  });
+  expect(store.sessions(runId).find((item) => item.id === pieceSess.id)).toMatchObject({
+    sessionId: pieceSess.id,
+    usageSource: 'sdk',
+    usage: { aiCredits: 4.5, premiumRequests: 2 },
+  });
+  expect(store.costCheckpoints(runId)).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      runSessionId: pieceSess.id,
+      source: 'sdk',
+      sourceId: pieceSess.id,
+      usage: { aiCredits: 4.5, premiumRequests: 2 },
+    }),
+  ]));
+  bridge.onToolChanged('missing', 'docs', { added: [], removed: [], changed: ['x'] });
+  bridge.onToolActivity({
+    id: 'audit-err', runId, sessionRowId: pieceSess.id, role: 'implementer', serverId: 'srv-1',
+    toolName: 'docs__search', outcome: 'refused', errorCode: 'TOOL_CHANGED', durationMs: 5,
+    requestBytes: 10, responseBytes: 0, occurredAt: clock.now,
+  });
+  bridge.onToolActivity({
+    id: 'audit-missing', runId: 'missing', sessionRowId: 's', role: 'implementer', serverId: 'srv-1',
+    toolName: 'docs__search', outcome: 'ok', errorCode: null, durationMs: 1,
+    requestBytes: 1, responseBytes: 1, occurredAt: clock.now,
+  });
+
+  // confirmPush: missing run, unreserved push (reserved -> begin -> confirm), duplicate confirm, and missing turn/session
+  bridge.runPorts.confirmPush!({
+    runId: 'missing', leaseId: 'l1', sessionRowId: 's1', branch: 'b', baseSha: '0'.repeat(40), headSha: 'f'.repeat(40), changedFiles: [],
+  });
+  const freshSha = '1'.repeat(40);
+  bridge.runPorts.confirmPush!({
+    runId, leaseId: 'l1', sessionRowId: 'no-such-session', branch: 'factory/issue-42-12345678',
+    baseSha: 'e'.repeat(40), headSha: freshSha, changedFiles: [],
+  });
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-12345678:${freshSha}`)?.state).toBe('confirmed');
+  // Calling confirmPush a second time hits the already-confirmed branch without duplicating activity
+  bridge.runPorts.confirmPush!({
+    runId, leaseId: 'l1', sessionRowId: pieceSess.id, branch: 'factory/issue-42-12345678',
+    baseSha: 'e'.repeat(40), headSha: freshSha, changedFiles: [],
+  });
+
+  // onLeaseChanged: missing run + every lease state mapping (queued, offered, active, waiting_owner, lapsed, revoked, failed)
+  const makeLease = (
+    state: import('../byoc/leases.js').ByocLeaseRecord['state'],
+    patch: Partial<import('../byoc/leases.js').ByocLeaseRecord> = {},
+  ): import('../byoc/leases.js').ByocLeaseRecord => ({
+    id: 'lease-map', runId, sessionRowId: pieceSess.id, runnerId: runnerAlt, epoch: 1, role: 'implementer',
+    passKind: 'implement_piece', state, offer: {} as never, lastAckedSeq: 1, resultSha: null,
+    errorCode: null, errorCategory: null, errorNote: null, consecutiveDeclines: 0,
+    offeredAt: clock.now, acceptedAt: null, lapsedAt: null, lapseDeadlineAt: null,
+    endedAt: null, createdAt: clock.now, updatedAt: clock.now,
+    ...patch,
+  });
+  bridge.runPorts.onLeaseChanged!(makeLease('queued', { runId: 'missing' }));
+  bridge.runPorts.onLeaseChanged!(makeLease('queued'));
+  expect(store.localTurn(pieceSess.id)?.status).toBe('queued');
+  bridge.runPorts.onLeaseChanged!(makeLease('offered'));
+  expect(store.localTurn(pieceSess.id)?.status).toBe('queued');
+  bridge.runPorts.onLeaseChanged!(makeLease('active', { acceptedAt: clock.now }));
+  expect(store.localTurn(pieceSess.id)?.status).toBe('running');
+  expect(store.localTurn(pieceSess.id)?.startedAt).toBe(clock.now);
+  bridge.runPorts.onLeaseChanged!(makeLease('waiting_owner'));
+  expect(store.sessions(runId).find((s) => s.id === pieceSess.id)?.providerState).toBe('waiting_for_user');
+  bridge.runPorts.onLeaseChanged!(makeLease('lapsed'));
+  expect(store.sessions(runId).find((s) => s.id === pieceSess.id)?.providerState).toBe('in_progress');
+  bridge.runPorts.onLeaseChanged!(makeLease('revoked'));
+  expect(store.localTurn(pieceSess.id)?.status).toBe('aborted');
+  bridge.runPorts.onLeaseChanged!(makeLease('failed', {
+    errorCode: 'CONTAINER_OOM', errorCategory: 'process_exit', errorNote: 'Killed', endedAt: null,
+  }));
+  expect(store.localTurn(pieceSess.id)).toMatchObject({
+    status: 'failed', errorCode: 'CONTAINER_OOM', failureCategory: 'process_exit', errorNote: 'Killed',
+  });
+  bridge.runPorts.onLeaseChanged!(makeLease('completed', { sessionRowId: 'missing-session' }));
+
+  // onRunnerLost: missing run, live run -> needs_recovery, and terminal run (transitioned = false)
+  bridge.runPorts.onRunnerLost!('missing', runnerAlt, ['l1']);
+  bridge.runPorts.onRunnerLost!(startedDefault.runId, runnerDefault, ['l1']); // already stopped -> transitioned false
+  expect(store.run(startedDefault.runId)?.state).toBe('stopped');
+
+  // Recheck after RUNNER_LOST exercises selectOnlineRunner (preferred online -> default fallback -> first eligible -> none)
+  bridge.runPorts.onRunnerLost!(runId, runnerAlt, ['l1']);
+  expect(store.run(runId)?.state).toBe('needs_recovery');
+  // 1) Preferred runnerAlt is online -> stays on runnerAlt
+  runnersList = [
+    { id: runnerDefault, name: 'dev-box', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true, state: 'paired', copilotGrantState: 'active' },
+    { id: runnerAlt, name: 'alt-box', online: true, linkPath: 'relay', capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'active' },
+  ];
+  await runs.port.act(alice, runId, { requestId: 'recheck-pref', action: 'recheck' });
+  expect(store.run(runId)?.runnerId).toBe(runnerAlt);
+
+  // 2) Preferred runnerAlt goes offline -> rebinds to default runnerDefault
+  bridge.runPorts.onRunnerLost!(runId, runnerAlt, ['l2']);
+  runnersList = [
+    { id: runnerDefault, name: 'dev-box', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true, state: 'paired', copilotGrantState: 'active' },
+    { id: runnerAlt, name: 'alt-box', online: false, linkPath: null, capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'active' },
+  ];
+  await runs.port.act(alice, runId, { requestId: 'recheck-def', action: 'recheck' });
+  expect(store.run(runId)?.runnerId).toBe(runnerDefault);
+
+  // 3) No default eligible -> falls back to first eligible (runnerAlt)
+  bridge.runPorts.onRunnerLost!(runId, runnerDefault, ['l3']);
+  runnersList = [
+    { id: runnerAlt, name: 'alt-box', online: true, linkPath: 'relay', capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'active' },
+  ];
+  await runs.port.act(alice, runId, { requestId: 'recheck-first', action: 'recheck' });
+  expect(store.run(runId)?.runnerId).toBe(runnerAlt);
+
+  // 4) No eligible runner when byoc() is undefined -> recheck fails with CAPABILITY_UNAVAILABLE
+  bridge.runPorts.onRunnerLost!(runId, runnerAlt, ['l4']);
+  byocAvailable = false;
+  expect(() => runs.port.act(alice, runId, { requestId: 'recheck-none', action: 'recheck' }))
+    .toThrow(expect.objectContaining({ code: 'CAPABILITY_UNAVAILABLE' }));
+  expect((await runs.port.detail(alice, runId)).byocQuestions).toEqual([]);
+  byocAvailable = true;
+
+  // answerQuestion guards: non-byoc -> ACTION_UNAVAILABLE, mirrored -> RUN_MIRRORED, missing byoc module -> CAPABILITY_UNAVAILABLE
+  const nonByocId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '45', parentIssueNumber: 45,
+    title: 'Non-BYOC run', issueUrl: 'https://github.com/org/repo/issues/45', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  expect(() => runs.port.answerQuestion!(alice, nonByocId, 'q-1', { answer: 'ok' }))
+    .toThrow(expect.objectContaining({ code: 'ACTION_UNAVAILABLE' }));
+
+  db.prepare("UPDATE runs SET sync_mode = 'mirrored' WHERE id = ?").run(runId);
+  expect(() => runs.port.answerQuestion!(alice, runId, 'q-1', { answer: 'ok' }))
+    .toThrow(expect.objectContaining({ code: 'RUN_MIRRORED' }));
+  db.prepare("UPDATE runs SET sync_mode = 'owned' WHERE id = ?").run(runId);
+
+  // Missing byoc module & missing digest edge branches
+  byocAvailable = false;
+  expect(() => runs.port.answerQuestion!(alice, runId, 'q-1', { answer: 'ok' }))
+    .toThrow(expect.objectContaining({ code: 'CAPABILITY_UNAVAILABLE' }));
+  expect((await runs.port.options(alice, 'conn', {})).byocRunners).toEqual([]);
+  await runs.port.stop(alice, runId); // onStopByoc when byoc() is undefined -> no-op
+  store.transition(runId, ['stopping'], 'stopped');
+  store.transition(nonByocId, ['planning'], 'stopped');
+
+  // Fresh sole active BYOC run exercises loadoutDigest throw, enqueueLease throw, and getActiveLeaseForSession fallback when byoc() is undefined
+  const noDigestRunId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '46', parentIssueNumber: 46,
+    title: 'No digest run', issueUrl: 'https://github.com/org/repo/issues/46', workMode: 'byoc', runnerId: runnerAlt,
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 46, id: '100046', url: 'https://github.com/org/repo/issues/46' });
+  digestValue = null;
+  await runs.runNext(); // hits loadoutDigest missing throw (CAPABILITY_UNAVAILABLE)
+  digestValue = 'digest-plan-v1';
+  store.schedule(noDigestRunId, clock.now);
+  await runs.runNext(); // hits enqueueLease when byoc() is undefined (throws CAPABILITY_UNAVAILABLE)
+  // With an existing active session + local turn, byoc() undefined hits getActiveLeaseForSession ?? null
+  const existingSess = store.sessions(noDigestRunId)[0];
+  if (existingSess) {
+    store.updateSession(existingSess.id, { active: true });
+    store.schedule(noDigestRunId, clock.now);
+    await runs.runNext();
+  }
+  expect(store.run(noDigestRunId)).toBeDefined();
+});
+
 it('releases activityBus subscription and clears buffered events when an activityStream closes before subscribe() runs', async () => {
   const { createActivityEventBus } = await import('./activity/bus.js');
   const realBus = createActivityEventBus();
@@ -2601,6 +3233,112 @@ it('streams live hydrated snapshot updates and done on activityStream for non-te
   expect(postStream.live).toBe(false);
   expect(postStream.finalized).toBe(true);
   expect(postStream.terminalState).toBe('completed');
+});
+
+it('defers BYOC session activity bus notifications until the shared SQLite transaction commits and suppresses them on rollback', async () => {
+  const { createActivityEventBus } = await import('./activity/bus.js');
+  const { createByocLeaseStore } = await import('../byoc/leases.js');
+  const activityBus = createActivityEventBus();
+  const { db, runs, store } = syncFixture({ activityBus });
+  const runnerId = '33333333-3333-4333-8333-333333333333';
+  db.exec(`
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerId}','alice','tx-box','pk-tx','linux','x64','1.0.0',1,'paired',1,2,1,1);
+  `);
+
+  const run = seedRun(db, store, { workMode: 'byoc', runnerId });
+  const session = store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: 'plan',
+  });
+  const leaseStore = createByocLeaseStore(db, () => 20_000);
+  const lease = leaseStore.enqueueLease({
+    runId: run.id,
+    sessionRowId: session.id,
+    runnerId,
+    role: 'planner',
+    passKind: 'planner_initial',
+    offer: {
+      repoUrl: 'https://github.com/org/repo.git',
+      defaultBranch: 'main',
+      branchName: 'factory/issue-42-tx',
+      baseSha: 'a'.repeat(40),
+      expectedHeadSha: null,
+      headMustExist: false,
+      allowedWritePrefixes: ['docs/plans/issue-42/'],
+      model: 'gpt-5',
+      reasoningEffort: 'medium',
+      instructions: 'Plan instructions',
+      prompt: 'Plan the issue',
+      loadoutDigest: '0'.repeat(64),
+      author: { name: 'Factory', email: 'factory@example.com' },
+      commitMessage: 'plan',
+      pushBranch: true,
+      timeoutSecs: 1800,
+    },
+  });
+  leaseStore.markOffered(lease.id);
+  leaseStore.markAccepted(lease.id, 1);
+
+  const bridge = runs.byocBridge;
+
+  const published: unknown[] = [];
+  const unsub = activityBus.subscribe(run.id, (msg) => { published.push(msg); });
+
+  const batch = [
+    { seq: 1, kind: 'status', payload: { summary: 'Event 1' }, occurredAt: '2026-12-16T00:00:01Z' },
+    { seq: 2, kind: 'status', payload: { summary: 'Event 2' }, occurredAt: '2026-12-16T00:00:02Z' },
+  ] as const;
+
+  // If a later event throws, SQLite rolls back both activity persistence and ackedSeq AND zero live events publish.
+  expect(() => leaseStore.processSessionEvents(
+    lease.id,
+    1,
+    batch,
+    (ev) => {
+      bridge.runPorts.appendSessionEvent!({
+        runId: run.id,
+        sessionRowId: session.id,
+        seq: ev.seq,
+        kind: 'status',
+        payload: ev.payload as Record<string, unknown>,
+        occurredAt: Date.parse(ev.occurredAt),
+      });
+      if (ev.seq === 2) throw new Error('simulated failure mid-batch');
+    },
+    bridge.runPorts.runInTransaction,
+  )).toThrow('simulated failure mid-batch');
+
+  expect(published).toEqual([]);
+  expect(store.activityEvents(run.id)).toEqual([]);
+  expect(leaseStore.getLease(lease.id)?.lastAckedSeq).toBe(0);
+
+  // When the shared transaction commits, events persist, lastAckedSeq advances, and live subscribers receive them after commit.
+  let seenDuringCallback = -1;
+  const ack = leaseStore.processSessionEvents(
+    lease.id,
+    1,
+    batch,
+    (ev) => {
+      bridge.runPorts.appendSessionEvent!({
+        runId: run.id,
+        sessionRowId: session.id,
+        seq: ev.seq,
+        kind: 'status',
+        payload: ev.payload as Record<string, unknown>,
+        occurredAt: Date.parse(ev.occurredAt),
+      });
+      seenDuringCallback = published.length;
+    },
+    bridge.runPorts.runInTransaction,
+  );
+  unsub();
+
+  expect(ack).toEqual({ ackedSeq: 2 });
+  expect(seenDuringCallback).toBe(0);
+  expect(published).toHaveLength(2);
+  expect(leaseStore.getLease(lease.id)?.lastAckedSeq).toBe(2);
+  expect(store.activityEvents(run.id)).toHaveLength(2);
 });
 
 

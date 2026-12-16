@@ -9,13 +9,19 @@ related_targets: ["src/web/settings/McpServerDetail.svelte","src/web/settings/Mc
 
 Mode: operate. [MCP servers](../../src/web/settings/McpServersPage.svelte) at
 `/settings/mcp-servers` covers server definitions, write-only secrets, tool
-listings and version history. Current runs do not call these tools.
+listings and version history. Pinned remote HTTPS MCP tools execute in BYOC runs
+through `src/server/mcp-gateway/`; local stdio MCP servers return
+`SANDBOX_UNAVAILABLE` (`LOCAL_MCP_UNSUPPORTED` in loadout previews) pending the
+ADR 0023 sandbox proof. GitHub-managed and factory-managed runs never call these
+tools.
 
 ## Direction contract
 
-**THESIS:** Inspect one server's transport, tool scope and setup needs
-without contacting it. Distinguish saved configuration from the
-[proposed gateway](../../docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md).
+**THESIS:** Inspect one server's transport, tool scope and setup needs without
+contacting it, while keeping selected tools, schema changes, secret status and
+version history together. Distinguish live remote HTTPS execution through the
+[Factory MCP Gateway](../../docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)
+from deferred local stdio sandboxing.
 
 **OWN-WORLD:** Follow the [portal](portal.md). Use amber for decisions such as
 accepting a changed listing and red for missing secrets. Use monospace for
@@ -31,7 +37,7 @@ header. A resizable register selects a server beside its inspector. Keep
 Tools, Secrets, Settings and Versions distinct, with any pending listing
 and its schema changes available below the inspector. The
 [ribbon](../../src/web/settings/McpTelemetryRibbon.svelte) shows secret status,
-the proposed BYOC flow and the mix of built-in, listed and declared tools.
+the BYOC gateway flow and the mix of built-in, listed and declared tools.
 The [per-role warning](../../src/shared/loadout-limits.ts) is not a hard limit.
 
 **FORM:** Configuration map, structure 4, first card, `seed:5811b21781ef986d`.

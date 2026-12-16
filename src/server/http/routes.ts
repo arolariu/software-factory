@@ -802,6 +802,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const result = await merge(principal, request.params.id, request.body);
     return reply.header('Cache-Control', 'no-store').code(result.statusCode).send(validated(s.runDetail, result.detail));
   });
+  route('POST', '/api/runs/:id/questions/:questionId/answer', { params: 'byRunQuestion', body: 'answerRunQuestion' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const answerQuestion = runs(ports).answerQuestion;
+    if (!answerQuestion) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.byocQuestion, await answerQuestion(principal, request.params.id, request.params.questionId, request.body));
+  });
   route('PUT', '/api/copilot/run-defaults', { body: 'runDefaults' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     return json(reply, s.runDefaults, await runs(ports).saveDefaults(principal, request.body));

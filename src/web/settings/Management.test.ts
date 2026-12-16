@@ -72,6 +72,7 @@ const loadoutReads: Record<string, unknown> = {
   '/api/copilot/default-loadouts': { version: 0, roles: { planner: emptyRole, implementer: emptyRole, reviewer: emptyRole } },
   '/api/copilot/default-loadouts/preview': { roles: { planner: readyRole, implementer: readyRole, reviewer: readyRole } },
   '/api/settings/skills': { items: [], nextCursor: null },
+  '/api/settings/plugins': { items: [], nextCursor: null },
   '/api/settings/mcp-servers': { items: [], nextCursor: null },
   '/api/runners': emptyRunners,
 };
@@ -343,7 +344,8 @@ it('links the owner to the skill and MCP server stores', async () => {
   await openTab('BYOC');
   const runnersSection = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'BYOC Setup')?.closest('.band');
   expect(runnersSection?.querySelector('a[href="/settings/runners"]')?.textContent).toBe('Manage runners');
-  expect(runnersSection?.textContent).toContain('Pairing does not enable BYOC execution.');
+  expect(runnersSection?.textContent).toContain('iroh QUIC');
+  expect(runnersSection?.textContent).not.toContain('Pairing does not enable BYOC execution.');
 });
 
 it('retries a failed BYOC read and saves the account limit separately from unsaved host settings', async () => {

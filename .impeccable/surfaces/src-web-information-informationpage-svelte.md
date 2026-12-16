@@ -13,9 +13,9 @@ moves and why each runtime differs.
 
 ## Direction contract
 
-**THESIS:** Trace one issue through the runtime switchyard. The two execution
-routes lead to a draft PR. Pairing a runner is a separate track, not a way
-to launch a third run.
+**THESIS:** Trace one issue through the runtime switchyard across all three live
+execution runtimes — GitHub-managed, factory-managed and Bring-Your-Own-Compute
+(BYOC) — to a draft PR.
 
 **OWN-WORLD:** Production Proof, kept light and flat: cool paper, lilac framing,
 white ruled report sheets, action-indigo route ink and focused proof records.
@@ -23,8 +23,11 @@ Segoe UI carries the reading hierarchy; provenance details use the existing mono
 voice only where they are source identifiers.
 
 **STORY:** Select a station to see who acts, where the code runs and what to
-check. Compare the same stage across runtimes. The separate dashed BYOC
-track and each of its records distinguish pairing from proposed execution.
+check, and compare the same stage across GitHub-managed, factory-managed and
+Bring-Your-Own-Compute (BYOC) execution. The BYOC lane explains runner pairing,
+hardened session containers, pinned loadouts, remote HTTPS MCP calls and
+single-PR v1 BYOC runs (while keeping deferred multi-PR swarm and local stdio
+MCP sandboxing distinct). Each BYOC record must make sense when opened directly.
 
 **FIRST VIEWPORT:** At 1080 x 720 the owner decision and evidence chain lead
 into the full map. Below it keep all three report headers and the selected
@@ -48,5 +51,7 @@ motion from the earlier field report (`seed:bcc9911ddc189d94`).
 - Keep the comparison table and individual records aligned with the
   [runtime matrix](../../docs/architecture/runtime-capability-matrix.md).
   Use [one set of fields](../../src/web/information/runtime-information.ts)
-  for both. Pairing is available; BYOC execution is not.
+  for both. All three runtimes — GitHub-managed, factory-managed and BYOC — are
+  live for GitHub.com issue runs (with BYOC multi-PR swarm, session parking and
+  local stdio MCP sandboxing still deferred).
 - Motion is finite and reduced-motion safe; the text is present before animation.

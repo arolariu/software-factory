@@ -117,6 +117,7 @@ export interface PortalModules {
     takeover?: Read<'runDetail', [string, ApiDto<'takeoverRun'>]>;
     merge?: (requester: Requester, runId: string, input: ApiDto<'mergeRun'>) =>
       Result<{ statusCode: 200 | 202; detail: ApiDto<'runDetail'> }>;
+    answerQuestion?: Read<'byocQuestion', [string, string, ApiDto<'answerRunQuestion'>]>;
     decide: Read<'operationAccepted', [string, ApiDto<'planDecision'>]>;
     act: Read<'operationAccepted', [string, ApiDto<'runAction'>]>;
     stop: Read<'operationAccepted', [string]>;

@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import type { ByocQuestionRecord } from '../byoc/leases.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
@@ -238,10 +239,25 @@ function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
   return { workItemKey: String(piece.issueNumber), title: piece.title, issueUrl: piece.issueUrl };
 }
 
+export function toByocQuestionDto(question: ByocQuestionRecord): ApiDto<'byocQuestion'> {
+  return {
+    id: question.id,
+    leaseId: question.leaseId,
+    sessionRowId: question.sessionRowId,
+    question: question.question,
+    choices: question.choices,
+    state: question.state,
+    answer: question.answer,
+    createdAt: iso(question.createdAt),
+    answeredAt: question.answeredAt === null ? null : iso(question.answeredAt),
+  };
+}
+
 export function createRunReads(deps: {
   store: RunStore; effects: RunEffects;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
   connections?(requester: Requester): ApiDto<'connections'>;
+  listByocQuestions?: (runId: string) => ByocQuestionRecord[];
   cursorKey: Uint8Array; now?: () => number;
 }) {
   const { store, cursorKey, now = Date.now } = deps;
@@ -353,6 +369,10 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       const visibleCollision = collision && visible(requester, collision) ? collision : undefined;
       return {
         run: row(run, pieces, sessions, checkpoints),
+        runnerId: run.runnerId ?? null,
+        byocQuestions: run.workMode === 'byoc'
+          ? (deps.listByocQuestions?.(runId) ?? []).map(toByocQuestionDto)
+          : [],
         ownership: ownershipView(run),
         duplicateCollisionRunId: visibleCollision ? visibleCollision.id : null,
         duplicateCollisionSyncMode: visibleCollision ? visibleCollision.syncMode : null,

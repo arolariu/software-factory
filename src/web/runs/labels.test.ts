@@ -39,7 +39,17 @@ it('says when it does not recognize a reason or a work mode, without the raw val
   expect([reasonText('PROVIDER_ERROR'), reasonText('constructor')])
     .toEqual(['Unavailable · reason not recognized', 'Unavailable · reason not recognized']);
   expect([workModeText('github_managed'), workModeText('factory_managed'), workModeText('byoc'), workModeText('toString')])
-    .toEqual(['GitHub-managed', 'Factory-managed', 'Unknown work mode', 'Unknown work mode']);
+    .toEqual(['GitHub-managed', 'Factory-managed', 'BYOC', 'Unknown work mode']);
+});
+
+it('maps BYOC precondition and session reason codes', () => {
+  expect(reasonText('BYOC_NO_RUNNER')).toContain('Pair a runner');
+  expect(reasonText('BYOC_RUNNER_OFFLINE')).toContain('online');
+  expect(reasonText('BYOC_RUNNER_NEEDS_COPILOT')).toContain('Approve Copilot');
+  expect(reasonText('BYOC_ENGINE_UNAVAILABLE')).toContain('engine');
+  expect(reasonText('BYOC_LOADOUT_INVALID')).toContain('loadout');
+  expect(reasonText('BYOC_LOCAL_MCP_UNSUPPORTED')).toContain('Local MCP');
+  expect(reasonText('BYOC_SESSION_INTERRUPTED')).toContain('interrupted');
 });
 
 it('reports measured credits apart from the sessions without a measurement', () => {

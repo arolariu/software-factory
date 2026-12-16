@@ -10,24 +10,35 @@ import {
   encodePairingTicket,
   HEARTBEAT_INTERVAL_SECS,
   jsonRpcError,
+  jsonRpcLeaseNotCurrentError,
   jsonRpcNotification,
+  jsonRpcRequest,
   jsonRpcResult,
+  leaseNotCurrentErrorData,
+  MAX_BLOB_CHUNK_BYTES,
+  MAX_FRAME_BYTES,
   ONLINE_WINDOW_MS,
   PAIRING_TICKET_MAX_BYTES,
   PAIRING_TICKET_PREFIX,
   PAIRING_TTL_MS,
   parseJsonRpcMessage,
+  parseLeaseOfferResult,
+  parseOkResult,
   PROTOCOL_VERSION,
   RPC_INVALID_PAIRING,
   RPC_INVALID_PARAMS,
   RPC_INVALID_REQUEST,
+  RPC_LEASE_NOT_CURRENT,
   RPC_METHOD_NOT_FOUND,
   RPC_PARSE_ERROR,
   RPC_RUNNER_MISMATCH,
   RPC_UNSUPPORTED_PROTOCOL,
+  RUNNER_CAPABILITIES,
   sanitizeRunnerName,
   sanitizeVersion,
   SessionActivityBatchParamsSchema,
+  type LeaseNotCurrentDetail,
+  type LeaseOfferParams,
   type PairingTicketPayload,
 } from './protocol.js';
 
@@ -39,6 +50,9 @@ describe('protocol constants', () => {
     expect(PROTOCOL_VERSION).toBe(1);
     expect(HEARTBEAT_INTERVAL_SECS).toBe(30);
     expect(ONLINE_WINDOW_MS).toBe(180_000);
+    expect(MAX_FRAME_BYTES).toBe(1024 * 1024);
+    expect(MAX_BLOB_CHUNK_BYTES).toBe(256 * 1024);
+    expect(RUNNER_CAPABILITIES).toEqual(['sessions.v1', 'mcp.shim.v1']);
 
     expect(RPC_PARSE_ERROR).toBe(-32700);
     expect(RPC_INVALID_REQUEST).toBe(-32600);
@@ -47,6 +61,7 @@ describe('protocol constants', () => {
     expect(RPC_INVALID_PAIRING).toBe(-32001);
     expect(RPC_RUNNER_MISMATCH).toBe(-32002);
     expect(RPC_UNSUPPORTED_PROTOCOL).toBe(-32004);
+    expect(RPC_LEASE_NOT_CURRENT).toBe(-32010);
   });
 });
 
@@ -519,6 +534,457 @@ describe('JSON-RPC response and notification serializers', () => {
       method: 'runner.unpaired',
       params: { runnerId: '11111111-2222-4333-8444-555555555555' },
     });
+  });
+
+  it('encodes -32010 LEASE_NOT_CURRENT errors for all detail variants', () => {
+    const details: LeaseNotCurrentDetail[] = ['LAPSED', 'REVOKED', 'MOVED', 'EPOCH_STALE'];
+    for (const detail of details) {
+      expect(leaseNotCurrentErrorData(detail)).toEqual({ code: 'LEASE_NOT_CURRENT', detail });
+      const line = jsonRpcLeaseNotCurrentError('req-lease', detail, 'Lease is stale');
+      expect(JSON.parse(line)).toEqual({
+        jsonrpc: '2.0',
+        id: 'req-lease',
+        error: {
+          code: -32010,
+          message: 'Lease is stale',
+          data: { code: 'LEASE_NOT_CURRENT', detail },
+        },
+      });
+    }
+  });
+
+  it('serializes factory->runner session requests and notifications', () => {
+    const offerParams: LeaseOfferParams = {
+      leaseId: 'lease-1',
+      epoch: 3,
+      runId: 'run-1',
+      sessionId: 'sess-1',
+      role: 'implementer',
+      passKind: 'implement',
+      repoUrl: 'https://github.com/org/repo.git',
+      defaultBranch: 'main',
+      branchName: 'sf/run-1',
+      baseSha: 'a'.repeat(40),
+      expectedHeadSha: null,
+      headMustExist: false,
+      allowedWritePrefixes: ['src/', 'docs/'],
+      model: 'claude-sonnet-5',
+      reasoningEffort: 'medium',
+      instructions: 'Follow repo rules',
+      prompt: 'Implement task 3',
+      loadoutDigest: 'b'.repeat(64),
+      author: { name: 'Software Factory', email: 'factory@example.com' },
+      commitMessage: 'feat: implement task 3',
+      pushBranch: true,
+      timeoutSecs: 1800,
+    };
+    expect(JSON.parse(jsonRpcRequest(10, 'lease.offer', offerParams))).toEqual({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'lease.offer',
+      params: offerParams,
+    });
+
+    expect(JSON.parse(jsonRpcRequest(11, 'lease.revoke', { leaseId: 'lease-1', epoch: 3, reason: 'OWNER_CANCELED' }))).toEqual({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'lease.revoke',
+      params: { leaseId: 'lease-1', epoch: 3, reason: 'OWNER_CANCELED' },
+    });
+
+    expect(JSON.parse(jsonRpcRequest('q-1', 'question.answer', {
+      leaseId: 'lease-1',
+      epoch: 3,
+      sessionId: 'sess-1',
+      questionId: 'question-1',
+      answer: 'Use SQLite',
+    }))).toEqual({
+      jsonrpc: '2.0',
+      id: 'q-1',
+      method: 'question.answer',
+      params: {
+        leaseId: 'lease-1',
+        epoch: 3,
+        sessionId: 'sess-1',
+        questionId: 'question-1',
+        answer: 'Use SQLite',
+      },
+    });
+
+    expect(JSON.parse(jsonRpcNotification('token.rotated', { kind: 'copilot' }))).toEqual({
+      jsonrpc: '2.0',
+      method: 'token.rotated',
+      params: { kind: 'copilot' },
+    });
+
+    expect(JSON.parse(jsonRpcNotification('gateway.relay_updated', { relay: 'https://relay.example.com' }))).toEqual({
+      jsonrpc: '2.0',
+      method: 'gateway.relay_updated',
+      params: { relay: 'https://relay.example.com' },
+    });
+
+    expect(JSON.parse(jsonRpcNotification('gateway.relay_updated', { relay: null }))).toEqual({
+      jsonrpc: '2.0',
+      method: 'gateway.relay_updated',
+      params: { relay: null },
+    });
+  });
+});
+
+describe('extended handshake, runner->factory session RPCs, responses, and frame bounds', () => {
+  const sha = 'a'.repeat(64);
+  const gitSha = 'b'.repeat(40);
+
+  it('parses extended hello and heartbeat fields', () => {
+    const hello = parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 20,
+      method: 'hello',
+      params: {
+        runnerId: 'runner-1',
+        runnerName: 'dev-box',
+        version: '0.2.0',
+        platform: 'linux',
+        arch: 'x64',
+        protocolVersions: [1],
+        capacity: 4,
+        capabilities: ['sessions.v1', 'mcp.shim.v1'],
+        engineAvailable: true,
+        heldSessions: [
+          { leaseId: 'lease-1', epoch: 2, sessionId: 'sess-1', state: 'running', lastAckedSeq: 12 },
+        ],
+      },
+    }));
+    expect(hello).toEqual({
+      kind: 'request',
+      id: 20,
+      method: 'hello',
+      params: {
+        runnerId: 'runner-1',
+        runnerName: 'dev-box',
+        version: '0.2.0',
+        platform: 'linux',
+        arch: 'x64',
+        protocolVersions: [1],
+        capacity: 4,
+        capabilities: ['sessions.v1', 'mcp.shim.v1'],
+        engineAvailable: true,
+        heldSessions: [
+          { leaseId: 'lease-1', epoch: 2, sessionId: 'sess-1', state: 'running', lastAckedSeq: 12 },
+        ],
+      },
+    });
+
+    const hb = parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'heartbeat',
+      params: { capacity: 4, runningSessions: 1, parkedSessions: 0, path: 'relay', engineAvailable: false },
+    }));
+    expect(hb).toEqual({
+      kind: 'request',
+      id: 21,
+      method: 'heartbeat',
+      params: { capacity: 4, runningSessions: 1, parkedSessions: 0, path: 'relay', engineAvailable: false },
+    });
+  });
+
+  it('parses all 9 runner->factory session RPC requests', () => {
+    const cases = [
+      {
+        method: 'loadout.get',
+        params: { leaseId: 'lease-1', epoch: 1, loadoutDigest: sha },
+      },
+      {
+        method: 'blob.get',
+        params: { leaseId: 'lease-1', epoch: 1, sha256: sha, offset: 0, length: MAX_BLOB_CHUNK_BYTES },
+      },
+      {
+        method: 'token.get',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          kind: 'repository',
+          purpose: 'push',
+          branch: 'sf/run-1',
+          headSha: gitSha,
+        },
+      },
+      {
+        method: 'session.state',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          state: 'failed',
+          headSha: gitSha,
+          baseSha: gitSha,
+          resultSha: gitSha,
+          errorCode: 'WORKSPACE_DIVERGED',
+          errorCategory: 'git',
+          errorNote: 'Head moved',
+          exitCode: 1,
+        },
+      },
+      {
+        method: 'session.events',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          events: [
+            { seq: 1, kind: 'status', payload: { message: 'Pulling image' }, occurredAt: '2026-12-14T10:00:00Z' },
+            {
+              seq: 2,
+              kind: 'tool_start',
+              payload: { toolCallId: 'tc-1', toolName: 'view' },
+              occurredAt: '2026-12-14T10:00:01Z',
+              sdkType: 'tool.execution_start',
+              eventId: 'ev-1',
+              parentEventId: 'sub-1',
+            },
+          ],
+        },
+      },
+      {
+        method: 'usage.report',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          aiCredits: 1.25,
+          premiumRequests: 3,
+          source: 'sdk',
+        },
+      },
+      {
+        method: 'tool.call',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          callId: 'call-1',
+          tool: 'github__list_issues',
+          arguments: { state: 'open', limit: 10 },
+        },
+      },
+      {
+        method: 'question.ask',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          questionId: 'q-1',
+          question: 'Which storage backend?',
+          choices: ['SQLite', 'Postgres'],
+        },
+      },
+      {
+        method: 'git.pushed',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          branch: 'sf/run-1',
+          baseSha: gitSha,
+          headSha: gitSha,
+          changedFiles: [{ path: 'src/index.ts', status: 'M' }],
+        },
+      },
+    ] as const;
+
+    cases.forEach((tc, idx) => {
+      const parsed = parseJsonRpcMessage(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 100 + idx,
+        method: tc.method,
+        params: tc.params,
+      }));
+      expect(parsed).toEqual({
+        kind: 'request',
+        id: 100 + idx,
+        method: tc.method,
+        params: tc.params,
+      });
+    });
+  });
+
+  it('rejects unknown fields, invalid bounds, and > 1 MiB frames', () => {
+    // Unknown field on new session RPC
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 201,
+      method: 'loadout.get',
+      params: { leaseId: 'lease-1', epoch: 1, loadoutDigest: sha, unknownField: true },
+    }))).toMatchObject({ kind: 'error', id: 201, code: RPC_INVALID_PARAMS });
+
+    // blob.get chunk > 256 KiB or length 0
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 202,
+      method: 'blob.get',
+      params: { leaseId: 'lease-1', epoch: 1, sha256: sha, offset: 0, length: MAX_BLOB_CHUNK_BYTES + 1 },
+    }))).toMatchObject({ kind: 'error', id: 202, code: RPC_INVALID_PARAMS });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 203,
+      method: 'blob.get',
+      params: { leaseId: 'lease-1', epoch: 1, sha256: sha, offset: 0, length: 0 },
+    }))).toMatchObject({ kind: 'error', id: 203, code: RPC_INVALID_PARAMS });
+
+    // Invalid token.get kind and usage.report source
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 204,
+      method: 'token.get',
+      params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', kind: 'vault' },
+    }))).toMatchObject({ kind: 'error', id: 204, code: RPC_INVALID_PARAMS });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 205,
+      method: 'usage.report',
+      params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', source: 'manual' },
+    }))).toMatchObject({ kind: 'error', id: 205, code: RPC_INVALID_PARAMS });
+
+    // Invalid params on session.state, session.events, tool.call, question.ask, git.pushed
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 208,
+      method: 'session.state',
+      params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', state: '' },
+    }))).toMatchObject({ kind: 'error', id: 208, code: RPC_INVALID_PARAMS });
+
+    for (const badQuestionId of ['q/1', '-q1', 'q 1', '../q']) {
+      expect(parseJsonRpcMessage(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2081,
+        method: 'question.ask',
+        params: {
+          leaseId: 'lease-1',
+          epoch: 1,
+          sessionId: 'sess-1',
+          questionId: badQuestionId,
+          question: 'Need clarification',
+        },
+      }))).toMatchObject({ kind: 'error', id: 2081, code: RPC_INVALID_PARAMS });
+    }
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 209,
+      method: 'session.events',
+      params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', events: [{ seq: -1, kind: 'status', payload: {}, occurredAt: 'now' }] },
+    }))).toMatchObject({ kind: 'error', id: 209, code: RPC_INVALID_PARAMS });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 210,
+      method: 'tool.call',
+      params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', callId: 'c1', tool: 't1', arguments: 'not-an-object' },
+    }))).toMatchObject({ kind: 'error', id: 210, code: RPC_INVALID_PARAMS });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 211,
+      method: 'question.ask',
+      params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', questionId: 'q1', question: '' },
+    }))).toMatchObject({ kind: 'error', id: 211, code: RPC_INVALID_PARAMS });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 212,
+      method: 'git.pushed',
+      params: { leaseId: 'lease-1', epoch: 1, sessionId: 'sess-1', branch: 'sf/r', baseSha: 'short', headSha: gitSha, changedFiles: [] },
+    }))).toMatchObject({ kind: 'error', id: 212, code: RPC_INVALID_PARAMS });
+
+    // Unknown field on extended hello heldSessions item
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 206,
+      method: 'hello',
+      params: {
+        runnerId: 'runner-1',
+        version: '0.2.0',
+        platform: 'linux',
+        arch: 'x64',
+        protocolVersions: [1],
+        capacity: 1,
+        heldSessions: [{ leaseId: 'l1', epoch: 1, sessionId: 's1', state: 'running', lastAckedSeq: 0, extra: 1 }],
+      },
+    }))).toMatchObject({ kind: 'error', id: 206, code: RPC_INVALID_PARAMS });
+
+    // > 1 MiB frame rejected cleanly before JSON.parse
+    const oversized = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 207,
+      method: 'question.ask',
+      params: { leaseId: 'l1', epoch: 1, sessionId: 's1', questionId: 'q1', question: 'x'.repeat(MAX_FRAME_BYTES) },
+    });
+    expect(Buffer.byteLength(oversized, 'utf8')).toBeGreaterThan(MAX_FRAME_BYTES);
+    expect(parseJsonRpcMessage(oversized)).toMatchObject({ kind: 'error', id: null, code: RPC_INVALID_REQUEST });
+  });
+
+  it('parses runner JSON-RPC result and error responses while rejecting malformed envelopes', () => {
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 50,
+      result: { accepted: true },
+    }))).toEqual({
+      kind: 'response',
+      id: 50,
+      result: { accepted: true },
+    });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'offer-2',
+      result: { accepted: false, reason: 'CAPACITY_FULL' },
+    }))).toEqual({
+      kind: 'response',
+      id: 'offer-2',
+      result: { accepted: false, reason: 'CAPACITY_FULL' },
+    });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 51,
+      error: { code: RPC_LEASE_NOT_CURRENT, message: 'Epoch stale', data: { code: 'LEASE_NOT_CURRENT', detail: 'EPOCH_STALE' } },
+    }))).toEqual({
+      kind: 'error_response',
+      id: 51,
+      error: { code: RPC_LEASE_NOT_CURRENT, message: 'Epoch stale', data: { code: 'LEASE_NOT_CURRENT', detail: 'EPOCH_STALE' } },
+    });
+
+    expect(parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: RPC_INVALID_REQUEST, message: 'Invalid Request' },
+    }))).toEqual({
+      kind: 'error_response',
+      id: null,
+      error: { code: RPC_INVALID_REQUEST, message: 'Invalid Request' },
+    });
+
+    // Reject ambiguous or malformed response envelopes
+    expect(parseJsonRpcMessage(JSON.stringify({ jsonrpc: '2.0', id: null, result: { ok: true } })))
+      .toMatchObject({ kind: 'error', code: RPC_INVALID_REQUEST });
+    expect(parseJsonRpcMessage(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {}, error: { code: -1, message: 'both' } })))
+      .toMatchObject({ kind: 'error', code: RPC_INVALID_REQUEST });
+    expect(parseJsonRpcMessage(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {}, extra: 1 })))
+      .toMatchObject({ kind: 'error', code: RPC_INVALID_REQUEST });
+    expect(parseJsonRpcMessage(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 'bad', message: 'nope' } })))
+      .toMatchObject({ kind: 'error', code: RPC_INVALID_REQUEST });
+
+    expect(parseLeaseOfferResult({ accepted: true })).toEqual({ accepted: true });
+    expect(parseLeaseOfferResult({ accepted: false, reason: 'ENGINE_UNAVAILABLE' }))
+      .toEqual({ accepted: false, reason: 'ENGINE_UNAVAILABLE' });
+    expect(parseLeaseOfferResult({ accepted: false })).toBeNull();
+    expect(parseLeaseOfferResult({ accepted: true, reason: 'extra' })).toBeNull();
+    expect(parseOkResult({ ok: true })).toEqual({ ok: true });
+    expect(parseOkResult({ ok: false })).toBeNull();
   });
 });
 

@@ -467,7 +467,7 @@
           <div class="empty-state">
             <p class="empty-title">No custom agents yet</p>
             <p class="muted">
-              Factory-managed runs use the four bundled defaults above. You can duplicate a default, generate an agent or upload an .agent.md file without changing those runs.
+              Factory-managed runs use the four bundled defaults above. Duplicate any default, generate an agent with Copilot, or upload an .agent.md file to package into BYOC plugins without changing those defaults.
             </p>
             <div class="controls">
               <button class="primary" type="button" disabled={busy} onclick={() => (creating = { focusAi: false })}>

@@ -126,6 +126,7 @@ const ALLOWED_ATTRIBUTE_KEYS = new Set([
   'byoc.event',
   'byoc.state',
   'byoc.restart_attempt',
+  'mcp.outcome',
   'capability.kind',
   'capability.action',
   'auth.provider',

@@ -386,7 +386,7 @@
   }
 </script>
 
-<PageHeader title={pageTitles.plugins} context="Version agents, skills, MCP definitions, docs and scripts together. Inspect the loadout preview without installing it in a run.">
+<PageHeader title={pageTitles.plugins} context="Package agents, skills, rules, MCP servers, docs, and scripts into immutable SHA-256 versions materialized read-only at /loadout/plugin on BYOC runs.">
   {#snippet actions()}
     {#if intakeMode === null}
       <button type="button" onclick={() => (registerCollapsed = !registerCollapsed)}>
@@ -632,11 +632,11 @@
         <div class="blueprint-strip" role="region" aria-label="Package blueprint anatomy">
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'agent'} onclick={() => toggleBlueprint('agent')}>
             <span class="bp-label">Agents</span>
-            <span class="bp-count" data-numeric>{plugin.parts.agents} <span class="chip blue-chip">Included</span></span>
+            <span class="bp-count" data-numeric>{plugin.parts.agents} <span class="chip blue-chip">Delivered</span></span>
           </button>
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'skill'} onclick={() => toggleBlueprint('skill')}>
             <span class="bp-label">Skills</span>
-            <span class="bp-count" data-numeric>{plugin.parts.skills} <span class="chip blue-chip">Included</span></span>
+            <span class="bp-count" data-numeric>{plugin.parts.skills} <span class="chip blue-chip">Delivered</span></span>
           </button>
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'mcp'} onclick={() => toggleBlueprint('mcp')}>
             <span class="bp-label">MCP Servers</span>
@@ -645,7 +645,7 @@
               {#if plugin.needsSecret}
                 <span class="chip amber-chip">! Secret</span>
               {:else if plugin.parts.mcpServers > 0}
-                <span class="chip green-chip">Configured</span>
+                <span class="chip green-chip">Gateway</span>
               {:else}
                 <span class="chip">None</span>
               {/if}
@@ -657,7 +657,7 @@
           </button>
           <div class="bp-runtime">
             <div class="bp-runtime-head">
-              <span class="bp-label">Preview targets</span>
+              <span class="bp-label">BYOC delivery</span>
               <button type="button" class="quiet-action inspect-btn" onclick={() => (activeTab = 'loadout')}>Inspect →</button>
             </div>
             <div class="bp-targets">

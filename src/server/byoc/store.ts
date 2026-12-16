@@ -42,6 +42,8 @@ export interface RunnerRecord {
   capacity: number;
   runningSessions: number;
   parkedSessions: number;
+  engineAvailable: boolean;
+  copilotTokenLent: boolean;
   linkPath: LinkPath | null;
   connectedAt: number | null;
   lastHeartbeatAt: number | null;
@@ -116,15 +118,32 @@ export interface ByocStore {
   saveArtifactSnapshot(runnerId: string, revision: number, payloadJson: string): string;
   getArtifactSnapshot(runnerId: string, revision: number): string | null;
   getRunner(userId: string, runnerId: string): RunnerRecord | undefined;
+  getRunnerById(runnerId: string): RunnerRecord | undefined;
   getRunnerByKey(publicKey: string): RunnerRecord | undefined;
+  listActiveRunners(): RunnerRecord[];
+  getCopilotTokenLent(runnerId: string): boolean;
+  setCopilotTokenLent(runnerId: string, lent: boolean): void;
   policyKeys(): { allowedKeys: string[]; revokedKeys: string[]; allowPairing: boolean };
   recordHello(
     runnerId: string,
-    patch: { version: string; platform: RunnerPlatform; arch: RunnerArch; capacity: number; linkPath: LinkPath | null },
+    patch: {
+      version: string;
+      platform: RunnerPlatform;
+      arch: RunnerArch;
+      capacity: number;
+      linkPath: LinkPath | null;
+      engineAvailable?: boolean | undefined;
+    },
   ): RunnerRecord | undefined;
   recordHeartbeat(
     runnerId: string,
-    patch: { capacity: number; runningSessions: number; parkedSessions: number; linkPath: LinkPath | null },
+    patch: {
+      capacity: number;
+      runningSessions: number;
+      parkedSessions: number;
+      linkPath: LinkPath | null;
+      engineAvailable?: boolean | undefined;
+    },
   ): RunnerRecord | undefined;
   updateRunner(
     userId: string,
@@ -198,6 +217,8 @@ interface RunnerRow {
   capacity: number;
   running_sessions: number;
   parked_sessions: number;
+  engine_available: number;
+  copilot_token_lent: number;
   link_path: LinkPath | null;
   connected_at: number | null;
   last_heartbeat_at: number | null;
@@ -271,6 +292,8 @@ function mapRunner(row: RunnerRow, copilotGrantState: RunnerCopilotGrantState | 
     capacity: row.capacity,
     runningSessions: row.running_sessions,
     parkedSessions: row.parked_sessions,
+    engineAvailable: row.engine_available === 1,
+    copilotTokenLent: row.copilot_token_lent === 1,
     linkPath: row.link_path,
     connectedAt: row.connected_at,
     lastHeartbeatAt: row.last_heartbeat_at,
@@ -593,9 +616,33 @@ export function createByocStore(
       return row ? mapRunner(row, runnerGrants.getState(row.id)) : undefined;
     },
 
+    getRunnerById(runnerId: string): RunnerRecord | undefined {
+      const row = selectRunnerById.get(runnerId);
+      return row ? mapRunner(row, runnerGrants.getState(row.id)) : undefined;
+    },
+
     getRunnerByKey(publicKey: string): RunnerRecord | undefined {
       const row = selectRunnerByKey.get(publicKey);
       return row ? mapRunner(row, runnerGrants.getState(row.id)) : undefined;
+    },
+
+    listActiveRunners(): RunnerRecord[] {
+      const rows = db.prepare<[], RunnerRow>(
+        "SELECT * FROM runners WHERE state <> 'unpaired' ORDER BY is_default DESC, created_at ASC, id ASC",
+      ).all();
+      return rows.map((row) => mapRunner(row, runnerGrants.getState(row.id)));
+    },
+
+    getCopilotTokenLent(runnerId: string): boolean {
+      const row = db.prepare<[string], { copilot_token_lent: number }>(
+        'SELECT copilot_token_lent FROM runners WHERE id = ?',
+      ).get(runnerId);
+      return row?.copilot_token_lent === 1;
+    },
+
+    setCopilotTokenLent(runnerId: string, lent: boolean): void {
+      db.prepare('UPDATE runners SET copilot_token_lent = ?, updated_at = ? WHERE id = ?')
+        .run(lent ? 1 : 0, now(), runnerId);
     },
 
     policyKeys(): { allowedKeys: string[]; revokedKeys: string[]; allowPairing: boolean } {
@@ -610,24 +657,37 @@ export function createByocStore(
 
     recordHello(runnerId, patch): RunnerRecord | undefined {
       const at = now();
+      const engineParam = patch.engineAvailable === undefined ? null : (patch.engineAvailable ? 1 : 0);
       const result = db.prepare(`
         UPDATE runners
         SET version = ?, platform = ?, arch = ?, capacity = ?, link_path = ?,
+            engine_available = COALESCE(?, engine_available),
             connected_at = ?, last_heartbeat_at = ?, updated_at = ?
         WHERE id = ? AND state <> 'unpaired'
-      `).run(patch.version, patch.platform, patch.arch, patch.capacity, patch.linkPath, at, at, at, runnerId);
+      `).run(patch.version, patch.platform, patch.arch, patch.capacity, patch.linkPath, engineParam, at, at, at, runnerId);
       if (result.changes === 0) return undefined;
       return mapRunner(selectRunnerById.get(runnerId)!, runnerGrants.getState(runnerId));
     },
 
     recordHeartbeat(runnerId, patch): RunnerRecord | undefined {
       const at = now();
+      const engineParam = patch.engineAvailable === undefined ? null : (patch.engineAvailable ? 1 : 0);
       const result = db.prepare(`
         UPDATE runners
         SET capacity = ?, running_sessions = ?, parked_sessions = ?, link_path = ?,
+            engine_available = COALESCE(?, engine_available),
             last_heartbeat_at = ?, updated_at = ?
         WHERE id = ? AND state <> 'unpaired'
-      `).run(patch.capacity, patch.runningSessions, patch.parkedSessions, patch.linkPath, at, at, runnerId);
+      `).run(
+        patch.capacity,
+        patch.runningSessions,
+        patch.parkedSessions,
+        patch.linkPath,
+        engineParam,
+        at,
+        at,
+        runnerId,
+      );
       if (result.changes === 0) return undefined;
       return mapRunner(selectRunnerById.get(runnerId)!, runnerGrants.getState(runnerId));
     },

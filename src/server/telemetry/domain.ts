@@ -11,6 +11,7 @@ export const domainOperations = [
   'provider.github.request', 'provider.azure.request', 'artifact_branch.cas',
   'merge.execute',
   'byoc.pairing', 'byoc.copilot_grant', 'byoc.gateway.spawn', 'byoc.gateway.restart', 'byoc.artifact.publish',
+  'byoc.lease', 'byoc.token', 'byoc.mcp_call',
   'capability.operation', 'mcp.list_tools', 'capability.ai_generate',
   'auth.oauth', 'auth.device_flow', 'copilot.catalog', 'work_item.draft', 'work_item.draft_field',
   'repo.sync', 'repo.access_check', 'metadata.sync', 'attachment.upload', 'attachment.recheck',

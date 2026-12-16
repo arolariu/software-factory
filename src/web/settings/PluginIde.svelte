@@ -144,12 +144,16 @@
     return Array.from({ length: count }, (_, i) => i + 1).join('\n');
   });
 
-  const previewHint = $derived.by(() => {
+  const deliveryHint = $derived.by(() => {
     if (!selectedFile) return '';
     const preview = detail.loadoutPreview;
     const match = preview.deliveredFiles.find((d) => d.sourcePath === selectedFile.path);
     const excluded = preview.excludedFiles.find((e) => e.sourcePath === selectedFile.path);
-    return `Preview for v${preview.version}: ${match?.deliveredPath ?? excluded?.reason ?? 'Not in this version'}`;
+    return match
+      ? `Delivered on BYOC v${preview.version}: ${match.deliveredPath}`
+      : excluded
+        ? `Excluded from BYOC v${preview.version}: ${excluded.reason}`
+        : `v${preview.version}: Not materialized in /loadout/plugin`;
   });
 
   interface FileChange { path: string; kind: 'Added' | 'Removed' | 'Modified'; lines: DiffLine[] | null | 'binary' }
@@ -188,10 +192,10 @@
   const loadoutTreeText = $derived.by(() => {
     const lp = detail.loadoutPreview;
     const lines = [
-      '/loadout/  (preview only)',
+      '/loadout/  (read-only BYOC mount, SHA-256 verified)',
       ...lp.deliveredFiles.map((f) => `  ${f.deliveredPath.replace(/^\/loadout\//, '')}`),
       '',
-      '# Excluded from the preview tree:',
+      '# Excluded from BYOC session container:',
       ...(lp.excludedFiles.length > 0
         ? lp.excludedFiles.map((e) => `#   ${e.sourcePath} — ${e.reason}`)
         : ['#   (none)']),
@@ -419,7 +423,7 @@
         <div class="subview wide">
           <div>
             <h3>Plugin-owned MCP servers</h3>
-            <p class="muted">Manage server definitions and review tool listings here. Stored secrets are write-only. Runs do not call these tools.</p>
+            <p class="muted">Remote HTTPS servers run through the Software Factory MCP gateway on BYOC runs with write-only vault secrets. Local stdio servers return SANDBOX_UNAVAILABLE pending OS-sandbox proof.</p>
           </div>
           {#if detail.mcpServers.length === 0}
             <p class="muted">This plugin has no MCP servers declared in <code>mcp.json</code>.</p>
@@ -433,8 +437,10 @@
                   <span class="mono muted">{mcp.server.target}</span>
                   {#if needsSec}
                     <span class="chip amber-chip">! Secret required</span>
+                  {:else if mcp.server.transport === 'local'}
+                    <span class="chip amber-chip">Sandbox pending</span>
                   {:else}
-                    <span class="chip green-chip">No missing secrets</span>
+                    <span class="chip green-chip">Gateway ready</span>
                   {/if}
                   {#if mcp.server.transport === 'http'}
                     <button type="button" class="compact-btn mcp-action" disabled={busy || needsSec} onclick={() => onListTools(mcp.server.id)}>
@@ -502,16 +508,16 @@
       {:else if activeTab === 'loadout'}
         <div class="subview wide">
           <div>
-            <h3>Plugin loadout preview</h3>
-            <p class="muted">{`These paths and tool names describe ${detail.plugin.name} v${detail.loadoutPreview.version}. The preview targets are not active integrations. No run loads this plugin.`}</p>
+            <h3>BYOC container loadout delivery</h3>
+            <p class="muted">{`When a BYOC run pins ${detail.plugin.name} v${detail.loadoutPreview.version}, Software Factory materializes skills/, agents/, and rules/ read-only under /loadout/plugin (stripping hooks and LSP configs) and serves remote HTTPS MCP tools through the factory gateway.`}</p>
           </div>
           <div class="loadout-grid">
             <div class="loadout-box">
-              <div class="loadout-box-hd"><span>Proposed /loadout tree</span><span class="chip blue-chip">Read-only</span></div>
+              <div class="loadout-box-hd"><span>Mounted /loadout tree</span><span class="chip blue-chip">Read-only</span></div>
               <pre class="code-preview">{loadoutTreeText}</pre>
             </div>
             <div class="loadout-box">
-              <div class="loadout-box-hd"><span>Preview manifest</span><span class="chip mono">{detail.loadoutPreview.treeHash.slice(0, 12)}</span></div>
+              <div class="loadout-box-hd"><span>Pinned Loadout Manifest</span><span class="chip mono">{detail.loadoutPreview.treeHash.slice(0, 12)}</span></div>
               <pre class="code-preview">{loadoutManifestJson}</pre>
             </div>
           </div>
@@ -521,7 +527,7 @@
 
     {#if activeTab === 'edit'}
       <div class="ed-footer">
-        <span class="norm-path" title={previewHint}>{previewHint}</span>
+        <span class="norm-path" title={deliveryHint}>{deliveryHint}</span>
         <input
           type="text"
           bind:value={versionNote}

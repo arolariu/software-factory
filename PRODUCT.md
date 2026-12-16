@@ -16,7 +16,7 @@ One person per instance: its owner and only requester. They're a developer, arch
 
 ## Product Purpose
 
-Turn a GitHub issue into a reviewed pull request. Show the owner what needs a decision, what is moving and what it cost.
+Turn a GitHub issue into a reviewed pull request across three managed runtimes — GitHub-managed, factory-managed and Bring-Your-Own-Compute (BYOC). Show the owner what needs a decision, what is moving and what it cost.
 
 ## Positioning
 

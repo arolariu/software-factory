@@ -18,7 +18,7 @@
   const circuit = $derived(gatewayCircuitState(activeServer));
 </script>
 
-<section class="sheet telemetry-ribbon" aria-label="MCP configuration and proposed gateway">
+<section class="sheet telemetry-ribbon" aria-label="MCP gateway telemetry">
   <div class="ribbon-zone vault-zone">
     <div class="zone-head">
       <span class="zone-title">
@@ -26,9 +26,9 @@
           <rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
           <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
         </svg>
-        Vault
+        Vault seal
       </span>
-      <span class="pill pill-ready">Write-only</span>
+      <span class="pill pill-ready">Zero-leak</span>
     </div>
 
     <div class="vault-figure" data-numeric>
@@ -57,7 +57,7 @@
   <div class="ribbon-zone circuit-zone" data-mode={circuit.mode}>
     <div class="zone-head">
       <span class="zone-title">{circuit.headline}</span>
-      <span class="pill pill-info">Proposed BYOC flow</span>
+      <span class="pill pill-info">BYOC · iroh link</span>
     </div>
 
     <div class="circuit-desktop">

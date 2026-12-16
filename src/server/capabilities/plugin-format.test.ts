@@ -191,6 +191,8 @@ it('builds a deterministic /loadout preview with prefixed paths, gateway tools, 
       { path: 'com.github.copilot/agents/planner.md', text: '# Planner' },
       { path: 'skills/semver/SKILL.md', text: validSkill('semver') },
       { path: 'com.github.copilot/rules/style.md', text: '# Style' },
+      { path: 'README.md', text: '# Overview doc not mounted in BYOC' },
+      { path: 'scripts/helper.sh', text: '#!/usr/bin/env bash\necho hi\n' },
       { path: 'mcp.json', text: '{"mcpServers":{"tracker":{"type":"http","url":"https://tracker.example/mcp"}}}' },
       { path: 'com.github.copilot/hooks/post.json', text: '{}' },
       { path: 'plugin.json', text: '{"name":"acme-kit"}' },
@@ -203,15 +205,17 @@ it('builds a deterministic /loadout preview with prefixed paths, gateway tools, 
 
   expect(preview.targets).toEqual(['byoc', 'factory-managed']);
   expect(preview.deliveredFiles).toEqual([
-    { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/com.github.copilot/agents/acme-kit-planner.md', partKind: 'agent' },
-    { sourcePath: 'com.github.copilot/rules/style.md', deliveredPath: '/loadout/com.github.copilot/rules/acme-kit-style.md', partKind: 'instructions' },
-    { sourcePath: 'skills/semver/SKILL.md', deliveredPath: '/loadout/skills/acme-kit-semver/SKILL.md', partKind: 'skill' },
+    { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/plugin/agents/acme-kit-planner.md', partKind: 'agent' },
+    { sourcePath: 'com.github.copilot/rules/style.md', deliveredPath: '/loadout/plugin/rules/acme-kit-style.md', partKind: 'instructions' },
+    { sourcePath: 'skills/semver/SKILL.md', deliveredPath: '/loadout/plugin/skills/acme-kit-semver/SKILL.md', partKind: 'skill' },
   ]);
   expect(preview.gatewayTools).toEqual(['acme-kit-tracker__create_release', 'acme-kit-tracker__list_milestones']);
   expect(preview.excludedFiles.map((e) => e.sourcePath)).toEqual([
+    'README.md',
     'com.github.copilot/hooks/post.json',
     'mcp.json',
     'plugin.json',
+    'scripts/helper.sh',
   ]);
 });
 

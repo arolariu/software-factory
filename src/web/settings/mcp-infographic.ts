@@ -164,10 +164,10 @@ export function gatewayCircuitState(active: McpServerRow | undefined): GatewayCi
   if (!active) {
     return {
       mode: 'fleet',
-      headline: 'Factory MCP gateway design',
+      headline: 'Zero-leak Factory MCP gateway (BYOC runs)',
       callSample: 'server__tool()',
-      shimNote: 'Forward tool call',
-      gatewayBadge: 'Check pinned schema',
+      shimNote: 'No keys on runner',
+      gatewayBadge: 'Vault inject · SHA-256 pin',
       serverTitle: 'MCP Server',
       serverNote: '60 s · 1 MiB cap',
       needsDecision: false,
@@ -182,9 +182,9 @@ export function gatewayCircuitState(active: McpServerRow | undefined): GatewayCi
   if (active.transport === 'builtin') {
     return {
       mode: 'builtin',
-      headline: `${active.name} · Built-in tools`,
+      headline: `Tracing ${active.name} · Built-in runner core`,
       callSample: 'get_run_context()',
-      shimNote: 'Built-in tool',
+      shimNote: 'Served by runner',
       gatewayBadge: 'Role-bound · No secrets',
       serverTitle: 'Factory Core',
       serverNote: `${active.tools.count} declared`,
@@ -197,12 +197,12 @@ export function gatewayCircuitState(active: McpServerRow | undefined): GatewayCi
   if (active.transport === 'local') {
     return {
       mode: 'local',
-      headline: `${active.name} · Local stdio`,
+      headline: `Tracing ${active.name} · Local stdio (sandbox pending)`,
       callSample: `${active.name}__tool()`,
-      shimNote: 'Forward tool call',
-      gatewayBadge: secretBlocked ? 'Secret missing in Vault' : 'Per-server environment',
+      shimNote: 'No keys on runner',
+      gatewayBadge: secretBlocked ? 'Secret missing in Vault' : 'Sandbox unavailable',
       serverTitle: 'Local stdio',
-      serverNote: 'Host process',
+      serverNote: 'Pending sandbox',
       needsDecision,
       secretBlocked,
       ...circuitColors('local', needsDecision, secretBlocked),
@@ -211,9 +211,9 @@ export function gatewayCircuitState(active: McpServerRow | undefined): GatewayCi
 
   return {
     mode: 'remote',
-    headline: `${active.name} · ${active.transport.toUpperCase()}`,
+    headline: `Tracing ${active.name} · Guarded ${active.transport.toUpperCase()}`,
     callSample: `${active.name}__tool()`,
-    shimNote: 'Forward tool call',
+    shimNote: 'No keys on runner',
     gatewayBadge: needsDecision
       ? 'Review pending diff'
       : secretBlocked

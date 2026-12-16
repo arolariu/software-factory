@@ -49,7 +49,7 @@ const nonNegativeInt = Type.Integer({ minimum: 0 });
 const positiveInt = Type.Integer({ minimum: 1 });
 const nonNegativeNumber = Type.Number({ minimum: 0 });
 
-const workModeSchema = names('github_managed', 'factory_managed');
+const workModeSchema = names('github_managed', 'factory_managed', 'byoc');
 const runStateSchema = names(
   'planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
   'ready_for_review', 'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping',

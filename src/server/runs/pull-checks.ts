@@ -3,10 +3,19 @@ import { classifyFrontendRelated, classifyFrontendWorkItem, validateVisualEviden
 import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from './checks.js';
 import { proceed } from './effects-runner.js';
 import type { PhaseContext } from './phase.js';
-import type { PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
+import type { GitHubPort, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
 
 export type Checks = ReturnType<typeof classifyChecks>;
 export type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
+export type CheckValidation = {
+  state: 'passed' | 'pending' | 'failed' | 'blocked' | 'base_missing';
+  testMerge: { sha: string; headSha: string; baseSha: string } | null;
+};
+
+export type ChecksGitHubPort = Pick<
+  GitHubPort,
+  'workflowRuns' | 'checkRuns' | 'statuses' | 'branch' | 'compareAncestry'
+>;
 
 // Rate limits and lost grants are the engine's to handle.
 const engineFailures = new Set<string>(['RATE_LIMITED', 'AUTH_REQUIRED', 'ACCESS_DENIED']);
@@ -147,4 +156,118 @@ export async function readChecks(ctx: PhaseContext, piece: PieceRecord,
   });
   store.updatePiece(run.id, piece.pieceId, { checks: checks.state, checksPassed: checks.passed, checksTotal: checks.total });
   return checks;
+}
+
+export function checkEvidenceCurrent(pull: PullInfo, checks: CheckValidation): boolean {
+  return checks.testMerge === null
+    || (pull.headSha === checks.testMerge.headSha
+      && pull.baseSha === checks.testMerge.baseSha
+      && pull.mergeCommitSha === checks.testMerge.sha);
+}
+
+export function requiredChecksPassed(
+  required: readonly { context: string; appId: number | null }[],
+  checkRuns: readonly { name: string; status: string; conclusion: string | null; appId?: number | null }[],
+  statuses: readonly { context: string; state: string }[],
+): boolean {
+  const passedChecks = checkRuns.filter(({ status, conclusion }) =>
+    status === 'completed' && ['success', 'neutral', 'skipped'].includes(conclusion ?? ''));
+  const passedStatuses = new Set(statuses.filter(({ state }) => state === 'success').map(({ context }) => context));
+  return required.every(({ context, appId }) => appId === null
+    ? passedChecks.some(({ name }) => name === context) || passedStatuses.has(context)
+    : passedChecks.some((check) => check.name === context && check.appId === appId));
+}
+
+export function hasUncoveredPending(
+  required: readonly { context: string; appId: number | null }[],
+  checkRuns: readonly { name: string; status: string; appId?: number | null }[],
+  statuses: readonly { context: string; state: string }[],
+  allCheckRuns: readonly { name: string; status: string; conclusion: string | null; appId?: number | null }[],
+  allStatuses: readonly { context: string; state: string }[],
+): boolean {
+  const covered = (context: string, appId: number | null | undefined, isStatus: boolean) =>
+    required.some((check) => check.context === context
+      && (isStatus ? check.appId === null : check.appId === null || check.appId === appId)
+      && requiredChecksPassed([check], allCheckRuns, allStatuses));
+  return checkRuns.some((check) => check.status !== 'completed' && !covered(check.name, check.appId, false))
+    || statuses.some((status) => status.state === 'pending' && !covered(status.context, undefined, true));
+}
+
+export async function checksReady(
+  ctx: PhaseContext,
+  pull: PullInfo,
+  deadlineAt: number,
+  github: ChecksGitHubPort = ctx.ports.github,
+): Promise<CheckValidation> {
+  const runs = await github.workflowRuns(pull.headSha);
+  const held = heldRunsFor(runs, pull.headSha);
+  const gated = gatedRunsFor(runs, pull.headSha);
+  const approval = await approveHeldRuns(
+    ctx,
+    null,
+    pull,
+    held,
+    gated,
+    () => ctx.now() < deadlineAt,
+  );
+  if (approval.gate !== null) return { state: 'blocked', testMerge: null };
+  if (approval.pending) return { state: 'pending', testMerge: null };
+
+  const checkRuns = await github.checkRuns(pull.headSha);
+  const statuses = await github.statuses(pull.headSha);
+  const runningRuns = runningRunsFor(runs, pull.headSha).length;
+  const checks = classifyChecks({
+    checkRuns,
+    statuses,
+    heldRuns: 0,
+    gatedRuns: 0,
+    runningRuns,
+  });
+  if (checks.state === 'failed') return { state: 'failed', testMerge: null };
+  if (checks.state === 'awaiting_approval') return { state: 'blocked', testMerge: null };
+
+  const branch = await github.branch(pull.baseRef);
+  if (branch === null) return { state: 'base_missing', testMerge: null };
+
+  const required = branch.requiredChecks ?? [];
+  if (!requiredChecksPassed(required, checkRuns, statuses)
+    && pull.mergeCommitSha !== undefined
+    && pull.mergeCommitSha !== null
+    && pull.baseSha !== undefined) {
+    const mergeHead = pull.mergeCommitSha;
+    const headAncestry = await github.compareAncestry(pull.headSha, mergeHead);
+    const baseAncestry = await github.compareAncestry(pull.baseSha, mergeHead);
+    if ((headAncestry === 'ahead' || headAncestry === 'identical')
+      && (baseAncestry === 'ahead' || baseAncestry === 'identical')) {
+      const mergeCheckRuns = await github.checkRuns(mergeHead);
+      const mergeStatuses = await github.statuses(mergeHead);
+      const mergeRuns = await github.workflowRuns(mergeHead);
+      const mergeChecks = classifyChecks({
+        checkRuns: mergeCheckRuns,
+        statuses: mergeStatuses,
+        heldRuns: heldRunsFor(mergeRuns, mergeHead).length,
+        gatedRuns: gatedRunsFor(mergeRuns, mergeHead).length,
+        runningRuns: runningRunsFor(mergeRuns, mergeHead).length,
+      });
+      if (mergeChecks.state === 'failed') return { state: 'failed', testMerge: null };
+      if (mergeChecks.state === 'awaiting_approval') return { state: 'blocked', testMerge: null };
+      const allCheckRuns = [...checkRuns, ...mergeCheckRuns];
+      const allStatuses = [...statuses, ...mergeStatuses];
+      if (mergeChecks.state !== 'pending'
+        && requiredChecksPassed(required, allCheckRuns, allStatuses)
+        && runningRuns === 0
+        && !hasUncoveredPending(required, checkRuns, statuses, allCheckRuns, allStatuses)
+        && !hasUncoveredPending(required, mergeCheckRuns, mergeStatuses, allCheckRuns, allStatuses)) {
+        return {
+          state: 'passed',
+          testMerge: { sha: mergeHead, headSha: pull.headSha, baseSha: pull.baseSha },
+        };
+      }
+    }
+  }
+
+  if (checks.state === 'pending' || !requiredChecksPassed(required, checkRuns, statuses)) {
+    return { state: 'pending', testMerge: null };
+  }
+  return { state: 'passed', testMerge: null };
 }

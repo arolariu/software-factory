@@ -186,13 +186,13 @@ export const builtInServer: { name: string; declaredTools: DeclaredTool[] } = {
     },
     { name: 'report_progress', description: 'Adds a short status line to the run view.', roles: ['implementer'] },
     {
-      name: 'ask_requester',
-      description: 'Asks the requester a question. The session waits for the answer.',
+      name: 'ask_owner',
+      description: 'Asks the owner a question. The session waits for the answer.',
       roles: ['planner', 'implementer', 'reviewer'],
     },
     {
       name: 'report_finding',
-      description: "Notes a problem outside the piece's scope as a suggestion for the requester. Capped per run.",
+      description: "Notes a problem outside the piece's scope as a suggestion for the owner. Capped per run.",
       roles: ['planner', 'implementer', 'reviewer'],
     },
   ],
@@ -200,7 +200,7 @@ export const builtInServer: { name: string; declaredTools: DeclaredTool[] } = {
 
 // The software-factory tools each role can't work without. Every loadout includes them.
 export const requiredTools: Record<Role, readonly string[]> = {
-  planner: ['get_run_context', 'submit_plan'],
+  planner: ['get_run_context'],
   implementer: ['get_run_context'],
-  reviewer: ['get_run_context', 'submit_review'],
+  reviewer: ['get_run_context'],
 };

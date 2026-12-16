@@ -108,8 +108,9 @@ Choose a default Copilot account in **Settings → Connections**. In **Agentic R
 set the default work mode and choose the Planner, Implementer, Reviewer and Merger
 models independently. GitHub chooses its non-planning models. Merger resolves
 conflicts; it does not decide whether to merge. **Configure run** overrides
-defaults for a single issue. In **Managed Runtimes**, **Team runs** can allow both modes (default),
-factory-managed only, or neither. Changing the policy can hold active work; it
+defaults for a single issue (including the bound runner for BYOC). In **Managed Runtimes**,
+**Team runs** can allow all modes (`all`, default: GitHub-managed, factory-managed and BYOC),
+`factory_managed` only, or `off`. Changing the policy can hold active work; it
 does not move a run to another runtime. See the [runtime comparison](architecture/runtime-capability-matrix.md).
 
 Open **Files** on a run to inspect the current PR head. The explorer offers up to
@@ -133,19 +134,26 @@ over them. **Jobs** reopens unsaved instructions and their note on the
 original version. Review the latest version in **History** before saving a
 new one. Save before reloading the browser or signing out.
 
-Visual evidence is off by default. When required for frontend work, describe the
-previous state and the intended result in a `## Before and after` section. Issue
-drafts can use `BEFORE_SCREENSHOT_URL` and `AFTER_SCREENSHOT_URL` placeholders
-with capture instructions. The pull request needs real, accessible images labeled
-**Before** and **After**. For a new screen, show the actual prior or empty state.
+Visual evidence is off by default and deferred for BYOC runs (`visualEvidenceEnabled`
+forced `false`). When required for frontend work on GitHub-managed or factory-managed
+runs, describe the previous state and the intended result in a `## Before and after`
+section. Issue drafts can use `BEFORE_SCREENSHOT_URL` and `AFTER_SCREENSHOT_URL`
+placeholders with capture instructions. The pull request needs real, accessible images
+labeled **Before** and **After**. For a new screen, show the actual prior or empty state.
 Remove private content before uploading.
 
 ## Customizations
 
 Manage **Agents**, **Plugins**, **Skills** and **MCP servers** from the portal.
 Saving changed content creates a version. The factory's [bundled role packages](../agents/)
-are separate from owner customizations. Previewing a loadout does not inject
-those settings into either current issue-run mode.
+are separate from owner customizations. When a **BYOC** run starts, the factory pins
+the role loadouts (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`), delivers
+skills and plugins read-only under `/loadout/plugin` (hooks and LSPs stripped), and
+executes pinned remote HTTPS MCP tools through the [Factory MCP Gateway](../src/server/mcp-gateway/)
+without sending vault secrets to the runner. Local stdio MCP servers fail BYOC loadout
+previews with `LOCAL_MCP_UNSUPPORTED` and return `SANDBOX_UNAVAILABLE` at gateway runtime
+until the ADR 0023 OS-sandbox proof passes. GitHub-managed and factory-managed runs
+never receive owner customizations.
 
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
@@ -164,12 +172,13 @@ those settings into either current issue-run mode.
 
 ## Pair a runner
 
-Pairing connects your own compute to the factory for status, authorization and
-runner metadata. **Runners** and **Settings → Managed Runtimes → BYOC** share
-the relay and account session limit. If a gateway check fails, retry it from
-the same page to keep your edits. **Revert relay changes** restores the last
-settings read successfully. Pairing does **not** enable BYOC issue runs or
-scheduled execution.
+Pairing connects your own compute to the factory over `iroh 1.5.0` QUIC for status,
+Copilot authorization, runner metadata and **BYOC issue runs** (when Team runs is `all`
+and the runner reports a working container engine). **Runners** and
+**Settings → Managed Runtimes → BYOC** share the relay and account session limit. If a
+gateway check fails, retry it from the same page to keep your edits. **Revert relay
+changes** restores the last settings read successfully. BYOC scheduled jobs remain
+unavailable.
 
 1. The container and desktop builds bundle `factory-gateway`. For a development
    checkout, run `bash scripts/test-byoc.sh` before starting the factory, or set

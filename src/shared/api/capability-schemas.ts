@@ -182,9 +182,10 @@ export type SetSecret = Static<typeof SetSecret>;
 
 const perRole = <T extends TSchema>(schema: T) => strictObject({ planner: schema, implementer: schema, reviewer: schema });
 
-// A role's skills and tools. Each is stored once per role, so a repeated entry is refused here.
+// A role's skills, plugins, and tools. Each is stored once per role, so a repeated entry is refused here.
 export const RoleLoadout = strictObject({
   skills: Type.Array(id, { maxItems: 100, uniqueItems: true }),
+  plugins: Type.Optional(Type.Array(id, { maxItems: 50, uniqueItems: true })),
   tools: Type.Array(strictObject({ serverId: id, name: Type.String() }), { maxItems: 200, uniqueItems: true }),
 });
 export type RoleLoadout = Static<typeof RoleLoadout>;
@@ -199,6 +200,9 @@ export const RolePreview = strictObject({
   skills: Type.Array(strictObject({
     skillId: id, name: Type.String(), version: nullable(version), contentHash: nullable(sha256), hiddenCharacters: count,
   })),
+  plugins: Type.Optional(Type.Array(strictObject({
+    pluginId: id, name: Type.String(), version: nullable(version), treeHash: nullable(sha256), hiddenCharacters: count,
+  }))),
   tools: Type.Array(strictObject({
     serverId: id, serverName: Type.String(), serverVersion: nullable(version), name: Type.String(),
     source: Type.Enum(['listed', 'declared', 'missing']), definitionHash: nullable(sha256), required: Type.Boolean(),
@@ -208,7 +212,8 @@ export const RolePreview = strictObject({
   })),
   problems: Type.Array(strictObject({
     code: Type.Enum([
-      'SKILL_ARCHIVED', 'SKILL_MISSING', 'SERVER_ARCHIVED', 'SECRET_UNSET', 'SECRET_UNCONFIRMED', 'TOOL_MISSING', 'LISTING_NEEDED',
+      'SKILL_ARCHIVED', 'SKILL_MISSING', 'PLUGIN_ARCHIVED', 'PLUGIN_MISSING', 'SERVER_ARCHIVED',
+      'SECRET_UNSET', 'SECRET_UNCONFIRMED', 'TOOL_MISSING', 'LISTING_NEEDED', 'LOCAL_MCP_UNSUPPORTED',
     ]),
     subject: Type.String(),
   })),

@@ -25,9 +25,10 @@ use factory_runner::{
     },
     gate::{LoadoutHooks, PinnedTool, ToolGate},
     paths::{PathError, session_paths},
-    policy::Role,
+    policy::{Role, WriteScope},
+    protocol::{ToolCallOutcome, ToolCallResult},
     session::{
-        LoadoutSpec, McpServerSpec, SessionPlan, SessionSpec,
+        LoadoutSpec, SessionPlan, SessionPlanError, SessionSpec, ShimToolSpec,
         adapter::{self, AdapterError, Handlers, READY_WITHIN, RuntimeAddress},
         plan_session,
     },
@@ -87,6 +88,8 @@ pub enum RigError {
     #[error(transparent)]
     Engine(#[from] EngineError),
     #[error(transparent)]
+    Plan(#[from] SessionPlanError),
+    #[error(transparent)]
     Adapter(#[from] AdapterError),
     #[error(transparent)]
     Sdk(#[from] copilot_sdk::Error),
@@ -104,11 +107,12 @@ pub enum RigError {
 /// What a rig's session gets, besides what every session gets.
 pub struct RigSetup {
     pub role: Role,
+    pub write_scope: WriteScope,
     /// Files for the workspace, by their paths in it, besides its `README.md` and `AGENTS.md`.
     pub workspace: Vec<(&'static str, String)>,
     /// Files for the loadout, by their paths in it.
     pub loadout: Vec<(&'static str, String)>,
-    pub mcp_servers: Vec<McpServerSpec>,
+    pub shim_tools: Vec<ShimToolSpec>,
     pub pinned: Vec<PinnedTool>,
     /// A hook that fails on one tool, around the loadout's hooks.
     pub fault: Option<HookFault>,
@@ -133,9 +137,10 @@ impl RigSetup {
     pub fn implementer() -> RigSetup {
         RigSetup {
             role: Role::Implementer,
+            write_scope: WriteScope::default(),
             workspace: Vec::new(),
             loadout: Vec::new(),
-            mcp_servers: Vec::new(),
+            shim_tools: Vec::new(),
             pinned: Vec::new(),
             fault: None,
             token_lifetime: None,
@@ -231,18 +236,13 @@ impl<'a> SessionRig<'a> {
             reasoning_effort: None,
             instructions: INSTRUCTIONS.to_owned(),
             loadout: LoadoutSpec {
-                mcp_servers: setup.mcp_servers,
-                pinned: setup.pinned.clone(),
+                shim_tools: setup.shim_tools,
                 ..LoadoutSpec::default()
             },
-        });
+        })?;
         plan.config_discovery = setup.config_discovery;
         plan.available_tools.extend(setup.extra_tools);
-        let client_tools = plan
-            .client_tools
-            .iter()
-            .map(|tool| tool.name().to_owned())
-            .collect();
+        let client_tools = plan.all_client_tool_names();
         let gate = Arc::new(RwLock::new(ToolGate::new(
             setup.role,
             client_tools,
@@ -268,6 +268,7 @@ impl<'a> SessionRig<'a> {
         let hooks = Arc::new(RecordingHooks::new(inner));
         let handlers = Handlers {
             role: setup.role,
+            write_scope: setup.write_scope,
             forwarder: forwarder.clone(),
             questions: questions.clone(),
             tokens: tokens.clone(),
@@ -655,27 +656,59 @@ impl RecordingForwarder {
 
 #[async_trait]
 impl ToolForwarder for RecordingForwarder {
-    async fn call(
+    async fn call_tool(
         &self,
         _session_id: &str,
-        _call_id: &str,
-        tool: FactoryTool,
+        call_id: &str,
+        tool_name: &str,
         input: Value,
-    ) -> Result<Value, ForwardError> {
-        lock(&self.calls).push((tool, input, Instant::now()));
-        Ok(match tool {
-            FactoryTool::GetRunContext => json!({
-                "parentIssue": {
-                    "title": "Prove the BYOC runner",
-                    "body": "A throwaway run for one of the BYOC runner's proofs.",
-                },
-                "planSummary": "Do what the prompt asks, step by step.",
-                "piece": {
-                    "scope": "The proof's workspace.",
-                    "acceptanceChecks": ["The prompt's steps are done."],
-                },
-            }),
-            _ => json!({"accepted": true}),
+    ) -> Result<ToolCallResult, ForwardError> {
+        if let Some(tool) = FactoryTool::from_name(tool_name) {
+            lock(&self.calls).push((tool, input, Instant::now()));
+            let content = match tool {
+                FactoryTool::GetRunContext => json!({
+                    "parentIssue": {
+                        "title": "Prove the BYOC runner",
+                        "body": "A throwaway run for one of the BYOC runner's proofs.",
+                    },
+                    "planSummary": "Do what the prompt asks, step by step.",
+                    "piece": {
+                        "scope": "The proof's workspace.",
+                        "acceptanceChecks": ["The prompt's steps are done."],
+                    },
+                }),
+                _ => json!({"accepted": true}),
+            };
+            return Ok(ToolCallResult {
+                call_id: call_id.to_owned(),
+                outcome: ToolCallOutcome::Ok,
+                code: None,
+                message: None,
+                content: Some(content),
+                structured_content: None,
+                result_blob: None,
+            });
+        }
+        if tool_name == "echo" {
+            let text = input["text"].as_str().unwrap_or_default().to_owned();
+            return Ok(ToolCallResult {
+                call_id: call_id.to_owned(),
+                outcome: ToolCallOutcome::Ok,
+                code: None,
+                message: None,
+                content: Some(json!([{"type": "text", "text": text}])),
+                structured_content: None,
+                result_blob: None,
+            });
+        }
+        Ok(ToolCallResult {
+            call_id: call_id.to_owned(),
+            outcome: ToolCallOutcome::Refused,
+            code: Some("TOOL_NOT_ALLOWED".to_owned()),
+            message: Some(format!("unexpected tool {tool_name:?}")),
+            content: None,
+            structured_content: None,
+            result_blob: None,
         })
     }
 }

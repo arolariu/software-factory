@@ -20,10 +20,17 @@ erDiagram
   runs ||--o{ run_activity_events : orders
   runs ||--o| run_workspaces : uses
   run_sessions ||--o| run_local_turns : executes
+  runs ||--o{ run_loadouts : pins
+  run_loadouts ||--o{ run_loadout_items : contains
+  runs ||--o{ byoc_leases : dispatches
+  runners ||--o{ byoc_leases : holds
+  byoc_leases ||--o{ byoc_questions : asks
+  runs ||--o{ byoc_tool_audit : audits
 ```
 
-This is a subset of `factory.sqlite`, not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v45`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
+Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
 The [data model](../data-model.md) lists the other tables, branch namespaces and
 backup requirements. [Registered migrations](../../../src/server/persistence/migrations.ts)
 define constraints; [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)

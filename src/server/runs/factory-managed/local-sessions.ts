@@ -2261,6 +2261,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
       const at = now();
       let count = 0;
       for (const turn of store.activeLocalTurns()) {
+        if (store.run(turn.runId)?.workMode !== 'factory_managed') continue;
         if (isLive(turn.sessionRowId)) continue;
         const history = appendStatusHistory(
           turn.sessionRowId,

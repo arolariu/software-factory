@@ -4,7 +4,6 @@
 //! it against a real runtime.
 
 use std::{
-    collections::{BTreeMap, HashMap},
     sync::{Arc, RwLock, Weak},
     time::Duration,
 };
@@ -13,10 +12,9 @@ use async_trait::async_trait;
 use copilot_sdk::{
     Client, ClientMode, ClientOptions, CreateSessionOptions, ErrorKind, GitHubToken,
     GitHubTokenProvider, GitHubTokenProviderArgs, GitHubTokenProviderResult,
-    GitHubTokenRequestReason, IndexMap, McpHttpServerConfig, McpServerConfig, McpStdioServerConfig,
-    PermissionRequestData, PermissionRequestKind, RequestId, ResumeSessionOptions,
-    RuntimeConnection, SessionId, SystemMessageConfig, TcpRuntimeOptions, Tool, ToolInvocation,
-    ToolResult, ToolResultExpanded,
+    GitHubTokenRequestReason, IndexMap, PermissionRequestData, PermissionRequestKind, RequestId,
+    ResumeSessionOptions, RuntimeConnection, SessionId, SystemMessageConfig, TcpRuntimeOptions,
+    Tool, ToolInvocation, ToolResult, ToolResultExpanded,
     handler::{PermissionHandler, PermissionResult, UserInputHandler, UserInputResponse},
     hooks::SessionHooks,
     rpc::{
@@ -26,7 +24,7 @@ use copilot_sdk::{
     session::{PreparedSession, Session},
     session_events::SessionEventType,
     subscription::{EventSubscription, RecvErrorKind},
-    tool::ToolHandler,
+    tool::{ToolHandler, convert_mcp_call_tool_result, try_tool_parameters},
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -34,11 +32,12 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{McpServerSpec, McpTransport, SessionPlan};
+use super::{SessionPlan, SessionPlanError};
 use crate::{
     factory_tools::{FactoryTool, Question, QuestionSink, QuestionSource, ToolForwarder, validate},
     gate::{Blocked, LoadoutHooks, ObservedTool, ToolGate},
-    policy::{Decision, Permission, Role, decide, is_within_loadout},
+    policy::{Decision, Permission, Role, WriteScope, decide_scoped, is_within_loadout},
+    protocol::{ToolCallOutcome, ToolCallResult},
     token::{SecretToken, TokenReason, TokenSource},
 };
 
@@ -70,6 +69,7 @@ pub struct RuntimeAddress {
 #[derive(Clone)]
 pub struct Handlers {
     pub role: Role,
+    pub write_scope: WriteScope,
     pub forwarder: Arc<dyn ToolForwarder>,
     pub questions: Arc<dyn QuestionSink>,
     pub tokens: Arc<dyn TokenSource>,
@@ -88,6 +88,10 @@ pub enum AdapterError {
     /// failed.
     #[error("the Copilot runtime wasn't ready within {} seconds: {last}", .within.as_secs())]
     NotReady { within: Duration, last: String },
+    /// The session plan failed pre-start validation (for example, a tampered MCP shim tool schema
+    /// hash).
+    #[error(transparent)]
+    InvalidPlan(#[from] SessionPlanError),
     /// The runtime's tools don't match the loadout's pins, so the session was disconnected before
     /// any prompt.
     #[error("the session's tools don't match the loadout's pins: {}", describe(.0))]
@@ -154,6 +158,7 @@ macro_rules! configure {
     ($options:expr, $plan:expr, $handlers:expr) => {{
         let plan: &SessionPlan = $plan;
         let handlers: &Handlers = $handlers;
+        let definitions = client_tools(plan, handlers)?;
         let mut options = $options
             .with_working_directory(plan.working_directory)
             .with_skills(|skills| {
@@ -161,10 +166,10 @@ macro_rules! configure {
                     .with_enabled(true)
                     .with_directories(plan.skill_directories.iter().copied())
             })
-            .with_mcp(|mcp| mcp.with_servers(mcp_servers(&plan.mcp_servers)))
+            .with_mcp(|mcp| mcp.with_servers(IndexMap::new()))
             .with_tools(|tools| {
                 tools
-                    .with_definitions(client_tools(plan, handlers))
+                    .with_definitions(definitions)
                     .with_available_tools(plan.available_tools.iter().cloned())
             })
             .with_system_message(
@@ -186,6 +191,7 @@ macro_rules! configure {
             .with_permissions(|permissions| {
                 permissions.with_on_request(Arc::new(GatePermissions {
                     role: handlers.role,
+                    write_scope: handlers.write_scope.clone(),
                     gate: Arc::clone(&handlers.gate),
                 }))
             })
@@ -225,22 +231,21 @@ macro_rules! configure {
         }
         options.model = plan.model.clone();
         options.inference.reasoning_effort = plan.reasoning_effort.clone();
-        options
+        Ok::<_, AdapterError>(options)
     }};
 }
 
 /// Creates the session that `plan` describes, with `handlers` answering its callbacks. Before any
-/// prompt, it checks the runtime's tools against the loadout's pins: on a mismatch, it disconnects
-/// and fails with [`AdapterError::ToolsRefused`]. While the only mismatches are pinned tools that
-/// are missing, as when an MCP server is still starting, it waits up to [`MCP_READY_WITHIN`] for
-/// the runtime's updates first. A task then observes the tools again whenever the runtime updates
-/// them.
+/// prompt, it verifies every [`super::ShimToolSpec`] schema hash and checks the runtime's tools
+/// against the loadout's pins: on a mismatch, it disconnects and fails with
+/// [`AdapterError::InvalidPlan`] or [`AdapterError::ToolsRefused`]. A task then observes the tools
+/// again whenever the runtime updates them.
 pub async fn create(
     client: &Client,
     plan: &SessionPlan,
     handlers: &Handlers,
 ) -> Result<Arc<Session>, AdapterError> {
-    let prepared = client.prepare_session(create_options(plan, handlers))?;
+    let prepared = client.prepare_session(create_options(plan, handlers)?)?;
     start_session(prepared, &handlers.gate).await
 }
 
@@ -251,11 +256,14 @@ pub async fn resume(
     plan: &SessionPlan,
     handlers: &Handlers,
 ) -> Result<Arc<Session>, AdapterError> {
-    let prepared = client.prepare_resume_session(resume_options(plan, handlers))?;
+    let prepared = client.prepare_resume_session(resume_options(plan, handlers)?)?;
     start_session(prepared, &handlers.gate).await
 }
 
-fn create_options(plan: &SessionPlan, handlers: &Handlers) -> CreateSessionOptions {
+fn create_options(
+    plan: &SessionPlan,
+    handlers: &Handlers,
+) -> Result<CreateSessionOptions, AdapterError> {
     configure!(
         CreateSessionOptions::default().with_session_id(plan.session_id.as_str()),
         plan,
@@ -263,7 +271,10 @@ fn create_options(plan: &SessionPlan, handlers: &Handlers) -> CreateSessionOptio
     )
 }
 
-fn resume_options(plan: &SessionPlan, handlers: &Handlers) -> ResumeSessionOptions {
+fn resume_options(
+    plan: &SessionPlan,
+    handlers: &Handlers,
+) -> Result<ResumeSessionOptions, AdapterError> {
     configure!(
         ResumeSessionOptions::new(SessionId::from(plan.session_id.as_str()))
             .with_continue_pending_work(true),
@@ -463,45 +474,14 @@ pub async fn install_token(session: &Session, token: &SecretToken) -> Result<(),
     }
 }
 
-/// The MCP servers as the SDK takes them, each offering only its chosen tools. The secrets are
-/// exposed only into this, which goes into the SDK's request.
-fn mcp_servers(servers: &[McpServerSpec]) -> IndexMap<String, McpServerConfig> {
-    servers
-        .iter()
-        .map(|server| {
-            let tools = Some(server.tools.clone());
-            let config = match &server.transport {
-                McpTransport::Local { command, args, env } => {
-                    McpServerConfig::Stdio(McpStdioServerConfig {
-                        tools,
-                        command: command.clone(),
-                        args: args.clone(),
-                        env: exposed(env),
-                        ..McpStdioServerConfig::default()
-                    })
-                }
-                McpTransport::Http { url, headers } => McpServerConfig::Http(McpHttpServerConfig {
-                    tools,
-                    url: url.clone(),
-                    headers: exposed(headers),
-                    ..McpHttpServerConfig::default()
-                }),
-            };
-            (server.key.clone(), config)
-        })
-        .collect()
-}
+/// The session's built-in `software-factory` tools followed by its verified MCP shim tools, each
+/// registered as an SDK client tool backed by [`ToolForwarder`] (or [`QuestionSink`] for
+/// `ask_owner`).
+fn client_tools(plan: &SessionPlan, handlers: &Handlers) -> Result<Vec<Tool>, AdapterError> {
+    plan.verify_shim_tools(handlers.role)?;
 
-fn exposed(secrets: &BTreeMap<String, Zeroizing<String>>) -> HashMap<String, String> {
-    secrets
-        .iter()
-        .map(|(name, value)| (name.clone(), value.as_str().to_owned()))
-        .collect()
-}
-
-/// The session's `software-factory` tools, each with its handler.
-fn client_tools(plan: &SessionPlan, handlers: &Handlers) -> Vec<Tool> {
-    plan.client_tools
+    let mut tools: Vec<Tool> = plan
+        .client_tools
         .iter()
         .map(|&tool| {
             let handler = ClientTool {
@@ -515,11 +495,31 @@ fn client_tools(plan: &SessionPlan, handlers: &Handlers) -> Vec<Tool> {
                 .with_parameters(tool.input_schema())
                 .with_handler(Arc::new(handler))
         })
-        .collect()
+        .collect();
+
+    for spec in &plan.shim_tools {
+        let parameters = try_tool_parameters(spec.input_schema.clone()).map_err(|_| {
+            SessionPlanError::InvalidShimToolSchema {
+                name: spec.name.clone(),
+            }
+        })?;
+        let handler = ShimTool {
+            name: spec.name.clone(),
+            session_id: plan.session_id.clone(),
+            forwarder: Arc::clone(&handlers.forwarder),
+        };
+        let mut tool = Tool::new(&spec.name)
+            .with_description(&spec.description)
+            .with_handler(Arc::new(handler));
+        tool.parameters = parameters;
+        tools.push(tool);
+    }
+
+    Ok(tools)
 }
 
-/// Runs a `software-factory` tool's calls. It checks each call's input, then asks the requester
-/// for `ask_requester`, or forwards the call to the factory for the other tools.
+/// Runs a built-in `software-factory` tool's calls. It checks each call's input, then asks the
+/// owner for `ask_owner`, or forwards the call to the factory for the other tools.
 struct ClientTool {
     tool: FactoryTool,
     session_id: String,
@@ -533,28 +533,30 @@ impl ToolHandler for ClientTool {
         if let Err(error) = validate(self.tool, &invocation.arguments) {
             return Ok(failure(error.to_string()));
         }
-        let answered = match self.tool {
-            FactoryTool::AskRequester => self.ask(&invocation).await,
-            tool => self
-                .forwarder
-                .call(
-                    &self.session_id,
-                    &invocation.tool_call_id,
-                    tool,
-                    invocation.arguments,
-                )
-                .await
-                .map_err(|error| error.to_string()),
-        };
-        Ok(match answered {
-            Ok(result) => ToolResult::Text(result.to_string()),
-            Err(problem) => failure(problem),
-        })
+        if self.tool == FactoryTool::AskOwner {
+            return Ok(match self.ask(&invocation).await {
+                Ok(result) => ToolResult::Text(result.to_string()),
+                Err(problem) => failure(problem),
+            });
+        }
+        match self
+            .forwarder
+            .call_tool(
+                &self.session_id,
+                &invocation.tool_call_id,
+                self.tool.name(),
+                invocation.arguments,
+            )
+            .await
+        {
+            Ok(result) => Ok(tool_call_result_to_sdk(result)),
+            Err(error) => Ok(failure(error.to_string())),
+        }
     }
 }
 
 impl ClientTool {
-    /// Puts an `ask_requester` call's question to the requester. The question's ID is the call's.
+    /// Puts an `ask_owner` call's question to the owner. The question's ID is the call's.
     async fn ask(&self, invocation: &ToolInvocation) -> Result<Value, String> {
         let input = &invocation.arguments;
         let question = Question {
@@ -568,7 +570,7 @@ impl ClientTool {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect(),
-            source: QuestionSource::AskRequester,
+            source: QuestionSource::AskOwner,
         };
         let answer = self
             .questions
@@ -579,15 +581,144 @@ impl ClientTool {
     }
 }
 
+/// Runs a pinned MCP shim tool's calls by forwarding `(tool_name, arguments)` through
+/// [`ToolForwarder`] to the factory MCP gateway.
+struct ShimTool {
+    name: String,
+    session_id: String,
+    forwarder: Arc<dyn ToolForwarder>,
+}
+
+#[async_trait]
+impl ToolHandler for ShimTool {
+    async fn call(&self, invocation: ToolInvocation) -> Result<ToolResult, copilot_sdk::Error> {
+        let arguments = match invocation.arguments {
+            Value::Null => Value::Object(serde_json::Map::new()),
+            other => other,
+        };
+        match self
+            .forwarder
+            .call_tool(
+                &self.session_id,
+                &invocation.tool_call_id,
+                &self.name,
+                arguments,
+            )
+            .await
+        {
+            Ok(result) => Ok(tool_call_result_to_sdk(result)),
+            Err(error) => Ok(failure(error.to_string())),
+        }
+    }
+}
+
+fn is_mcp_content_blocks(value: &Value) -> bool {
+    value.as_array().is_some_and(|blocks| {
+        !blocks.is_empty()
+            && blocks
+                .iter()
+                .all(|block| block.get("type").and_then(Value::as_str).is_some())
+    })
+}
+
+fn format_value_content(content: Option<&Value>, structured_content: Option<&Value>) -> String {
+    let effective_content = content.filter(|value| {
+        !matches!(value, Value::Array(items) if items.is_empty() && structured_content.is_some())
+    });
+    match (effective_content, structured_content) {
+        (Some(Value::String(text)), _) => text.clone(),
+        (Some(value), _) => value.to_string(),
+        (None, Some(Value::String(text))) => text.clone(),
+        (None, Some(value)) => value.to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+fn format_code_message(code: Option<&str>, message: Option<&str>, fallback: &str) -> String {
+    match (code, message) {
+        (Some(c), Some(m)) if !c.is_empty() && !m.is_empty() => format!("{c}: {m}"),
+        (Some(c), _) if !c.is_empty() => c.to_owned(),
+        (_, Some(m)) if !m.is_empty() => m.to_owned(),
+        _ => fallback.to_owned(),
+    }
+}
+
+/// Maps a factory `tool.call` [`ToolCallResult`] into a [`copilot_sdk::ToolResult`]:
+/// - `ok` -> tool content (preserving MCP content blocks when present)
+/// - `tool_error` -> server content marked as a failure
+/// - `refused` / `failed` -> short `"<code>: <message>"` failure text
+fn tool_call_result_to_sdk(result: ToolCallResult) -> ToolResult {
+    match result.outcome {
+        ToolCallOutcome::Ok => {
+            if let Some(content) = result.content.as_ref().filter(|v| is_mcp_content_blocks(v))
+                && let Some(converted) =
+                    convert_mcp_call_tool_result(&json!({"content": content, "isError": false}))
+            {
+                return converted;
+            }
+            let text =
+                format_value_content(result.content.as_ref(), result.structured_content.as_ref());
+            if text.is_empty()
+                && let Some(blob) = result.result_blob
+            {
+                return ToolResult::Text(format!(
+                    "[result blob {} ({} bytes)]",
+                    blob.sha256, blob.size
+                ));
+            }
+            ToolResult::Text(text)
+        }
+        ToolCallOutcome::ToolError => {
+            if let Some(content) = result.content.as_ref().filter(|v| is_mcp_content_blocks(v))
+                && let Some(ToolResult::Expanded(mut expanded)) =
+                    convert_mcp_call_tool_result(&json!({"content": content, "isError": true}))
+            {
+                if expanded.text_result_for_llm.is_empty() {
+                    expanded.text_result_for_llm = format_code_message(
+                        result.code.as_deref(),
+                        result.message.as_deref(),
+                        "tool returned an error",
+                    );
+                }
+                expanded.error = Some(expanded.text_result_for_llm.clone());
+                return ToolResult::Expanded(expanded);
+            }
+            let text =
+                format_value_content(result.content.as_ref(), result.structured_content.as_ref());
+            let problem = if !text.is_empty() {
+                text
+            } else {
+                format_code_message(
+                    result.code.as_deref(),
+                    result.message.as_deref(),
+                    "tool returned an error",
+                )
+            };
+            failure(problem)
+        }
+        ToolCallOutcome::Refused => failure(format_code_message(
+            result.code.as_deref(),
+            result.message.as_deref(),
+            "tool call refused",
+        )),
+        ToolCallOutcome::Failed => failure(format_code_message(
+            result.code.as_deref(),
+            result.message.as_deref(),
+            "tool call failed",
+        )),
+    }
+}
+
 /// A failed call's result, which shows the agent `problem`. An `Err` would show it only that the
 /// call failed.
 fn failure(problem: String) -> ToolResult {
     ToolResult::Expanded(ToolResultExpanded::new(problem.clone(), "failure").with_error(problem))
 }
 
-/// Answers permission requests with the role's policy and the session's tool gate.
+/// Answers permission requests with the role's scoped policy and the session's tool gate.
 struct GatePermissions {
     role: Role,
+    write_scope: WriteScope,
     gate: Arc<RwLock<ToolGate>>,
 }
 
@@ -600,7 +731,7 @@ impl PermissionHandler for GatePermissions {
         data: PermissionRequestData,
     ) -> PermissionResult {
         let decision = match self.gate.read() {
-            Ok(gate) => answer(self.role, &data, &gate),
+            Ok(gate) => answer(self.role, &data, &gate, &self.write_scope),
             // A writer panicked, so the gate may be half updated.
             Err(_) => Decision::Deny("the tool gate is unavailable".to_owned()),
         };
@@ -613,10 +744,15 @@ impl PermissionHandler for GatePermissions {
 
 /// The runner's answer to a permission request from a session of `role`: the first denial among
 /// the permissions that it asks for, or else allowed.
-fn answer(role: Role, data: &PermissionRequestData, gate: &ToolGate) -> Decision {
+fn answer(
+    role: Role,
+    data: &PermissionRequestData,
+    gate: &ToolGate,
+    scope: &WriteScope,
+) -> Decision {
     permissions(data)
         .iter()
-        .map(|permission| decide(role, permission, gate))
+        .map(|permission| decide_scoped(role, permission, gate, scope))
         .find(|decision| *decision != Decision::Allow)
         .unwrap_or(Decision::Allow)
 }

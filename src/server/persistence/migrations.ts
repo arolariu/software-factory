@@ -130,6 +130,9 @@ const migrations: readonly Migration[] = [
     after: sanitizeBackfilledActivityEvents,
   },
   { version: 42, sql: readMigration('./20261213230000-runs-local-turn-agent.sql') },
+  { version: 43, sql: readMigration('./20261214100000-runs-byoc-work-mode.sql') },
+  { version: 44, sql: readMigration('./20261214100100-capabilities-run-loadouts.sql') },
+  { version: 45, sql: readMigration('./20261214100200-byoc-leases-questions-audit.sql') },
 ];
 
 const requiredTables = [
@@ -149,8 +152,10 @@ const requiredTables = [
   'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
   'skills', 'skill_versions', 'skill_files', 'agents', 'agent_versions', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'plugins', 'plugin_versions', 'plugin_files',
-  'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
+  'default_loadout_settings', 'default_loadout_skills', 'default_loadout_plugins', 'default_loadout_tools',
+  'run_loadouts', 'run_loadout_items', 'run_loadout_blobs',
   'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants',
+  'byoc_leases', 'byoc_questions', 'byoc_tool_audit',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
@@ -169,6 +174,8 @@ const requiredIndexes = [
   'one_default_runner_per_user', 'one_active_copilot_flow_per_runner',
   'job_runs_active',
   'plugins_unique_name', 'mcp_servers_by_owner_plugin',
+  'default_loadout_plugins_by_plugin',
+  'byoc_leases_active_by_runner', 'byoc_leases_by_run', 'byoc_questions_open_by_run', 'byoc_tool_audit_by_run',
 ];
 
 export const schemaVersion = migrations.length;

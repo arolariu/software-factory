@@ -248,6 +248,9 @@ async fn daemon_control_unpair_disconnects_worker_and_transitions_to_unpaired() 
                         pairing_state: PairingState::Paired,
                         heartbeat_interval_secs: 30,
                         runner_id: None,
+                        capabilities: None,
+                        gateway_addr: None,
+                        readopted_sessions: None,
                     };
                     let reply = JsonRpcMessage::response(id, &welcome).unwrap();
                     let _ = write_frame(&mut send, &reply).await;
@@ -316,4 +319,37 @@ async fn daemon_control_unpair_disconnects_worker_and_transitions_to_unpaired() 
         .unwrap()
         .unwrap();
     assert!(!data_dir.join(CONTROL_FILE).exists());
+}
+
+#[tokio::test]
+async fn daemon_boot_reaps_stale_sessions_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let stale_session = data_dir.join("sessions").join("stale-boot-1");
+    fs::create_dir_all(&stale_session).unwrap();
+    fs::write(
+        stale_session.join("lease.json"),
+        br#"{"runnerId":"runner-stale","leaseId":"l-stale","epoch":1,"runId":"r-1","sessionId":"stale-boot-1","role":"implementer","passKind":"implement","state":"running","lastAckedSeq":0}"#,
+    )
+    .unwrap();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let daemon = tokio::spawn(run_daemon(
+        data_dir.clone(),
+        test_key_store(&data_dir),
+        shutdown_rx,
+    ));
+
+    wait_until(Duration::from_secs(5), || {
+        let stale_session = stale_session.clone();
+        async move { !stale_session.exists() }
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), daemon)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }

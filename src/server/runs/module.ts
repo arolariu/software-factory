@@ -9,21 +9,32 @@ import {
   type RunBranchSnapshot,
   type WorkItemBranchMetadata,
 } from '../../shared/branch-metadata.js';
+import type { ByocLeaseRecord } from '../byoc/leases.js';
+import type { ByocModule, ByocRunPorts } from '../byoc/module.js';
+import { TokenBrokerError, type ReservePushBranchInput, type ValidatedLease } from '../byoc/token-broker.js';
+import type { LoadoutStore } from '../capabilities/loadouts.js';
+import type { RunLoadoutStore } from '../capabilities/run-loadouts.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
+import type { ToolAuditEntry } from '../mcp-gateway/audit.js';
+import type { McpGateway, ToolChangeDiff } from '../mcp-gateway/module.js';
 import { createRunEffects } from '../persistence/run-effects.js';
-import { createRunStore, type HydrateRunResult } from '../persistence/run-store.js';
+import { createRunStore } from '../persistence/run-store.js';
 import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositories/artifact-github.js';
 import type { MetadataStore } from '../repositories/metadata-store.js';
 import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
 import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
+import { createSdkEventNormalizer, type SdkEventNormalizer } from './activity/normalize.js';
+import type { ActivityCategory, ActivityLevel, ActivityStatus } from './activity/types.js';
+import { byocBranchName, type ByocRuntimePort } from './byoc/context.js';
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
-import { createRunEngine } from './engine.js';
+import { captureCost, costObservationMarker } from './costs.js';
+import { createRunEngine, type ByocEngineDeps } from './engine.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';
 import {
   createLocalSessionSupervisor,
@@ -42,14 +53,46 @@ import {
   parseActivityCategories,
   parseActivityMinLevel,
   toActivityEventDto,
+  toByocQuestionDto,
 } from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
-import { hydrateRunSnapshot } from './snapshot-hydrator.js';
+import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
-import { RunAccessLost, type AccessLostCode, type RunRecord, type RunState, type RunSyncMode } from './types.js';
+import {
+  RunAccessLost,
+  runStates,
+  type AccessLostCode,
+  type AgentTaskState,
+  type LocalSessionEventKind,
+  type LocalTurnStatus,
+  type RunRecord,
+  type RunState,
+  type RunSyncMode,
+} from './types.js';
 import { recordRunStarted, recordRunTerminal } from '../telemetry/domain.js';
 
-export interface RunsOptions { settings(): TeamRunSettings; workspacesRoot?: string }
+export interface RunsByocBridge {
+  isRunActive(runId: string): boolean;
+  verifyRepositoryAccess(lease: ValidatedLease): void;
+  reservePushBranch(input: ReservePushBranchInput): void;
+  runPorts: ByocRunPorts;
+  onToolChanged(runId: string, serverName: string, diff: ToolChangeDiff): void;
+  onToolActivity(entry: ToolAuditEntry): void;
+}
+
+export interface RunsByocDeps {
+  byoc: () => ByocModule | undefined;
+  mcpGateway?: () => Pick<McpGateway, 'closeForRun'> | undefined;
+  loadouts?: Pick<LoadoutStore, 'preview'>;
+  runLoadouts?: Pick<RunLoadoutStore, 'pinForRun' | 'getDigest'>;
+  onBridgeReady?: (bridge: RunsByocBridge) => void;
+}
+
+export interface RunsOptions {
+  settings(): TeamRunSettings;
+  workspacesRoot?: string;
+  byoc?: RunsByocDeps;
+}
 export type RunMetadataSync = Pick<
   MetadataSyncService,
   'enqueueRunSnapshot' | 'recordCreatedWorkItem' | 'notifyWorkItemRunChanged'
@@ -126,6 +169,453 @@ export function createRuns(deps: {
     }
     : undefined;
 
+  const byocDeps = options.byoc;
+  const liveRunStates: readonly RunState[] = runStates.filter((state) => !isTerminal(state) && state !== 'stopping');
+
+  function leaseTurnStatus(state: ByocLeaseRecord['state']): LocalTurnStatus {
+    switch (state) {
+      case 'queued':
+      case 'offered':
+        return 'queued';
+      case 'active':
+      case 'waiting_owner':
+      case 'lapsed':
+        return 'running';
+      case 'completed':
+        return 'completed';
+      case 'revoked':
+        return 'aborted';
+      default:
+        return 'failed';
+    }
+  }
+
+  function leaseProviderState(state: ByocLeaseRecord['state']): AgentTaskState {
+    switch (state) {
+      case 'queued':
+      case 'offered':
+        return 'queued';
+      case 'active':
+      case 'lapsed':
+        return 'in_progress';
+      case 'waiting_owner':
+        return 'waiting_for_user';
+      case 'completed':
+        return 'completed';
+      case 'revoked':
+        return 'cancelled';
+      default:
+        return 'failed';
+    }
+  }
+
+  const MAX_BYOC_NORMALIZERS = 256;
+  const byocNormalizers = new Map<string, SdkEventNormalizer>();
+  let byocSyntheticCounter = 0;
+
+  function getByocNormalizer(runId: string, sessionRowId: string, pieceId: string | null): SdkEventNormalizer {
+    const key = `${runId}:${sessionRowId}:${pieceId ?? ''}`;
+    const existing = byocNormalizers.get(key);
+    if (existing !== undefined) {
+      byocNormalizers.delete(key);
+      byocNormalizers.set(key, existing);
+      return existing;
+    }
+    const created = createSdkEventNormalizer({
+      runId,
+      sessionRowId,
+      pieceId,
+      runtimeSource: 'byoc',
+      now,
+    });
+    byocNormalizers.set(key, created);
+    if (byocNormalizers.size > MAX_BYOC_NORMALIZERS) {
+      const oldest = byocNormalizers.keys().next().value as string | undefined;
+      if (oldest !== undefined) byocNormalizers.delete(oldest);
+    }
+    return created;
+  }
+
+  function flushByocNormalizer(runId: string, sessionRowId: string): void {
+    const prefix = `${runId}:${sessionRowId}:`;
+    for (const [key, normalizer] of [...byocNormalizers]) {
+      if (!key.startsWith(prefix)) continue;
+      byocNormalizers.delete(key);
+      for (const item of normalizer.flush()) {
+        activityIngest.record(item);
+      }
+    }
+  }
+
+  function mapSyntheticByocKind(
+    kind: LocalSessionEventKind,
+    payload: Record<string, unknown>,
+  ): { sdkType: string; category: ActivityCategory; level: ActivityLevel; status: ActivityStatus } {
+    switch (kind) {
+      case 'error':
+        return { sdkType: 'byoc.error', category: 'error', level: 1, status: 'failed' };
+      case 'truncated':
+        return { sdkType: 'byoc.truncated', category: 'context', level: 2, status: 'info' };
+      case 'retry':
+        return { sdkType: 'byoc.retry', category: 'lifecycle', level: 2, status: 'running' };
+      case 'permission':
+        return { sdkType: 'byoc.permission', category: 'permission', level: 3, status: 'info' };
+      case 'prompt':
+        return { sdkType: 'byoc.prompt', category: 'message', level: 3, status: 'info' };
+      case 'assistant_message':
+        return { sdkType: 'byoc.assistant_message', category: 'message', level: 3, status: 'info' };
+      case 'tool_start':
+        return { sdkType: 'byoc.tool_start', category: 'tool', level: 3, status: 'running' };
+      case 'tool_result':
+        return {
+          sdkType: 'byoc.tool_result',
+          category: 'tool',
+          level: 3,
+          status: payload['outcome'] === 'ok' ? 'succeeded' : 'failed',
+        };
+      case 'usage':
+        return { sdkType: 'byoc.usage', category: 'usage', level: 4, status: 'info' };
+      default:
+        return {
+          sdkType: payload['toolName'] === 'report_finding' ? 'supervisor.status' : 'byoc.status',
+          category: 'lifecycle',
+          level: 3,
+          status: 'info',
+        };
+    }
+  }
+
+  function syntheticByocTitle(sdkType: string, payload: Record<string, unknown>): string {
+    for (const field of ['summary', 'message', 'text', 'tool'] as const) {
+      const value = payload[field];
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value.trim();
+      }
+    }
+    return sdkType;
+  }
+
+  function appendByocSyntheticActivity(
+    runId: string,
+    sessionRowId: string,
+    kind: LocalSessionEventKind,
+    payload: Record<string, unknown>,
+    occurredAt = now(),
+    sourceVersion?: string,
+  ): void {
+    if (!store.run(runId)) return;
+    const session = store.sessions(runId).find((item) => item.id === sessionRowId);
+    const pieceId = session?.pieceId ?? null;
+    const mapped = mapSyntheticByocKind(kind, payload);
+    const eventId = sourceVersion ?? `byoc:${sessionRowId}:${mapped.sdkType}:${occurredAt}:${++byocSyntheticCounter}`;
+    activityIngest.record({
+      runId,
+      pieceId,
+      sessionRowId,
+      runtimeSource: 'byoc',
+      eventId,
+      ...(sourceVersion !== undefined ? { sourceVersion } : {}),
+      parentEventId: null,
+      sdkType: mapped.sdkType,
+      category: mapped.category,
+      level: mapped.level,
+      status: mapped.status,
+      title: syntheticByocTitle(mapped.sdkType, payload),
+      payload,
+      occurredAt,
+    });
+  }
+
+  const byocBridge: RunsByocBridge = {
+    isRunActive(runId: string): boolean {
+      const run = store.run(runId);
+      return run !== undefined && run.syncMode === 'owned' && !isTerminal(run.state) && run.state !== 'stopping';
+    },
+    verifyRepositoryAccess(lease: ValidatedLease): void {
+      const run = store.run(lease.runId);
+      if (!run || run.workMode !== 'byoc' || run.syncMode !== 'owned' || isTerminal(run.state) || run.state === 'stopping') {
+        throw new TokenBrokerError('PROVIDER_ERROR', 'BYOC run is no longer active.');
+      }
+      const requester: Requester = { id: run.requesterId };
+      const connection = identity.repositoryContext(run.connectionId, requester);
+      if (!connection || identity.readGrant(run.connectionId, requester) === 'denied') {
+        throw new TokenBrokerError('PROVIDER_ERROR', 'Repository connection is unavailable.');
+      }
+    },
+    reservePushBranch(input: ReservePushBranchInput): void {
+      const run = store.run(input.runId);
+      if (!run || run.workMode !== 'byoc') return;
+      const subject = `push:${input.branch}:${input.headSha}`;
+      const existing = effects.find(run.id, 'push_branch', subject);
+      if (existing?.state === 'confirmed') return;
+      if (existing?.state === 'uncertain' || existing?.state === 'failed') {
+        throw new TokenBrokerError(
+          'PROVIDER_ERROR',
+          'Push branch effect is unsettled and cannot be retried blindly.',
+        );
+      }
+      const lease = byocDeps?.byoc()?.getLease?.(input.leaseId);
+      const session = lease
+        ? store.sessions(run.id).find((item) => item.id === lease.sessionRowId)
+        : undefined;
+      const reserved = effects.reserve({
+        runId: run.id,
+        pieceId: session?.pieceId ?? null,
+        kind: 'push_branch',
+        subject,
+        generation: run.connectionGeneration,
+      });
+      if (reserved.state === 'reserved') {
+        effects.begin(reserved.id);
+      }
+    },
+    runPorts: {
+      isRunActive(runId: string): boolean {
+        return byocBridge.isRunActive(runId);
+      },
+      getRunContext(runId, sessionRowId, role) {
+        const run = store.run(runId);
+        if (!run) return null;
+        const session = store.sessions(runId).find((item) => item.id === sessionRowId);
+        const piece = session?.pieceId
+          ? store.pieces(runId).find((item) => item.pieceId === session.pieceId)
+          : undefined;
+        const approved = store.revisions(runId).find((rev) => rev.decision === 'approve');
+        return {
+          runId: run.id,
+          workItemKey: run.workItemKey,
+          parentIssueNumber: run.parentIssueNumber,
+          title: run.title,
+          repository: `${run.repoOwner}/${run.repoName}`,
+          defaultBranch: run.defaultBranch,
+          branchName: byocBranchName(run.parentIssueNumber, run.id),
+          role,
+          state: run.state,
+          ...(run.pull ? { pull: { number: run.pull.number, url: run.pull.url, headSha: run.pull.headSha } } : {}),
+          ...(approved ? { planSummary: approved.plan.summary } : {}),
+          ...(piece ? { piece: { id: piece.pieceId, title: piece.title, state: piece.state, scope: piece.scope } } : {}),
+        };
+      },
+      recordProgress(runId, sessionRowId, status) {
+        const session = store.sessions(runId).find((item) => item.id === sessionRowId);
+        store.addActivity(runId, 'note', status, session?.pieceId ?? null);
+        appendByocSyntheticActivity(runId, sessionRowId, 'status', { summary: status });
+        publishRunChange(runId, { urgent: false, stateChanged: false });
+      },
+      recordFinding(runId, sessionRowId, finding) {
+        const session = store.sessions(runId).find((item) => item.id === sessionRowId);
+        const label = `Finding (${finding.path}): ${finding.summary}`;
+        store.addActivity(runId, 'note', label, session?.pieceId ?? null);
+        appendByocSyntheticActivity(runId, sessionRowId, 'status', {
+          toolName: 'report_finding',
+          summary: label,
+          path: finding.path,
+          ...(finding.severity ? { severity: finding.severity } : {}),
+          ...(finding.line !== undefined ? { line: finding.line } : {}),
+        });
+        publishRunChange(runId, { urgent: false, stateChanged: false });
+      },
+      runInTransaction(fn) {
+        return store.atomic(fn);
+      },
+      appendSessionEvent(input) {
+        if (!store.run(input.runId)) return;
+        const sourceVersion = `byoc:${input.sessionRowId}:${input.seq}`;
+        const sdkType = input.sdkType?.trim();
+        if (sdkType) {
+          const session = store.sessions(input.runId).find((item) => item.id === input.sessionRowId);
+          const normalizer = getByocNormalizer(input.runId, input.sessionRowId, session?.pieceId ?? null);
+          const rawEvent = {
+            type: sdkType,
+            ...(input.eventId !== undefined ? { id: input.eventId } : {}),
+            ...(input.parentEventId !== undefined ? { parentId: input.parentEventId } : {}),
+            timestamp: new Date(input.occurredAt).toISOString(),
+            data: input.payload,
+          };
+          const normalized = normalizer.ingest(rawEvent);
+          const items = normalized.length > 0 ? normalized : normalizer.flush();
+          for (let idx = 0; idx < items.length; idx += 1) {
+            const item = items[idx]!;
+            const itemVersion = items.length === 1 ? sourceVersion : `${sourceVersion}:${idx}`;
+            activityIngest.record({ ...item, sourceVersion: itemVersion });
+          }
+          return;
+        }
+        appendByocSyntheticActivity(
+          input.runId,
+          input.sessionRowId,
+          input.kind,
+          input.payload,
+          input.occurredAt,
+          sourceVersion,
+        );
+      },
+      recordUsage(input) {
+        const session = store.sessions(input.runId).find((item) => item.id === input.sessionRowId);
+        if (!session) return;
+        const usage = { aiCredits: input.aiCredits, premiumRequests: input.premiumRequests };
+        store.atomic(() => {
+          const sourceId = session.sessionId ?? session.id;
+          if (session.sessionId !== sourceId) {
+            store.updateSession(session.id, { sessionId: sourceId });
+          }
+          captureCost(
+            store,
+            { ...session, sessionId: sourceId },
+            input.source,
+            sourceId,
+            usage,
+            costObservationMarker(store, input.runId, now()),
+          );
+          store.updateSession(session.id, {
+            usageSource: input.source,
+            usage,
+            observedAt: now(),
+          });
+        });
+        publishRunChange(input.runId, { urgent: false, stateChanged: false });
+      },
+      confirmPush(input) {
+        const run = store.run(input.runId);
+        if (!run || run.workMode !== 'byoc') return;
+        const subject = `push:${input.branch}:${input.headSha}`;
+        const session = store.sessions(run.id).find((item) => item.id === input.sessionRowId);
+        store.atomic(() => {
+          const effect = effects.reserve({
+            runId: run.id,
+            pieceId: session?.pieceId ?? null,
+            kind: 'push_branch',
+            subject,
+            generation: run.connectionGeneration,
+          });
+          if (effect.state === 'reserved') effects.begin(effect.id);
+          if (effect.state !== 'confirmed') {
+            effects.confirm(effect.id, input.headSha);
+            store.addActivity(run.id, 'effect', 'Pushed the run branch', session?.pieceId ?? null);
+          }
+          if (store.localTurn(input.sessionRowId)) {
+            store.updateLocalTurn(input.sessionRowId, { resultSha: input.headSha, heartbeatAt: now() });
+          }
+          if (session) {
+            store.updateSession(session.id, { observedAt: now() });
+          }
+          store.schedule(run.id, now());
+        });
+        publishRunChange(run.id, { urgent: true, stateChanged: false });
+      },
+      onLeaseChanged(lease) {
+        const run = store.run(lease.runId);
+        if (!run) return;
+        const at = now();
+        const turnStatus = leaseTurnStatus(lease.state);
+        const providerState = leaseProviderState(lease.state);
+        const isEnded = lease.state === 'completed' || lease.state === 'failed' || lease.state === 'revoked';
+        store.atomic(() => {
+          const turn = store.localTurn(lease.sessionRowId);
+          if (turn) {
+            store.updateLocalTurn(lease.sessionRowId, {
+              status: turnStatus,
+              ...(lease.resultSha !== null && { resultSha: lease.resultSha }),
+              ...(lease.errorCode !== null && { errorCode: lease.errorCode }),
+              ...(lease.errorCategory !== null && { failureCategory: lease.errorCategory }),
+              ...(lease.errorNote !== null && { errorNote: lease.errorNote }),
+              ...(lease.acceptedAt !== null && turn.startedAt === null && { startedAt: lease.acceptedAt }),
+              ...(isEnded && { endedAt: lease.endedAt ?? at }),
+              heartbeatAt: at,
+            });
+          }
+          const session = store.sessions(lease.runId).find((item) => item.id === lease.sessionRowId);
+          if (session) {
+            store.updateSession(session.id, {
+              providerState,
+              observedAt: at,
+              ...(isEnded && { turnEndedAt: lease.endedAt ?? at }),
+            });
+          }
+          if (isEnded || lease.state === 'waiting_owner') {
+            store.schedule(lease.runId, at);
+          }
+        });
+        if (isEnded) {
+          flushByocNormalizer(lease.runId, lease.sessionRowId);
+        }
+        publishRunChange(lease.runId, { urgent: isEnded || lease.state === 'waiting_owner', stateChanged: false });
+      },
+      onRunnerLost(runId) {
+        let transitioned = false;
+        store.atomic(() => {
+          const run = store.run(runId);
+          if (!run || run.workMode !== 'byoc') return;
+          transitioned = store.transition(runId, liveRunStates, 'needs_recovery', {
+            attentionCode: 'RUNNER_LOST',
+            attentionNote: 'The paired runner went offline before completing the active lease. Recheck once a runner is online to resume or rebind.',
+          });
+          if (transitioned) {
+            store.addActivity(runId, 'note', 'Paired runner lost while lease was active');
+          }
+        });
+        if (transitioned) publishRunChange(runId, { urgent: true, stateChanged: true, versionBumped: true });
+      },
+      onQuestionAsked(question) {
+        const session = store.sessions(question.runId).find((item) => item.id === question.sessionRowId);
+        store.addActivity(question.runId, 'note', 'Agent asked the owner a question', session?.pieceId ?? null);
+        appendByocSyntheticActivity(question.runId, question.sessionRowId, 'status', {
+          summary: 'Waiting for owner answer',
+          questionId: question.id,
+        }, question.createdAt);
+        publishRunChange(question.runId, { urgent: true, stateChanged: false });
+      },
+    },
+    onToolChanged(runId, serverName) {
+      if (!store.run(runId)) return;
+      store.addActivity(runId, 'note', `MCP tool definition changed on ${serverName}; tool call refused`);
+      publishRunChange(runId, { urgent: true, stateChanged: false });
+    },
+    onToolActivity(entry) {
+      appendByocSyntheticActivity(entry.runId, entry.sessionRowId, 'tool_result', {
+        tool: entry.toolName,
+        outcome: entry.outcome,
+        ...(entry.errorCode !== null ? { errorCode: entry.errorCode } : {}),
+        durationMs: entry.durationMs,
+      }, entry.occurredAt);
+    },
+  };
+  byocDeps?.onBridgeReady?.(byocBridge);
+
+  const byocRuntimeAdapter: ByocRuntimePort | undefined = byocDeps
+    ? {
+      enqueueLease(input) {
+        const mod = byocDeps.byoc();
+        if (!mod) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        return mod.enqueueLease(input);
+      },
+      getActiveLeaseForSession(sessionRowId) {
+        return byocDeps.byoc()?.getActiveLeaseForSession(sessionRowId) ?? null;
+      },
+      async revokeRunLeases(runId, reason) {
+        const mod = byocDeps.byoc();
+        if (mod) await mod.revokeRunLeases(runId, reason);
+      },
+      listOpenQuestions(runId) {
+        return byocDeps.byoc()?.listOpenQuestions(runId) ?? [];
+      },
+    }
+    : undefined;
+
+  const byocEngine: ByocEngineDeps | undefined = byocDeps && byocRuntimeAdapter
+    ? {
+      byoc: byocRuntimeAdapter,
+      loadoutDigest(runId, role) {
+        const digest = byocDeps.runLoadouts?.getDigest(runId, role);
+        if (!digest) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        return digest;
+      },
+      onTerminal(runId) {
+        byocDeps.mcpGateway?.()?.closeForRun(runId);
+      },
+    }
+    : undefined;
+
   let cancelInFlightRun = (_runId: string): void => {};
 
   function publishRunChange(
@@ -135,7 +625,11 @@ export function createRuns(deps: {
     const run = store.run(runId);
     if (!run || run.syncMode !== 'owned') return;
     if (change.initial) recordRunStarted(run.workMode);
-    else if (change.stateChanged && isTerminal(run.state)) recordRunTerminal(run.state, run.workMode);
+    else if (change.stateChanged && isTerminal(run.state)) {
+      recordRunTerminal(run.state, run.workMode);
+      byocDeps?.mcpGateway?.()?.closeForRun(runId);
+    }
+    if (run.workMode === 'byoc') return;
     const needsBump = !change.initial
       && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
     const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
@@ -155,7 +649,7 @@ export function createRuns(deps: {
     snapshotVersion: number;
   } | null {
     const run = store.run(runId);
-    if (!run || run.syncMode !== 'owned') return null;
+    if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
     const pieces = store.pieces(runId);
     const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
     const { snapshot, bytes } = serializeRunSnapshot({
@@ -269,7 +763,7 @@ export function createRuns(deps: {
     connection: RunConnection;
     requesterId: string;
     onSteppedDown?: (runId: string) => void;
-  }): HydrateRunResult {
+  }): HydrateRunBlobResult {
     return hydrateRunSnapshot({
       snapshot: input.snapshot,
       blobSha: input.blobSha,
@@ -298,11 +792,16 @@ export function createRuns(deps: {
     portsFor: access.forRequester, defaults: (requester) => store.runDefaults(requester.id),
     activePieces: (repoId) => store.activePiecesIn(repoId),
     ...(deps.probeGit && { probeGit: deps.probeGit }),
+    ...(byocDeps && {
+      byocRunners: (requester) => byocDeps.byoc()?.availableRunnersForRun(requester) ?? [],
+      ...(byocDeps.loadouts && { previewLoadouts: (requester) => byocDeps.loadouts!.preview(requester) }),
+    }),
     now,
   });
   const engine = createRunEngine({
     store, effects, access, requestKey, now, activityIngest,
     ...(local && { local }),
+    ...(byocEngine && { byoc: byocEngine }),
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
     onRunChanged: publishRunChange,
@@ -441,12 +940,37 @@ export function createRuns(deps: {
     store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance, activityIngest,
     ...(takeoverPort && { takeover: takeoverPort }),
     onRunChanged: publishRunChange,
-    onRejected: (runId) => { void engine.cleanupWorkspace(runId); },
+    ...(byocDeps?.runLoadouts && {
+      pinLoadout: (requester, runId) => { byocDeps.runLoadouts!.pinForRun(requester, runId); },
+    }),
+    ...(byocDeps && {
+      onStopByoc: (runId) => {
+        const mod = byocDeps.byoc();
+        if (mod) void mod.revokeRunLeases(runId, 'RUN_STOPPED').catch(() => {});
+      },
+      selectOnlineRunner: (requester, preferredRunnerId) => {
+        const runners = byocDeps.byoc()?.availableRunnersForRun(requester) ?? [];
+        const eligible = runners.filter(
+          (r) => r.state === 'paired' && r.copilotGrantState === 'active' && r.online && r.engineAvailable,
+        );
+        if (preferredRunnerId && eligible.some((r) => r.id === preferredRunnerId)) return preferredRunnerId;
+        return (eligible.find((r) => r.isDefault) ?? eligible[0])?.id ?? null;
+      },
+    }),
+    onRejected: (runId) => {
+      void engine.cleanupWorkspace(runId);
+      const mod = byocDeps?.byoc();
+      if (mod && store.run(runId)?.workMode === 'byoc') {
+        void mod.revokeRunLeases(runId, 'PLAN_REJECTED').catch(() => {});
+      }
+      byocDeps?.mcpGateway?.()?.closeForRun(runId);
+    },
     now,
   });
   const reads = createRunReads({
     store, effects, access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
+    ...(byocDeps && { listByocQuestions: (runId) => byocDeps.byoc()?.listOpenQuestions(runId) ?? [] }),
     cursorKey, now,
   });
   const insights = createInsightsReads({ store, cursorKey, access: identity.readGrant,
@@ -801,6 +1325,18 @@ export function createRuns(deps: {
       const outcome = await engine.mergeRun(requester.id, runId, input);
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
     },
+    answerQuestion(requester, runId, questionId, input) {
+      const run = visibleRun(requester, runId);
+      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
+      if (run.workMode !== 'byoc') throw new ApiFailure('ACTION_UNAVAILABLE');
+      const mod = byocDeps?.byoc();
+      if (!mod) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const answered = mod.answerQuestion(requester, runId, questionId, input.answer);
+      store.addActivity(runId, 'note', 'Owner answered agent question');
+      store.schedule(runId, now());
+      publishRunChange(runId, { urgent: true, stateChanged: false });
+      return toByocQuestionDto(answered);
+    },
     decide: commands.decide,
     act: commands.act,
     stop: commands.stop,
@@ -813,6 +1349,7 @@ export function createRuns(deps: {
 
   return {
     port,
+    byocBridge,
     runNext: engine.runNext,
     advanceFinalizations: engine.advanceFinalizations,
     cancelRun: engine.cancelRun,

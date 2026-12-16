@@ -112,7 +112,29 @@ const task = object({ ...taskFields, state: taskState });
 const usage = object({ measured: nullable(credits), unmeasuredTasks: count });
 const outcomes = { activeTasks: count, completed: count, stopped: count, failed: count, draftPrs: count, credits: usage };
 const terminalTaskState = names('completed', 'stopped', 'failed');
-const workMode = names('github_managed', 'factory_managed');
+const workMode = names('github_managed', 'factory_managed', 'byoc');
+const uuid = Type.String({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
+const byocRunnerOption = object({
+  id: uuid,
+  name: Type.String({ minLength: 1, maxLength: 64 }),
+  online: Type.Boolean(),
+  linkPath: nullable(names('direct', 'relay')),
+  capacity: count,
+  runningSessions: count,
+  engineAvailable: Type.Boolean(),
+  isDefault: Type.Boolean(),
+});
+const byocQuestion = object({
+  id,
+  leaseId: id,
+  sessionRowId: id,
+  question: nonempty,
+  choices: nullable(Type.Array(nonempty, { maxItems: 64 })),
+  state: names('open', 'answered', 'expired', 'cancelled'),
+  answer: nullable(text),
+  createdAt: at,
+  answeredAt: nullable(at),
+});
 const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
   'ready_for_review',
   'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed');
@@ -487,6 +509,7 @@ export const ApiSchemas = {
   }),
   byId: object({ id }),
   byKey: object({ id, key: id }),
+  byRunQuestion: object({ id, questionId: id }),
   providerPath: object({ provider: names('github', 'azure-devops') }),
   paging: object(pagination),
   issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
@@ -689,7 +712,8 @@ export const ApiSchemas = {
   runOptionsQuery: object({ copilotAccountId: Type.Optional(id) }),
   runOptions: object({
     copilotAccountId: nullable(id), start: availability,
-    workModes: object({ github_managed: availability, factory_managed: availability }),
+    workModes: object({ github_managed: availability, factory_managed: availability, byoc: Type.Optional(availability) }),
+    byocRunners: Type.Optional(Type.Array(byocRunnerOption)),
     models: object({ availability, items: Type.Array(object({
       id: modelName, name: text, family: nonempty, supportedEfforts: Type.Array(nonempty), workModes: Type.Array(workMode),
     })) }),
@@ -702,6 +726,7 @@ export const ApiSchemas = {
     }),
   }),
   startRun: object({ startRequestId: id, workItemKey: id, copilotAccountId: id, workMode,
+    runnerId: Type.Optional(uuid),
     planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice),
     merger: Type.Optional(modelChoice),
     customInstructions: Type.Optional(Type.String({ maxLength: 4_000, pattern: '^[^\\u0000]*$' })) }),
@@ -797,6 +822,8 @@ export const ApiSchemas = {
   insightsRuns: page(insightsRun),
   runDetail: object({
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
+    runnerId: Type.Optional(nullable(uuid)),
+    byocQuestions: Type.Optional(Type.Array(byocQuestion)),
     ownership: Type.Optional(runOwnership),
     duplicateCollisionRunId: Type.Optional(nullable(id)),
     duplicateCollisionSyncMode: Type.Optional(nullable(names('owned', 'mirrored'))),
@@ -871,6 +898,8 @@ export const ApiSchemas = {
     object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
   ]),
   mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
+  answerRunQuestion: object({ answer: Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' }) }),
+  byocQuestion,
   runActivityLevel,
   runActivityCategory,
   runActivityStatus,

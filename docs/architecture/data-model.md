@@ -8,9 +8,10 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 
 ## Application tables
 
-The [migration registry](../../src/server/persistence/migrations.ts) and registered SQL
-are the source of truth for columns, constraints and indexes. Use the owning module's
-operations rather than writing another module's tables directly.
+The [migration registry](../../src/server/persistence/migrations.ts) (currently schema
+**`v45`**) and registered SQL are the source of truth for columns, constraints and
+indexes. Use the owning module's operations rather than writing another module's tables
+directly.
 
 | Responsibility | Tables in `factory.sqlite` |
 |---|---|
@@ -19,13 +20,13 @@ operations rather than writing another module's tables directly.
 | [Management](../../src/server/management/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
 | [Repository snapshots and edits](../../src/server/repositories/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
 | Artifact storage and metadata sync | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
-| [Runs](../../src/server/persistence/run-store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
-| Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
+| [Runs](../../src/server/persistence/run-store.ts) | `run_defaults`, `runs` (includes `work_mode IN ('github_managed', 'factory_managed', 'byoc')` and `runner_id` for BYOC), `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
+| Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events` (unified across `github_managed`, `factory_managed`, `byoc`), `run_cost_checkpoints` |
 | Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events` |
 | [Scheduled jobs](../../src/server/jobs/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
 | [Agent, skill and plugin stores](../../src/server/capabilities/) | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
-| MCP definitions and loadouts | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings`, `default_loadout_settings`, `default_loadout_skills`, `default_loadout_tools` |
-| [Runner registration](../../src/server/byoc/store.ts) | `byoc_settings`, `runners`, `runner_pairings`, `runner_copilot_flows`, `runner_artifact_publications`, `runner_artifact_snapshots` |
+| MCP definitions and pinned run loadouts | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings`, `default_loadout_settings`, `default_loadout_skills`, `default_loadout_plugins`, `default_loadout_tools`, `run_loadouts`, `run_loadout_items`, `run_loadout_blobs` |
+| [BYOC runners, leases, questions and MCP audit](../../src/server/byoc/store.ts) | `byoc_settings`, `runners` (includes `engine_available`, `copilot_token_lent`), `runner_pairings`, `runner_copilot_flows`, `runner_artifact_publications`, `runner_artifact_snapshots`, `byoc_leases`, `byoc_questions`, `byoc_tool_audit` |
 | [Single-session tasks](../../src/server/tasks/) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
 
 The vault contains `credential_entries` and `vault_marker`, not application tables.
@@ -47,8 +48,18 @@ still checks for pending controls on existing tasks.
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
   with a problem code, not a separate `abandoned` state.
 - `run_activity` holds lifecycle entries. `run_activity_events` adds normalized events
-  with sequence, category, level and optional source version for deduplication. Its
-  sequence is not a gapless counter per run. The server notifies listeners after commit.
+  with sequence, category, level, `runtime_source` (`github_managed`, `factory_managed`,
+  `byoc`, including 158-event BYOC SDK forwarding) and optional source version for
+  deduplication. Its sequence is not a gapless counter per run. The server notifies
+  listeners after commit.
+- Schema versions `v43`–`v45` (`20261214100000-runs-byoc-work-mode.sql`,
+  `20261214100100-capabilities-run-loadouts.sql`,
+  `20261214100200-byoc-leases-questions-audit.sql`) add BYOC run binding (`runs.runner_id`),
+  content-addressed pinned loadouts (`default_loadout_plugins`, `run_loadouts`,
+  `run_loadout_items`, `run_loadout_blobs`), runner readiness columns
+  (`runners.engine_available`, `runners.copilot_token_lent`), durable leases (`byoc_leases`),
+  owner questions (`byoc_questions`) and metadata-only MCP tool audit (`byoc_tool_audit`,
+  never storing arguments, results or secrets).
 - The [engine](../../src/server/runs/engine.ts) prunes local session events and activity
   events at level 4 or higher for terminal runs last updated at least 30 days ago.
   This is not a general expiry policy for run history or cost checkpoints.

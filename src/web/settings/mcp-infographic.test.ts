@@ -99,7 +99,7 @@ describe('mcp-infographic', () => {
     });
 
     const localReady = makeRow('docs', { transport: 'local' });
-    expect(gatewayCircuitState(localReady)).toMatchObject({ mode: 'local', gatewayBadge: 'Per-server environment', secretBlocked: false });
+    expect(gatewayCircuitState(localReady)).toMatchObject({ mode: 'local', gatewayBadge: 'Sandbox unavailable', secretBlocked: false });
 
     const localBlocked = makeRow('docs', { transport: 'local', incomplete: true });
     expect(gatewayCircuitState(localBlocked)).toMatchObject({ mode: 'local', gatewayBadge: 'Secret missing in Vault', secretBlocked: true });

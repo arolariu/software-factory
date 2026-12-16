@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { informationMapNodes, informationRecords, informationSections } from './information-content.js';
 
 describe('Information page content', () => {
-  it('labels every BYOC stage as proposed even when opened directly', () => {
+  it('describes live BYOC stages without claiming unsupported local stdio MCP or jobs', () => {
     for (const node of informationMapNodes.filter((node) => node.runtime === 'byoc' && node.kind === 'stage')) {
       const record = informationRecords[node.recordId];
-      expect(record.title).toContain('Proposed');
-      expect(record.evidence[0]).toContain('not available');
+      expect(record.title).not.toContain('Proposed');
+      expect(record.evidence.join(' ')).not.toContain('is not available');
     }
+    expect(informationRecords.byoc.evidence.join(' ')).toContain('Scheduled jobs remain GitHub-managed or Factory-managed only.');
+    expect(informationRecords['byoc-implement'].evidence.join(' ')).toContain('SANDBOX_UNAVAILABLE');
   });
 
   it('owns one complete field-report record for every selectable detail', () => {

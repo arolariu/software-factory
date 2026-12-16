@@ -53,6 +53,15 @@ interface FileRecord {
   part_kind: PluginPartKind;
 }
 
+export interface LatestPluginVersion {
+  id: string;
+  name: string;
+  archived: boolean;
+  version: number;
+  treeHash: string;
+  hiddenCharacters: number;
+}
+
 const latestQuery = `SELECT p.id, p.name, p.description, p.source_kind, p.archived_at,
     v.version, v.tree_hash, v.source_kind AS version_source_kind, v.description AS version_description,
     v.hidden_characters, v.parts_json, v.created_at AS updated_at
@@ -106,8 +115,11 @@ export function createPluginStore(
 ) {
   const { clock = Date.now, newId = randomUUID } = deps;
 
+  const all = db.prepare<[], PluginRecord>(latestQuery);
   const byId = db.prepare<[string], PluginRecord>(`${latestQuery} WHERE p.id = ?`);
   const byName = db.prepare<[string], PluginRecord>(`${latestQuery} WHERE lower(p.name) = lower(?)`);
+  const directLoadoutCount = db.prepare<[string], { count: number }>(
+    'SELECT count(*) AS count FROM default_loadout_plugins WHERE plugin_id = ?');
   const pageAfter = db.prepare<[number, string, number], PluginRecord>(
     `${latestQuery} WHERE (p.archived_at IS NOT NULL) = ? AND p.name > ? ORDER BY p.name LIMIT ?`);
   const versionsOf = db.prepare<[string], VersionRecord>(
@@ -223,7 +235,9 @@ export function createPluginStore(
       versions,
       mcpServers: ownedServers,
       loadoutPreview,
-      references: { defaultLoadouts: servers.ownedServerLoadoutCount(record.id) },
+      references: {
+        defaultLoadouts: servers.ownedServerLoadoutCount(record.id) + (directLoadoutCount.get(record.id)?.count ?? 0),
+      },
     };
   }
 
@@ -481,7 +495,8 @@ export function createPluginStore(
         const refs = db.transaction(() => {
           assertInstanceOwner(db, requester);
           find(id);
-          if (servers.ownedServerLoadoutCount(id) > 0) throw new ApiFailure('PLUGIN_IN_USE');
+          const directRefs = directLoadoutCount.get(id)?.count ?? 0;
+          if (servers.ownedServerLoadoutCount(id) > 0 || directRefs > 0) throw new ApiFailure('PLUGIN_IN_USE');
           const vaultRefs = servers.collectOwnedServerVaultRefs(id);
           deletePlugin.run(id);
           recordAudit(db, { actor: requester.id, action: 'PLUGIN_DELETED', objectType: 'plugin', objectId: id }, clock());
@@ -489,6 +504,17 @@ export function createPluginStore(
         }).immediate();
         for (const ref of refs) vault.delete(ref);
       }, id);
+    },
+
+    latestVersions(): Map<string, LatestPluginVersion> {
+      return new Map(all.all().map((plugin) => [plugin.id, {
+        id: plugin.id,
+        name: plugin.name,
+        archived: plugin.archived_at !== null,
+        version: plugin.version,
+        treeHash: plugin.tree_hash,
+        hiddenCharacters: plugin.hidden_characters,
+      }]));
     },
   };
 }

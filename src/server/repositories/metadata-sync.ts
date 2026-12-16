@@ -483,6 +483,10 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         logEvent('warn', 'RUN_SNAPSHOT_BLOB_INVALID');
         return;
       }
+      if (outcome === 'skipped') {
+        syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
+        return;
+      }
       syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
       runsHydrated += 1;
     }

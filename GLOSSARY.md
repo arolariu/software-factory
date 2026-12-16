@@ -46,7 +46,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | Term | Meaning |
 |---|---|
 | **Run** | One attempt to resolve a work item on one runtime. Earlier single-session **tasks** still have their own records and development trials. |
-| **Plan** | The proposed approach, pieces, dependencies and acceptance checks. Both launchable runtimes plan before implementation. |
+| **Plan** | The proposed approach, pieces, dependencies and acceptance checks. All three launchable runtimes plan before implementation. |
 | **Plan revision**, **plan commit** | A version of the plan presented for an owner decision, and the PR head that identifies it. |
 | **Plan files** | `docs/plans/issue-<number>/plan.md` and `adr.md` in the target repository. These are run artifacts, not numbered architecture decisions of Software Factory. |
 | **Piece** | One unit of an approved plan. Multiple pieces can share a branch and PR. |
@@ -83,7 +83,7 @@ permissions, limits and model selection.
 | **Runtime** | Where and how agents do a run's work. The wire field is still `workMode`. No automatic fallback after start. |
 | **GitHub-managed** | GitHub's Copilot cloud agent on GitHub-hosted compute, coordinated through GitHub APIs and PR mentions. |
 | **Factory-managed** | Multi-phase local Copilot SDK sessions on the factory host. The factory manages the workspace, Git writes and PR. |
-| **BYOC** | Bring your own compute. The Rust runner and pairing are implemented; issue-run dispatch to a runner is proposed. |
+| **BYOC** | Bring your own compute. Paired Rust `factory-runner` on the owner's compute over `iroh 1.5.0` QUIC running hardened session containers. Live in v1 with single-PR parity; multi-PR per-piece swarm and session parking remain deferred. |
 | **Runtime contract**, **runtime adapter** | The shared expectations for capabilities, availability, lifecycle and events, and the integration for one runtime. [ADR 0010](docs/adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) describes the target. |
 | **Capability**, **availability** | What an integration can do, and whether it can do so now for this repository and owner. |
 | **Copilot SDK**, **Copilot runtime** | The library a host uses to manage Copilot sessions, and the process it drives. |
@@ -97,19 +97,19 @@ permissions, limits and model selection.
 
 | Term | Meaning |
 |---|---|
-| **Customization** | Owner-managed agent, skill, plugin or MCP definition. Storing it does not inject it into a run. |
+| **Customization** | Owner-managed agent, skill, plugin or MCP definition. Pinned skills, plugins and remote HTTPS MCP tools reach BYOC sessions only; GitHub-managed and factory-managed runs never receive owner customizations. |
 | **Skill** | A `SKILL.md` instruction package, optionally with supporting files. |
-| **Plugin** | A versioned bundle of agent configuration and resources. The factory also ships its own read-only role packages in [agents/](agents/). |
+| **Plugin** | A versioned bundle of agent configuration and resources delivered to BYOC sessions in `/loadout/plugin` (hooks and LSPs stripped). The factory also ships its own read-only role packages in [agents/](agents/). |
 | **Built-in** | Content supplied by the release rather than edited by the owner. |
-| **MCP server** | A Model Context Protocol tool provider. Listing or declaring tools is not executing them. |
-| **Loadout** | The selection of skills and tools for a role. Default resolution and preview are separate from delivery to a session. |
-| **Factory MCP gateway**, **MCP shim** | **Proposed:** the factory-side tool broker and runner-side client described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Not `factory-gateway`. |
+| **MCP server** | A Model Context Protocol tool provider. Remote HTTPS MCP tools execute in BYOC runs through the Factory MCP Gateway (`src/server/mcp-gateway/`) with vault secrets; local stdio MCP servers return `SANDBOX_UNAVAILABLE` pending the ADR 0023 sandbox proof. |
+| **Loadout** | The selection of skills, plugins and tools for a role. Previewed in Settings and pinned per BYOC run (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`) into a read-only `/loadout/plugin` mount. |
+| **Factory MCP gateway**, **MCP shim** | The factory-side tool broker (`src/server/mcp-gateway/`) and runner-side Rust SDK tool shim described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Live for remote HTTPS MCP servers (`<server>__<tool>`, schema-hash verification, `byoc_tool_audit`); distinct from `factory-gateway`. |
 | **Runner** | `factory-runner`, the Rust program installed on the owner's compute. |
-| **Gateway**, **runner link** | `factory-gateway` bridges private stdio pipes to the runner's iroh connection. A relay can carry traffic when a direct path is unavailable. |
+| **Gateway**, **runner link** | `factory-gateway` bridges private stdio pipes to the runner's `iroh 1.5.0` QUIC connection. A relay (`n0` or self-hosted `iroh-relay`) carries traffic when a direct path is unavailable. |
 | **Pairing** | Registering a runner with the factory using a pairing ticket. Runner Copilot authorization is separate. |
-| **Session container** | The isolated environment the runner uses for a local session, with its own checkout and Copilot home. |
-| **Swarm**, **lease**, **epoch** | **Proposed dispatch:** concurrent BYOC sessions, a grant of work to one runner and its generation. Not a run ownership epoch. |
-| **Filing** | **Proposed dispatch:** creating platform work items and links for approved BYOC pieces. |
+| **Session container** | The isolated container (`copilot-cli 1.0.117`, `bollard`) the runner starts per BYOC pass, with `/workspace` (rw), `/loadout` (ro) and `/copilot-home`. |
+| **Lease**, **epoch** | A durable grant of a BYOC session pass (`byoc_leases`) to one runner and its monotonic generation. Distinct from a run ownership epoch. |
+| **Swarm**, **filing** | **Proposed:** parallel per-piece draft PRs and platform sub-issue filing (`blocked_by`, `waiting_for_merge`) within one BYOC issue run; deferred past v1 single-PR parity. |
 
 ## Data, trust and documentation
 

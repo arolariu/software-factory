@@ -32,7 +32,7 @@ it('renders all switchyard records as native read-only map buttons', async () =>
   expect(page.getByRole('button', { name: 'Open the runtime contract' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open GitHub-managed runtime information' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open Factory-managed runtime information' })).toBeVisible();
-  expect(page.getByRole('button', { name: 'Open BYOC runtime information (execution planned)' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Open BYOC runtime information' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open the pull-request destination record' })).toBeVisible();
 });
 
@@ -47,7 +47,7 @@ it('reports the selected runtime and every route-specific stage without navigati
   const selections: readonly [string, InformationRecordId][] = [
     ['Open GitHub-managed runtime information', 'github-managed'],
     ['Open Factory-managed runtime information', 'factory-managed'],
-    ['Open BYOC runtime information (execution planned)', 'byoc'],
+    ['Open BYOC runtime information', 'byoc'],
     ['Open the GitHub-managed plan stage', 'github-plan'],
     ['Open the GitHub-managed implementation stage', 'github-implement'],
     ['Open the GitHub-managed review stage', 'github-review'],
@@ -86,7 +86,7 @@ it('focuses one complete runtime route while retaining the other route shapes', 
   expect(target.querySelectorAll('path[data-runtime-route]')).toHaveLength(3);
 });
 
-it('routes only the two executable lanes into the draft pull request', () => {
+it('routes all three live execution lanes into the draft pull request', () => {
   app = mount(RuntimeSwitchyard, {
     target,
     props: { selectedRecord: 'runtime-contract', onSelect: vi.fn() },
@@ -95,8 +95,7 @@ it('routes only the two executable lanes into the draft pull request', () => {
   const route = (runtime: string) => target.querySelector<SVGPathElement>(`path[data-runtime-route="${runtime}"]`)!;
   const end = (runtime: string) => route(runtime).getPointAtLength(route(runtime).getTotalLength());
   expect(end('github').x).toBe(end('factory').x);
-  expect(end('byoc').x).toBeLessThan(end('github').x);
-  expect(getComputedStyle(route('byoc')).strokeDasharray).toContain(',');
+  expect(end('byoc').x).toBe(end('github').x);
 });
 
 it('supports arrow-key navigation across switchyard stations and route previews', () => {

@@ -1036,3 +1036,157 @@ async fn gateway_pairing_deadline_interrupts_stalled_quic_write() {
     drop(conn);
     stranger.close().await;
 }
+
+#[tokio::test]
+async fn gateway_validates_relay_settings_and_forwards_session_rpc_frames() {
+    // 1. Verify RelaySetting::{None, N0, Url} init JSON parsing.
+    let secret_hex = hex::encode(generate_secret());
+    for (relay_json, expected) in [
+        (r#"{"mode":"none"}"#, RelaySetting::None),
+        (r#"{"mode":"n0"}"#, RelaySetting::N0),
+        (
+            r#"{"mode":"url","url":"https://relay.example.com"}"#,
+            RelaySetting::Url {
+                url: "https://relay.example.com".to_owned(),
+            },
+        ),
+    ] {
+        let raw = format!(
+            r#"{{"type":"init","secretHex":"{secret_hex}","directPaths":true,"relay":{relay_json},"allowedKeys":[],"revokedKeys":[],"allowPairing":false}}"#
+        );
+        let cmd: GatewayCommand = serde_json::from_str(&raw).expect("parses init command");
+        match cmd {
+            GatewayCommand::Init { relay, .. } => assert_eq!(relay, expected),
+            other => panic!("expected Init command, got {other:?}"),
+        }
+    }
+
+    // 2. Confirm direct_paths: false with RelaySetting::None fails cleanly with Fatal + FAILURE.
+    {
+        let (mut cmd_tx, cmd_rx) = duplex(1 << 16);
+        let (evt_tx, evt_rx) = duplex(1 << 16);
+        let mut evt_reader = BufReader::new(evt_rx);
+
+        let handle = tokio::spawn(async move {
+            run_gateway(BufReader::new(cmd_rx), evt_tx, Duration::from_secs(5)).await
+        });
+
+        send_cmd(
+            &mut cmd_tx,
+            &GatewayCommand::Init {
+                secret_hex: hex::encode(generate_secret()),
+                bind_addr: None,
+                direct_paths: false,
+                relay: RelaySetting::None,
+                allowed_keys: Vec::new(),
+                revoked_keys: Vec::new(),
+                allow_pairing: false,
+            },
+        )
+        .await;
+
+        match next_event(&mut evt_reader).await {
+            GatewayEvent::Fatal { code, message } => {
+                assert_eq!(code, "bind_failed");
+                assert!(!message.is_empty());
+            }
+            other => panic!("expected Fatal(bind_failed), got {other:?}"),
+        }
+        assert_eq!(within(handle).await.unwrap(), ExitCode::FAILURE);
+    }
+
+    // 3. Verify bidirectional forwarding of lease.offer, tool.call, and gateway.relay_updated
+    // over real loopback QUIC.
+    let runner = loopback_runner().await;
+    let (mut cmd_tx, mut evt_reader, handle, addr) = spawn_test_gateway(
+        Duration::from_secs(10),
+        vec![runner.id()],
+        Vec::new(),
+        false,
+    )
+    .await;
+
+    let conn = within(runner.dial(&addr)).await.unwrap();
+    let (mut send, recv) = within(conn.open()).await.unwrap();
+    let mut recv_lines = BufReader::new(recv);
+
+    let tool_call_line = r#"{"jsonrpc":"2.0","id":2,"method":"tool.call","params":{"leaseId":"lease-1","epoch":1,"sessionId":"sess-1","callId":"c-1","tool":"github__list_issues","arguments":{"state":"open"}}}"#;
+    send.write_all(format!("{tool_call_line}\n").as_bytes())
+        .await
+        .unwrap();
+    send.flush().await.unwrap();
+
+    let conn_id = match next_event(&mut evt_reader).await {
+        GatewayEvent::ConnOpened {
+            conn_id,
+            authenticated,
+            ..
+        } => {
+            assert!(authenticated);
+            conn_id
+        }
+        other => panic!("expected ConnOpened, got {other:?}"),
+    };
+    match next_event(&mut evt_reader).await {
+        GatewayEvent::Frame { conn_id: id, line } => {
+            assert_eq!(id, conn_id);
+            assert_eq!(line, tool_call_line);
+        }
+        other => panic!("expected tool.call Frame, got {other:?}"),
+    }
+
+    // Factory -> Runner: lease.offer request and gateway.relay_updated notification
+    let lease_offer_line = r#"{"jsonrpc":"2.0","id":10,"method":"lease.offer","params":{"leaseId":"lease-1","epoch":1}}"#;
+    let relay_updated_line = r#"{"jsonrpc":"2.0","method":"gateway.relay_updated","params":{"relay":"https://relay.example.com"}}"#;
+    send_cmd(
+        &mut cmd_tx,
+        &GatewayCommand::Send {
+            conn_id: conn_id.clone(),
+            line: lease_offer_line.to_owned(),
+        },
+    )
+    .await;
+    send_cmd(
+        &mut cmd_tx,
+        &GatewayCommand::Send {
+            conn_id: conn_id.clone(),
+            line: relay_updated_line.to_owned(),
+        },
+    )
+    .await;
+
+    let mut received_offer = String::new();
+    within(recv_lines.read_line(&mut received_offer))
+        .await
+        .unwrap();
+    assert_eq!(received_offer.trim_end(), lease_offer_line);
+
+    let mut received_relay = String::new();
+    within(recv_lines.read_line(&mut received_relay))
+        .await
+        .unwrap();
+    assert_eq!(received_relay.trim_end(), relay_updated_line);
+
+    // Runner -> Factory: response to lease.offer
+    let lease_offer_reply = r#"{"jsonrpc":"2.0","id":10,"result":{"accepted":true}}"#;
+    send.write_all(format!("{lease_offer_reply}\n").as_bytes())
+        .await
+        .unwrap();
+    send.flush().await.unwrap();
+
+    match next_event(&mut evt_reader).await {
+        GatewayEvent::Frame { conn_id: id, line } => {
+            assert_eq!(id, conn_id);
+            assert_eq!(line, lease_offer_reply);
+        }
+        other => panic!("expected lease.offer reply Frame, got {other:?}"),
+    }
+
+    send_cmd(&mut cmd_tx, &GatewayCommand::Shutdown).await;
+    assert_eq!(within(handle).await.unwrap(), ExitCode::SUCCESS);
+
+    drop(recv_lines);
+    drop(send);
+    drop(conn);
+    runner.close().await;
+}

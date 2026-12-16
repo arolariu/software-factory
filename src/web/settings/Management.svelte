@@ -104,6 +104,7 @@
     summary: string;
     github: boolean;
     factory: boolean;
+    byoc: boolean;
   }[] = [
     {
       value: 'off',
@@ -113,6 +114,7 @@
       summary: 'No automated team runs on connected repositories',
       github: false,
       factory: false,
+      byoc: false,
     },
     {
       value: 'factory_managed',
@@ -122,15 +124,17 @@
       summary: 'Local Copilot SDK sessions on this host only',
       github: false,
       factory: true,
+      byoc: false,
     },
     {
       value: 'all',
-      title: 'GitHub-managed and factory-managed',
+      title: 'All runtimes',
       badge: 'All modes',
       family: 'working',
-      summary: 'Cloud agents and local host sessions available',
+      summary: 'GitHub cloud agents, local host sessions, and paired BYOC runners available',
       github: true,
       factory: true,
+      byoc: true,
     },
   ];
 
@@ -998,6 +1002,7 @@
                           <option value="">No default</option>
                           <option value="github_managed">{workModeLabel.github_managed}</option>
                           <option value="factory_managed">{workModeLabel.factory_managed}</option>
+                          <option value="byoc">{workModeLabel.byoc}</option>
                         </select>
                       </label>
                       {#if runDefaultsDirty}<span class="status" data-family="action">Unsaved changes</span>{/if}
@@ -1037,7 +1042,7 @@
             <div class="band-head">
               <div>
                 <h2>Agent capabilities</h2>
-                <p class="muted desc">Save and preview skills and MCP tools for each role. Current issue runs do not use these loadouts.</p>
+                <p class="muted desc">Manage versioned skills, plugins, and MCP servers for BYOC role loadouts. Every save keeps a version, and built-ins stay read-only.</p>
               </div>
               <div class="controls">
                 <a class="control-link" href="/settings/skills">Skills{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.skillCount}</span>{/if}</a>
@@ -1124,6 +1129,7 @@
                       <span class="lane-tracks" aria-hidden="true">
                         <span class="track-pill" class:lit={lane.github}>GitHub cloud</span>
                         <span class="track-pill" class:lit={lane.factory}>Factory host</span>
+                        <span class="track-pill" class:lit={lane.byoc}>BYOC runner</span>
                       </span>
                     </label>
                   {/each}
@@ -1156,7 +1162,7 @@
             <div class="band-head">
               <div>
                 <h2>BYOC Setup</h2>
-                <p class="muted desc">Pair a runner and check its connection. Pairing does not enable BYOC execution.</p>
+                <p class="muted desc">Pair compute you control over iroh QUIC to run isolated BYOC container sessions with pinned skills, plugins, and remote HTTPS MCP tools.</p>
               </div>
               <a class="control-link" href="/settings/runners">Manage runners</a>
             </div>
@@ -1202,7 +1208,7 @@
                 </ul>
               {:else}
                 <div class="runner-empty">
-                  <span class="muted">Open Runners to check the gateway or pair a Rust runner on a machine you control.</span>
+                  <span class="muted">No runners paired yet. Pair a Rust runner on your machine or VM from the Runners page to start BYOC runs.</span>
                 </div>
               {/if}
             </div>

@@ -179,7 +179,7 @@
 </script>
 
 <div class="mcp-page">
-  <PageHeader title={pageTitles['mcp-servers']} context="Manage server definitions, secrets and tool listings. Current runs do not call these tools.">
+  <PageHeader title={pageTitles['mcp-servers']} context="Manage MCP servers for BYOC runs. Remote HTTPS tools execute through the Factory MCP gateway with write-only vault secrets; local stdio servers await OS-sandbox proof.">
     {#snippet actions()}
       {#if !panel}
         {#if selected}
@@ -281,7 +281,7 @@
         <div class="guide-body">
           <div class="guide-block">
             <strong>Write-only secret placeholders</strong>
-            <p>{'Reference vault secrets as ${NAME} in headers, arguments or environment variables. Listing remote tools can send configured headers to the server.'}</p>
+            <p>{'Reference vault secrets as ${NAME} in headers, arguments, or env. Values stay inside the Factory vault and never travel to a BYOC runner.'}</p>
           </div>
           <div class="guide-block">
             <strong>Target-pinned confirmation</strong>
@@ -290,8 +290,8 @@
           <div class="guide-block">
             <strong>Supported transports</strong>
             <div class="spec-rows">
-              <div class="spec-row"><code>http</code><span>Public HTTPS · live tool listing &amp; SHA-256 hash pin</span></div>
-              <div class="spec-row"><code>local</code><span>Stdio configuration · declared tools</span></div>
+              <div class="spec-row"><code>http</code><span>Public HTTPS · live BYOC gateway, tool listing &amp; SHA-256 hash pin</span></div>
+              <div class="spec-row"><code>local</code><span>Stdio definition · SANDBOX_UNAVAILABLE pending OS-sandbox proof</span></div>
               <div class="spec-row"><code>sse</code><span>Remote event stream · declared tools</span></div>
             </div>
           </div>
@@ -331,7 +331,7 @@
               </div>
               <p class="row-target">
                 {#if server.transport === 'builtin'}
-                  <span class="muted">built-in tool definitions</span>
+                  <span class="muted">served by the runner</span>
                 {:else}
                   <code class="target">{server.target}</code>
                 {/if}
@@ -457,7 +457,7 @@
                   </svg>
                   <div class="path-copy">
                     <strong>Declare a local stdio server</strong>
-                    <p>Save a command, arguments, environment references and declared tools. This does not start a process.</p>
+                    <p>Save a command, arguments, environment references, and declared tools. Blocked on BYOC runs (<code>SANDBOX_UNAVAILABLE</code>) until OS-sandbox proof lands.</p>
                   </div>
                   <button type="button" disabled={busy} onclick={() => openCreate('local')}>Add local server</button>
                 </li>
@@ -466,15 +466,15 @@
           </div>
         </section>
 
-        <aside class="sheet envelope-pane" aria-label="Server setup and proposed MCP gateway">
+        <aside class="sheet envelope-pane" aria-label="Gateway envelope and lifecycle">
           <div class="pane-head">
-            <span class="pane-title">Server setup</span>
-            <span class="badge-ready">Loadout preview</span>
+            <span class="pane-title">Gateway envelope</span>
+            <span class="badge-ready">BYOC live</span>
           </div>
 
           <div class="guide-body">
             <div class="guide-block">
-              <strong>How to prepare a loadout</strong>
+              <strong>How a server reaches a BYOC run</strong>
               <ol class="lifecycle-spine">
                 <li class="spine-step" class:spine-active={lifecycleStep === 1}>
                   <strong>Define or import</strong>
@@ -486,7 +486,7 @@
                 </li>
                 <li class="spine-step" class:spine-active={lifecycleStep === 3}>
                   <strong>Verify &amp; accept tools</strong>
-                  <span>Review new or changed schemas before accepting a listing.</span>
+                  <span>Review new or changed schemas before BYOC runs pin them.</span>
                 </li>
                 <li class="spine-step" class:spine-active={lifecycleStep === 4}>
                   <strong>Assign to role loadouts</strong>
@@ -496,9 +496,9 @@
             </div>
 
             <div class="guide-block">
-              <strong>Proposed MCP gateway limits</strong>
+              <strong>Runtime guardrails</strong>
               <div class="spec-rows" data-numeric>
-                <div class="spec-row"><span>MCP secrets</span><strong>Not sent to runners</strong></div>
+                <div class="spec-row"><span>Secrets</span><strong>Host Vault only</strong></div>
                 <div class="spec-row"><span>Call budget</span><strong>60 s · 1 MiB max</strong></div>
                 <div class="spec-row"><span>Concurrency</span><strong>4 / session</strong></div>
                 <div class="spec-row"><span>Audit trail</span><strong>Metadata only</strong></div>

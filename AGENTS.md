@@ -1,8 +1,9 @@
 # Working on Software Factory
 
 Software Factory is a self-hosted portal for one owner. The owner signs in with
-GitHub, connects repositories, drafts and triages issues, supervises Copilot runs,
-reviews evidence and decides whether to merge.
+GitHub, connects repositories, drafts and triages issues, supervises Copilot runs
+across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Own-Compute
+/ BYOC), reviews evidence and decides whether to merge.
 
 ## Read first
 
@@ -22,11 +23,16 @@ reviews evidence and decides whether to merge.
 
 - One owner per instance. No sharing, tenants, new feature flags or preview gates.
   Check actual preconditions and give an actionable reason for unavailable operations.
-- Use capabilities, not new runtime-name branches outside adapters. Never silently
-  change runtime. The design has three runtimes; only GitHub-managed and factory-managed
-  can start issue runs today. Do not confuse runner pairing with BYOC dispatch.
-- Keep owner customizations out of GitHub-managed and factory-managed runs. The
-  factory's bundled local phase packages are distinct. Drafting sessions have no tools.
+- Use capabilities, not new runtime-name branches outside adapters (`src/server/runs/github-managed/`,
+  `src/server/runs/factory-managed/`, `src/server/runs/byoc/`). Never silently change
+  runtime. All three runtimes (`github_managed`, `factory_managed`, `byoc`) can start
+  GitHub.com issue runs behind one contract; BYOC v1 uses single-PR parity with parallel
+  runs across issues (multi-PR per-piece swarm, session parking and BYOC scheduled jobs
+  remain deferred).
+- Keep owner customizations out of GitHub-managed and factory-managed runs. Pinned owner
+  skills, ADR 0016 plugins and remote HTTPS MCP tools (`src/server/mcp-gateway/`) reach
+  BYOC sessions only; local stdio MCP returns `SANDBOX_UNAVAILABLE`. The factory's
+  bundled local phase packages are distinct. Drafting sessions have no tools.
 - External writes require owner intent. Persist before notifying. Use request receipts
   and the relevant effect ledger; reserve, perform, then confirm. Reconcile uncertain
   outcomes rather than blindly retrying. Merge only on explicit owner confirmation.
@@ -35,8 +41,9 @@ reviews evidence and decides whether to merge.
   personal data into logs, events, fixtures, snapshots or test output.
 - Keep credentials in the vault. Fence untrusted agent input and neutralize platform
   text. Use the owning module's operations to change its tables.
-- Never edit a merged migration. Append timestamped SQL, register the version and
-  update upgrade tests and `.containerignore` as described in [Migrations](docs/architecture/data-model.md#migrations).
+- Never edit a merged migration (current schema is `v45`). Append timestamped SQL,
+  register the version and update upgrade tests and `.containerignore` as described in
+  [Migrations](docs/architecture/data-model.md#migrations).
 - Keep exact dependency and protocol pins. A new framework, database, service or
   trust boundary needs an ADR. Use Bash for repository automation.
 

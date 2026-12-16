@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import Type from 'typebox';
 import Value from 'typebox/value';
 import { LinkPath, RunnerArch, RunnerPlatform } from '../../shared/api/byoc-schemas.js';
+import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
 import {
   createSdkEventNormalizer,
   type RawSdkEvent,
@@ -15,6 +16,9 @@ export const PAIRING_TTL_MS = 600_000;
 export const PROTOCOL_VERSION = 1;
 export const HEARTBEAT_INTERVAL_SECS = 30;
 export const ONLINE_WINDOW_MS = 180_000;
+export const MAX_FRAME_BYTES = 1024 * 1024;
+export const MAX_BLOB_CHUNK_BYTES = 256 * 1024;
+export const RUNNER_CAPABILITIES = ['sessions.v1', 'mcp.shim.v1'] as const;
 export const MAX_BYOC_ACTIVITY_BATCH_EVENTS = 100;
 
 export const RPC_PARSE_ERROR = -32700;
@@ -24,6 +28,14 @@ export const RPC_INVALID_PARAMS = -32602;
 export const RPC_INVALID_PAIRING = -32001;
 export const RPC_RUNNER_MISMATCH = -32002;
 export const RPC_UNSUPPORTED_PROTOCOL = -32004;
+export const RPC_LEASE_NOT_CURRENT = -32010;
+
+export type LeaseNotCurrentDetail = 'LAPSED' | 'REVOKED' | 'MOVED' | 'EPOCH_STALE';
+
+export interface LeaseNotCurrentErrorData {
+  code: 'LEASE_NOT_CURRENT';
+  detail: LeaseNotCurrentDetail;
+}
 
 export interface LinkAddr {
   id: string;
@@ -40,6 +52,12 @@ export interface PairingTicketPayload {
 
 export type RpcId = string | number;
 
+export interface JsonRpcErrorObject {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
 export interface PairClaimParams {
   secret: string;
   runnerName: string;
@@ -47,6 +65,14 @@ export interface PairClaimParams {
   arch: RunnerArch;
   version: string;
   protocolVersions: number[];
+}
+
+export interface HeldSessionSummary {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  state: string;
+  lastAckedSeq: number;
 }
 
 export interface HelloParams {
@@ -57,6 +83,24 @@ export interface HelloParams {
   arch: RunnerArch;
   protocolVersions: number[];
   capacity: number;
+  capabilities?: string[];
+  engineAvailable?: boolean;
+  heldSessions?: HeldSessionSummary[];
+}
+
+export interface ReadoptedSession {
+  leaseId: string;
+  epoch: number;
+}
+
+export interface WelcomeResult {
+  protocolVersion: number;
+  pairingState: 'needs_copilot' | 'paired';
+  heartbeatIntervalSecs: number;
+  runnerId?: string;
+  capabilities?: string[];
+  gatewayAddr?: LinkAddr;
+  readoptedSessions?: ReadoptedSession[];
 }
 
 export interface HeartbeatParams {
@@ -64,10 +108,229 @@ export interface HeartbeatParams {
   runningSessions?: number;
   parkedSessions?: number;
   path?: LinkPath | null;
+  engineAvailable?: boolean;
 }
 
 export interface RunnerUnpairParams {
   runnerId: string;
+}
+
+export interface CommitAuthor {
+  name: string;
+  email: string;
+}
+
+export interface LeaseOfferParams {
+  leaseId: string;
+  epoch: number;
+  runId: string;
+  sessionId: string;
+  role: string;
+  passKind: string;
+  repoUrl: string;
+  defaultBranch: string;
+  branchName: string;
+  baseSha: string;
+  expectedHeadSha: string | null;
+  headMustExist: boolean;
+  allowedWritePrefixes?: string[];
+  model: string;
+  reasoningEffort: string;
+  instructions: string;
+  prompt: string;
+  loadoutDigest: string;
+  author: CommitAuthor;
+  commitMessage: string;
+  pushBranch: boolean;
+  timeoutSecs: number;
+}
+
+export type LeaseOfferResult =
+  | { accepted: true }
+  | { accepted: false; reason: string };
+
+export interface LeaseRevokeParams {
+  leaseId: string;
+  epoch: number;
+  reason: string;
+}
+
+export interface QuestionAnswerParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  questionId: string;
+  answer: string;
+}
+
+export interface TokenRotatedParams {
+  kind: 'copilot';
+}
+
+export interface GatewayRelayUpdatedParams {
+  relay: string | null;
+}
+
+export interface LoadoutGetParams {
+  leaseId: string;
+  epoch: number;
+  loadoutDigest: string;
+}
+
+export interface LoadoutFileEntry {
+  path: string;
+  sha256: string;
+  size: number;
+  mode: string;
+}
+
+export interface LoadoutMcpToolEntry {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  schemaHash: string;
+}
+
+export interface LoadoutManifest {
+  digest?: string;
+  files: LoadoutFileEntry[];
+  mcpTools: LoadoutMcpToolEntry[];
+  builtinTools: string[];
+}
+
+export interface LoadoutGetResult {
+  digest: string;
+  manifest: LoadoutManifest;
+}
+
+export interface BlobGetParams {
+  leaseId: string;
+  epoch: number;
+  sha256: string;
+  offset: number;
+  length: number;
+}
+
+export interface BlobGetResult {
+  dataBase64: string;
+  totalSize: number;
+  eof: boolean;
+}
+
+export type TokenKind = 'copilot' | 'repository';
+export type TokenPurpose = 'initial' | 'refresh' | 'clone' | 'push';
+
+export interface TokenGetParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  kind: TokenKind;
+  purpose?: TokenPurpose;
+  branch?: string;
+  headSha?: string;
+}
+
+export interface TokenGetResult {
+  token: string;
+  expiresInSecs: number;
+}
+
+export interface SessionStateParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  state: string;
+  headSha?: string;
+  baseSha?: string;
+  resultSha?: string;
+  errorCode?: string;
+  errorCategory?: string;
+  errorNote?: string;
+  exitCode?: number;
+}
+
+export interface SessionEventItem {
+  seq: number;
+  kind: string;
+  payload: unknown;
+  occurredAt: string;
+  sdkType?: string;
+  eventId?: string;
+  parentEventId?: string;
+}
+
+export interface SessionEventsParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  events: SessionEventItem[];
+}
+
+export interface SessionEventsResult {
+  ackedSeq: number;
+}
+
+export interface UsageReportParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  aiCredits?: number;
+  premiumRequests?: number;
+  source: 'sdk';
+}
+
+export interface ToolCallParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  callId: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+export type ToolCallOutcome = 'ok' | 'tool_error' | 'refused' | 'failed';
+
+export interface ToolCallResultBlob {
+  sha256: string;
+  size: number;
+}
+
+export interface ToolCallResult {
+  callId: string;
+  outcome: ToolCallOutcome;
+  code?: string;
+  message?: string;
+  content?: unknown;
+  structuredContent?: unknown;
+  resultBlob?: ToolCallResultBlob;
+}
+
+export interface QuestionAskParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  questionId: string;
+  question: string;
+  choices?: string[];
+}
+
+export interface GitChangedFile {
+  path: string;
+  status: string;
+}
+
+export interface GitPushedParams {
+  leaseId: string;
+  epoch: number;
+  sessionId: string;
+  branch: string;
+  baseSha: string;
+  headSha: string;
+  changedFiles: GitChangedFile[];
+}
+
+export interface OkResult {
+  ok: true;
 }
 
 export interface SessionActivityBatchParams {
@@ -89,7 +352,18 @@ export type ParsedRpc =
   | { kind: 'request'; id: RpcId; method: 'hello'; params: HelloParams }
   | { kind: 'request'; id: RpcId; method: 'heartbeat'; params: HeartbeatParams }
   | { kind: 'request'; id: RpcId; method: 'runner.unpair'; params: RunnerUnpairParams }
+  | { kind: 'request'; id: RpcId; method: 'loadout.get'; params: LoadoutGetParams }
+  | { kind: 'request'; id: RpcId; method: 'blob.get'; params: BlobGetParams }
+  | { kind: 'request'; id: RpcId; method: 'token.get'; params: TokenGetParams }
+  | { kind: 'request'; id: RpcId; method: 'session.state'; params: SessionStateParams }
+  | { kind: 'request'; id: RpcId; method: 'session.events'; params: SessionEventsParams }
+  | { kind: 'request'; id: RpcId; method: 'usage.report'; params: UsageReportParams }
+  | { kind: 'request'; id: RpcId; method: 'tool.call'; params: ToolCallParams }
+  | { kind: 'request'; id: RpcId; method: 'question.ask'; params: QuestionAskParams }
+  | { kind: 'request'; id: RpcId; method: 'git.pushed'; params: GitPushedParams }
   | { kind: 'request'; id: RpcId; method: 'session.activity_batch'; params: SessionActivityBatchParams }
+  | { kind: 'response'; id: RpcId; result: unknown }
+  | { kind: 'error_response'; id: RpcId | null; error: JsonRpcErrorObject }
   | { kind: 'error'; id: RpcId | null; code: number; message: string };
 
 const BASE64URL_NO_PAD = /^[A-Za-z0-9_-]+$/;
@@ -115,6 +389,11 @@ const protocolVersionsSchema = Type.Array(
   { minItems: 1, maxItems: 32 },
 );
 const capacityInt = Type.Integer({ minimum: 0, maximum: 65_535 });
+const nonNegSafeInt = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const nonEmptyId = Type.String({ minLength: 1, maxLength: 128 });
+const opaqueId = Type.String({ pattern: `^${opaqueIdSegment}$` });
+const sha256Hex = Type.String({ pattern: '^[0-9a-f]{64}$' });
+const gitShaHex = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
 
 const PairClaimParamsSchema = Type.Object({
   secret: Type.String({ minLength: 1, maxLength: 512 }),
@@ -125,6 +404,14 @@ const PairClaimParamsSchema = Type.Object({
   protocolVersions: protocolVersionsSchema,
 }, { additionalProperties: false });
 
+const HeldSessionSummarySchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  state: Type.String({ minLength: 1, maxLength: 64 }),
+  lastAckedSeq: nonNegSafeInt,
+}, { additionalProperties: false });
+
 const HelloParamsSchema = Type.Object({
   runnerId: Type.String({ minLength: 0, maxLength: 128 }),
   runnerName: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
@@ -133,6 +420,9 @@ const HelloParamsSchema = Type.Object({
   arch: RunnerArch,
   protocolVersions: protocolVersionsSchema,
   capacity: capacityInt,
+  capabilities: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { maxItems: 32 })),
+  engineAvailable: Type.Optional(Type.Boolean()),
+  heldSessions: Type.Optional(Type.Array(HeldSessionSummarySchema, { maxItems: 256 })),
 }, { additionalProperties: false });
 
 const HeartbeatParamsSchema = Type.Object({
@@ -140,11 +430,131 @@ const HeartbeatParamsSchema = Type.Object({
   runningSessions: Type.Optional(capacityInt),
   parkedSessions: Type.Optional(capacityInt),
   path: Type.Optional(Type.Union([LinkPath, Type.Null()])),
+  engineAvailable: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 
 const RunnerUnpairParamsSchema = Type.Object({
   runnerId: Type.String({ minLength: 1, maxLength: 128 }),
 }, { additionalProperties: false });
+
+const LoadoutGetParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  loadoutDigest: sha256Hex,
+}, { additionalProperties: false });
+
+const BlobGetParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sha256: sha256Hex,
+  offset: nonNegSafeInt,
+  length: Type.Integer({ minimum: 1, maximum: MAX_BLOB_CHUNK_BYTES }),
+}, { additionalProperties: false });
+
+const TokenGetParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  kind: Type.Enum(['copilot', 'repository']),
+  purpose: Type.Optional(Type.Enum(['initial', 'refresh', 'clone', 'push'])),
+  branch: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  headSha: Type.Optional(gitShaHex),
+}, { additionalProperties: false });
+
+const SessionStateParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  state: Type.String({ minLength: 1, maxLength: 64 }),
+  headSha: Type.Optional(gitShaHex),
+  baseSha: Type.Optional(gitShaHex),
+  resultSha: Type.Optional(gitShaHex),
+  errorCode: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  errorCategory: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  errorNote: Type.Optional(Type.String({ maxLength: 4096 })),
+  exitCode: Type.Optional(Type.Integer({ minimum: -2_147_483_648, maximum: 2_147_483_647 })),
+}, { additionalProperties: false });
+
+const SessionEventItemSchema = Type.Object({
+  seq: nonNegSafeInt,
+  kind: Type.String({ minLength: 1, maxLength: 64 }),
+  payload: Type.Unknown(),
+  occurredAt: Type.String({ minLength: 1, maxLength: 64 }),
+  sdkType: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  eventId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  parentEventId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+}, { additionalProperties: false });
+
+const SessionEventsParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  events: Type.Array(SessionEventItemSchema, { maxItems: 512 }),
+}, { additionalProperties: false });
+
+const UsageReportParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  aiCredits: Type.Optional(Type.Number({ minimum: 0 })),
+  premiumRequests: Type.Optional(nonNegSafeInt),
+  source: Type.Literal('sdk'),
+}, { additionalProperties: false });
+
+const ToolCallParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  callId: nonEmptyId,
+  tool: Type.String({ minLength: 1, maxLength: 128 }),
+  arguments: Type.Record(Type.String(), Type.Unknown()),
+}, { additionalProperties: false });
+
+const QuestionAskParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  questionId: opaqueId,
+  question: Type.String({ minLength: 1, maxLength: 8192 }),
+  choices: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 512 }), { maxItems: 64 })),
+}, { additionalProperties: false });
+
+const GitChangedFileSchema = Type.Object({
+  path: Type.String({ minLength: 1, maxLength: 1024 }),
+  status: Type.String({ minLength: 1, maxLength: 32 }),
+}, { additionalProperties: false });
+
+const GitPushedParamsSchema = Type.Object({
+  leaseId: nonEmptyId,
+  epoch: nonNegSafeInt,
+  sessionId: nonEmptyId,
+  branch: Type.String({ minLength: 1, maxLength: 256 }),
+  baseSha: gitShaHex,
+  headSha: gitShaHex,
+  changedFiles: Type.Array(GitChangedFileSchema, { maxItems: 10_000 }),
+}, { additionalProperties: false });
+
+const JsonRpcErrorObjectSchema = Type.Object({
+  code: Type.Integer({ minimum: -2_147_483_648, maximum: 2_147_483_647 }),
+  message: Type.String({ maxLength: 4096 }),
+  data: Type.Optional(Type.Unknown()),
+}, { additionalProperties: false });
+
+export const LeaseOfferResultSchema = Type.Union([
+  Type.Object({ accepted: Type.Literal(true) }, { additionalProperties: false }),
+  Type.Object({
+    accepted: Type.Literal(false),
+    reason: Type.String({ minLength: 1, maxLength: 256 }),
+  }, { additionalProperties: false }),
+]);
+
+export const OkResultSchema = Type.Object({
+  ok: Type.Literal(true),
+}, { additionalProperties: false });
+
+const ALLOWED_REQUEST_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'method', 'params']);
+const ALLOWED_RESULT_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'result']);
+const ALLOWED_ERROR_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'error']);
 
 const SessionActivityBatchEventSchema = Type.Object({
   id: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
@@ -165,8 +575,6 @@ export const SessionActivityBatchParamsSchema = Type.Object({
     maxItems: MAX_BYOC_ACTIVITY_BATCH_EVENTS,
   }),
 }, { additionalProperties: false });
-
-const ALLOWED_ENVELOPE_KEYS = new Set(['jsonrpc', 'id', 'method', 'params']);
 
 function assertValidTicketPayload(value: unknown): asserts value is PairingTicketPayload {
   if (!Value.Check(PairingTicketPayloadSchema, value)) {
@@ -259,6 +667,10 @@ function rpcError(id: RpcId | null, code: number, message: string): ParsedRpc {
 }
 
 export function parseJsonRpcMessage(line: string): ParsedRpc {
+  if (Buffer.byteLength(line, 'utf8') > MAX_FRAME_BYTES) {
+    return rpcError(null, RPC_INVALID_REQUEST, 'Frame exceeds maximum size');
+  }
+
   let raw: unknown;
   try {
     raw = JSON.parse(line);
@@ -273,12 +685,46 @@ export function parseJsonRpcMessage(line: string): ParsedRpc {
   const obj = raw as Record<string, unknown>;
   const id = isValidRpcId(obj['id']) ? obj['id'] : null;
 
+  if (obj['jsonrpc'] !== '2.0') {
+    return rpcError(id, RPC_INVALID_REQUEST, 'Invalid Request');
+  }
+
+  const keys = Object.keys(obj);
+  const hasMethod = 'method' in obj;
+  const hasResult = 'result' in obj;
+  const hasError = 'error' in obj;
+
+  if (!hasMethod) {
+    if (hasResult && !hasError) {
+      if (id === null || keys.some((key) => !ALLOWED_RESULT_ENVELOPE_KEYS.has(key))) {
+        return rpcError(id, RPC_INVALID_REQUEST, 'Invalid Request');
+      }
+      return { kind: 'response', id, result: obj['result'] };
+    }
+    if (hasError && !hasResult) {
+      const hasValidId = obj['id'] === null || id !== null;
+      if (
+        !('id' in obj)
+        || !hasValidId
+        || keys.some((key) => !ALLOWED_ERROR_ENVELOPE_KEYS.has(key))
+        || !Value.Check(JsonRpcErrorObjectSchema, obj['error'])
+      ) {
+        return rpcError(id, RPC_INVALID_REQUEST, 'Invalid Request');
+      }
+      return {
+        kind: 'error_response',
+        id: obj['id'] === null ? null : id,
+        error: obj['error'] as JsonRpcErrorObject,
+      };
+    }
+    return rpcError(id, RPC_INVALID_REQUEST, 'Invalid Request');
+  }
+
   if (
     id === null
-    || obj['jsonrpc'] !== '2.0'
     || typeof obj['method'] !== 'string'
     || obj['method'].length === 0
-    || Object.keys(obj).some((key) => !ALLOWED_ENVELOPE_KEYS.has(key))
+    || keys.some((key) => !ALLOWED_REQUEST_ENVELOPE_KEYS.has(key))
   ) {
     return rpcError(id, RPC_INVALID_REQUEST, 'Invalid Request');
   }
@@ -312,24 +758,18 @@ export function parseJsonRpcMessage(line: string): ParsedRpc {
       }
       try {
         const version = sanitizeVersion(params.version);
-        const sanitized: HelloParams = params.runnerName !== undefined
-          ? {
-              runnerId: params.runnerId,
-              runnerName: sanitizeRunnerName(params.runnerName),
-              version,
-              platform: params.platform,
-              arch: params.arch,
-              protocolVersions: params.protocolVersions,
-              capacity: params.capacity,
-            }
-          : {
-              runnerId: params.runnerId,
-              version,
-              platform: params.platform,
-              arch: params.arch,
-              protocolVersions: params.protocolVersions,
-              capacity: params.capacity,
-            };
+        const sanitized: HelloParams = {
+          runnerId: params.runnerId,
+          ...(params.runnerName !== undefined ? { runnerName: sanitizeRunnerName(params.runnerName) } : {}),
+          version,
+          platform: params.platform,
+          arch: params.arch,
+          protocolVersions: params.protocolVersions,
+          capacity: params.capacity,
+          ...(params.capabilities !== undefined ? { capabilities: params.capabilities } : {}),
+          ...(params.engineAvailable !== undefined ? { engineAvailable: params.engineAvailable } : {}),
+          ...(params.heldSessions !== undefined ? { heldSessions: params.heldSessions } : {}),
+        };
         return { kind: 'request', id, method, params: sanitized };
       } catch {
         return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
@@ -343,6 +783,60 @@ export function parseJsonRpcMessage(line: string): ParsedRpc {
     }
     case 'runner.unpair': {
       if (!Value.Check(RunnerUnpairParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'loadout.get': {
+      if (!Value.Check(LoadoutGetParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'blob.get': {
+      if (!Value.Check(BlobGetParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'token.get': {
+      if (!Value.Check(TokenGetParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'session.state': {
+      if (!Value.Check(SessionStateParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'session.events': {
+      if (!Value.Check(SessionEventsParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'usage.report': {
+      if (!Value.Check(UsageReportParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'tool.call': {
+      if (!Value.Check(ToolCallParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'question.ask': {
+      if (!Value.Check(QuestionAskParamsSchema, params)) {
+        return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
+      }
+      return { kind: 'request', id, method, params };
+    }
+    case 'git.pushed': {
+      if (!Value.Check(GitPushedParamsSchema, params)) {
         return rpcError(id, RPC_INVALID_PARAMS, 'Invalid params');
       }
       return { kind: 'request', id, method, params };
@@ -362,6 +856,37 @@ export function parseJsonRpcMessage(line: string): ParsedRpc {
   }
 }
 
+export function leaseNotCurrentErrorData(detail: LeaseNotCurrentDetail): LeaseNotCurrentErrorData {
+  return { code: 'LEASE_NOT_CURRENT', detail };
+}
+
+export function jsonRpcLeaseNotCurrentError(
+  id: RpcId | null,
+  detail: LeaseNotCurrentDetail,
+  message = 'Lease is not current',
+): string {
+  return jsonRpcError(id, RPC_LEASE_NOT_CURRENT, message, { ...leaseNotCurrentErrorData(detail) });
+}
+
+export function parseLeaseOfferResult(value: unknown): LeaseOfferResult | null {
+  return Value.Check(LeaseOfferResultSchema, value) ? (value as LeaseOfferResult) : null;
+}
+
+export function parseOkResult(value: unknown): OkResult | null {
+  return Value.Check(OkResultSchema, value) ? (value as OkResult) : null;
+}
+
+export function jsonRpcRequest(id: RpcId, method: 'lease.offer', params: LeaseOfferParams): string;
+export function jsonRpcRequest(id: RpcId, method: 'lease.revoke', params: LeaseRevokeParams): string;
+export function jsonRpcRequest(id: RpcId, method: 'question.answer', params: QuestionAnswerParams): string;
+export function jsonRpcRequest(
+  id: RpcId,
+  method: 'lease.offer' | 'lease.revoke' | 'question.answer',
+  params: LeaseOfferParams | LeaseRevokeParams | QuestionAnswerParams,
+): string {
+  return JSON.stringify({ jsonrpc: '2.0', id, method, params });
+}
+
 export function jsonRpcResult(id: RpcId, result: unknown): string {
   return JSON.stringify({ jsonrpc: '2.0', id, result });
 }
@@ -378,9 +903,11 @@ export function jsonRpcError(
 
 export function jsonRpcNotification(method: 'pairing.updated', params: { state: 'needs_copilot' | 'paired' }): string;
 export function jsonRpcNotification(method: 'runner.unpaired', params: { runnerId: string }): string;
+export function jsonRpcNotification(method: 'token.rotated', params: TokenRotatedParams): string;
+export function jsonRpcNotification(method: 'gateway.relay_updated', params: GatewayRelayUpdatedParams): string;
 export function jsonRpcNotification(
-  method: 'pairing.updated' | 'runner.unpaired',
-  params: { state: 'needs_copilot' | 'paired' } | { runnerId: string },
+  method: 'pairing.updated' | 'runner.unpaired' | 'token.rotated' | 'gateway.relay_updated',
+  params: { state: 'needs_copilot' | 'paired' } | { runnerId: string } | TokenRotatedParams | GatewayRelayUpdatedParams,
 ): string {
   return JSON.stringify({ jsonrpc: '2.0', method, params });
 }

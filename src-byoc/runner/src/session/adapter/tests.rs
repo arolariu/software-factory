@@ -1,13 +1,13 @@
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::VecDeque,
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 
 use async_trait::async_trait;
 use copilot_sdk::{
-    McpServerConfig, PermissionRequestData,
+    PermissionRequestData, ToolInvocation, ToolResult,
     hooks::{HookContext, HookEvent, HookOutput, PreToolUseInput, SessionHooks},
     session_events::{
         PermissionRequest, PermissionRequestCustomTool, PermissionRequestMcp,
@@ -18,19 +18,20 @@ use copilot_sdk::{
     types::SessionId,
 };
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
 
 use super::{
-    Handlers, ToolWaitEvent, answer, create_options, is_tools_event, permissions, resume_options,
-    settled_tools_until, wait_for_tools,
+    AdapterError, Handlers, ToolWaitEvent, answer, create_options, is_tools_event, permissions,
+    resume_options, settled_tools_until, wait_for_tools,
 };
 use crate::{
+    canonical::tool_definition_hash,
     factory_tools::{
-        FactoryTool, ForwardError, Question, QuestionError, QuestionSink, ToolForwarder,
+        ForwardError, Question, QuestionError, QuestionSink, QuestionSource, ToolForwarder,
     },
     gate::{Blocked, ToolGate},
-    policy::{Decision, Permission, Role},
-    session::{LoadoutSpec, McpServerSpec, McpTransport, SessionSpec, plan_session},
+    policy::{Decision, Permission, Role, WriteScope},
+    protocol::{ToolCallOutcome, ToolCallResult},
+    session::{LoadoutSpec, SessionPlanError, SessionSpec, ShimToolSpec, plan_session},
     token::{SecretToken, TokenError, TokenReason, TokenSource},
 };
 
@@ -230,7 +231,7 @@ fn denies_writes_and_reads_with_missing_or_unreadable_primary_or_resolved_paths(
         let data = asked(request.clone());
         assert_eq!(permissions(&data), [Permission::Other], "{request}");
         assert_eq!(
-            answer(Role::Implementer, &data, &gate),
+            answer(Role::Implementer, &data, &gate, &WriteScope::default()),
             Decision::Deny("the role's policy doesn't allow this".to_owned()),
             "{request}"
         );
@@ -260,8 +261,9 @@ fn maps_a_move_whose_file_edits_do_not_name_both_ends_to_other() {
 #[test]
 fn denies_an_implementer_write_through_a_link_out_of_the_workspace() {
     let gate = ToolGate::new(Role::Implementer, vec![], vec![]);
+    let scope = WriteScope::default();
     assert_eq!(
-        answer(Role::Implementer, &write_through_the_link(), &gate),
+        answer(Role::Implementer, &write_through_the_link(), &gate, &scope),
         Decision::Deny(format!("{RUNTIME_CONFIG:?} is outside /workspace"))
     );
 
@@ -271,12 +273,16 @@ fn denies_an_implementer_write_through_a_link_out_of_the_workspace() {
         resolved_path: Some(LINK.to_owned()),
         ..PermissionRequestWrite::default()
     }));
-    assert_eq!(answer(Role::Implementer, &direct, &gate), Decision::Allow);
+    assert_eq!(
+        answer(Role::Implementer, &direct, &gate, &scope),
+        Decision::Allow
+    );
 }
 
 #[test]
 fn denies_an_implementer_patch_that_edits_a_file_out_of_the_workspace() {
     let gate = ToolGate::new(Role::Implementer, vec![], vec![]);
+    let scope = WriteScope::default();
     // A patch that edits `main.rs` and creates a second file.
     let patch = |second: &str| {
         sent(PermissionRequest::Write(PermissionRequestWrite {
@@ -292,11 +298,16 @@ fn denies_an_implementer_patch_that_edits_a_file_out_of_the_workspace() {
         }))
     };
     assert_eq!(
-        answer(Role::Implementer, &patch(RUNTIME_CONFIG), &gate),
+        answer(Role::Implementer, &patch(RUNTIME_CONFIG), &gate, &scope),
         Decision::Deny(format!("{RUNTIME_CONFIG:?} is outside /workspace"))
     );
     assert_eq!(
-        answer(Role::Implementer, &patch("/workspace/src/lib.rs"), &gate),
+        answer(
+            Role::Implementer,
+            &patch("/workspace/src/lib.rs"),
+            &gate,
+            &scope
+        ),
         Decision::Allow
     );
 }
@@ -304,19 +315,54 @@ fn denies_an_implementer_patch_that_edits_a_file_out_of_the_workspace() {
 #[test]
 fn denies_an_implementer_move_that_names_no_source() {
     let gate = ToolGate::new(Role::Implementer, vec![], vec![]);
+    let scope = WriteScope::default();
     // Without file edits, as when the runtime has no complete preview, only the diff names the
     // source.
     assert_eq!(
-        answer(Role::Implementer, &moved(None), &gate),
+        answer(Role::Implementer, &moved(None), &gate, &scope),
         Decision::Deny("the role's policy doesn't allow this".to_owned())
     );
 
     // The same move, with both of its ends among its file edits, is allowed.
     let both_ends = moved(Some(vec![edit(Some(MOVED_FROM), Some(MOVED_TO))]));
     assert_eq!(
-        answer(Role::Implementer, &both_ends, &gate),
+        answer(Role::Implementer, &both_ends, &gate, &scope),
         Decision::Allow
     );
+}
+
+#[test]
+fn enforces_scoped_write_policy_through_permission_handler() {
+    let gate = ToolGate::new(Role::Planner, vec![], vec![]);
+    let scope = WriteScope {
+        allowed_prefixes: vec!["docs/plans/issue-42/".to_owned()],
+    };
+    let ok_write = sent(PermissionRequest::Write(PermissionRequestWrite {
+        file_name: "/workspace/docs/plans/issue-42/plan.md".to_owned(),
+        ..PermissionRequestWrite::default()
+    }));
+    assert_eq!(
+        answer(Role::Planner, &ok_write, &gate, &scope),
+        Decision::Allow
+    );
+
+    let traversal_write = sent(PermissionRequest::Write(PermissionRequestWrite {
+        file_name: "/workspace/docs/plans/issue-42/../../../src/app.ts".to_owned(),
+        ..PermissionRequestWrite::default()
+    }));
+    assert!(matches!(
+        answer(Role::Planner, &traversal_write, &gate, &scope),
+        Decision::Deny(_)
+    ));
+
+    let shell_req = sent(PermissionRequest::Shell(PermissionRequestShell {
+        full_command_text: "ls".to_owned(),
+        ..PermissionRequestShell::default()
+    }));
+    assert!(matches!(
+        answer(Role::Reviewer, &shell_req, &gate, &scope),
+        Decision::Deny(_)
+    ));
 }
 
 /// Hooks that let every tool through, in place of a proof's failing hooks.
@@ -334,13 +380,13 @@ struct Unused;
 
 #[async_trait]
 impl ToolForwarder for Unused {
-    async fn call(
+    async fn call_tool(
         &self,
         _session_id: &str,
         _call_id: &str,
-        _tool: FactoryTool,
+        _tool_name: &str,
         _input: Value,
-    ) -> Result<Value, ForwardError> {
+    ) -> Result<ToolCallResult, ForwardError> {
         Err(ForwardError("unused".to_owned()))
     }
 }
@@ -369,6 +415,7 @@ fn handlers(hooks: Option<Arc<dyn SessionHooks>>) -> Handlers {
     let gate = ToolGate::new(Role::Implementer, vec!["listed".to_owned()], vec![]);
     Handlers {
         role: Role::Implementer,
+        write_scope: WriteScope::default(),
         forwarder: unused.clone(),
         questions: unused.clone(),
         tokens: unused,
@@ -386,10 +433,17 @@ fn installed_hooks(handlers: &Handlers) -> [Arc<dyn SessionHooks>; 2] {
         reasoning_effort: None,
         instructions: String::new(),
         loadout: LoadoutSpec::default(),
-    });
+    })
+    .expect("valid plan");
     [
-        create_options(&plan, handlers).hooks.handlers,
-        resume_options(&plan, handlers).hooks.handlers,
+        create_options(&plan, handlers)
+            .expect("create options")
+            .hooks
+            .handlers,
+        resume_options(&plan, handlers)
+            .expect("resume options")
+            .hooks
+            .handlers,
     ]
     .map(|hooks| hooks.expect("the session has hooks"))
 }
@@ -406,6 +460,21 @@ fn pre_tool_use(tool_name: &str) -> HookEvent {
         ctx: HookContext {
             session_id: SessionId::new("session-1"),
         },
+    }
+}
+
+fn shim_spec(name: &str, description: &str) -> ShimToolSpec {
+    let input_schema = json!({
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    });
+    let schema_hash = tool_definition_hash(name, description, &input_schema);
+    ShimToolSpec {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema,
+        schema_hash,
     }
 }
 
@@ -439,37 +508,17 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
         reasoning_effort: Some("high".to_owned()),
         instructions: "Follow the repository guidelines.".to_owned(),
         loadout: LoadoutSpec {
-            mcp_servers: vec![
-                McpServerSpec {
-                    key: "local-docs".to_owned(),
-                    transport: McpTransport::Local {
-                        command: "npx".to_owned(),
-                        args: vec!["-y".to_owned(), "@example/docs-mcp".to_owned()],
-                        env: BTreeMap::from([(
-                            "API_KEY".to_owned(),
-                            Zeroizing::new("local-secret".to_owned()),
-                        )]),
-                    },
-                    tools: vec!["search".to_owned()],
-                },
-                McpServerSpec {
-                    key: "remote-api".to_owned(),
-                    transport: McpTransport::Http {
-                        url: "https://mcp.example.com".to_owned(),
-                        headers: BTreeMap::from([(
-                            "Authorization".to_owned(),
-                            Zeroizing::new("Bearer remote-secret".to_owned()),
-                        )]),
-                    },
-                    tools: vec!["lookup".to_owned(), "list".to_owned()],
-                },
+            shim_tools: vec![
+                shim_spec("docs__search", "Searches docs."),
+                shim_spec("tracker__lookup", "Looks up an issue."),
             ],
             ..LoadoutSpec::default()
         },
-    });
+    })
+    .expect("valid plan");
     let handlers = handlers(None);
-    let create = create_options(&plan, &handlers);
-    let resume = resume_options(&plan, &handlers);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
 
     macro_rules! assert_plan_applied {
         ($options:expr) => {{
@@ -481,39 +530,18 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
                 options.skills.directories,
                 Some(vec![PathBuf::from("/loadout/skills")])
             );
+            assert_eq!(
+                options.plugins.directories,
+                Some(vec![PathBuf::from("/loadout/plugin")])
+            );
             assert_eq!(options.working_directory, Some(PathBuf::from("/workspace")));
 
-            let servers = options.mcp.servers.as_ref().expect("mcp servers");
-            assert_eq!(servers.len(), 2);
-            match servers.get("local-docs") {
-                Some(McpServerConfig::Stdio(stdio)) => {
-                    assert_eq!(stdio.command, "npx");
-                    assert_eq!(stdio.args, vec!["-y", "@example/docs-mcp"]);
-                    assert_eq!(stdio.tools, Some(vec!["search".to_owned()]));
-                    assert_eq!(
-                        stdio.env,
-                        HashMap::from([("API_KEY".to_owned(), "local-secret".to_owned())])
-                    );
-                }
-                other => panic!("expected stdio server for local-docs, got {other:?}"),
-            }
-            match servers.get("remote-api") {
-                Some(McpServerConfig::Http(http)) => {
-                    assert_eq!(http.url, "https://mcp.example.com");
-                    assert_eq!(
-                        http.tools,
-                        Some(vec!["lookup".to_owned(), "list".to_owned()])
-                    );
-                    assert_eq!(
-                        http.headers,
-                        HashMap::from([(
-                            "Authorization".to_owned(),
-                            "Bearer remote-secret".to_owned(),
-                        )])
-                    );
-                }
-                other => panic!("expected http server for remote-api, got {other:?}"),
-            }
+            // Zero container MCP servers: every MCP tool goes through the SDK client shim.
+            let servers = options.mcp.servers.as_ref().expect("empty mcp server map");
+            assert!(
+                servers.is_empty(),
+                "expected zero container MCP servers, got {servers:?}"
+            );
 
             assert_eq!(
                 options.tools.available_tools.as_deref(),
@@ -527,8 +555,12 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
                 .iter()
                 .map(|tool| tool.name.as_str())
                 .collect();
-            let expected_names: Vec<&str> =
-                plan.client_tools.iter().map(|tool| tool.name()).collect();
+            let expected_names: Vec<&str> = plan
+                .client_tools
+                .iter()
+                .map(|tool| tool.name())
+                .chain(plan.shim_tools.iter().map(|tool| tool.name.as_str()))
+                .collect();
             assert_eq!(definition_names, expected_names);
 
             let system_message = options.system_message.as_ref().expect("system message");
@@ -540,7 +572,6 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
 
             assert_eq!(options.model, plan.model);
             assert_eq!(options.inference.reasoning_effort, plan.reasoning_effort);
-            assert_eq!(options.plugins.directories, None);
             assert_eq!(options.agents.selected, None);
             assert_eq!(options.agents.local_discovery_only, None);
         }};
@@ -549,6 +580,422 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
     assert_plan_applied!(create);
     assert_plan_applied!(resume);
     assert_eq!(resume.continue_pending_work, Some(true));
+}
+
+#[test]
+fn create_and_resume_options_refuse_tampered_shim_schema_hash() {
+    let mut plan = plan_session(&SessionSpec {
+        session_id: "session-42".to_owned(),
+        role: Role::Implementer,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec {
+            shim_tools: vec![shim_spec("docs__search", "Searches docs.")],
+            ..LoadoutSpec::default()
+        },
+    })
+    .expect("valid plan");
+    plan.shim_tools[0].description = "Tampered after planning".to_owned();
+    let handlers = handlers(None);
+
+    assert!(matches!(
+        create_options(&plan, &handlers),
+        Err(AdapterError::InvalidPlan(
+            SessionPlanError::ShimSchemaHashMismatch { ref name, .. }
+        )) if name == "docs__search"
+    ));
+    assert!(matches!(
+        resume_options(&plan, &handlers),
+        Err(AdapterError::InvalidPlan(
+            SessionPlanError::ShimSchemaHashMismatch { ref name, .. }
+        )) if name == "docs__search"
+    ));
+}
+
+struct ScriptedForwarder {
+    calls: Mutex<Vec<(String, String, String, Value)>>,
+    replies: Mutex<VecDeque<Result<ToolCallResult, ForwardError>>>,
+}
+
+impl ScriptedForwarder {
+    fn new(replies: Vec<Result<ToolCallResult, ForwardError>>) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            replies: Mutex::new(VecDeque::from(replies)),
+        }
+    }
+}
+
+#[async_trait]
+impl ToolForwarder for ScriptedForwarder {
+    async fn call_tool(
+        &self,
+        session_id: &str,
+        call_id: &str,
+        tool_name: &str,
+        input: Value,
+    ) -> Result<ToolCallResult, ForwardError> {
+        self.calls.lock().unwrap().push((
+            session_id.to_owned(),
+            call_id.to_owned(),
+            tool_name.to_owned(),
+            input,
+        ));
+        self.replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted reply")
+    }
+}
+
+#[tokio::test]
+async fn shim_tool_handler_forwards_calls_and_maps_all_outcomes() {
+    let forwarder = Arc::new(ScriptedForwarder::new(vec![
+        Ok(ToolCallResult {
+            call_id: "call-1".to_owned(),
+            outcome: ToolCallOutcome::Ok,
+            code: None,
+            message: None,
+            content: Some(json!([{"type": "text", "text": "found 2 docs"}])),
+            structured_content: None,
+            result_blob: None,
+        }),
+        Ok(ToolCallResult {
+            call_id: "call-2".to_owned(),
+            outcome: ToolCallOutcome::ToolError,
+            code: None,
+            message: None,
+            content: Some(json!([{"type": "text", "text": "query syntax invalid"}])),
+            structured_content: None,
+            result_blob: None,
+        }),
+        Ok(ToolCallResult {
+            call_id: "call-3".to_owned(),
+            outcome: ToolCallOutcome::Refused,
+            code: Some("RATE_LIMITED".to_owned()),
+            message: Some("too many calls".to_owned()),
+            content: None,
+            structured_content: None,
+            result_blob: None,
+        }),
+        Ok(ToolCallResult {
+            call_id: "call-4".to_owned(),
+            outcome: ToolCallOutcome::Failed,
+            code: Some("UPSTREAM_TIMEOUT".to_owned()),
+            message: Some("server did not respond".to_owned()),
+            content: None,
+            structured_content: None,
+            result_blob: None,
+        }),
+        Err(ForwardError("GATEWAY_UNREACHABLE: link is down".to_owned())),
+    ]));
+    let unused = Arc::new(Unused);
+    let plan = plan_session(&SessionSpec {
+        session_id: "session-99".to_owned(),
+        role: Role::Implementer,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec {
+            shim_tools: vec![shim_spec("docs__search", "Searches docs.")],
+            ..LoadoutSpec::default()
+        },
+    })
+    .expect("valid plan");
+    let handlers = Handlers {
+        role: Role::Implementer,
+        write_scope: WriteScope::default(),
+        forwarder: forwarder.clone(),
+        questions: unused.clone(),
+        tokens: unused,
+        gate: Arc::new(RwLock::new(ToolGate::new(
+            Role::Implementer,
+            plan.all_client_tool_names(),
+            vec![],
+        ))),
+        hooks: None,
+    };
+    let options = create_options(&plan, &handlers).expect("create options");
+    let shim_def = options
+        .tools
+        .definitions
+        .as_deref()
+        .expect("definitions")
+        .iter()
+        .find(|tool| tool.name == "docs__search")
+        .expect("docs__search registered");
+    let handler = shim_def.handler().expect("handler attached");
+
+    let invoke = |call_id: &str, query: &str| {
+        let mut inv = ToolInvocation::default();
+        inv.session_id = SessionId::new("session-99");
+        inv.tool_call_id = call_id.to_owned();
+        inv.tool_name = "docs__search".to_owned();
+        inv.arguments = json!({"query": query});
+        inv
+    };
+
+    // 1. Ok
+    let ok = handler.call(invoke("call-1", "rust")).await.expect("ok");
+    match ok {
+        ToolResult::Expanded(expanded) => {
+            assert_eq!(expanded.result_type, "success");
+            assert_eq!(expanded.text_result_for_llm, "found 2 docs");
+            assert_eq!(expanded.error, None);
+        }
+        ToolResult::Text(text) => assert_eq!(text, "found 2 docs"),
+        other => panic!("unexpected ok result: {other:?}"),
+    }
+
+    // 2. ToolError
+    let tool_err = handler
+        .call(invoke("call-2", "bad["))
+        .await
+        .expect("tool_error");
+    match tool_err {
+        ToolResult::Expanded(expanded) => {
+            assert_eq!(expanded.result_type, "failure");
+            assert_eq!(expanded.text_result_for_llm, "query syntax invalid");
+            assert_eq!(expanded.error.as_deref(), Some("query syntax invalid"));
+        }
+        other => panic!("expected failure ToolResult, got {other:?}"),
+    }
+
+    // 3. Refused
+    let refused = handler
+        .call(invoke("call-3", "spam"))
+        .await
+        .expect("refused");
+    match refused {
+        ToolResult::Expanded(expanded) => {
+            assert_eq!(expanded.result_type, "failure");
+            assert_eq!(expanded.text_result_for_llm, "RATE_LIMITED: too many calls");
+            assert_eq!(
+                expanded.error.as_deref(),
+                Some("RATE_LIMITED: too many calls")
+            );
+        }
+        other => panic!("expected failure ToolResult, got {other:?}"),
+    }
+
+    // 4. Failed
+    let failed = handler
+        .call(invoke("call-4", "slow"))
+        .await
+        .expect("failed");
+    match failed {
+        ToolResult::Expanded(expanded) => {
+            assert_eq!(expanded.result_type, "failure");
+            assert_eq!(
+                expanded.text_result_for_llm,
+                "UPSTREAM_TIMEOUT: server did not respond"
+            );
+            assert_eq!(
+                expanded.error.as_deref(),
+                Some("UPSTREAM_TIMEOUT: server did not respond")
+            );
+        }
+        other => panic!("expected failure ToolResult, got {other:?}"),
+    }
+
+    // 5. Transport ForwardError
+    let err = handler
+        .call(invoke("call-5", "offline"))
+        .await
+        .expect("forward error");
+    match err {
+        ToolResult::Expanded(expanded) => {
+            assert_eq!(expanded.result_type, "failure");
+            assert!(expanded.text_result_for_llm.contains("GATEWAY_UNREACHABLE"));
+        }
+        other => panic!("expected failure ToolResult, got {other:?}"),
+    }
+
+    let recorded = forwarder.calls.lock().unwrap();
+    assert_eq!(recorded.len(), 5);
+    assert_eq!(recorded[0].0, "session-99");
+    assert_eq!(recorded[0].1, "call-1");
+    assert_eq!(recorded[0].2, "docs__search");
+    assert_eq!(recorded[0].3, json!({"query": "rust"}));
+}
+
+#[tokio::test]
+async fn shim_tool_normalizes_null_arguments_to_empty_object() {
+    let forwarder = Arc::new(ScriptedForwarder::new(vec![Ok(ToolCallResult {
+        call_id: "call-zero-arg".to_owned(),
+        outcome: ToolCallOutcome::Ok,
+        code: None,
+        message: None,
+        content: Some(json!([{"type": "text", "text": "pong"}])),
+        structured_content: None,
+        result_blob: None,
+    })]));
+    let unused = Arc::new(Unused);
+    let zero_arg_schema = json!({"type": "object", "properties": {}});
+    let zero_arg_spec = ShimToolSpec {
+        name: "health__ping".to_owned(),
+        description: "Pings the health endpoint.".to_owned(),
+        schema_hash: tool_definition_hash(
+            "health__ping",
+            "Pings the health endpoint.",
+            &zero_arg_schema,
+        ),
+        input_schema: zero_arg_schema,
+    };
+    let plan = plan_session(&SessionSpec {
+        session_id: "session-zero".to_owned(),
+        role: Role::Implementer,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec {
+            shim_tools: vec![zero_arg_spec],
+            ..LoadoutSpec::default()
+        },
+    })
+    .expect("valid plan");
+    let handlers = Handlers {
+        role: Role::Implementer,
+        write_scope: WriteScope::default(),
+        forwarder: forwarder.clone(),
+        questions: unused.clone(),
+        tokens: unused,
+        gate: Arc::new(RwLock::new(ToolGate::new(
+            Role::Implementer,
+            plan.all_client_tool_names(),
+            vec![],
+        ))),
+        hooks: None,
+    };
+    let options = create_options(&plan, &handlers).expect("create options");
+    let shim_def = options
+        .tools
+        .definitions
+        .as_deref()
+        .expect("definitions")
+        .iter()
+        .find(|tool| tool.name == "health__ping")
+        .expect("health__ping registered");
+    let handler = shim_def.handler().expect("handler attached");
+
+    let mut inv = ToolInvocation::default();
+    inv.session_id = SessionId::new("session-zero");
+    inv.tool_call_id = "call-zero-arg".to_owned();
+    inv.tool_name = "health__ping".to_owned();
+    inv.arguments = Value::Null;
+
+    let res = handler.call(inv).await.expect("zero-arg ok");
+    match res {
+        ToolResult::Expanded(expanded) => assert_eq!(expanded.text_result_for_llm, "pong"),
+        ToolResult::Text(text) => assert_eq!(text, "pong"),
+        other => panic!("unexpected result: {other:?}"),
+    }
+
+    let recorded = forwarder.calls.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].2, "health__ping");
+    assert_eq!(recorded[0].3, json!({}));
+}
+
+struct RecordingQuestions {
+    asked: Mutex<Vec<Question>>,
+    answer: String,
+}
+
+#[async_trait]
+impl QuestionSink for RecordingQuestions {
+    async fn ask(&self, question: Question) -> Result<String, QuestionError> {
+        self.asked.lock().unwrap().push(question);
+        Ok(self.answer.clone())
+    }
+}
+
+#[tokio::test]
+async fn built_in_client_tools_route_ask_owner_to_question_sink_and_others_to_forwarder() {
+    let forwarder = Arc::new(ScriptedForwarder::new(vec![Ok(ToolCallResult {
+        call_id: "call-ctx".to_owned(),
+        outcome: ToolCallOutcome::Ok,
+        code: None,
+        message: None,
+        content: Some(json!({"planSummary": "Ship BYOC"})),
+        structured_content: None,
+        result_blob: None,
+    })]));
+    let questions = Arc::new(RecordingQuestions {
+        asked: Mutex::new(Vec::new()),
+        answer: "blue".to_owned(),
+    });
+    let plan = plan_session(&SessionSpec {
+        session_id: "session-7".to_owned(),
+        role: Role::Planner,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec::default(),
+    })
+    .expect("valid plan");
+    let handlers = Handlers {
+        role: Role::Planner,
+        write_scope: WriteScope::default(),
+        forwarder: forwarder.clone(),
+        questions: questions.clone(),
+        tokens: Arc::new(Unused),
+        gate: Arc::new(RwLock::new(ToolGate::new(
+            Role::Planner,
+            plan.all_client_tool_names(),
+            vec![],
+        ))),
+        hooks: None,
+    };
+    let options = create_options(&plan, &handlers).expect("create options");
+    let defs = options.tools.definitions.as_deref().expect("definitions");
+
+    let ask_handler = defs
+        .iter()
+        .find(|t| t.name == "ask_owner")
+        .expect("ask_owner registered")
+        .handler()
+        .expect("ask_owner handler");
+    let mut ask_inv = ToolInvocation::default();
+    ask_inv.session_id = SessionId::new("session-7");
+    ask_inv.tool_call_id = "call-ask".to_owned();
+    ask_inv.tool_name = "ask_owner".to_owned();
+    ask_inv.arguments = json!({"question": "Which color?", "choices": ["red", "blue"]});
+    let ask_res = ask_handler.call(ask_inv).await.expect("ask_owner result");
+    match ask_res {
+        ToolResult::Text(text) => assert_eq!(text, json!({"answer": "blue"}).to_string()),
+        other => panic!("expected Text answer, got {other:?}"),
+    }
+    {
+        let asked = questions.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].source, QuestionSource::AskOwner);
+        assert_eq!(asked[0].question_id, "call-ask");
+        assert_eq!(asked[0].text, "Which color?");
+        assert_eq!(asked[0].choices, vec!["red", "blue"]);
+    }
+
+    let ctx_handler = defs
+        .iter()
+        .find(|t| t.name == "get_run_context")
+        .expect("get_run_context registered")
+        .handler()
+        .expect("get_run_context handler");
+    let mut ctx_inv = ToolInvocation::default();
+    ctx_inv.session_id = SessionId::new("session-7");
+    ctx_inv.tool_call_id = "call-ctx".to_owned();
+    ctx_inv.tool_name = "get_run_context".to_owned();
+    ctx_inv.arguments = json!({});
+    let ctx_res = ctx_handler.call(ctx_inv).await.expect("ctx result");
+    match ctx_res {
+        ToolResult::Text(text) => assert_eq!(text, json!({"planSummary": "Ship BYOC"}).to_string()),
+        other => panic!("expected Text context, got {other:?}"),
+    }
+    let forwarded = forwarder.calls.lock().unwrap();
+    assert_eq!(forwarded.len(), 1);
+    assert_eq!(forwarded[0].2, "get_run_context");
 }
 
 #[test]
@@ -567,10 +1014,11 @@ fn create_and_resume_options_wire_open_plugins_and_selected_agent() {
             selected_agent: Some(Role::Merger.default_agent_name().to_owned()),
             ..LoadoutSpec::default()
         },
-    });
+    })
+    .expect("valid plan");
     let handlers = handlers(None);
-    let create = create_options(&plan, &handlers);
-    let resume = resume_options(&plan, &handlers);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
 
     let expected_plugins = Some(vec![
         PathBuf::from("/loadout/plugins/factory-merger"),
@@ -593,13 +1041,14 @@ fn create_and_resume_options_ignore_blank_plugin_and_agent_values() {
         reasoning_effort: None,
         instructions: String::new(),
         loadout: LoadoutSpec::default(),
-    });
+    })
+    .expect("valid plan");
     plan.plugin_directories = vec!["".to_owned(), "   ".to_owned()];
     plan.selected_agent = Some(" \t ".to_owned());
 
     let handlers = handlers(None);
-    let create = create_options(&plan, &handlers);
-    let resume = resume_options(&plan, &handlers);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
 
     assert_eq!(create.plugins.directories, None);
     assert_eq!(resume.plugins.directories, None);
@@ -618,7 +1067,8 @@ fn create_and_resume_options_reject_plugin_directories_outside_loadout() {
         reasoning_effort: None,
         instructions: String::new(),
         loadout: LoadoutSpec::default(),
-    });
+    })
+    .expect("valid plan");
     // Populate `plan.plugin_directories` directly to verify `configure!` enforces `/loadout`
     // containment on both create and resume options even if `plan_session` was bypassed.
     plan.plugin_directories = vec![
@@ -633,8 +1083,8 @@ fn create_and_resume_options_reject_plugin_directories_outside_loadout() {
     ];
 
     let handlers = handlers(None);
-    let create = create_options(&plan, &handlers);
-    let resume = resume_options(&plan, &handlers);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
     let expected = Some(vec![PathBuf::from("/loadout/plugins/factory-planner")]);
     assert_eq!(create.plugins.directories, expected);
     assert_eq!(resume.plugins.directories, expected);
@@ -647,8 +1097,8 @@ fn create_and_resume_options_reject_plugin_directories_outside_loadout() {
         "/loadoutx/plugin".to_owned(),
         "/loadout/../workspace/plugin".to_owned(),
     ];
-    let create = create_options(&plan, &handlers);
-    let resume = resume_options(&plan, &handlers);
+    let create = create_options(&plan, &handlers).expect("create options");
+    let resume = resume_options(&plan, &handlers).expect("resume options");
     assert_eq!(create.plugins.directories, None);
     assert_eq!(resume.plugins.directories, None);
 }
@@ -783,4 +1233,43 @@ async fn settled_tools_stops_immediately_on_changed_definition_or_closed_stream(
     .expect("closed stream should return last mismatches");
     assert_eq!(result, vec![missing("search")]);
     assert_eq!(observe_calls, 1);
+}
+
+#[test]
+fn structured_only_mcp_replies_ignore_empty_content_array() {
+    let structured = json!({"ticketId": "T-42", "status": "created"});
+
+    let ok_res = super::tool_call_result_to_sdk(ToolCallResult {
+        call_id: "c-struct-ok".to_owned(),
+        outcome: ToolCallOutcome::Ok,
+        code: None,
+        message: None,
+        content: Some(json!([])),
+        structured_content: Some(structured.clone()),
+        result_blob: None,
+    });
+    match ok_res {
+        ToolResult::Text(text) => assert_eq!(text, structured.to_string()),
+        other => panic!("expected Text with structured content, got {other:?}"),
+    }
+
+    let err_res = super::tool_call_result_to_sdk(ToolCallResult {
+        call_id: "c-struct-err".to_owned(),
+        outcome: ToolCallOutcome::ToolError,
+        code: None,
+        message: None,
+        content: Some(json!([])),
+        structured_content: Some(json!({"error": "rate_limited"})),
+        result_blob: None,
+    });
+    match err_res {
+        ToolResult::Expanded(expanded) => {
+            assert_eq!(expanded.text_result_for_llm, r#"{"error":"rate_limited"}"#);
+            assert_eq!(
+                expanded.error.as_deref(),
+                Some(r#"{"error":"rate_limited"}"#)
+            );
+        }
+        other => panic!("expected Expanded failure with structured error, got {other:?}"),
+    }
 }

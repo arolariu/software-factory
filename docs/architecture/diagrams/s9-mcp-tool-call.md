@@ -1,8 +1,8 @@
 # S9 · MCP tool call
 
-> **Proposed.** The current runner link gateway is not an MCP tool broker.
+> **Live for remote HTTPS MCP servers** (`src/server/mcp-gateway/`). Local stdio MCP servers return `SANDBOX_UNAVAILABLE` until the ADR 0023 OS-sandbox proof passes.
 
-**Question it answers:** how does a BYOC session's tool call travel through the runner's MCP shim, the runner link and the factory MCP gateway to a remote or local MCP server and back, and where is it refused?
+**Question it answers:** how does a BYOC session's tool call travel through the runner's MCP shim, the runner link and the factory MCP gateway to a remote HTTPS MCP server and back, and where is it refused?
 
 ```mermaid
 sequenceDiagram
@@ -14,57 +14,50 @@ sequenceDiagram
   participant V as Vault
   participant M as MCP server (remote or local)
   Note over S,R: The shim registered the role's pinned tools through the Rust SDK. Nothing MCP-related is in the container.
-  S->>R: Call acme-tracker__create_ticket with arguments
+  S->>R: Call acme__create_ticket with arguments
   alt Runner link is down
     R-->>S: Tool failed: GATEWAY_UNREACHABLE, the session continues
   else Runner link is up
-    R->>G: tool.call (lease, epoch, session, callId, tool, arguments)
-    G->>F: Forward on loopback
-    F->>F: Check lease, epoch and run, the role's pinned allowlist, the limits
+    R->>G: tool.call (leaseId, epoch, sessionId, callId, tool, arguments)
+    G->>F: Forward over private stdio NDJSON pipe (ADR 0028)
+    F->>F: 7-step fail-closed authz: lease/epoch, active run, duplicate callId, pinned run_loadout_items, concurrency/rate limits
     alt Not allowed, or over a limit
-      Note over F: Refused before any server call: TOOL_NOT_ALLOWED, RATE_LIMITED, CONCURRENCY_LIMITED, RUN_NOT_ACTIVE
+      Note over F: Refused before any server call: LEASE_NOT_CURRENT, RUN_NOT_ACTIVE, DUPLICATE_CALL, TOOL_NOT_ALLOWED, CONCURRENCY_LIMITED, RATE_LIMITED
     else Allowed
-      alt Remote server
+      alt Remote HTTPS server (built)
         opt First call of this run to this server version
-          F->>V: Read this server's secrets
+          F->>V: Read this server's ${NAME} secrets (confirmed for pinned target)
           V-->>F: Values, held in memory only
-          F->>M: Guarded HTTPS, secrets as headers: the handshake of the server's revision (ADR 0024 rule 8), tools/list
+          F->>M: Guarded HTTPS (network-guard: public IP, no redirects, TLS): initialize + paged tools/list
           M-->>F: Live tool definitions
         end
-      else Local server
-        opt No process yet for this server version in this run
-          F->>V: Read this server's secrets
-          V-->>F: Values, held in memory only
-          F->>M: Start a sandboxed low-privilege process with only its secrets, then the handshake of the server's revision, tools/list over stdio
-          M-->>F: Live tool definitions
+        alt Live canonical schema hash differs from pinned schema_hash
+          F->>F: Record pending listing in mcp_tool_listings, raise run attention note
+          Note over F: Refused: TOOL_CHANGED, for the rest of the run
+        else Hash matches
+          F->>M: tools/call with server_tool_name, 60 s timeout (sends cancellation on timeout)
+          M-->>F: Result
+          F->>F: Enforce 1 MiB cap (spill &gt;768 KiB to 60 s memory result blob), scrub secrets from errors, record metadata-only byoc_tool_audit
         end
-      end
-      alt Live schema hash differs from the pinned hash
-        F->>F: Store a pending listing, raise a tool_changes Needs you item
-        Note over F: Refused: TOOL_CHANGED, for the rest of the run
-      else Hash matches
-        F->>M: tools/call with the server's own tool name, deadline 60 s
-        M-->>F: Result
-        F->>F: Check the 1 MiB result limit, append tool.called with metadata only
+      else Local stdio server (deferred until ADR 0023 sandbox proof)
+        Note over F: Refused: SANDBOX_UNAVAILABLE (ADR 0017 rule 11)
       end
     end
-    F-->>G: Reply: the result, or a refusal code
-    G-->>R: Reply over the runner link
-    R-->>S: Tool result
+    F-->>G: Reply over stdio NDJSON: ToolCallResult or refusal code
+    G-->>R: Reply over iroh QUIC runner link
+    R-->>S: Tool result (or blob.get fetch for spilled results)
   end
-  Note over F,V: MCP secrets never leave the factory: not on the link, not in the runner, not in the container
+  Note over F,V: MCP secrets never leave the factory vault: not on the link, not in the runner, not in the container
 ```
 
 ## Notes
 
-- Everything here is planned (ADR 0017, proposed). Message names (`tool.call`), codes and limits are proposed; `tool.called` is an event kind proposed in ADR 0020 and `tool_changes` a Needs you kind proposed in ADR 0018. The [gateway spec](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md#the-s9-walk-through) walks through the numbered steps.
-- Step 5 also covers checks the picture folds together: the runner endpoint (`src/server/byoc/`) checks the lease and epoch (`LEASE_NOT_CURRENT`, with detail `LAPSED`, `REVOKED`, `MOVED` or `EPOCH_STALE`), the factory MCP gateway (`src/server/mcp-gateway/`) the rest. `DUPLICATE_CALL`, `SECRET_UNSET` and `SECRET_UNCONFIRMED` refuse there too. Refusals are audited as `tool.called`, folded per minute.
-- A reply too large for one link frame travels as a result blob that the runner fetches with `blob.get`; it lives only in memory, for 60 s.
-- If the link drops after step 3, the shim answers `CALL_OUTCOME_UNKNOWN` after the deadline and never resends the call. Server failures (`SERVER_FAILED`, `SERVER_AUTH_FAILED`, `SERVER_START_FAILED`, `CALL_TIMEOUT`, `RESULT_TOO_LARGE`) come back as the reply in step 18.
-- Built-in tools (`get_run_context`, `submit_plan` and others) take steps 1 to 5 and 18 to 20, but are served by the factory's built-in handlers, not an MCP server. `ask_owner` (renamed from `ask_requester`) uses `question.ask` instead of `tool.call`.
-- Local server processes stop after 10 minutes idle and when the run ends; they run in ADR 0023's process sandbox, proven before they merge (ADR 0017 rule 11).
-- Open: BYOC Proof 9 decides whether SDK-registered tools carry MCP schemas. If they can't, the shim becomes an MCP endpoint reachable from the container (ADR 0017 rule 5) and steps 1 and 20 change; the rest stays.
+- **Implemented for remote HTTPS MCP servers (`src/server/mcp-gateway/` &amp; `src-byoc/runner/src/session/adapter.rs`):** `factory-runner` registers every pinned MCP tool from `loadout.get` as an SDK tool via `copilot-sdk =2.0.4` (`mcp.shim.v1`) and passes zero MCP server configs or secrets into the session container.
+- **Transport &amp; authz:** `factory-gateway` exchanges NDJSON frames with Fastify over private stdio pipes ([ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)). `src/server/byoc/` validates lease/epoch (`LEASE_NOT_CURRENT` with detail `LAPSED`, `REVOKED`, `MOVED`, or `EPOCH_STALE`), and `src/server/mcp-gateway/` enforces run activity, 10-minute `callId` deduplication (`DUPLICATE_CALL`), pinned `run_loadout_items` lookup (never parsing `<server>__<tool>`), concurrency (`<= 4` per session) and rate (`<= 60/min` per run) limits, and confirmed vault secrets (`SECRET_UNSET` / `SECRET_UNCONFIRMED`).
+- **Large results &amp; audit:** Inline results cap at 768 KiB; results up to 1 MiB spill to a 60-second in-memory result blob fetched via `blob.get`, and larger results fail with `RESULT_TOO_LARGE`. Every call writes metadata only (`id`, `run_id`, `session_row_id`, `role`, `server_id`, `tool_name`, `outcome`, `error_code`, `duration_ms`, `request_bytes`, `response_bytes`, `occurred_at`) to `byoc_tool_audit` — never arguments, results, or secret values.
+- **Built-in tools:** Non-namespaced built-in tools (`get_run_context`, `report_progress`, `report_finding`) are handled by `src/server/byoc/tools.ts`; `ask_owner` (renamed from `ask_requester` per ADR 0017 rule 7) uses `question.ask` / `question.answer`.
+- **Local stdio MCP servers:** Refused with `SANDBOX_UNAVAILABLE` at gateway runtime and rejected during BYOC loadout preview (`BYOC_LOCAL_MCP_UNSUPPORTED`) until ADR 0023's OS-level process-sandbox proof passes (ADR 0017 rule 11).
 
 ## Sources
 
-[ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [Factory MCP gateway spec](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [Plugins and loadouts spec](../../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [C3b · Runner components](c3b-runner-components.md) · [Glossary](../../../GLOSSARY.md)
+[ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0008](../../adr/0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) · [BYOC runner and Software Factory runtime integration](../../superpowers/specs/2026-12-13-byoc-runtime-integration-design.md) · [Factory MCP gateway spec](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [C3b · Runner components](c3b-runner-components.md) · [Glossary](../../../GLOSSARY.md)

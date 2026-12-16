@@ -49,7 +49,7 @@ it('keeps exactly three accordion headers and one exposed report', async () => {
   expect(onSelectSection).toHaveBeenNthCalledWith(2, 'path');
 });
 
-it('compares the two GitHub.com run modes with runner pairing, not BYOC execution', async () => {
+it('compares all three live GitHub.com runtimes accurately', async () => {
   mountReport('runtimes', 'runtime-contract');
 
   const table = page.getByRole('table', { name: 'Runtime comparison' });
@@ -70,15 +70,20 @@ it('compares the two GitHub.com run modes with runner pairing, not BYOC executio
   expect(table.getByRole('row').elements()).toHaveLength(4);
   const github = table.getByRole('row', { name: /GitHub-managed/ }).element().textContent;
   const factory = table.getByRole('row', { name: /Factory-managed/ }).element().textContent;
-  for (const row of [github, factory]) {
+  const byoc = table.getByRole('row', { name: /BYOC/ }).element().textContent;
+  for (const row of [github, factory, byoc]) {
     expect(row).toContain('Open GitHub.com issues');
     expect(row).toContain('One draft pull request per run.');
+  }
+  for (const row of [github, factory]) {
     expect(row).toContain('not the saved factory loadout');
   }
   expect(github).toContain('@copilot and the GitHub API.');
   expect(factory).toContain('not a container sandbox');
   expect(factory).toContain('file and shell access');
-  expect(table.getByRole('row', { name: /BYOC/ }).element().textContent).toContain('Not available for issue runs or jobs.');
+  expect(byoc).toContain('iroh QUIC');
+  expect(byoc).toContain('remote HTTPS MCP');
+  expect(byoc).toContain('Local stdio MCP awaits OS-sandbox proof.');
   await page.getByRole('button', { name: 'Execution', exact: true }).click();
   expect(table.getByRole('columnheader').elements().map((cell) => cell.textContent))
     .toEqual(['Runtime', 'Session creation', 'Compute location', 'Communication', 'Session shape']);
@@ -101,8 +106,8 @@ it('shows the Factory-managed plan stage on the production chain', async () => {
 const routeRecords: readonly [InformationSectionId, InformationRecordId, string, string][] = [
   ['path', 'factory-direct', 'Factory-managed plans locally on a draft pull request.', 'draft pull request'],
   ['path', 'github-plan', 'GitHub-managed plans on a draft pull request.', 'Plan files committed'],
-  ['path', 'byoc-implement', 'Proposed BYOC implementation', 'One draft pull request per approved piece.'],
-  ['path', 'byoc-review', 'Proposed BYOC review', 'Up to 2 bounded rounds.'],
+  ['path', 'byoc-implement', 'Runner containers implement each approved piece.', 'One draft pull request per run'],
+  ['path', 'byoc-review', 'Runner review, conflict resolution and owner merge.', 'Up to 2 bounded review/fix rounds.'],
 ];
 
 for (const [section, record, heading, evidence] of routeRecords) {

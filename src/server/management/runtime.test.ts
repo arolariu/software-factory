@@ -212,6 +212,8 @@ it('routes BYOC gateway diagnostics through structured OTel logEvent without con
       body: 'BYOC_GATEWAY_MALFORMED_STDOUT',
       attributes: expect.objectContaining({ 'byoc.event': 'malformed_json' }),
     }));
+    expect(runtime.portal?.modules.runs?.answerQuestion).toBeDefined();
+    expect(runtime.stores?.runLoadouts).toBeDefined();
   } finally {
     consoleWarn.mockRestore();
     logs.disable();

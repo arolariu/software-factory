@@ -6,7 +6,17 @@ import { createRunStore } from '../persistence/run-store.js';
 import { createEffectsRunner } from './effects-runner.js';
 import { createFakePorts, seedRun } from './fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from './phase.js';
-import { approveHeldRuns, gateNotes, holdVisualEvidence, readChecks, visualEvidenceProblem } from './pull-checks.js';
+import {
+  approveHeldRuns,
+  checkEvidenceCurrent,
+  checksReady,
+  gateNotes,
+  hasUncoveredPending,
+  holdVisualEvidence,
+  readChecks,
+  requiredChecksPassed,
+  visualEvidenceProblem,
+} from './pull-checks.js';
 import type { Plan, WorkflowRunInfo } from './types.js';
 
 const unused = () => Promise.reject(new Error('pull-checks never calls workMode methods.'));
@@ -186,4 +196,75 @@ it('skips visual evidence validation without calling GitHub when visualEvidenceE
   const pull = await ports.github.pull(50);
   expect(await visualEvidenceProblem({ ...ctx, visualEvidenceEnabled: false }, pull!)).toBeNull();
   expect(issueSpy).not.toHaveBeenCalled();
+});
+
+it('evaluates requiredChecksPassed, hasUncoveredPending, checkEvidenceCurrent, and checksReady including testMerge fallback', async () => {
+  const { ctx, ports } = fixture();
+  const baseSha = '0'.repeat(40);
+  const headSha = '1'.repeat(40);
+  const mergeSha = '2'.repeat(40);
+  ports.state.pulls[0]!.headSha = headSha;
+  ports.state.pulls[0]!.baseSha = baseSha;
+  ports.state.pulls[0]!.mergeCommitSha = mergeSha;
+
+  expect(requiredChecksPassed(
+    [{ context: 'ci', appId: null }, { context: 'sec', appId: 7 }],
+    [
+      { name: 'ci', status: 'completed', conclusion: 'success', appId: 1 },
+      { name: 'sec', status: 'completed', conclusion: 'neutral', appId: 7 },
+    ],
+    [],
+  )).toBe(true);
+  expect(requiredChecksPassed(
+    [{ context: 'sec', appId: 7 }],
+    [{ name: 'sec', status: 'completed', conclusion: 'success', appId: 9 }],
+    [],
+  )).toBe(false);
+  expect(requiredChecksPassed(
+    [{ context: 'lint', appId: null }],
+    [],
+    [{ context: 'lint', state: 'success' }],
+  )).toBe(true);
+
+  expect(hasUncoveredPending(
+    [{ context: 'ci', appId: null }],
+    [{ name: 'ci', status: 'in_progress', appId: 1 }],
+    [],
+    [{ name: 'ci', status: 'completed', conclusion: 'success', appId: 1 }],
+    [],
+  )).toBe(false);
+  expect(hasUncoveredPending(
+    [{ context: 'ci', appId: null }],
+    [{ name: 'other', status: 'in_progress', appId: 1 }],
+    [],
+    [{ name: 'ci', status: 'completed', conclusion: 'success', appId: 1 }],
+    [],
+  )).toBe(true);
+
+  const pull = (await ports.github.pull(50))!;
+  expect(checkEvidenceCurrent(pull, { state: 'passed', testMerge: null })).toBe(true);
+  expect(checkEvidenceCurrent(pull, { state: 'passed', testMerge: { sha: mergeSha, headSha, baseSha } })).toBe(true);
+  expect(checkEvidenceCurrent(pull, { state: 'passed', testMerge: { sha: '9'.repeat(40), headSha, baseSha } })).toBe(false);
+
+  // Missing base branch returns base_missing
+  const origBranch = ports.github.branch.bind(ports.github);
+  vi.spyOn(ports.github, 'branch').mockResolvedValueOnce(null);
+  expect(await checksReady(ctx, pull, ctx.now() + 60_000)).toEqual({ state: 'base_missing', testMerge: null });
+
+  // Required check satisfied on test-merge commit returns passed with testMerge metadata
+  ports.state.files.set(baseSha, new Map([['README.md', '# base']]));
+  ports.state.files.set(headSha, new Map([['README.md', '# head']]));
+  ports.state.files.set(mergeSha, new Map([['README.md', '# merged']]));
+  ports.state.ancestry.set(mergeSha, new Set([headSha, baseSha]));
+  ports.state.checkRuns.set(mergeSha, [
+    { name: 'required-ci', status: 'completed', conclusion: 'success', url: null, appId: 10 },
+  ]);
+  vi.spyOn(ports.github, 'branch').mockImplementation(async (ref) => {
+    const b = await origBranch(ref);
+    return b ? { ...b, requiredChecks: [{ context: 'required-ci', appId: 10 }] } : null;
+  });
+  expect(await checksReady(ctx, pull, ctx.now() + 60_000)).toEqual({
+    state: 'passed',
+    testMerge: { sha: mergeSha, headSha, baseSha },
+  });
 });

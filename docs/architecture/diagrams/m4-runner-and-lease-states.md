@@ -1,6 +1,6 @@
 # M4 · Runner and lease states
 
-> **Proposed lease lifecycle.** [Pairing and heartbeat](s7-pair-a-runner.md) work independently of lease dispatch.
+> **Live in v1 single-PR BYOC runs** (except cross-container session parking: `parkedSessions: 0` remains deferred, so turns end cleanly instead of parking). [Pairing and heartbeat](s7-pair-a-runner.md) work independently of lease dispatch.
 
 **Question it answers:** which states do a runner and a lease pass through, from pairing to unpairing and from queued to ended, and what moves them?
 

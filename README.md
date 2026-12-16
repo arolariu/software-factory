@@ -24,12 +24,14 @@ stay together in the repository.
 
 | Run mode | Where the work happens | Choose it when |
 |---|---|---|
-| GitHub-managed | GitHub's Copilot cloud agent | Copilot can be assigned to issues in the repository. |
-| Factory-managed | Copilot SDK sessions in a Git workspace on the factory host | You trust the repository to run shell commands on that host. This is **not a sandbox**. |
+| GitHub-managed | GitHub's Copilot cloud agent | Copilot can be assigned to issues in the repository (requires Team runs `all`). |
+| Factory-managed | Copilot SDK sessions in a Git workspace on the factory host | You trust the repository to run shell commands on that host (Team runs `factory_managed` or `all`). This is **not a sandbox**. |
+| Bring-Your-Own-Compute (BYOC) | Paired Rust `factory-runner` over `iroh 1.5.0` QUIC running hardened session containers on your own compute | You want container isolation per session or pinned owner skills, plugins and remote HTTPS MCP tools (requires Team runs `all`, an online paired runner with an active Copilot grant and a working container engine). |
 
-[Compare permissions and limits](docs/architecture/runtime-capability-matrix.md).
-You can [pair a BYOC runner](docs/operations.md#pair-a-runner), but pairing does
-not add a third issue-run mode.
+[Compare permissions, preconditions and limits](docs/architecture/runtime-capability-matrix.md)
+or [pair a BYOC runner](docs/operations.md#pair-a-runner). BYOC v1 ships single-PR
+runtime parity with parallel runs across issues; multi-PR per-piece swarm, local stdio
+MCP sandboxing and BYOC scheduled jobs remain deferred.
 
 For recurring work, [Jobs](docs/architecture/README.md#schedule-a-job) can produce
 reports, stage issues for you to publish or request a draft PR. The draft PR option

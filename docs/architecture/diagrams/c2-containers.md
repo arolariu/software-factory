@@ -13,18 +13,24 @@ flowchart TB
     SDK -->|Issue-run file and shell tools| Work
     Server <-->|Private stdio NDJSON| Gateway["factory-gateway"]
   end
-  Gateway <-->|iroh| Runner["factory-runner"]
+  Gateway <-->|iroh 1.5.0 QUIC| Runner["factory-runner + session containers"]
   Server -->|API and Git| GitHub["GitHub.com"]
-  SDK --> Copilot["Copilot service"]
+  Server -->|MCP gateway: guarded HTTPS| MCP["Remote HTTPS MCP servers"]
+  Runner -->|HTTPS Git clone & push| GitHub
+  Runner -->|Container model calls| Copilot["Copilot service"]
+  SDK --> Copilot
   classDef product fill:#1168bd,color:#fff
   classDef outside fill:#6b6b6b,color:#fff
   class UI,Server,App,Vault,Work,Gateway,Runner product
-  class GitHub,Copilot,SDK outside
+  class GitHub,Copilot,SDK,MCP outside
 ```
 
 Blue represents product components and storage; grey represents external software
-and services. The SDK runtime runs on the host. Tool-less drafting does not have
-the workspace tools. The optional gateway is not an MCP proxy.
+and services. The local SDK runtime runs on the host; tool-less drafting does not
+have workspace tools. `factory-gateway` carries the `iroh 1.5.0` runner link over
+private stdio NDJSON pipes, while `src/server/mcp-gateway/` inside the Fastify
+server authorizes and executes remote HTTPS MCP calls with vault secrets (local
+stdio MCP returns `SANDBOX_UNAVAILABLE`).
 
 [Server components](c3a-factory-server-components.md) · [Data model](../data-model.md) ·
 [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)

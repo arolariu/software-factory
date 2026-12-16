@@ -7,12 +7,15 @@ import { recordAudit } from './audit.js';
 import { builtInServer, requiredTools } from './builtins.js';
 import type { Role } from './mcp-format.js';
 import type { McpServerStore, ServerSnapshot } from './mcp-store.js';
+import type { PluginStore } from './plugin-store.js';
 import type { SkillStore } from './skill-store.js';
 
 type SkillVersions = ReturnType<SkillStore['latestVersions']>;
+type PluginVersions = ReturnType<PluginStore['latestVersions']>;
 type Roles = DefaultLoadouts['roles'];
 type ChosenTool = RoleLoadout['tools'][number];
 type ResolvedTool = RolePreview['tools'][number];
+type ResolvedPlugin = NonNullable<RolePreview['plugins']>[number];
 type Problem = RolePreview['problems'][number];
 type Report = (code: Problem['code'], subject: string) => void;
 interface FieldError { field: string; code: string }
@@ -40,6 +43,7 @@ function initialRoles(skills: SkillVersions, servers: readonly ServerSnapshot[])
       .filter((skill) => skill.origin === 'builtin' && defaultRoleSkills[role].includes(skill.name))
       .sort(byName)
       .map((skill) => skill.id),
+    plugins: [],
     tools: factory === undefined ? [] : factory.declaredTools.filter((tool) => tool.roles?.includes(role)).sort(byName)
       .map(({ name }) => ({ serverId: factory.id, name })),
   }));
@@ -49,6 +53,12 @@ function skillRefusal(skills: SkillVersions, skillId: string): string | undefine
   const skill = skills.get(skillId);
   if (skill === undefined) return 'SKILL_UNKNOWN';
   return skill.archived ? 'SKILL_ARCHIVED' : undefined;
+}
+
+function pluginRefusal(plugins: PluginVersions, pluginId: string): string | undefined {
+  const plugin = plugins.get(pluginId);
+  if (plugin === undefined) return 'PLUGIN_MISSING';
+  return plugin.archived ? 'PLUGIN_ARCHIVED' : undefined;
 }
 
 // A tool can be chosen when its server is active and complete, with an accepted listing for its target if it needs one, and lists or
@@ -67,12 +77,15 @@ function toolRefusal(role: Role, server: ServerSnapshot | undefined, name: strin
 // Only the entries a save adds to a role must be choosable now. The ones the role already holds are kept as they are, and the
 // preview names their problems.
 function refusals(role: Role, input: RoleLoadout, stored: RoleLoadout, skills: SkillVersions,
-  servers: ReadonlyMap<string, ServerSnapshot>): FieldError[] {
+  plugins: PluginVersions, servers: ReadonlyMap<string, ServerSnapshot>): FieldError[] {
   const storedSkills = new Set(stored.skills);
+  const storedPlugins = new Set(stored.plugins ?? []);
   const storedTools = new Set(stored.tools.map(toolKey));
   return [
     ...input.skills.flatMap((skillId, index) => storedSkills.has(skillId) ? []
       : refused(`roles.${role}.skills[${index}]`, skillRefusal(skills, skillId))),
+    ...(input.plugins ?? []).flatMap((pluginId, index) => storedPlugins.has(pluginId) ? []
+      : refused(`roles.${role}.plugins[${index}]`, pluginRefusal(plugins, pluginId))),
     ...input.tools.flatMap((tool, index) => storedTools.has(toolKey(tool)) ? []
       : refused(`roles.${role}.tools[${index}]`, toolRefusal(role, servers.get(tool.serverId), tool.name))),
   ];
@@ -98,10 +111,16 @@ function definitionOf(server: ServerSnapshot, name: string, report: Report): Pic
   return missing;
 }
 
-// Resolves a role's loadout as a run starting now would: each skill to its latest version, each tool to its server's latest
-// version and its definition, and each secret to its state. It fails closed: an entry it can't resolve is a problem, and every
-// problem that would block the run is named once.
-export function resolveRole(role: Role, selection: RoleLoadout, skills: SkillVersions, servers: readonly ServerSnapshot[]): RolePreview {
+// Resolves a role's loadout as a run starting now would: each skill and plugin to its latest version, each tool to its server's
+// latest version and its definition, and each secret to its state. It fails closed: an entry it can't resolve is a problem, and
+// every problem that would block the run is named once.
+export function resolveRole(
+  role: Role,
+  selection: RoleLoadout,
+  skills: SkillVersions,
+  servers: readonly ServerSnapshot[],
+  plugins: PluginVersions = new Map(),
+): RolePreview {
   const byId = new Map(servers.map((server) => [server.id, server]));
   const used = new Map<string, ServerSnapshot>();
   const problems = new Map<string, Problem>();
@@ -117,6 +136,15 @@ export function resolveRole(role: Role, selection: RoleLoadout, skills: SkillVer
     if (skill.archived) report('SKILL_ARCHIVED', skill.name);
     return { skillId, name: skill.name, version: skill.version, contentHash: skill.contentHash, hiddenCharacters: skill.hiddenCharacters };
   });
+  const resolvedPlugins = (selection.plugins ?? []).map((pluginId): ResolvedPlugin => {
+    const plugin = plugins.get(pluginId);
+    if (plugin === undefined) {
+      report('PLUGIN_MISSING', pluginId);
+      return { pluginId, name: pluginId, version: null, treeHash: null, hiddenCharacters: 0 };
+    }
+    if (plugin.archived) report('PLUGIN_ARCHIVED', plugin.name);
+    return { pluginId, name: plugin.name, version: plugin.version, treeHash: plugin.treeHash, hiddenCharacters: plugin.hiddenCharacters };
+  });
   const tools = selection.tools.map(({ serverId, name }): ResolvedTool => {
     const server = byId.get(serverId);
     if (server === undefined) {
@@ -125,6 +153,7 @@ export function resolveRole(role: Role, selection: RoleLoadout, skills: SkillVer
     }
     used.set(serverId, server);
     if (server.archived) report('SERVER_ARCHIVED', server.name);
+    if (server.transport === 'local') report('LOCAL_MCP_UNSUPPORTED', server.name);
     return {
       serverId, serverName: server.name, serverVersion: server.latestVersion, name, ...definitionOf(server, name, report),
       required: isFactory(server) && requiredTools[role].includes(name),
@@ -138,35 +167,42 @@ export function resolveRole(role: Role, selection: RoleLoadout, skills: SkillVer
   }));
   return {
     ready: problems.size === 0, toolCount: tools.length, warnings: tools.length > toolWarningThreshold ? ['TOO_MANY_TOOLS'] : [],
-    skills: resolvedSkills, tools, secrets, problems: [...problems.values()],
+    skills: resolvedSkills, plugins: resolvedPlugins, tools, secrets, problems: [...problems.values()],
   };
 }
 
 // Default loadouts belong to the signed-in requester, so there's no owner check.
-export function createLoadoutStore(db: SQLite.Database, skills: SkillStore, servers: McpServerStore,
+export function createLoadoutStore(db: SQLite.Database, skills: SkillStore, servers: McpServerStore, plugins: PluginStore,
   deps: { clock?: () => number } = {}) {
   const { clock = Date.now } = deps;
   const settingsOf = db.prepare<[string], { version: number }>('SELECT version FROM default_loadout_settings WHERE user_id = ?');
-  // Saved entries come back in name order: skills by name, and tools by server name, then tool name. The initial defaults use the
-  // same order.
+  // Saved entries come back in name order: skills and plugins by name, and tools by server name, then tool name. The initial
+  // defaults use the same order.
   const skillRows = db.prepare<[string], { role: Role; skill_id: string }>(`SELECT d.role, d.skill_id FROM default_loadout_skills d
     JOIN skills s ON s.id = d.skill_id WHERE d.user_id = ? ORDER BY s.name`);
+  const pluginRows = db.prepare<[string], { role: Role; plugin_id: string }>(`SELECT d.role, d.plugin_id FROM default_loadout_plugins d
+    JOIN plugins p ON p.id = d.plugin_id WHERE d.user_id = ? ORDER BY p.name`);
   const toolRows = db.prepare<[string], { role: Role; server_id: string; tool: string }>(`SELECT d.role, d.server_id, d.tool
     FROM default_loadout_tools d JOIN mcp_servers s ON s.id = d.server_id WHERE d.user_id = ? ORDER BY s.name, d.tool`);
   const saveVersion = db.prepare<[string, number]>(`INSERT INTO default_loadout_settings (user_id, version) VALUES (?, ?)
     ON CONFLICT (user_id) DO UPDATE SET version = excluded.version`);
   const deleteSkills = db.prepare<[string]>('DELETE FROM default_loadout_skills WHERE user_id = ?');
+  const deletePlugins = db.prepare<[string]>('DELETE FROM default_loadout_plugins WHERE user_id = ?');
   const deleteTools = db.prepare<[string]>('DELETE FROM default_loadout_tools WHERE user_id = ?');
   const insertSkill = db.prepare<[string, Role, string]>(
     'INSERT INTO default_loadout_skills (user_id, role, skill_id) VALUES (?, ?, ?)');
+  const insertPlugin = db.prepare<[string, Role, string]>(
+    'INSERT INTO default_loadout_plugins (user_id, role, plugin_id) VALUES (?, ?, ?)');
   const insertTool = db.prepare<[string, Role, string, string]>(
     'INSERT INTO default_loadout_tools (user_id, role, server_id, tool) VALUES (?, ?, ?, ?)');
 
   function storedRoles(userId: string): Roles {
     const chosenSkills = skillRows.all(userId);
+    const chosenPlugins = pluginRows.all(userId);
     const chosenTools = toolRows.all(userId);
     return perRole((role) => ({
       skills: chosenSkills.filter((row) => row.role === role).map((row) => row.skill_id),
+      plugins: chosenPlugins.filter((row) => row.role === role).map((row) => row.plugin_id),
       tools: chosenTools.filter((row) => row.role === role).map((row) => ({ serverId: row.server_id, name: row.tool })),
     }));
   }
@@ -185,11 +221,13 @@ export function createLoadoutStore(db: SQLite.Database, skills: SkillStore, serv
     update(requester: Requester, input: DefaultLoadouts): DefaultLoadouts {
       return db.transaction(() => {
         const versions = skills.latestVersions();
+        const pluginVersions = plugins.latestVersions();
         const snapshot = servers.snapshot();
         const current = loadoutsOf(requester.id, () => initialRoles(versions, snapshot));
         if (input.version !== current.version) throw new ApiFailure('SETTINGS_CHANGED');
         const byId = new Map(snapshot.map((server) => [server.id, server]));
-        const invalid = roles.flatMap((role) => refusals(role, input.roles[role], current.roles[role], versions, byId));
+        const invalid = roles.flatMap((role) =>
+          refusals(role, input.roles[role], current.roles[role], versions, pluginVersions, byId));
         if (invalid.length > 0) throw new ApiFailure('INVALID_LOADOUT', undefined, invalid);
         const factory = snapshot.find(isFactory);
         const holds = (role: Role, name: string) =>
@@ -200,9 +238,11 @@ export function createLoadoutStore(db: SQLite.Database, skills: SkillStore, serv
         const version = current.version + 1;
         saveVersion.run(requester.id, version);
         deleteSkills.run(requester.id);
+        deletePlugins.run(requester.id);
         deleteTools.run(requester.id);
         for (const role of roles) {
           for (const skillId of input.roles[role].skills) insertSkill.run(requester.id, role, skillId);
+          for (const pluginId of input.roles[role].plugins ?? []) insertPlugin.run(requester.id, role, pluginId);
           for (const { serverId, name } of input.roles[role].tools) insertTool.run(requester.id, role, serverId, name);
         }
         recordAudit(db, {
@@ -214,9 +254,10 @@ export function createLoadoutStore(db: SQLite.Database, skills: SkillStore, serv
 
     preview(requester: Requester): LoadoutPreview {
       const versions = skills.latestVersions();
+      const pluginVersions = plugins.latestVersions();
       const snapshot = servers.snapshot();
       const { roles: chosen } = loadoutsOf(requester.id, () => initialRoles(versions, snapshot));
-      return { roles: perRole((role) => resolveRole(role, chosen[role], versions, snapshot)) };
+      return { roles: perRole((role) => resolveRole(role, chosen[role], versions, snapshot, pluginVersions)) };
     },
   };
 }

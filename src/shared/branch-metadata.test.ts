@@ -495,6 +495,13 @@ describe('branch metadata schemas and parsers', () => {
     expect(Value.Check(RunBranchSnapshot, valid)).toBe(true);
     expect(parseRunBranchSnapshot(JSON.stringify(valid), expected)).toEqual(valid);
 
+    const byocSnapshot = {
+      ...valid,
+      config: { ...valid.config, workMode: 'byoc' as const },
+      sessions: valid.sessions.map((session) => ({ ...session, workMode: 'byoc' as const })),
+    };
+    expect(parseRunBranchSnapshot(JSON.stringify(byocSnapshot), expected)).toEqual(byocSnapshot);
+
     // Exactly 100 activity items passes; 101 fails
     const activity100 = Array.from({ length: RUN_SNAPSHOT_MAX_ACTIVITY }, (_, i) => ({
       pieceId: null,

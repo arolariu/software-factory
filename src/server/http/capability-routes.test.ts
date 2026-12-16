@@ -701,7 +701,7 @@ it('keeps default loadouts per requester and previews them', async () => {
   const mine = (await get(loadouts, 'guest')).json();
   expect(mine.version).toBe(0);
   expect(mine.roles.planner.tools.map((tool: Tool) => tool.name))
-    .toEqual(['ask_requester', 'get_run_context', 'report_finding', 'submit_plan']);
+    .toEqual(['ask_owner', 'get_run_context', 'report_finding', 'submit_plan']);
   const saved = await put(loadouts, mine, { user: 'guest' });
   expect([saved.statusCode, saved.json().version]).toEqual([200, 1]);
   const owners = (await get(loadouts, 'owner')).json();
@@ -720,11 +720,11 @@ it('keeps default loadouts per requester and previews them', async () => {
   const current = saved.json();
   const stale = await put(loadouts, mine, { user: 'guest' });
   expect([stale.statusCode, stale.json().code]).toEqual([409, 'SETTINGS_CHANGED']);
-  const withoutPlan = structuredClone(current);
-  withoutPlan.roles.planner.tools = withoutPlan.roles.planner.tools.filter((tool: Tool) => tool.name !== 'submit_plan');
-  const required = await put(loadouts, withoutPlan, { user: 'guest' });
+  const withoutContext = structuredClone(current);
+  withoutContext.roles.planner.tools = withoutContext.roles.planner.tools.filter((tool: Tool) => tool.name !== 'get_run_context');
+  const required = await put(loadouts, withoutContext, { user: 'guest' });
   expect(required.statusCode).toBe(422);
-  expect(required.json()).toMatchObject({ code: 'REQUIRED_TOOL', fields: [{ field: 'roles.planner.tools', code: 'SUBMIT_PLAN' }] });
+  expect(required.json()).toMatchObject({ code: 'REQUIRED_TOOL', fields: [{ field: 'roles.planner.tools', code: 'GET_RUN_CONTEXT' }] });
   const unknown = structuredClone(current);
   unknown.roles.reviewer.skills.push('missing');
   const invalid = await put(loadouts, unknown, { user: 'guest' });

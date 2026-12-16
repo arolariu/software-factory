@@ -25,7 +25,7 @@
   const runtimeNames: Readonly<Record<InformationRuntimeId, string>> = {
     github: 'GitHub-managed',
     factory: 'Factory-managed',
-    byoc: 'BYOC (planned)',
+    byoc: 'BYOC',
   };
 
   const routeDefinitions: readonly {
@@ -35,7 +35,7 @@
   }[] = [
     { id: 'github', label: 'GitHub-managed route', path: 'M 90 150 H 276 L 340 58 H 960 L 1020 150 H 1110' },
     { id: 'factory', label: 'Factory-managed route', path: 'M 90 150 H 1110' },
-    { id: 'byoc', label: 'BYOC pairing only', path: 'M 340 242 H 986' },
+    { id: 'byoc', label: 'BYOC route', path: 'M 90 150 H 276 L 340 242 H 960 L 1020 150 H 1110' },
   ];
 
   function nodeClasses(node: InformationMapNode): string {
@@ -84,7 +84,7 @@
   <header class="switchyard-header">
     <div>
       <h2>The runtime switchyard</h2>
-      <p>Two routes lead to a draft PR. The dashed BYOC track is for pairing only.</p>
+      <p>Select a station to compare the three live run modes from issue to pull request.</p>
     </div>
     <div class="route-legend" aria-hidden="true">
       <span class="github" class:active={selectedRuntime === 'github'}>GitHub</span>

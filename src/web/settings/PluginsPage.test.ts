@@ -168,7 +168,7 @@ function makeDetail(secretState: 'unset' | 'set' | 'unconfirmed' = 'unset', pend
       treeHash: row.treeHash,
       targets: ['byoc', 'factory-managed'],
       deliveredFiles: [
-        { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/com.github.copilot/agents/acme-kit-planner.md', partKind: 'agent' },
+        { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/plugin/agents/acme-kit-planner.md', partKind: 'agent' },
       ],
       excludedFiles: [
         { sourcePath: 'mcp.json', reason: 'MCP server definitions are stored separately from the loadout tree' },
@@ -252,7 +252,7 @@ it('keeps the selected file when collapsing the register and shows only saved lo
   await editor.fill('Unpublished script text');
   await page.getByRole('button', { name: 'Hide list' }).click();
   await page.getByRole('tab', { name: 'Loadout' }).click();
-  await expect.element(page.getByText(/acme-kit v2.*No run loads this plugin/)).toBeVisible();
+  await expect.element(page.getByText(/When a BYOC run pins acme-kit v2/)).toBeVisible();
   await expect.element(page.getByText(/MCP server definitions are stored separately/)).toBeVisible();
   await page.getByRole('button', { name: 'Show list' }).click();
   await page.getByRole('tab', { name: 'Edit' }).click();
@@ -442,8 +442,8 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
   await expect.element(page.getByText(/Changes: v1 → v2/)).toBeVisible();
 
   await userEvent.click(page.getByRole('button', { name: 'Inspect →' }));
-  await expect.element(page.getByRole('heading', { name: 'Plugin loadout preview' })).toBeVisible();
-  await expect.element(page.getByText(/No run loads this plugin/)).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'BYOC container loadout delivery' })).toBeVisible();
+  await expect.element(page.getByText(/materializes skills\/, agents\/, and rules\/ read-only under \/loadout\/plugin/)).toBeVisible();
 
   // Switch back to Edit, add a new file via + File template, edit content, test conflict, then save v3
   await userEvent.click(page.getByRole('tab', { name: 'Edit' }));

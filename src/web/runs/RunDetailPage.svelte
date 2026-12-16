@@ -23,7 +23,7 @@
   import RunFiles from './RunFiles.svelte';
   import { activityDefaults } from './activity-model.js';
   import { createPageLoader } from './page-loader.svelte.js';
-  import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
+  import { answerRunQuestion, decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
   import TakeoverDialog from './TakeoverDialog.svelte';
   import {
     availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, liveChecksText, livePullDocText,
@@ -63,6 +63,7 @@
   let retryReviewGuidanceByPiece = $state<Record<string, string>>({});
   let retryPlanningGuidance = $state('');
   let retryVisualGuidance = $state('');
+  let questionAnswers = $state<Record<string, string>>({});
   let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
@@ -275,6 +276,20 @@
     );
   }
 
+  function submitQuestionAnswer(questionId: string, rawAnswer: string) {
+    const trimmed = rawAnswer.trim();
+    if (!trimmed) return;
+    void send(
+      () => trackAction('ui.action.run.answer_question', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'question.id': questionId,
+      }, (ctx) => answerRunQuestion(runId, questionId, trimmed, loader.signal, ctx)),
+      () => {
+        questionAnswers = { ...questionAnswers, [questionId]: '' };
+        return 'Answer sent to BYOC runner.';
+      },
+    );
+  }
+
   function stopCollisionLocal(localRunId: string) {
     void send(
       () => trackAction('ui.action.run.stop', { 'ui.component': 'RunDetailPage', 'run.id': localRunId, 'operation.name': 'stop_local' }, () => stopRun(localRunId, loader.signal)),
@@ -378,6 +393,7 @@
     {@const mirroredActive = isMirroredRun(ownership, run.state)}
     {@const revisions = revisionsOf(detail)}
     {@const pendingItems = detail.pendingItems ?? []}
+    {@const openQuestions = (detail.byocQuestions ?? []).filter((q) => q.state === 'open')}
     {@const headerChip = runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })}
     {@const prState = pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft)}
     {@const stations = buildStations(detail, revisions, pendingItems, livePull)}
@@ -393,6 +409,9 @@
         <div class="title-row">
           <h1><span class="mono-num" data-numeric>{`#${run.workItemKey}`}</span><span>{` ${run.title}`}</span></h1>
           <StatusChip status={headerChip} />
+          {#if detail.runnerId}
+            <span class="chip mono" title={`Bound runner ${detail.runnerId}`}>{`Runner ${detail.runnerId.slice(0, 8)}`}</span>
+          {/if}
           {#if mirroredActive}
             <span class="chip mirrored-badge">{mirroredDeviceLabel(ownership)}</span>
           {/if}
@@ -421,6 +440,8 @@
             {/if}
           {:else if run.workMode === 'factory_managed'}
             <span class="muted">{run.state === 'planning' ? 'Running local Copilot SDK planner' : 'No pull request opened yet'}</span>
+          {:else if run.workMode === 'byoc'}
+            <span class="muted">{run.state === 'planning' ? 'Running BYOC runner planner' : 'No pull request opened yet'}</span>
           {:else}
             <span class="muted">Waiting for Copilot's pull request</span>
           {/if}
@@ -445,7 +466,7 @@
           </a>
         {/if}
         <button type="button" onclick={checkGitHubNow} disabled={busy}>
-          {run.workMode === 'factory_managed' ? 'Refresh run' : 'Check GitHub status'}
+          {run.workMode === 'factory_managed' || run.workMode === 'byoc' ? 'Refresh run' : 'Check GitHub status'}
         </button>
         {#if !mirrored && detail.actions.stop.available}
           <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
@@ -504,7 +525,9 @@
           <strong>Stop this run?</strong>
           {run.workMode === 'factory_managed'
             ? ' Software Factory aborts any active local Copilot SDK session, stops scheduling further passes, and leaves any opened pull request untouched.'
-            : ' Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.'}
+            : run.workMode === 'byoc'
+              ? ' Software Factory cancels any active BYOC runner lease, stops scheduling further passes, and leaves any opened pull request untouched.'
+              : ' Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.'}
         </p>
         <div class="inline-actions">
           <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
@@ -529,6 +552,47 @@
     </ol>
 
     <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} pending={conflictRetryPending !== null} readonly={mirrored} onretry={retryConflicts} />
+
+    {#if openQuestions.length > 0}
+      <section class="pending-stack" aria-label="Runner questions">
+        {#each openQuestions as q (q.id)}
+          {@const draft = questionAnswers[q.id] ?? ''}
+          <article id={`question-${q.id}`} class="sheet pending-card roomy" data-kind="decision">
+            <div class="pending-top">
+              <div>
+                <StatusChip status={{ family: 'decision', label: 'Question · reply needed' }} />
+                <p class="plan-summary">{q.question}</p>
+              </div>
+              <span class="muted"><When at={q.createdAt} ago /></span>
+            </div>
+            {#if !mirrored}
+              {#if q.choices && q.choices.length > 0}
+                <div class="inline-actions" role="group" aria-label="Quick replies">
+                  {#each q.choices as option, i (`${i}:${option}`)}
+                    <button type="button" onclick={() => submitQuestionAnswer(q.id, option)} disabled={busy}>{option}</button>
+                  {/each}
+                </div>
+              {/if}
+              <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); submitQuestionAnswer(q.id, draft); }}>
+                <label class="guidance-label" for={`${uid}-question-${q.id}`}>Your answer</label>
+                <textarea
+                  id={`${uid}-question-${q.id}`}
+                  rows="2"
+                  maxlength="4000"
+                  value={draft}
+                  oninput={(e) => { questionAnswers = { ...questionAnswers, [q.id]: e.currentTarget.value }; }}
+                  placeholder="Type a reply for the BYOC runner…"
+                  disabled={busy}
+                ></textarea>
+                <div class="inline-actions">
+                  <button type="submit" class="primary" disabled={busy || !draft.trim()}>Send answer</button>
+                </div>
+              </form>
+            {/if}
+          </article>
+        {/each}
+      </section>
+    {/if}
 
     {#if pendingItems.length > 0}
       <section class="pending-stack" aria-label="What needs you">
@@ -557,7 +621,9 @@
               <p class="consequence muted">
                 {run.workMode === 'factory_managed'
                   ? `Approve starts a local Copilot SDK session to implement piece 1 of ${currentPlan.pieces.length}.`
-                  : `Approve notes your approval on the pull request and asks Copilot to implement piece 1 of ${currentPlan.pieces.length}.`}
+                  : run.workMode === 'byoc'
+                    ? `Approve starts a BYOC runner session to implement piece 1 of ${currentPlan.pieces.length}.`
+                    : `Approve notes your approval on the pull request and asks Copilot to implement piece 1 of ${currentPlan.pieces.length}.`}
               </p>
               {#if !mirrored}
                 {#if requestingChanges}
@@ -1000,7 +1066,9 @@
                 <p class="muted">
                   {run.workMode === 'factory_managed'
                     ? "The planner's proposal will appear here once the local Copilot SDK planner writes plan.md and adr.md."
-                    : "The planner's proposal will appear here once Copilot opens the plan documents."}
+                    : run.workMode === 'byoc'
+                      ? "The planner's proposal will appear here once the BYOC runner planner writes plan.md and adr.md."
+                      : "The planner's proposal will appear here once Copilot opens the plan documents."}
                 </p>
               </div>
             {:else}
@@ -1170,6 +1238,17 @@
                           {:else if run.workMode === 'factory_managed'}
                             <div class="session-actions">
                               <span class="chip">Local SDK</span>
+                              <button
+                                type="button"
+                                class="text-btn"
+                                onclick={() => inspectSessionActivity(s.id)}
+                              >
+                                Inspect activity
+                              </button>
+                            </div>
+                          {:else if run.workMode === 'byoc'}
+                            <div class="session-actions">
+                              <span class="chip">BYOC runner</span>
                               <button
                                 type="button"
                                 class="text-btn"

@@ -76,6 +76,12 @@
     return { family: 'waiting', label: 'Offline' };
   }
 
+  function engineChip(runner: RunnerSummaryDto): Status {
+    return runner.engineAvailable
+      ? { family: 'ready', label: 'Engine ready' }
+      : { family: 'action', label: 'Engine unavailable' };
+  }
+
   function messageFor(error: unknown, fallback: string): string {
     if (error instanceof RunnerApiError) {
       return problemMessages[error.code] ?? error.title;
@@ -435,7 +441,7 @@
   });
 </script>
 
-<PageHeader title={pageTitles.runners} context="Pair a runner over iroh, authorize Copilot and monitor connectivity. Runners cannot execute issue runs or jobs yet.">
+<PageHeader title={pageTitles.runners} context="Pair compute you control over an encrypted iroh QUIC link, authorize Copilot, and run isolated BYOC issue sessions with pinned skills, plugins, and remote HTTPS MCP tools.">
   {#snippet actions()}
     <button
       class="primary"
@@ -485,12 +491,12 @@
             or set <code>FACTORY_GATEWAY_BIN</code> to its full executable path, then restart the factory.
           {:else}
             Gateway unavailable — {gateway.reason && !gateway.reason.startsWith('GATEWAY_') ? gateway.reason : 'factory-gateway is not running on this host.'}
-            Check the gateway installation and restart the factory before pairing.
+            Pairing and BYOC runs stay disabled until the gateway is ready.
           {/if}
         </p>
         <button type="button" onclick={() => void refreshRunners(true)}>Check gateway</button>
       {:else if gateway.state === 'ready'}
-        <p class="muted">Pair a machine, then approve Copilot access separately. Pairing does not enable job or issue dispatch.</p>
+        <p class="muted">Pair a machine, then approve Copilot access separately. Online runners with an active Copilot grant and working container engine can execute BYOC issue runs when Team runs is set to all.</p>
       {/if}
       </div>
     {/if}
@@ -566,11 +572,14 @@
                 <strong>{runner.name}</strong>
                 {#if runner.isDefault}<span class="chip">Default</span>{/if}
                 <StatusChip status={runnerChip(runner)} />
+                {#if runner.engineAvailable !== undefined}
+                  <StatusChip status={engineChip(runner)} />
+                {/if}
               </div>
 
               <div class="row-meta muted">
                 <span>{`${platformLabels[runner.platform]} ${runner.arch} · ${runner.version}`}</span>
-                <span data-numeric>{`${runner.runningSessions} of ${runner.capacity} running · ${runner.parkedSessions} parked`}</span>
+                <span data-numeric>{`${runner.runningSessions} / ${runner.capacity} running · ${runner.parkedSessions} parked`}</span>
                 {#if runner.lastHeartbeatAt !== null}
                   <span>Last seen <When at={new Date(runner.lastHeartbeatAt).toISOString()} ago /></span>
                 {/if}

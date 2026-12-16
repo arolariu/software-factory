@@ -23,8 +23,10 @@ Use monospace for paths, hashes and code.
 
 **STORY:** Open a package, filter its files, inspect a diff, set write-only
 MCP secrets or save a new version. The [Loadout tab](../../src/web/settings/PluginIde.svelte)
-shows the proposed `/loadout` tree, exclusions, tool names and manifest for the
-latest saved version, not unsaved edits. Neither issue-run mode loads the plugin.
+shows the `/loadout/plugin` tree, exclusions (hooks and LSPs stripped), tool
+names and manifest for the latest saved version, not unsaved edits. Enabled
+plugins pin into BYOC runs (`default_loadout_plugins` → `run_loadouts`);
+GitHub-managed and factory-managed runs never load owner plugins.
 
 **FIRST VIEWPORT:** Put `Hide list`, `Upload .zip…` and `+ New plugin` in the
 header. Show a collapsible register beside the package blueprint, file tree

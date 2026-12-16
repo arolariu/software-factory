@@ -75,6 +75,12 @@
       </label>
     {/each}
   </fieldset>
+  {#if relayMode === 'none'}
+    <p class="precondition" role="status">
+      Direct-only mode binds the gateway to loopback (<code>127.0.0.1</code>) for same-machine runners.
+      Switch to <strong>n0 public relay</strong> (development) or a <strong>Custom iroh-relay URL</strong> (self-hosted <code>iroh-relay</code>) before pairing a remote machine.
+    </p>
+  {/if}
   <div class="fields">
     {#if relayMode === 'url'}
       <label>Custom relay URL
@@ -103,4 +109,5 @@
   .fields label { display: grid; gap: var(--space-1); min-inline-size: 0; color: var(--muted); font-size: var(--text-label); font-weight: 650; }
   input { min-inline-size: 0; }
   .notice { margin: 0; }
+  .precondition { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--muted); font-size: var(--text-label); }
 </style>

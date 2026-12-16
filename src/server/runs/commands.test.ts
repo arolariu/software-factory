@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import SQLite from 'better-sqlite3';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
@@ -2353,6 +2353,257 @@ it('covers takeover intent reconciliation variants, commitSnapshot error cleanup
   db.prepare('UPDATE runs SET resume_state = NULL WHERE id = ?').run(fmNoPiecesRun);
   commands.act(alice, fmNoPiecesRun, { requestId: 'recheck-null-no-pieces', action: 'recheck' });
   expect(store.run(fmNoPiecesRun)).toMatchObject({ state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED' });
+});
+
+it('pins loadouts on BYOC start, revokes leases on BYOC stop, and rebinds runner on RUNNER_LOST recheck', async () => {
+  const { db, store, effects } = fixture();
+  const runnerA = '11111111-1111-4111-8111-111111111111';
+  const runnerB = '22222222-2222-4222-8222-222222222222';
+  db.exec(`
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerA}','alice','box-a','pk-a','linux','x64','1.0.0',1,'paired',1,2,1,1),
+             ('${runnerB}','alice','box-b','pk-b','linux','x64','1.0.0',1,'paired',0,2,1,1);
+  `);
+  const pinLoadout = vi.fn();
+  const onStopByoc = vi.fn();
+  let nextOnlineRunner: string | null = runnerB;
+  const selectOnlineRunner = vi.fn(() => nextOnlineRunner);
+
+  const byocCommands = createRunCommands({
+    store,
+    effects,
+    capabilities: {
+      admit: async () => newRun(77, { workMode: 'byoc', runnerId: runnerA }),
+    } as unknown as RunCapabilities,
+    access: () => 'valid',
+    requestKey: new Uint8Array(32).fill(1),
+    pinLoadout,
+    onStopByoc,
+    selectOnlineRunner,
+  });
+
+  const started = await byocCommands.start(alice, 'conn', {
+    startRequestId: 'start-byoc-1',
+    workItemKey: '77',
+    copilotAccountId: 'copilot',
+    workMode: 'byoc',
+    runnerId: runnerA,
+  });
+  expect(pinLoadout).toHaveBeenCalledWith(alice, started.runId);
+  expect(store.run(started.runId)!.runnerId).toBe(runnerA);
+
+  const planner = store.addSession({
+    runId: started.runId, pieceId: null, role: 'planner', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: null, pendingTurnId: 'planner_initial',
+  });
+  store.transition(started.runId, ['planning'], 'needs_recovery', { attentionCode: 'RUNNER_LOST', attentionNote: 'Lost' });
+
+  // No online runner -> CAPABILITY_UNAVAILABLE
+  nextOnlineRunner = null;
+  expect(() => byocCommands.act(alice, started.runId, { requestId: 'recheck-none', action: 'recheck' }))
+    .toThrow('CAPABILITY_UNAVAILABLE');
+
+  // Rebind to runnerB -> updates runnerId, retires stale session, resumes to planning
+  nextOnlineRunner = runnerB;
+  byocCommands.act(alice, started.runId, { requestId: 'recheck-rebind', action: 'recheck' });
+  expect(store.run(started.runId)).toMatchObject({ state: 'planning', runnerId: runnerB, attentionCode: null });
+  expect(store.sessions(started.runId).find((s) => s.id === planner.id)!.active).toBe(false);
+
+  // Stop triggers onStopByoc
+  byocCommands.stop(alice, started.runId);
+  expect(onStopByoc).toHaveBeenCalledWith(started.runId);
+});
+
+it('recovers BYOC RUNNER_LOST cleanly across working (implementing, revising, in_review) and resolving_conflicts phases', async () => {
+  const { db, clock, store, effects } = fixture();
+  clock.now = 5_000_000;
+  const runnerA = '11111111-1111-4111-8111-111111111111';
+  const runnerB = '22222222-2222-4222-8222-222222222222';
+  db.exec(`
+    INSERT INTO runners (id,user_id,name,public_key,platform,arch,version,protocol_version,state,is_default,capacity,created_at,updated_at)
+      VALUES ('${runnerA}','alice','box-a','pk-a','linux','x64','1.0.0',1,'paired',1,2,1,1),
+             ('${runnerB}','alice','box-b','pk-b','linux','x64','1.0.0',1,'paired',0,2,1,1);
+  `);
+
+  const byocCommands = createRunCommands({
+    store,
+    effects,
+    capabilities: {} as RunCapabilities,
+    access: () => 'valid',
+    requestKey: new Uint8Array(32).fill(9),
+    selectOnlineRunner: () => runnerB,
+    now: () => clock.now,
+  });
+
+  // 1. working / implementing: resets piece to pending with blocker=null and decrements attempts (no double-counting)
+  const implRunId = store.createRun(newRun(201, { workMode: 'byoc', runnerId: runnerA }));
+  store.createPieces(implRunId, plan);
+  store.transition(implRunId, ['planning'], 'working');
+  store.updatePiece(implRunId, 'p1', { state: 'implementing', attempts: 1, blocker: 'agent_waiting' });
+  const implSession = store.addSession({
+    runId: implRunId, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: 'implement_piece',
+  });
+  store.transition(implRunId, ['working'], 'needs_recovery', { attentionCode: 'RUNNER_LOST', attentionNote: 'Lost' });
+
+  byocCommands.act(alice, implRunId, { requestId: 'recheck-byoc-impl', action: 'recheck' });
+  expect(store.run(implRunId)).toMatchObject({ state: 'working', runnerId: runnerB, attentionCode: null, resumeState: null });
+  expect(store.sessions(implRunId).find((s) => s.id === implSession.id)!.active).toBe(false);
+  expect(store.pieces(implRunId).find((p) => p.pieceId === 'p1')).toMatchObject({
+    state: 'pending',
+    blocker: null,
+    attempts: 0,
+  });
+
+  // 2. working / revising: resets piece back to in_review with blocker=null, resets followed_up round to posted (counted=false), decrements roundsUsed
+  const revRunId = store.createRun(newRun(202, { workMode: 'byoc', runnerId: runnerA }));
+  store.createPieces(revRunId, plan);
+  store.transition(revRunId, ['planning'], 'working');
+  const priorRevSess = store.addSession({
+    runId: revRunId, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
+    reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: null,
+  });
+  store.updateSession(priorRevSess.id, { active: false });
+  const r1 = store.addRound({ runId: revRunId, pieceId: 'p1', headSha: 'a'.repeat(40), reviewerSession: priorRevSess.id });
+  store.updateRound(revRunId, 'p1', r1.attempt, {
+    state: 'followed_up',
+    counted: true,
+    verdict: { verdict: 'changes_requested', findings: [] },
+  });
+  store.updatePiece(revRunId, 'p1', { state: 'revising', roundsUsed: 1, blocker: 'agent_waiting' });
+  const fixSession = store.addSession({
+    runId: revRunId, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: 'fix_piece',
+  });
+  store.transition(revRunId, ['working'], 'needs_recovery', { attentionCode: 'RUNNER_LOST', attentionNote: 'Lost' });
+
+  byocCommands.act(alice, revRunId, { requestId: 'recheck-byoc-revise', action: 'recheck' });
+  expect(store.run(revRunId)).toMatchObject({ state: 'working', runnerId: runnerB, attentionCode: null });
+  expect(store.sessions(revRunId).find((s) => s.id === fixSession.id)!.active).toBe(false);
+  expect(store.pieces(revRunId).find((p) => p.pieceId === 'p1')).toMatchObject({
+    state: 'in_review',
+    blocker: null,
+    roundsUsed: 0,
+  });
+  expect(store.rounds(revRunId, 'p1')[0]).toMatchObject({ state: 'posted', counted: false });
+
+  // 3. working / in_review: marks reviewing round discarded and clears blocker
+  const inReviewRunId = store.createRun(newRun(203, { workMode: 'byoc', runnerId: runnerA }));
+  store.createPieces(inReviewRunId, plan);
+  store.transition(inReviewRunId, ['planning'], 'working');
+  store.updatePiece(inReviewRunId, 'p1', { state: 'in_review', blocker: 'agent_waiting' });
+  const reviewerSession = store.addSession({
+    runId: inReviewRunId, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
+    reasoningEffort: null, sessionId: null, headSha: 'a'.repeat(40), pendingTurnId: 'review_piece',
+  });
+  store.addRound({ runId: inReviewRunId, pieceId: 'p1', headSha: 'a'.repeat(40), reviewerSession: reviewerSession.id });
+  store.transition(inReviewRunId, ['working'], 'needs_recovery', { attentionCode: 'RUNNER_LOST', attentionNote: 'Lost' });
+
+  byocCommands.act(alice, inReviewRunId, { requestId: 'recheck-byoc-in-review', action: 'recheck' });
+  expect(store.run(inReviewRunId)).toMatchObject({ state: 'working', runnerId: runnerB, attentionCode: null });
+  expect(store.sessions(inReviewRunId).find((s) => s.id === reviewerSession.id)!.active).toBe(false);
+  expect(store.pieces(inReviewRunId).find((p) => p.pieceId === 'p1')).toMatchObject({
+    state: 'in_review',
+    blocker: null,
+  });
+  expect(store.rounds(inReviewRunId, 'p1')[0]).toMatchObject({ state: 'discarded' });
+
+  // 4. resolving_conflicts: concludes running conflict attempt as failed (RUNNER_LOST) and refreshes elapsed deadlineAt
+  const conflictRunId = store.createRun(newRun(204, { workMode: 'byoc', runnerId: runnerA }));
+  store.setPull(conflictRunId, { number: 88, url: 'https://github.com/org/repo/pull/88', headSha: 'b'.repeat(40) });
+  store.transition(conflictRunId, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(conflictRunId, 'b'.repeat(40));
+  const cAttempt = store.addConflictAttempt({
+    runId: conflictRunId,
+    trigger: 'automatic',
+    guidance: null,
+    mergerModel: 'gpt-5',
+    expectedBaseSha: 'c'.repeat(40),
+    expectedHeadSha: 'b'.repeat(40),
+  });
+  store.updateConflictAttempt(conflictRunId, cAttempt.attempt, { state: 'running' });
+  store.updateConflictStage(conflictRunId, { attempts: 1 });
+  const resolverSession = store.addSession({
+    runId: conflictRunId, pieceId: null, role: 'resolver', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: 'b'.repeat(40), pendingTurnId: 'resolve_conflicts',
+  });
+  store.transition(conflictRunId, ['resolving_conflicts'], 'needs_recovery', { attentionCode: 'RUNNER_LOST', attentionNote: 'Lost' });
+
+  // Advance clock past the original conflict stage deadline so recheck must refresh it.
+  clock.now += runLimits.conflictStageMs + 60_000;
+  byocCommands.act(alice, conflictRunId, { requestId: 'recheck-byoc-conflicts', action: 'recheck' });
+  expect(store.run(conflictRunId)).toMatchObject({ state: 'resolving_conflicts', runnerId: runnerB, attentionCode: null });
+  expect(store.sessions(conflictRunId).find((s) => s.id === resolverSession.id)!.active).toBe(false);
+  expect(store.conflictAttempts(conflictRunId)[0]).toMatchObject({
+    state: 'completed',
+    outcome: 'failed',
+    problemCode: 'RUNNER_LOST',
+  });
+  expect(store.conflictStage(conflictRunId)!.attempts).toBe(0);
+  expect(store.conflictStage(conflictRunId)!.deadlineAt).toBe(clock.now + runLimits.conflictStageMs);
+
+  // 5. resolving_conflicts on the final automatic attempt (attempts === maxAttempts):
+  //    recheck decrements attempts so the interrupted final attempt is not exhausted.
+  const finalConflictRunId = store.createRun(newRun(205, { workMode: 'byoc', runnerId: runnerA }));
+  store.setPull(finalConflictRunId, { number: 89, url: 'https://github.com/org/repo/pull/89', headSha: 'd'.repeat(40) });
+  store.transition(finalConflictRunId, ['planning'], 'resolving_conflicts');
+  const finalStage = store.startConflictStage(finalConflictRunId, 'd'.repeat(40));
+  const finalAttempt = store.addConflictAttempt({
+    runId: finalConflictRunId,
+    trigger: 'automatic',
+    guidance: null,
+    mergerModel: 'gpt-5',
+    expectedBaseSha: 'e'.repeat(40),
+    expectedHeadSha: 'd'.repeat(40),
+  });
+  store.updateConflictAttempt(finalConflictRunId, finalAttempt.attempt, { state: 'running' });
+  store.updateConflictStage(finalConflictRunId, { attempts: finalStage.maxAttempts });
+  store.transition(finalConflictRunId, ['resolving_conflicts'], 'needs_recovery', {
+    attentionCode: 'RUNNER_LOST',
+    attentionNote: 'Lost on final attempt',
+  });
+
+  byocCommands.act(alice, finalConflictRunId, { requestId: 'recheck-byoc-conflicts-final', action: 'recheck' });
+  expect(store.run(finalConflictRunId)).toMatchObject({ state: 'resolving_conflicts', runnerId: runnerB, attentionCode: null });
+  expect(store.conflictAttempts(finalConflictRunId)[0]).toMatchObject({
+    state: 'completed',
+    outcome: 'failed',
+    problemCode: 'RUNNER_LOST',
+  });
+  expect(store.conflictStage(finalConflictRunId)!.attempts).toBe(finalStage.maxAttempts - 1);
+
+  // 6. resolving_conflicts on an owner-triggered attempt:
+  //    recheck resets the owner attempt back to 'requested' and decrements stage.attempts so byocConflicts retries it.
+  const ownerConflictRunId = store.createRun(newRun(206, { workMode: 'byoc', runnerId: runnerA }));
+  store.setPull(ownerConflictRunId, { number: 90, url: 'https://github.com/org/repo/pull/90', headSha: 'f'.repeat(40) });
+  store.transition(ownerConflictRunId, ['planning'], 'resolving_conflicts');
+  const ownerStage = store.startConflictStage(ownerConflictRunId, 'f'.repeat(40));
+  const ownerAttempt = store.addConflictAttempt({
+    runId: ownerConflictRunId,
+    trigger: 'owner',
+    guidance: 'Keep both handlers.',
+    mergerModel: 'gpt-5',
+    expectedBaseSha: '1'.repeat(40),
+    expectedHeadSha: 'f'.repeat(40),
+  });
+  store.updateConflictAttempt(ownerConflictRunId, ownerAttempt.attempt, { state: 'running' });
+  store.updateConflictStage(ownerConflictRunId, { attempts: ownerStage.maxAttempts });
+  store.transition(ownerConflictRunId, ['resolving_conflicts'], 'needs_recovery', {
+    attentionCode: 'RUNNER_LOST',
+    attentionNote: 'Lost during owner retry',
+  });
+
+  byocCommands.act(alice, ownerConflictRunId, { requestId: 'recheck-byoc-conflicts-owner', action: 'recheck' });
+  expect(store.run(ownerConflictRunId)).toMatchObject({ state: 'resolving_conflicts', runnerId: runnerB, attentionCode: null });
+  expect(store.conflictAttempts(ownerConflictRunId)[0]).toMatchObject({
+    trigger: 'owner',
+    guidance: 'Keep both handlers.',
+    state: 'requested',
+    outcome: null,
+    problemCode: null,
+    problemNote: null,
+  });
+  expect(store.conflictStage(ownerConflictRunId)!.attempts).toBe(ownerStage.maxAttempts - 1);
 });
 
 it('immediately finalizes activity and mirrors state event on plan reject', () => {
