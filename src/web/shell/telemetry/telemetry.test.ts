@@ -11,7 +11,6 @@ import JobsPage from '../../jobs/JobsPage.svelte';
 import { openRunActivityStream } from '../../runs/activity-client.js';
 import RunLaunch from '../../runs/RunLaunch.svelte';
 import RunView from '../../runs/RunView.svelte';
-import Workbench from '../../Workbench.svelte';
 import AppShell from '../AppShell.svelte';
 import { shellContext } from '../context.js';
 import { readPortal } from '../http/client.js';
@@ -1988,69 +1987,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     }
     expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
     expect(JSON.stringify(records)).not.toContain('Secret internal title should not leak');
-  });
-
-  it('wraps Workbench repo sync in ui.action.work.repo_sync linked to POST /api/connections/:id/sync', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-sync' });
-      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      if (url === '/api/connections') {
-        return Response.json({
-          items: [{
-            id: 'conn-1', repoId: 'repo-1', name: 'secret-owner/secret-repo', provider: 'github',
-            host: 'github.com', repositoryUrl: 'https://github.com/secret-owner/secret-repo',
-            accountLabel: 'owner', state: 'connected', access: 'checked',
-          }],
-        });
-      }
-      if (url.startsWith('/api/connections/conn-1/runs')) return Response.json({ items: [], nextCursor: null });
-      if (url.startsWith('/api/connections/conn-1/issues')) {
-        return Response.json({ items: [], nextCursor: null, freshness: 'fresh', fetchedAt: '2026-12-13T10:00:00.000Z' });
-      }
-      if (url === '/api/connections/conn-1/sync' && init?.method === 'POST') {
-        return Response.json({ operationId: 'op-1' }, { status: 202 });
-      }
-      if (url === '/api/operations/op-1') {
-        return Response.json({ operationId: 'op-1', state: 'completed' });
-      }
-      return Response.json({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-    await activeHandle.ready;
-
-    mountComponent(Workbench, {}, shellContext({ scope: null, scopeName: null }));
-    const syncBtn = page.getByRole('button', { name: 'Sync', exact: true });
-    await expect.element(syncBtn).toBeEnabled();
-    await syncBtn.click();
-    await vi.waitFor(() => {
-      expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/operations/op-1')).toBe(true);
-    });
-    // Wait for sync()'s trackAction finally block to finish ending the span
-    await expect.element(syncBtn).toBeEnabled();
-
-    await activeHandle.flush();
-    const records = allIngestedRecords(fetchMock.mock.calls);
-
-    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.work.repo_sync');
-    expect(actionSpan).toBeDefined();
-    if (actionSpan?.signal === 'trace') {
-      expect(actionSpan.attrs['connection.id']).toBe('conn-1');
-      const childSync = records.find(
-        (r) =>
-          r.signal === 'trace' &&
-          r.name === 'ui.http.request' &&
-          r.attrs['http.request.method'] === 'POST' &&
-          r.attrs['http.route'] === '/api/connections/:id/sync' &&
-          r.traceId === actionSpan.traceId &&
-          r.parentSpanId === actionSpan.spanId,
-      );
-      expect(childSync).toBeDefined();
-    }
-    expect(JSON.stringify(records)).not.toContain('secret-repo');
   });
 
   it('wraps JobsPage job pause toggle in ui.action.job.toggle linked to POST /api/connections/:id/jobs/:jobId/status', async () => {

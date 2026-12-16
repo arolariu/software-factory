@@ -2,7 +2,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JobContractDocument, JobRunExternalRef } from '../../shared/jobs-schema.js';
 import { migrate } from '../persistence/migrations.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryAccess } from '../slices/repositories/provider.js';
 import {
   createGitHubManagedJobExecutor,
   jobRunMarker,

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { TOOL_WARNING_THRESHOLD } from '../../../shared/slices/loadouts/constants.js';
   import type { McpServerRow } from '../../../shared/slices/mcp-servers/schemas.js';
-  import { plural } from '../../work/scope-sync.js';
+  import { plural } from '../workbench/scope-sync.js';
   import { gatewayCircuitState, summarizeMcpFleet } from './infographic.js';
 
   const {

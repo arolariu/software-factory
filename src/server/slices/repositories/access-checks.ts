@@ -1,18 +1,20 @@
-import type { ApiDto } from '../../shared/api/schemas.js';
-import type { Requester } from '../http/portal-modules.js';
-import { ApiFailure } from '../http/problems.js';
-import type { RepositoryAccess } from './provider.js';
-import { domainOperation, markActiveDomainFailure } from '../telemetry/domain.js';
-import { recordSafeFailure } from '../telemetry/errors.js';
+import type { Requester } from '../../../shared/core/types.js';
+import type {
+  ConnectionItemDto,
+  ConnectionsDto,
+} from '../../../shared/slices/repositories/schemas.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { domainOperation, markActiveDomainFailure } from '../../core/telemetry/domain.js';
+import { recordSafeFailure } from '../../core/telemetry/errors.js';
+import { RECENT_ACCESS_CHECK_MS } from './constants.js';
+import type { RepositoryAccess } from './types.js';
 
-type Connection = ApiDto<'connections'>['items'][number];
+/** Minimum interval (4 minutes) before a bulk access check re-verifies a connection. */
+export const recentCheck = RECENT_ACCESS_CHECK_MS;
 
-// A connection checked this recently isn't checked again unless it's named. Four minutes leaves a one-minute margin
-// inside the 15-minute access window when tabs check every 10 minutes.
-export const recentCheck = 4 * 60_000;
-
+/** Dependencies injected into {@link createAccessChecks}. */
 export interface AccessCheckPorts {
-  connections(requester: Requester): ApiDto<'connections'>;
+  connections(requester: Requester): ConnectionsDto;
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
   checkedAt(id: string, requester: Requester): number | null;
   verify(connection: RepositoryAccess, requester: Requester): Promise<void>;
@@ -30,23 +32,27 @@ const logUnexpected = (error: unknown, connectionId: string) => {
   });
 };
 
-export function createAccessChecks(ports: AccessCheckPorts):
-  (requester: Requester, connectionId: string | null) => Promise<ApiDto<'connections'>> {
+/**
+ * Creates the single-flight repository access verifier backing `POST /api/access-checks`,
+ * routing `connection_access` state updates through injected `identity` ports.
+ */
+export function createAccessChecks(
+  ports: AccessCheckPorts,
+): (requester: Requester, connectionId: string | null) => Promise<ConnectionsDto> {
   const { now = Date.now, onError = logUnexpected } = ports;
   const inFlight = new Map<string, Promise<void>>();
 
-  function due(requester: Requester, items: Connection[]) {
+  function due(requester: Requester, items: ConnectionItemDto[]) {
     const at = now();
-    return items.filter(({ id, access, state }) => {
-      if (access === 'denied' || state === 'removing') return false;
-      const checkedAt = ports.checkedAt(id, requester);
-      // A check recorded after now (the clock moved back) is due, as readGrant counts it unverified.
-      return checkedAt === null || at < checkedAt || at - checkedAt >= recentCheck;
-    }).map(({ id }) => id);
+    return items
+      .filter(({ id, access, state }) => {
+        if (access === 'denied' || state === 'removing') return false;
+        const checkedAt = ports.checkedAt(id, requester);
+        return checkedAt === null || at < checkedAt || at - checkedAt >= RECENT_ACCESS_CHECK_MS;
+      })
+      .map(({ id }) => id);
   }
 
-  // Records the outcome against the generation the check resolved. Expected ApiFailure errors leave the connection as it was
-  // (or deny it on ACCESS_DENIED); unexpected errors are logged and also leave it as it was.
   async function runCheck(id: string, requester: Requester) {
     return domainOperation('repo.access_check', { 'connection.id': id }, async () => {
       let connection: RepositoryAccess | undefined;
@@ -57,7 +63,9 @@ export function createAccessChecks(ports: AccessCheckPorts):
       } catch (error) {
         markActiveDomainFailure();
         if (error instanceof ApiFailure) {
-          if (connection && error.code === 'ACCESS_DENIED') ports.deny(id, requester, connection.generation);
+          if (connection && error.code === 'ACCESS_DENIED') {
+            ports.deny(id, requester, connection.generation);
+          }
           return;
         }
         onError(error, id);
@@ -71,14 +79,18 @@ export function createAccessChecks(ports: AccessCheckPorts):
     const key = `${requester.id}\0${id}`;
     const running = inFlight.get(key);
     if (running) return running;
-    const task = runCheck(id, requester).finally(() => { inFlight.delete(key); });
+    const task = runCheck(id, requester).finally(() => {
+      inFlight.delete(key);
+    });
     inFlight.set(key, task);
     return task;
   }
 
   return async (requester, connectionId) => {
     const { items } = ports.connections(requester);
-    if (connectionId !== null && !items.some(({ id }) => id === connectionId)) throw new ApiFailure('NOT_FOUND');
+    if (connectionId !== null && !items.some(({ id }) => id === connectionId)) {
+      throw new ApiFailure('NOT_FOUND');
+    }
     const ids = connectionId === null ? due(requester, items) : [connectionId];
     await Promise.allSettled(ids.map((id) => check(id, requester)));
     return ports.connections(requester);

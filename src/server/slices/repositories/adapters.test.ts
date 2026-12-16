@@ -1,7 +1,7 @@
 import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { expect, it, vi } from 'vitest';
-import { startBackendTelemetry } from '../telemetry/sdk.js';
+import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 import { createRepositoryProvider } from './adapters.js';
 import { classifyIssueView, type RepositoryAccess } from './provider.js';
 

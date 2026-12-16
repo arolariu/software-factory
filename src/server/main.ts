@@ -42,7 +42,7 @@ import {
   OwnerAppError,
   rebindManagedOwner,
 } from './slices/settings/module.js';
-import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
+import { parseRepositoryAutoSyncPolicy } from './slices/repositories/sync.js';
 import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
 
 await backendTelemetryReady;

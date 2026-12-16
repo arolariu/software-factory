@@ -9,8 +9,8 @@ import {
   type JobRunYamlDocument,
 } from '../../shared/jobs-schema.js';
 import { ApiFailure } from '../http/problems.js';
-import type { RepositoryDocumentationEntry } from '../repositories/documentation-selection.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryDocumentationEntry } from '../slices/repositories/documentation/selection.js';
+import type { RepositoryAccess } from '../slices/repositories/provider.js';
 import {
   createFactoryManagedJobExecutor,
   type FactoryManagedJobClient,

@@ -1,33 +1,71 @@
-import { ApiFailure } from '../http/problems.js';
-import { record } from '../provider-http.js';
-import { neutralizeGitHubText } from '../runs/instructions.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { record } from '../../core/provider/http.js';
+import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
 import {
-  account, createProviderClient, disabled, encoded, id, invalid, list, numeric, optionalText, person, pullOrigin, text,
+  account,
+  createProviderClient,
+  disabled,
+  encoded,
+  id,
+  invalid,
+  list,
+  numeric,
+  optionalText,
+  person,
+  pullOrigin,
+  text,
   type RecordValue,
 } from './client.js';
-import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
-import type { IssueChanges, IssueEdit } from './provider.js';
+import { GITHUB_DOTCOM_API_ORIGIN, GITHUB_PAGE_SIZE } from './constants.js';
+import type {
+  IssueChanges,
+  IssueEdit,
+  IssueRow,
+  PullRequestRow,
+  RepositoryAccess,
+  RepositoryProvider,
+} from './types.js';
 
 function listFailure(error: unknown): never {
-  if (error instanceof ApiFailure && error.code === 'NOT_FOUND') throw new ApiFailure('ACCESS_DENIED');
+  if (error instanceof ApiFailure && error.code === 'NOT_FOUND') {
+    throw new ApiFailure('ACCESS_DENIED');
+  }
   throw error;
 }
 
 function issueCloseReason(value: unknown): IssueRow['closeReason'] {
-  if (value === undefined || value === null || value === 'completed' || value === 'not_planned' || value === 'reopened') return value;
+  if (
+    value === undefined ||
+    value === null ||
+    value === 'completed' ||
+    value === 'not_planned' ||
+    value === 'reopened'
+  ) {
+    return value;
+  }
   throw invalid();
 }
 
-export function createGitHubProvider(connection: RepositoryAccess, token: string, fetcher: typeof fetch): RepositoryProvider {
+/** Creates a {@link RepositoryProvider} backed by the GitHub.com or GitHub Enterprise REST API. */
+export function createGitHubProvider(
+  connection: RepositoryAccess,
+  token: string,
+  fetcher: typeof fetch,
+): RepositoryProvider {
   const { target } = connection;
-  const origin = target.host === 'github.com' ? 'https://api.github.com' : `https://api.${target.host}`;
+  const origin =
+    target.host === 'github.com' ? GITHUB_DOTCOM_API_ORIGIN : `https://api.${target.host}`;
   const site = `https://${target.host}/${[target.scope, target.name].map(encoded).join('/')}`;
   const git = `/repositories/${encoded(connection.repositoryId)}`;
   const client = createProviderClient(origin, token, fetcher, 'github');
 
-  const paged = (path: string) => client.pages(
-    (page) => `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`, list, (_length, next) => next,
-  );
+  const paged = (path: string) =>
+    client.pages(
+      (page) =>
+        `${path}${path.includes('?') ? '&' : '?'}per_page=${GITHUB_PAGE_SIZE}&page=${page}`,
+      list,
+      (_length, next) => next,
+    );
 
   function issueRow(data: RecordValue): IssueRow {
     if (data['pull_request']) throw new ApiFailure('NOT_FOUND');
@@ -35,10 +73,20 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     const state = data['state'];
     if (state !== 'open' && state !== 'closed') throw invalid();
     const closeReason = issueCloseReason(data['state_reason']);
-    return { key, state, ...(closeReason !== undefined && { closeReason }),
-      title: text(data['title']), url: `${site}/issues/${key}`, author: person(data['user']),
-      createdAt: text(data['created_at']), assignees: list(data['assignees']).map(account),
-      revision: text(data['updated_at']), taskId: null, linkedPr: null, launch: disabled };
+    return {
+      key,
+      state,
+      ...(closeReason !== undefined && { closeReason }),
+      title: text(data['title']),
+      url: `${site}/issues/${key}`,
+      author: person(data['user']),
+      createdAt: text(data['created_at']),
+      assignees: list(data['assignees']).map(account),
+      revision: text(data['updated_at']),
+      taskId: null,
+      linkedPr: null,
+      launch: disabled,
+    };
   }
 
   function labels(data: RecordValue): string[] {
@@ -58,29 +106,45 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     const issue = issueRow(data);
     if (issue.state !== 'open') return { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' };
     const [labelPage, assigneePage] = await Promise.all([
-      client.pages(
-        (page) => `${git}/labels?per_page=100&page=${page}`, list, (length, next) => length === 100 && next,
-      ).catch(() => null),
-      client.pages(
-        (page) => `${git}/assignees?per_page=100&page=${page}`, list, (length, next) => length === 100 && next,
-      ).catch(() => null),
+      client
+        .pages(
+          (page) => `${git}/labels?per_page=${GITHUB_PAGE_SIZE}&page=${page}`,
+          list,
+          (length, next) => length === GITHUB_PAGE_SIZE && next,
+        )
+        .catch(() => null),
+      client
+        .pages(
+          (page) => `${git}/assignees?per_page=${GITHUB_PAGE_SIZE}&page=${page}`,
+          list,
+          (length, next) => length === GITHUB_PAGE_SIZE && next,
+        )
+        .catch(() => null),
     ]);
     const fields: Extract<IssueEdit, { available: true }>['fields'] = [
       { name: 'title', required: true, generation: 'available', value: issue.title },
       {
-        name: 'description', required: false, generation: 'available',
+        name: 'description',
+        required: false,
+        generation: 'available',
         value: { format: 'markdown', content: optionalText(data['body']) },
       },
     ];
     if (labelPage) {
       fields.push({
-        name: 'labels', required: false, generation: 'available', value: labels(data),
+        name: 'labels',
+        required: false,
+        generation: 'available',
+        value: labels(data),
         options: labelPage.map((label) => text(label['name'])),
       });
     }
     if (assigneePage) {
       fields.push({
-        name: 'assignees', required: false, generation: 'unavailable', value: issue.assignees,
+        name: 'assignees',
+        required: false,
+        generation: 'unavailable',
+        value: issue.assignees,
         options: assigneePage.map(account),
       });
     }
@@ -99,11 +163,21 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     if (canonical.body !== undefined && canonical.body !== optionalText(data['body'])) return false;
     if (canonical.labels !== undefined) {
       const current = labels(data);
-      if (current.length !== canonical.labels.length || current.some((label) => !canonical.labels?.includes(label))) return false;
+      if (
+        current.length !== canonical.labels.length ||
+        current.some((label) => !canonical.labels?.includes(label))
+      ) {
+        return false;
+      }
     }
     if (canonical.assignees !== undefined) {
-      const current = issue.assignees.map(({ id }) => id);
-      if (current.length !== canonical.assignees.length || current.some((id) => !canonical.assignees?.includes(id))) return false;
+      const current = issue.assignees.map(({ id: personId }) => personId);
+      if (
+        current.length !== canonical.assignees.length ||
+        current.some((personId) => !canonical.assignees?.includes(personId))
+      ) {
+        return false;
+      }
     }
     return true;
   }
@@ -115,10 +189,15 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
     const key = id(data['number']);
     const head = record(data['head']);
     return {
-      key, title: text(data['title']), url: `${site}/pull/${key}`,
-      sourceBranch: text(head['ref']), targetBranch: text(record(data['base'])['ref']),
+      key,
+      title: text(data['title']),
+      url: `${site}/pull/${key}`,
+      sourceBranch: text(head['ref']),
+      targetBranch: text(record(data['base'])['ref']),
       state: state === 'open' ? 'active' : data['merged_at'] ? 'merged' : 'closed',
-      draft: data['draft'] === true, author, origin: pullOrigin(author, connection.subject),
+      draft: data['draft'] === true,
+      author,
+      origin: pullOrigin(author, connection.subject),
       session: null,
     };
   }
@@ -141,10 +220,16 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
         issueEditFrom(data),
       ]);
       return {
-        issue, description: { format: 'markdown', content: optionalText(data['body']) }, edit, fields: [], related: [],
+        issue,
+        description: { format: 'markdown', content: optionalText(data['body']) },
+        edit,
+        fields: [],
+        related: [],
         comments: {
           items: list(comments.data).map((row) => ({
-            id: id(row['id']), author: person(row['user']), createdAt: text(row['created_at']),
+            id: id(row['id']),
+            author: person(row['user']),
+            createdAt: text(row['created_at']),
             body: { format: 'markdown', content: optionalText(row['body']) },
           })),
           nextCursor: comments.next ? String(Number(cursor ?? '1') + 1) : null,
@@ -169,15 +254,24 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       if (!edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const labelNames = edit.fields.find((field) => field.name === 'labels');
       const assigneeNames = edit.fields.find((field) => field.name === 'assignees');
-      const invalid = (field: string, code: string): never => {
+      const failField = (field: string, code: string): never => {
         throw new ApiFailure('INVALID_REQUEST', undefined, [{ field, code }]);
       };
-      if (canonical.labels?.some((name) => labelNames?.name !== 'labels' || !labelNames.options.includes(name))) {
-        invalid('labels', 'UNKNOWN_OPTION');
+      if (
+        canonical.labels?.some(
+          (name) => labelNames?.name !== 'labels' || !labelNames.options.includes(name),
+        )
+      ) {
+        failField('labels', 'UNKNOWN_OPTION');
       }
-      if (canonical.assignees?.some((selected) =>
-        assigneeNames?.name !== 'assignees' || !assigneeNames.options.some(({ id }) => id === selected))) {
-        invalid('assignees', 'UNKNOWN_OPTION');
+      if (
+        canonical.assignees?.some(
+          (selected) =>
+            assigneeNames?.name !== 'assignees' ||
+            !assigneeNames.options.some(({ id: optionId }) => optionId === selected),
+        )
+      ) {
+        failField('assignees', 'UNKNOWN_OPTION');
       }
       const body: Record<string, unknown> = {};
       if (canonical.title !== undefined) body['title'] = canonical.title;
@@ -185,17 +279,21 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       if (canonical.labels !== undefined) body['labels'] = canonical.labels;
       if (canonical.assignees !== undefined) {
         body['assignees'] = canonical.assignees.map((selected) => {
-          const option = assigneeNames?.name === 'assignees'
-            ? assigneeNames.options.find(({ id }) => id === selected) : undefined;
-          if (!option) return invalid('assignees', 'UNKNOWN_OPTION');
+          const option =
+            assigneeNames?.name === 'assignees'
+              ? assigneeNames.options.find(({ id: optionId }) => optionId === selected)
+              : undefined;
+          if (!option) return failField('assignees', 'UNKNOWN_OPTION');
           return option.displayName;
         });
       }
-      const updated = record((await client.request(path, {
-        method: 'PATCH', body, conflictIsChanged: true,
-      })).data);
+      const updated = record(
+        (await client.request(path, { method: 'PATCH', body, conflictIsChanged: true })).data,
+      );
       const row = issueRow(updated);
-      if (row.state !== 'open' || !matches(canonical, updated)) throw new ApiFailure('PROVIDER_ERROR');
+      if (row.state !== 'open' || !matches(canonical, updated)) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
       return row;
     },
     async findUpdatedWorkItem(key, changes) {

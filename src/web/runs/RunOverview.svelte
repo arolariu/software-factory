@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { plural } from '../work/scope-sync.js';
+  import { plural } from '../slices/workbench/scope-sync.js';
   import { formatCreditsCompact, type RunDetail } from './control-room-client.js';
   import { activePieceProgress, revisionsOf, roleCostBreakdown, type LivePull, type TabId } from './run-detail-model.js';
 

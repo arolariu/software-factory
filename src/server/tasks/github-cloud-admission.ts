@@ -2,7 +2,7 @@ import type { ApiDto, StartTask } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { StartBinding, StartClaim } from '../persistence/task-start.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryAccess } from '../slices/repositories/provider.js';
 import type { probeCloudTaskWithSdk } from './cloud-launch.js';
 import { startClaimKey, type LaunchRuntime } from './supervised-launch.js';
 import { isLaunchChoice, launchPreferences } from './launch-preferences.js';

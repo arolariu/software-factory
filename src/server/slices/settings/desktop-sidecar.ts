@@ -4,7 +4,7 @@ import { shutdownBackendTelemetry } from '../../core/bootstrap.js';
 import { InstanceLockError } from '../../core/persistence/instance-lock.js';
 import { domainOperation } from '../../core/telemetry/domain.js';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../../main.js';
-import { parseRepositoryAutoSyncPolicy } from '../../repositories/sync.js';
+import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
 import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
 import {
   DESKTOP_CHANNEL_TOKEN_BYTES,

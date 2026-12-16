@@ -20,14 +20,15 @@ import { openCredentialVault, type CredentialVault } from '../slices/identity/cr
 import { parseIdentityConfig } from '../slices/identity/github-hosts.js';
 import { createIdentity } from '../slices/identity/module.js';
 import { createOAuthTransport } from '../slices/identity/oauth.js';
-import { createAccessChecks } from '../repositories/access-checks.js';
-import { createRepositoryProvider } from '../repositories/adapters.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import { createPullRequestsModule } from '../slices/pull-requests/module.js';
 import {
-  createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
-} from '../repositories/sync.js';
-import { createGitHubDocumentation } from '../repositories/github-documentation.js';
-import { selectRepositoryDocumentation } from '../repositories/documentation-selection.js';
+  createRepositoriesModule,
+  defaultRepositoryAutoSyncPolicy,
+  selectRepositoryDocumentation,
+  type RepositoryAccess,
+  type RepositoryAutoSyncPolicy,
+} from '../slices/repositories/module.js';
+import { createIssueUpdates } from '../repositories/issue-updates.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import { appendVisualEvidenceBonus } from './visual-evidence-policy.js';
@@ -102,7 +103,6 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   };
   const transport = createOAuthTransport(request);
   const identity = createIdentity({ db, vault, ...setup, ...transport });
-  const documentation = createGitHubDocumentation({ fetcher: request, deadlineMs: 10_000 });
 
   async function verifyConnection(connection: RepositoryAccess, requester: Requester) {
     const host = connection.provider === 'github' ? connection.target.host : 'azure-devops';
@@ -193,17 +193,35 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     metadataSync,
   } = artifactsModule;
 
-  const repositories = createRepositoryService({
-    db, cursorKey, automaticSync, metadata: metadataStore,
+  const repositoriesModule = createRepositoriesModule({
+    db,
+    cursorKey,
+    fetcher: request,
+    automaticSync,
+    listIdentityConnections: identity.connections,
+    readArtifactBranches: (requester) =>
+      new Map(
+        artifactBranches.listForUser(requester.id).map((record) => [
+          record.connectionId,
+          artifactsModule.withPendingMetadataCount(
+            record.connectionId,
+            artifactGitHub.getBranchStatus(requester, record.connectionId),
+          ),
+        ]),
+      ),
     access: {
-      resolve: identity.repositoryContext, readGrant: identity.readGrant, deny: identity.markConnectionDenied,
-      recordVerification: identity.markConnectionVerified, verify: verifyConnection,
+      resolve: identity.repositoryContext,
+      readGrant: identity.readGrant,
+      checkedAt: identity.accessCheckedAt,
+      deny: identity.markConnectionDenied,
+      recordVerification: identity.markConnectionVerified,
+      verify: verifyConnection,
     },
-    async provider(connection, requester) {
-      const tokens = await identity.readTokens(connection.grantId, requester);
-      return createRepositoryProvider(connection, tokens.accessToken, request);
-    },
+    readAccessToken: async (grantId, requester) =>
+      (await identity.readTokens(grantId, requester)).accessToken,
     artifactBranchHooks: {
+      hasBranch: (requester, connectionId) =>
+        artifactBranches.getForUser(connectionId, requester.id) !== undefined,
       async inspect(requester, connectionId) {
         await metadataSync.refreshConnection(requester, connectionId);
       },
@@ -214,30 +232,17 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         }
       },
     },
+    metadata: metadataStore,
+    issueUpdates: createIssueUpdates(db),
   });
-
-  function connectionsWithArtifacts(requester: Requester): ApiDto<'connections'> {
-    const base = identity.connections(requester);
-    const byConnection = new Map(
-      artifactBranches.listForUser(requester.id).map((record) => [
-        record.connectionId,
-        artifactsModule.withPendingMetadataCount(
-          record.connectionId,
-          artifactGitHub.getBranchStatus(requester, record.connectionId),
-        ),
-      ]),
-    );
-    return {
-      items: base.items.map((item) => ({
-        ...item,
-        artifactBranch: byConnection.get(item.id) ?? null,
-      })),
-    };
-  }
-
-  const checkAccess = createAccessChecks({
-    connections: connectionsWithArtifacts, resolve: identity.repositoryContext, checkedAt: identity.accessCheckedAt,
-    verify: verifyConnection, deny: identity.markConnectionDenied, recordVerification: identity.markConnectionVerified,
+  const {
+    service: repositories,
+    documentation,
+    connections: connectionsWithArtifacts,
+    checkAccess,
+  } = repositoriesModule;
+  const pullRequestsModule = createPullRequestsModule({
+    readPullRequests: repositories.pullRequests,
   });
   const taskReads = createTaskReads(db, cursorKey, identity.readGrant);
   const trialTarget = launch && 'approvedTarget' in launch ? launch.approvedTarget : undefined;
@@ -1012,7 +1017,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         recheckArtifactBranch: artifactsModule.recheckBranch,
         acknowledgeArtifactBranchDrift: artifactsModule.acknowledgeDrift,
         initializeArtifactBranch,
-        pullRequests: repositories.pullRequests, closeIssue: disabled,
+        pullRequests: pullRequestsModule.pullRequests, closeIssue: disabled,
       },
       tasks: {
         ...taskReads, unlinkedSessions: unavailable, activeSessions, statistics,
@@ -1031,12 +1036,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       },
       operations: {
         // A run command's operation is the runs module's; every other operation is a repository's.
-        read: (requester, id) => teamRuns?.operation(requester, id) ?? repositories.read(requester, id),
-        sync(requester, id, options?: { provisionArtifactBranch?: boolean }) {
-          const result = repositories.sync(requester, id, options);
-          documentation.invalidate(id);
-          return result;
-        },
+        read: (requester, id) => teamRuns?.operation(requester, id) ?? repositoriesModule.read(requester, id),
+        sync: (requester, id, options?: { provisionArtifactBranch?: boolean }) =>
+          repositoriesModule.sync(requester, id, options),
         input: disabled, archive: disabled, remove: disabled,
         authorizeEffect(requester, effect) {
           if (!('connectionId' in effect) || !identity.connections(requester).items.some(({ id }) => id === effect.connectionId)) {
@@ -1055,9 +1057,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     artifactBranches, artifactGitHub,
     byocBridge: teamRuns?.byocBridge,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
-      const result = repositories.sync(requester, connectionId, { provisionArtifactBranch: false });
-      documentation.invalidate(connectionId);
-      return result;
+      return repositoriesModule.sync(requester, connectionId, { provisionArtifactBranch: false });
     },
     start() {
       if (timer || worker.signal.aborted) return;

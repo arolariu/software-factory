@@ -9,7 +9,7 @@ import type {
   HydrateRunResult,
   RunStore,
 } from '../persistence/run-store.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryAccess } from '../slices/repositories/provider.js';
 import type { ActivityIngestPort } from './activity/types.js';
 import { neutralizeGitHubText } from './instructions.js';
 import { verifiedSessionUrl } from './session-url.js';

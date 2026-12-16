@@ -15,7 +15,7 @@ import {
   type ArtifactBranchRecord,
   type PutArtifactInput,
 } from '../artifacts/module.js';
-import type { RepositoryAccess } from '../../repositories/provider.js';
+import type { RepositoryAccess } from '../repositories/provider.js';
 import { createByocStore, type RunnerRecord } from './store/store.js';
 import { createWorkerArtifactPublisher, type WorkerArtifactPublicationStore } from './worker-artifacts.js';
 

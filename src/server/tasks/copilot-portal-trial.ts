@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../main.js';
 import { issueOperatorCode } from '../slices/settings/operator.js';
 import { inspectCatalogWithSdk } from '../slices/identity/copilot-catalog.js';
-import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
+import { parseRepositoryAutoSyncPolicy } from '../slices/repositories/sync.js';
 import { cloudTrialOrigin } from './github-cloud-admission.js';
 
 type TrialInput = {

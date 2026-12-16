@@ -8,7 +8,7 @@
   import ActiveSessions from '../ActiveSessions.svelte';
   import OverviewPage from '../slices/overview/OverviewPage.svelte';
   import { formatCreditsCompact, type RunsOverview } from '../runs/control-room-client.js';
-  import Workbench from '../Workbench.svelte';
+  import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
     RUNNERS_POLL_MS,
@@ -104,7 +104,7 @@
   let RunsPage = $state<typeof import('../runs/RunsPage.svelte').default | null>(null);
   let RunDetailPage = $state<typeof import('../runs/RunDetailPage.svelte').default | null>(null);
   let IssuesPage = $state<typeof import('../work/IssuesPage.svelte').default | null>(null);
-  let PullRequestsPage = $state<typeof import('../work/PullRequestsPage.svelte').default | null>(null);
+  let PullRequestsPage = $state<typeof import('../slices/pull-requests/PullRequestsPage.svelte').default | null>(null);
   let InsightsPage = $state<typeof import('../insights/InsightsPage.svelte').default | null>(null);
   let InformationPage = $state<typeof import('../slices/information/InformationPage.svelte').default | null>(null);
   let JobsPage = $state<typeof import('../jobs/JobsPage.svelte').default | null>(null);
@@ -526,7 +526,7 @@
     if (route.page === 'runs' && !RunsPage) void import('../runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
     if (route.page === 'run-detail' && !RunDetailPage) void import('../runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
     if (route.page === 'issues' && !IssuesPage) void import('../work/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
-    if (route.page === 'pull-requests' && !PullRequestsPage) void import('../work/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
+    if (route.page === 'pull-requests' && !PullRequestsPage) void import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
     if (route.page === 'insights' && !InsightsPage) void import('../insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
     if (route.page === 'information' && !InformationPage) void import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
     if (route.page === 'jobs' && !JobsPage) void import('../jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
@@ -670,7 +670,7 @@
       {:else if route.page === 'insights'}
         {#if InsightsPage}<InsightsPage />{/if}
       {:else if route.page === 'workbench'}
-        <Workbench />
+        <WorkbenchPage />
       {:else if route.page === 'active-sessions'}
         <ActiveSessions />
       {:else if route.page === 'information'}

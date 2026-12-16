@@ -26,7 +26,7 @@
     type ControlRoomRun, type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader } from './page-loader.svelte.js';
-  import { plural, scopeContextLabel } from '../work/scope-sync.js';
+  import { plural, scopeContextLabel } from '../slices/workbench/scope-sync.js';
   import PiecesBar from './PiecesBar.svelte';
   import { stopRun } from './run-api.js';
 

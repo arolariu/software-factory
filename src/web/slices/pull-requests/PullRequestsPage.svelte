@@ -1,6 +1,6 @@
 <script module lang="ts">
-  import type { ApiDto } from '../../shared/api/schemas.js';
-  import { defineQueue } from '../shell/context.js';
+  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import { defineQueue } from '../../shell/context.js';
 
   type PullRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
   const usePullQueue = defineQueue<{
@@ -10,25 +10,32 @@
 </script>
 
 <script lang="ts">
-  import { readPortal, requestVersion } from '../shell/http/client.js';
   import {
     formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
-  } from '../runs/control-room-client.js';
-  import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import Coverage from '../shell/ui/Coverage.svelte';
-  import { useShell } from '../shell/context.js';
-  import { icons } from '../shell/ui/icons.js';
-  import When from '../shell/ui/When.svelte';
-  import { listKeys } from '../shell/ui/keys.js';
-  import { runStatus } from '../shell/ui/status-families.js';
-  import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
-  import StatusChip from '../shell/ui/StatusChip.svelte';
-  import type { Status } from '../shell/ui/status-families.js';
-  import { trackAction } from '../shell/telemetry/actions.js';
+  } from '../../runs/control-room-client.js';
+  import { createPageLoader } from '../../runs/page-loader.svelte.js';
+  import { useShell } from '../../shell/context.js';
+  import { readPortal, requestVersion } from '../../shell/http/client.js';
+  import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
+  import { trackAction } from '../../shell/telemetry/actions.js';
+  import Coverage from '../../shell/ui/Coverage.svelte';
+  import { icons } from '../../shell/ui/icons.js';
+  import { listKeys } from '../../shell/ui/keys.js';
+  import StatusChip from '../../shell/ui/StatusChip.svelte';
+  import { runStatus, type Status } from '../../shell/ui/status-families.js';
+  import When from '../../shell/ui/When.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type TruncatedSnapshot,
-  } from './scope-sync.js';
+  } from '../workbench/scope-sync.js';
+  import {
+    ACTIVE_PULL_REQUEST_STATUS_FILTERS,
+    CLOSED_PULL_REQUEST_STATUS_FILTERS,
+    PULL_REQUEST_CHECK_FILTERS,
+    PULL_REQUEST_ORIGIN_LABELS,
+    PULL_REQUEST_RUNS_OVERVIEW_RANGE,
+    PULL_REQUESTS_POLL_MS,
+  } from './constants.js';
 
   interface ScopedPull { connection: Connection; item: PullRow }
   interface PullsData {
@@ -44,7 +51,7 @@
   const shell = useShell();
   const uid = $props.id();
   const runReads = requestVersion();
-  const origins: Record<PullRow['origin'], string> = { factory: 'Factory', mine: 'Mine', other: 'Others', unknown: 'Unknown' };
+  const origins = PULL_REQUEST_ORIGIN_LABELS;
 
   const { saved, remember } = usePullQueue(() => ({
     stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey,
@@ -77,7 +84,7 @@
     const ticket = runReads.next();
     runs.length = 0;
     runRead = 'Loading';
-    runsRead = readRunsOverview('10y', signal).then((overview) => {
+    runsRead = readRunsOverview(PULL_REQUEST_RUNS_OVERVIEW_RANGE, signal).then((overview) => {
       if (runReads.current(ticket) && !signal.aborted) {
         runs.splice(0, runs.length, ...overview.runs);
         runRead = 'No run';
@@ -111,7 +118,7 @@
     'Pull requests could not be loaded. Try again.',
     {
       watchScope: true,
-      pollMs: 4_000,
+      pollMs: PULL_REQUESTS_POLL_MS,
       pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
       onBeforeLoad: () => {
         expandedKey = reopen ?? null;
@@ -318,7 +325,7 @@
       {#if filtersOpen || prFilter}
         <select aria-label="PR status" bind:value={prFilter}>
           <option value="">Any PR status</option>
-          {#each stateFilter === 'active' ? ['Open', 'Draft'] : ['Merged', 'Closed'] as status}
+          {#each stateFilter === 'active' ? ACTIVE_PULL_REQUEST_STATUS_FILTERS : CLOSED_PULL_REQUEST_STATUS_FILTERS as status}
             <option>{status}</option>
           {/each}
         </select>
@@ -332,7 +339,7 @@
       {#if filtersOpen || checkFilter}
         <select aria-label="Recorded checks" bind:value={checkFilter}>
           <option value="">Any checks</option>
-          {#each ['Failed', 'Pending', 'Passed', 'Unknown'] as check}<option>{check}</option>{/each}
+          {#each PULL_REQUEST_CHECK_FILTERS as check}<option>{check}</option>{/each}
         </select>
       {/if}
       {#if filtering}<button class="quiet-action" type="button" onclick={clearFilters}>Clear filters</button>{/if}

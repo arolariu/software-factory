@@ -16,7 +16,7 @@
   import { workModeText } from '../../runs/labels.js';
   import { listKeys } from '../../shell/ui/keys.js';
   import PiecesBar from '../../runs/PiecesBar.svelte';
-  import { plural, scopeContextLabel } from '../../work/scope-sync.js';
+  import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { useShell } from '../../shell/context.js';
   import { icons } from '../../shell/ui/icons.js';

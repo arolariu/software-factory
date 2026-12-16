@@ -57,7 +57,7 @@
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
     type Connection, type SnapshotFailure, type SyncConnectionsResult, type TruncatedSnapshot,
-  } from './scope-sync.js';
+  } from '../slices/workbench/scope-sync.js';
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }

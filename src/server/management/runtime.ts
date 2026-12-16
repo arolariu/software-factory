@@ -38,7 +38,7 @@ import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import type { TrialTarget } from '../tasks/github-cloud-admission.js';
 import {
   defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
-} from '../repositories/sync.js';
+} from '../slices/repositories/sync.js';
 
 export { assertManagementData, managementOrigin, ManagementVaultError, OwnerAppError };
 

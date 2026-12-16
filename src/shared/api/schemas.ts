@@ -20,7 +20,6 @@ import {
   EmptySchema,
   HealthSchema,
   id,
-  listOf as list,
   names,
   nullable,
   page,
@@ -61,12 +60,26 @@ import {
   MeResponse,
   ProviderPathParams,
 } from '../slices/identity/schemas.js';
+import {
+  PullRequestsQuery,
+  PullRequestsResponse,
+} from '../slices/pull-requests/schemas.js';
+import {
+  AccessCheckRequest,
+  ConfirmedRequest,
+  ConnectionsResponse,
+  OperationAcceptedResponse,
+  OperationResponse,
+  SyncRequestSchema,
+} from '../slices/repositories/schemas.js';
 
 export { OPAQUE_ID_SEGMENT, opaqueIdSegment } from '../core/opaque-id.js';
 export * from '../core/schemas.js';
 export * from '../core/telemetry-schemas.js';
 export * from '../slices/identity/schemas.js';
 export { ArtifactBranchStatus, NullableArtifactBranchStatus } from '../slices/artifacts/schemas.js';
+export * from '../slices/pull-requests/schemas.js';
+export * from '../slices/repositories/schemas.js';
 export * from './job-schemas.js';
 
 const object = strictObject;
@@ -481,7 +494,7 @@ const runActivity = object({
 
 export const ApiSchemas = {
   empty: EmptySchema,
-  syncRequest: object({ trigger: Type.Optional(names('manual', 'automatic')) }),
+  syncRequest: SyncRequestSchema,
   problem: ApiProblemSchema,
   byId: ByIdParams,
   byKey: ByKeyParams,
@@ -491,7 +504,7 @@ export const ApiSchemas = {
   issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
   issueCreateOptionsQuery: object({ page: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{0,5}$' })) }),
-  prQuery: object({ state: names('active', 'closed'), ...pagination }),
+  prQuery: PullRequestsQuery,
   taskQuery: object({ state: Type.Literal('active'), ...pagination }),
   optionsQuery: object({ copilotAccountId: Type.Optional(id), includeModels: Type.Optional(Type.Literal('1')) }),
   callbackQuery: CallbackQuery,
@@ -506,35 +519,16 @@ export const ApiSchemas = {
   copilotCatalog: CopilotCatalogResponse,
   copilotDefault: CopilotDefaultRequest,
   artifactBranchStatus,
-  connections: list(object({
-    id, repoId: id, name: nonempty, provider, host: nonempty, repositoryUrl: url, accountLabel: nonempty,
-    state: names('connected', 'needs_auth', 'removing'), access: names('checked', 'unchecked', 'denied'),
-    artifactBranch: Type.Optional(nullable(artifactBranchStatus)),
-  })),
-  accessCheck: object({ connectionId: Type.Optional(id) }),
+  connections: ConnectionsResponse,
+  accessCheck: AccessCheckRequest,
   issues: snapshot(issueRow),
   issue: object({
     issue: issueRow, description: bodyText, edit: issueEdit, fields: Type.Array(object({ label: text, value: text })),
     related: Type.Array(object({ label: text, url })),
     comments: page(object({ id, author: nullable(person), createdAt: at, body: bodyText })),
   }),
-  pullRequests: snapshot(object({
-    key: id, title: text, url, sourceBranch: nonempty, targetBranch: nonempty, state: names('active', 'merged', 'closed'),
-    draft: Type.Boolean(), author: nullable(person), origin: names('mine', 'other', 'factory', 'unknown'),
-    session: nullable(Type.Union([
-      object({ kind: Type.Literal('github_cloud'), url }),
-      object({ kind: Type.Literal('ado_worktree'), id }),
-    ])),
-  })),
-  operation: object({
-    id, kind: names('sync_connection', 'remove_connection', 'task_input', 'archive_task', 'plan_decision', 'run_action', 'stop_run'),
-    state: names('queued', 'running', 'completed', 'partial', 'failed', 'needs_recovery'),
-    problemCode: nullable(reasonCode),
-    sources: Type.Optional(Type.Array(object({
-      name: names('work_items', 'pull_requests', 'sessions'),
-      state: names('pending', 'updated', 'unchanged', 'failed', 'unavailable'),
-    }))),
-  }),
+  pullRequests: PullRequestsResponse,
+  operation: OperationResponse,
   tasks: page(task),
   activeSessions: object({
     repositories: Type.Array(object({ id, name: nonempty, provider })),
@@ -591,7 +585,7 @@ export const ApiSchemas = {
     object({ requestId: id, kind: Type.Literal('context'), text: nonempty }),
     object({ requestId: id, kind: Type.Literal('answer'), questionId: id, text: nonempty }),
   ]),
-  confirmed: object({ confirmed: Type.Literal(true) }),
+  confirmed: ConfirmedRequest,
   closeIssue: object({ confirmed: Type.Literal(true), expectedRevision: Type.Optional(id) }),
   createIssue: object({
     title: Type.String({ minLength: 1, maxLength: 256 }),
@@ -648,7 +642,7 @@ export const ApiSchemas = {
   issueCreated: object({ issue: issueRow, description: bodyText }),
   issueUpdated: object({ issue: issueRow }),
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
-  operationAccepted: object({ operationId: id }),
+  operationAccepted: OperationAcceptedResponse,
   issueClosed: object({ issue: object({ ...issueRow.properties, state: Type.Literal('closed') }) }),
   runOptionsQuery: object({ copilotAccountId: Type.Optional(id) }),
   runOptions: object({
@@ -942,4 +936,3 @@ export const ApiSchemas = {
 export type ApiDto<K extends keyof typeof ApiSchemas> = Static<(typeof ApiSchemas)[K]>;
 export type ActiveSessionSummary = ApiDto<'activeSessions'>;
 export type StartTask = ApiDto<'startTask'>;
-export type OperationView = ApiDto<'operation'>;

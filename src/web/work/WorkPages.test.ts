@@ -7,7 +7,7 @@ import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../shared/attachm
 import { shellContext } from '../shell/context.js';
 import AppShell from '../shell/AppShell.svelte';
 import IssuesPage from './IssuesPage.svelte';
-import PullRequestsPage from './PullRequestsPage.svelte';
+import PullRequestsPage from '../slices/pull-requests/PullRequestsPage.svelte';
 import '../portal.css';
 
 let target: HTMLDivElement;

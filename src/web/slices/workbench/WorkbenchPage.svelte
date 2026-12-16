@@ -2,20 +2,29 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import type { ApiDto } from '../shared/api/schemas.js';
-  import { safeMarkdown, sanitizeHtml } from './shell/ui/markdown.js';
-  import { accessProblem, problemCode, readPortal, requestVersion } from './shell/http/client.js';
-  import When from './shell/ui/When.svelte';
-  import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
-  import ActiveRuns from './runs/ActiveRuns.svelte';
-  import { reasonText } from './runs/labels.js';
-  import RunLaunch from './runs/RunLaunch.svelte';
-  import { readRuns } from './runs/run-api.js';
-  import { useShell } from './shell/context.js';
-  import { listKeys } from './shell/ui/keys.js';
-  import PageHeader from './shell/layout/PageHeader.svelte';
-  import { viewTitles } from './shell/routing/routes.js';
-  import { trackAction } from './shell/telemetry/actions.js';
+  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import IssueTaskLaunch, { type StartAttempt } from '../../IssueTaskLaunch.svelte';
+  import ActiveRuns from '../../runs/ActiveRuns.svelte';
+  import { reasonText } from '../../runs/labels.js';
+  import RunLaunch from '../../runs/RunLaunch.svelte';
+  import { readRuns } from '../../runs/run-api.js';
+  import { LAST_WORKBENCH_STORAGE_KEY } from '../../shell/constants.js';
+  import { useShell } from '../../shell/context.js';
+  import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
+  import PageHeader from '../../shell/layout/PageHeader.svelte';
+  import { viewTitles } from '../../shell/routing/routes.js';
+  import { trackAction } from '../../shell/telemetry/actions.js';
+  import { listKeys } from '../../shell/ui/keys.js';
+  import { safeMarkdown, sanitizeHtml } from '../../shell/ui/markdown.js';
+  import When from '../../shell/ui/When.svelte';
+  import {
+    WORKBENCH_PR_ORIGIN_LABELS,
+    WORKBENCH_PROBLEM_MESSAGES,
+    WORKBENCH_RUN_CONFLICT_CODES,
+    WORKBENCH_SYNC_MAX_ATTEMPTS,
+    WORKBENCH_SYNC_POLL_MS,
+    WORKBENCH_SYNC_STATE_NOTES,
+  } from './constants.js';
 
   type Connection = ApiDto<'connections'>['items'][number];
   type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
@@ -31,7 +40,7 @@
   const filter = $derived(closed ? 'closed' : kind === 'issues' ? 'open' : 'active');
   const repoPath = (id: string) => `/connections/${encodeURIComponent(id)}`;
   const runPath = (id: string, runId: string) => `${repoPath(id)}/runs?${new URLSearchParams({ run: runId })}`;
-  const runCodes = new Set(['RUN_ALREADY_ACTIVE', 'PIECE_OF_ACTIVE_RUN']);
+  const runCodes = WORKBENCH_RUN_CONFLICT_CODES;
   const uid = $props.id();
   let repos = $state<Connection[]>([]);
   let selected = $state<Connection>();
@@ -50,9 +59,9 @@
   let syncing = $state(false);
   const detailVersion = requestVersion();
   const listVersion = requestVersion();
-  const syncPollMs = 1_000;
+  const syncPollMs = WORKBENCH_SYNC_POLL_MS;
   const viewVersion = requestVersion();
-  const origins: Record<string, string> = { mine: 'Mine', other: 'Others', factory: 'Factory', unknown: 'Unknown origin' };
+  const origins = WORKBENCH_PR_ORIGIN_LABELS;
   const lifetime = new AbortController();
   let syncPoll: ReturnType<typeof setTimeout> | undefined;
   const shell = useShell();
@@ -74,16 +83,8 @@
     }
     return () => shell.reportFreshness(null);
   });
-  const problems: Record<string, string> = {
-    AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
-    ACCESS_DENIED: 'Repository access was denied. Reconnect it in Settings.',
-    ACCESS_UNVERIFIED: 'Repository access could not be verified. Try Sync to check it again.',
-    SNAPSHOT_CHANGED: 'The snapshot changed. Refresh the list to continue.',
-  };
-  const syncStates: Record<string, string> = {
-    completed: 'Sync complete.', partial: 'Sync partially completed. Check each list for freshness.',
-    failed: 'Sync failed. Try again or check repository access.', needs_recovery: 'Sync needs recovery. Try again later.',
-  };
+  const problems = WORKBENCH_PROBLEM_MESSAGES;
+  const syncStates = WORKBENCH_SYNC_STATE_NOTES;
 
   function read<T>(url: string, init?: RequestInit, traceContext?: Context): Promise<T> {
     return readPortal<T>(url, lifetime.signal, init, traceContext);
@@ -198,7 +199,7 @@
   }
 
   function rememberView(url: URL) {
-    if (url.pathname.startsWith('/connections/')) sessionStorage.setItem('factory.last-workbench', `${url.pathname}${url.search}`);
+    if (url.pathname.startsWith('/connections/')) sessionStorage.setItem(LAST_WORKBENCH_STORAGE_KEY, `${url.pathname}${url.search}`);
   }
 
   function navigate(event: MouseEvent) {
@@ -222,7 +223,7 @@
 
   onMount(() => {
     const id = view.id;
-    if (id) sessionStorage.setItem('factory.last-workbench', `/connections/${id}/${kind}?state=${filter}`);
+    if (id) sessionStorage.setItem(LAST_WORKBENCH_STORAGE_KEY, `/connections/${id}/${kind}?state=${filter}`);
     void run(async () => {
       repos = (await read<ApiDto<'connections'>>('/api/connections')).items;
       selectView();
@@ -274,7 +275,7 @@
         const { operationId } = await read<ApiDto<'operationAccepted'>>(`/api${repoPath(repo.id)}/sync`, {
           method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
         }, ctx);
-        for (let attempt = 0; attempt < 30; attempt++) {
+        for (let attempt = 0; attempt < WORKBENCH_SYNC_MAX_ATTEMPTS; attempt++) {
           const operation = await read<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`, undefined, ctx);
           const note = syncStates[operation.state];
           if (note) {
@@ -282,7 +283,7 @@
             if (selected?.id === repo.id) await run(() => list(repo), repo);
             return;
           }
-          await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+          await new Promise<void>((resolve) => setTimeout(resolve, WORKBENCH_SYNC_POLL_MS));
           lifetime.signal.throwIfAborted();
         }
         syncNotes.set(repo.id, 'Sync is still running. Refresh the list to check for new records.');

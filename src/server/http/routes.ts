@@ -19,6 +19,8 @@ import {
 } from '../runs/activity/types.js';
 import { registerArtifactRoutes } from '../slices/artifacts/routes.js';
 import { registerIdentityRoutes } from '../slices/identity/routes.js';
+import { registerPullRequestRoutes } from '../slices/pull-requests/routes.js';
+import { registerRepositoryRoutes } from '../slices/repositories/routes.js';
 import { logEvent } from '../telemetry/logger.js';
 
 const cookieName = 'factory_session';
@@ -126,6 +128,36 @@ export function registerPortalRoutes(
       : undefined,
     guards,
   });
+  registerRepositoryRoutes(app, {
+    repositories: options
+      ? {
+          connections: (principal) => options.modules.repositories.connections(principal),
+          checkAccess: (principal, connectionId) =>
+            options.modules.repositories.checkAccess(principal, connectionId),
+          sync: (principal, connectionId, syncOptions) =>
+            syncOptions !== undefined
+              ? options.modules.operations.sync(principal, connectionId, syncOptions)
+              : options.modules.operations.sync(principal, connectionId),
+          read: (principal, operationId) => options.modules.operations.read(principal, operationId),
+          authorizeRemove: (principal, connectionId) =>
+            options.modules.operations.authorizeEffect(principal, {
+              kind: 'remove',
+              connectionId,
+            }),
+          remove: (principal, connectionId) => options.modules.operations.remove(principal, connectionId),
+        }
+      : undefined,
+    guards,
+  });
+  registerPullRequestRoutes(app, {
+    pullRequests: options
+      ? {
+          pullRequests: (principal, connectionId, query) =>
+            options.modules.repositories.pullRequests(principal, connectionId, query),
+        }
+      : undefined,
+    guards,
+  });
   function modules(): PortalModules {
     if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
     return options.modules;
@@ -194,7 +226,6 @@ export function registerPortalRoutes(
     });
   }
 
-  read('/api/connections', {}, 'connections', (m, p) => m.repositories.connections(p));
   read('/api/connections/:id/issues', { params: 'byId', querystring: 'issueQuery' }, 'issues',
     (m, p, r) => m.repositories.issues(p, r.params.id, r.query));
   read('/api/connections/:id/issue-create-options', { params: 'byId', querystring: 'issueCreateOptionsQuery' }, 'issueCreateOptions', (m, p, r) => {
@@ -203,9 +234,6 @@ export function registerPortalRoutes(
   });
   read('/api/connections/:id/issues/:key', { params: 'byKey', querystring: 'issueDetailQuery' }, 'issue',
     (m, p, r) => m.repositories.issue(p, r.params.id, r.params.key, r.query));
-  read('/api/connections/:id/pull-requests', { params: 'byId', querystring: 'prQuery' }, 'pullRequests',
-    (m, p, r) => m.repositories.pullRequests(p, r.params.id, r.query));
-  read('/api/operations/:id', { params: 'byId' }, 'operation', (m, p, r) => m.operations.read(p, r.params.id));
   read('/api/connections/:id/tasks', { params: 'byId', querystring: 'taskQuery' }, 'tasks',
     (m, p, r) => m.tasks.tasks(p, r.params.id, r.query));
   read('/api/active-sessions', {}, 'activeSessions', (m, p) => m.tasks.activeSessions(p));
@@ -546,17 +574,6 @@ export function registerPortalRoutes(
     },
   });
 
-  route('POST', '/api/connections/:id/sync', { params: 'byId', body: 'syncRequest' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const result = request.body.trigger === 'automatic'
-      ? await ports.operations.sync(principal, request.params.id, { provisionArtifactBranch: false })
-      : await ports.operations.sync(principal, request.params.id);
-    return accepted(reply, 'operations', result);
-  });
-  route('POST', '/api/access-checks', { body: 'accessCheck' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    return json(reply, s.connections, await ports.repositories.checkAccess(principal, request.body.connectionId ?? null));
-  });
   route('POST', '/api/connections/:id/tasks', { params: 'byId', body: 'startTask' }, async (request, reply) => {
     const connectionId = request.params.id;
     const { principal, ports } = await command(request, { kind: 'start', connectionId, input: request.body });
@@ -576,11 +593,6 @@ export function registerPortalRoutes(
     const { principal, ports } = await command(request);
     if (!ports.tasks.recordCloudOutcome) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return json(reply, s.recordedCloudOutcome, await ports.tasks.recordCloudOutcome(principal, request.params.id, request.body));
-  });
-  route('POST', '/api/connections/:id/remove', { params: 'byId', body: 'confirmed' }, async (request, reply) => {
-    const connectionId = request.params.id;
-    const { principal, ports } = await command(request, { kind: 'remove', connectionId });
-    return accepted(reply, 'operations', await ports.operations.remove(principal, connectionId));
   });
   app.route<{ Params: ApiDto<'byId'>; Body: AttachmentUploadRequest }>({
     method: 'POST', url: '/api/connections/:id/attachments',

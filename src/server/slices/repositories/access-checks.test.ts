@@ -3,10 +3,10 @@ import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } f
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { expect, it, vi } from 'vitest';
-import type { ApiDto } from '../../shared/api/schemas.js';
-import type { Requester } from '../http/portal-modules.js';
-import { ApiFailure } from '../http/problems.js';
-import { startBackendTelemetry } from '../telemetry/sdk.js';
+import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { Requester } from '../../../shared/core/types.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 import { createAccessChecks } from './access-checks.js';
 import type { RepositoryAccess } from './provider.js';
 

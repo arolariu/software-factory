@@ -6,10 +6,11 @@ import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } f
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ApiFailure } from '../http/problems.js';
-import { migrate } from '../persistence/migrations.js';
-import { openDatabase } from '../persistence/open.js';
-import { startBackendTelemetry } from '../telemetry/sdk.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { migrate } from '../../core/persistence/migrations.js';
+import { openDatabase } from '../../core/persistence/open.js';
+import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
+import { createIssueUpdates } from '../../repositories/issue-updates.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, parseRepositoryAutoSyncPolicy,
   type RepositoryAutoSyncPolicy,
@@ -217,6 +218,7 @@ function service(provider = () => ({
     db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync,
     access: { resolve, readGrant, verify, deny, recordVerification },
     provider,
+    issueUpdates: createIssueUpdates(db, () => clock),
   });
 }
 
@@ -773,11 +775,20 @@ it('omits obsolete checks from cached pull requests written before the schema ch
       })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
     }
 
-    // Provider without edit capabilities rejects with CAPABILITY_UNAVAILABLE.
+    // Provider without edit capabilities (or omitted issueUpdates port) rejects with CAPABILITY_UNAVAILABLE.
+    const noLedgerApi = createRepositoryService({
+      db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync: defaultRepositoryAutoSyncPolicy,
+      access: { resolve, readGrant, verify, deny, recordVerification },
+      provider: () => ({ issues, pullRequests, issue }),
+    });
+    await expect(noLedgerApi.updateIssue(requester, 'conn', '1', {
+      requestId: 'r-no-ledger', expectedRevision: 'rev-1', changes: { title: 'X' },
+    })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
     const readOnlyApi = createRepositoryService({
       db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync: defaultRepositoryAutoSyncPolicy,
       access: { resolve, readGrant, verify, deny, recordVerification },
       provider: () => ({ issues, pullRequests, issue }),
+      issueUpdates: createIssueUpdates(db, () => clock),
     });
     await expect(readOnlyApi.updateIssue(requester, 'conn', '1', {
       requestId: 'r-ro', expectedRevision: 'rev-1', changes: { title: 'X' },
@@ -910,6 +921,7 @@ it('persists explicit artifact-branch provisioning intent across restart recover
       findUpdatedWorkItem: async () => null,
     }),
     artifactBranchHooks: { inspect, ensure },
+    issueUpdates: createIssueUpdates(db, () => clock),
   });
 
   // 1. Sync queued by updateIssue (no artifact_branches row) must NOT call ensure.
@@ -946,7 +958,7 @@ it('persists explicit artifact-branch provisioning intent across restart recover
 });
 
 it('annotates synced issues with createdInFactory from work_item_metadata', async () => {
-  const { createMetadataStore } = await import('../slices/artifacts/module.js');
+  const { createMetadataStore } = await import('../artifacts/module.js');
   const metadata = createMetadataStore(db, () => clock);
   metadata.upsertWorkItem({
     connectionId: 'conn',

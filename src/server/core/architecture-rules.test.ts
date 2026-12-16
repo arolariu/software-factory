@@ -345,6 +345,43 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/server/slices/artifacts/metadata-sync/service.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/artifacts/module.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/artifacts/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/repositories/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/repositories/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/types.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/provider.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/cursors.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/client.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/github.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/azure-devops.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/adapters.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/access-checks.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/sync.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/documentation/github-documentation.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/documentation/selection.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/repositories/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/pull-requests/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/pull-requests/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/pull-requests/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/pull-requests/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/pull-requests/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/PullRequestsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/scope-sync.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/WorkbenchPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/sync.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/access-checks.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/adapters.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/github.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/azure-devops.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/github-documentation.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/documentation-selection.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/issue-updates.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/Workbench.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/PullRequestsPage.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/scope-sync.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-attachments.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-branch-store.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-effects.ts'))).toBe(false);
@@ -409,6 +446,12 @@ describe('scanArchitectureViolations', () => {
         'src/server/slices/mcp-gateway',
         'src/shared/slices/artifacts',
         'src/server/slices/artifacts',
+        'src/shared/slices/repositories',
+        'src/server/slices/repositories',
+        'src/shared/slices/pull-requests',
+        'src/server/slices/pull-requests',
+        'src/web/slices/pull-requests',
+        'src/web/slices/workbench',
       ],
     })).toEqual([]);
   });

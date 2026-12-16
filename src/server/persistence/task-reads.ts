@@ -3,7 +3,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import { createCursorCodec } from '../repositories/cursors.js';
+import { createCursorCodec } from '../slices/repositories/cursors.js';
 import { verifiedCloudSessionUrl } from '../tasks/cloud-session-link.js';
 
 type Summary = ApiDto<'activeSessions'>;

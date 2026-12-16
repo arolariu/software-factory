@@ -29,7 +29,7 @@ import {
 } from './work-item-draft.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
-vi.mock('../repositories/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
+vi.mock('../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
 const origin = 'https://factory.example';
 
@@ -556,8 +556,8 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       };
       return responses[path] ? Response.json(responses[path]) : new Response(null, { status: 404 });
     };
-    const { createGitHubDocumentation } = await vi.importActual<typeof import('../repositories/github-documentation.js')>(
-      '../repositories/github-documentation.js');
+    const { createGitHubDocumentation } = await vi.importActual<typeof import('../slices/repositories/documentation/github-documentation.js')>(
+      '../slices/repositories/documentation/github-documentation.js');
     const source = createGitHubDocumentation({ fetcher });
     documentation.index.mockImplementation((repository: Parameters<typeof source.index>[0], token: string, signal?: AbortSignal) =>
       source.index(repository, token, signal));

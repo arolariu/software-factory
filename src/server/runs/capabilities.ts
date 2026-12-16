@@ -5,7 +5,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
 import type { NewRun, RunDefaults } from '../persistence/run-store.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryAccess } from '../slices/repositories/provider.js';
 import { probeGit as defaultProbeGit, type GitProbeResult } from './factory-managed/git-exec.js';
 import { marker } from './instructions.js';
 import { modelFamily, pickReviewer } from './models.js';

@@ -10,7 +10,7 @@
   import { agentStatus, pieceStatus, reasonStatus, runStatus } from '../shell/ui/status-families.js';
   import StatusChip from '../shell/ui/StatusChip.svelte';
   import { trackAction } from '../shell/telemetry/actions.js';
-  import { plural } from '../work/scope-sync.js';
+  import { plural } from '../slices/workbench/scope-sync.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
   import {
     formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, type RunDetail,

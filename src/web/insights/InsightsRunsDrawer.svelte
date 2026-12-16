@@ -3,7 +3,7 @@
   import { modelProvider, type CostBucketId } from '../../shared/analytics.js';
   import PaneDivider from '../shell/layout/PaneDivider.svelte';
   import { keyboardScroll } from '../shell/ui/keys.js';
-  import { plural } from '../work/scope-sync.js';
+  import { plural } from '../slices/workbench/scope-sync.js';
   import { trackAction } from '../shell/telemetry/actions.js';
   import {
     formatCredits,

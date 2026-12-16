@@ -2,7 +2,7 @@ import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiFailure } from '../../http/problems.js';
 import { publicHttpsUrl } from '../../provider-http.js';
-import { numeric } from '../../repositories/client.js';
+import { numeric } from '../../slices/repositories/client.js';
 import { maxLiveFiles, previewBlob, previewPatch, reviewedFile } from '../pull-file.js';
 import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile, PullInfo } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from './rest.js';

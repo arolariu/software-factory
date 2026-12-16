@@ -19,7 +19,7 @@
   import PageHeader from '../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../shell/telemetry/actions.js';
-  import { scopeContextLabel } from '../work/scope-sync.js';
+  import { scopeContextLabel } from '../slices/workbench/scope-sync.js';
   import InsightsAnalytics from './InsightsAnalytics.svelte';
   import InsightsRunsDrawer from './InsightsRunsDrawer.svelte';
   import {

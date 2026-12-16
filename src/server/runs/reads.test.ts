@@ -8,7 +8,7 @@ import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from '../persistence/run-store.js';
-import { createCursorCodec } from '../repositories/cursors.js';
+import { createCursorCodec } from '../slices/repositories/cursors.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
 import { createRunReads } from './reads.js';

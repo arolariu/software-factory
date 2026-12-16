@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createGitHubDocumentation } from './github-documentation.js';
-import { selectRepositoryDocumentation } from './documentation-selection.js';
+import { selectRepositoryDocumentation } from './selection.js';
 
 const source = { connectionId: 'connection', repositoryId: '123', host: 'github.com' };
 const root = '1'.repeat(40);

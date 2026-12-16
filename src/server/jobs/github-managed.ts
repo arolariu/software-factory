@@ -5,7 +5,7 @@ import {
 } from '../../shared/jobs-schema.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryAccess } from '../slices/repositories/provider.js';
 import { isCopilotLogin } from '../runs/evidence.js';
 import { createAgentTasks } from '../runs/github/agent-tasks.js';
 import { createGitHubPort } from '../runs/github/github-port.js';

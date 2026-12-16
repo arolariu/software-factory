@@ -1,9 +1,18 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import Workbench from './Workbench.svelte';
-import { shellContext } from './shell/context.js';
-import './portal.css';
+import type {
+  BrowserIngestRecord,
+  TelemetryConfigResponse,
+} from '../../../shared/core/telemetry-schemas.js';
+import { shellContext } from '../../shell/context.js';
+import {
+  getBrowserTelemetry,
+  initBrowserTelemetry,
+  type BrowserTelemetryHandle,
+} from '../../shell/telemetry/bootstrap/bootstrap.js';
+import Workbench from './WorkbenchPage.svelte';
+import '../../portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -20,6 +29,8 @@ beforeEach(() => {
 afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
+  const stray = getBrowserTelemetry();
+  if (stray) await stray.shutdown();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
@@ -1221,4 +1232,106 @@ it('handles network errors, connection-level access denials, cross-repo attempt 
   await page.getByRole('link', { name: 'Factory' }).click();
   await press('Document startup');
   await expect.element(page.getByRole('button', { name: 'Retry start' })).toBeVisible();
+});
+
+it('wraps Workbench repo sync in ui.action.work.repo_sync linked to POST /api/connections/:id/sync', async () => {
+  const telemetryConfig: TelemetryConfigResponse = {
+    enabled: true,
+    serviceName: 'software-factory-web',
+    serviceVersion: '0.1.0',
+    deploymentEnvironment: 'test',
+    samplingRatio: 1,
+    ingestPath: '/api/telemetry/ingest',
+    flushIntervalMs: 60_000,
+  };
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/telemetry/config') return Response.json(telemetryConfig);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-sync' });
+    if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+    if (url === '/api/connections') {
+      return Response.json({
+        items: [
+          {
+            id: 'conn-1',
+            repoId: 'repo-1',
+            name: 'secret-owner/secret-repo',
+            provider: 'github',
+            host: 'github.com',
+            repositoryUrl: 'https://github.com/secret-owner/secret-repo',
+            accountLabel: 'owner',
+            state: 'connected',
+            access: 'checked',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('/api/connections/conn-1/runs')) {
+      return Response.json({ items: [], nextCursor: null });
+    }
+    if (url.startsWith('/api/connections/conn-1/issues')) {
+      return Response.json({
+        items: [],
+        nextCursor: null,
+        freshness: 'fresh',
+        fetchedAt: '2026-12-13T10:00:00.000Z',
+      });
+    }
+    if (url === '/api/connections/conn-1/sync' && init?.method === 'POST') {
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    if (url === '/api/operations/op-1') {
+      return Response.json({ operationId: 'op-1', state: 'completed' });
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const handle: BrowserTelemetryHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+  await handle.ready;
+
+  app = mount(Workbench, {
+    target,
+    context: shellContext({ scope: null, scopeName: null }),
+  });
+  const syncBtn = page.getByRole('button', { name: 'Sync', exact: true });
+  await expect.element(syncBtn).toBeEnabled();
+  await syncBtn.click();
+  await vi.waitFor(() => {
+    expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/operations/op-1')).toBe(true);
+  });
+  await expect.element(syncBtn).toBeEnabled();
+
+  await handle.flush();
+  const records: BrowserIngestRecord[] = fetchMock.mock.calls
+    .filter(
+      ([url, init]) =>
+        String(url) === '/api/telemetry/ingest' &&
+        (init as RequestInit | undefined)?.method === 'POST',
+    )
+    .flatMap(([, rawInit]) => {
+      const body = JSON.parse(String((rawInit as RequestInit | undefined)?.body ?? '{}')) as {
+        records?: BrowserIngestRecord[];
+      };
+      return body.records ?? [];
+    });
+
+  const actionSpan = records.find(
+    (r) => r.signal === 'trace' && r.name === 'ui.action.work.repo_sync',
+  );
+  expect(actionSpan).toBeDefined();
+  if (actionSpan?.signal === 'trace') {
+    expect(actionSpan.attrs['connection.id']).toBe('conn-1');
+    const childSync = records.find(
+      (r) =>
+        r.signal === 'trace' &&
+        r.name === 'ui.http.request' &&
+        r.attrs['http.request.method'] === 'POST' &&
+        r.attrs['http.route'] === '/api/connections/:id/sync' &&
+        r.traceId === actionSpan.traceId &&
+        r.parentSpanId === actionSpan.spanId,
+    );
+    expect(childSync).toBeDefined();
+  }
+  expect(JSON.stringify(records)).not.toContain('secret-repo');
 });
