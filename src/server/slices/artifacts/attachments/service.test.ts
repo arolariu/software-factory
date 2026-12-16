@@ -5,25 +5,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ARTIFACT_MANIFEST_PATH,
   buildArtifactManifest,
-} from '../../shared/artifacts.js';
+} from '../../../../shared/slices/artifacts/manifest.js';
 import {
   ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_BYTES,
   AttachmentUploadResponse,
   type AttachmentMimeType,
   type AttachmentUploadRequest,
-} from '../../shared/attachments.js';
-import { ApiFailure } from '../http/problems.js';
-import { migrate } from '../persistence/migrations.js';
-import { createArtifactAttachmentService } from './artifact-attachments.js';
-import { createArtifactBranchStore } from './artifact-branch-store.js';
+} from '../../../../shared/slices/artifacts/attachments.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { migrate } from '../../../core/persistence/migrations.js';
+import { createArtifactBranchStore } from '../branch-store.js';
 import {
   ArtifactRequestIdReuseError,
   createArtifactEffectStore,
   type ArtifactEffect,
-} from './artifact-effects.js';
-import { createArtifactGitHubService, type ArtifactGitHubService } from './artifact-github.js';
-import type { RepositoryAccess } from './provider.js';
+} from '../effect-store.js';
+import { createArtifactGitHubService, type ArtifactGitHubService } from '../github/service.js';
+import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
+import { createArtifactAttachmentService } from './service.js';
 
 vi.mock('node:timers/promises', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:timers/promises')>(),

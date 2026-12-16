@@ -17,7 +17,7 @@ import { openManagementRuntime } from '../management/runtime.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import { createArtifactEffectStore } from '../repositories/artifact-effects.js';
+import { createArtifactEffectStore } from '../slices/artifacts/module.js';
 import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
 import { getBranchMetadataSchemaArtifacts } from '../../shared/branch-metadata.js';
 import type { Plan } from '../runs/types.js';

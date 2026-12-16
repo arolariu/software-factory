@@ -11,7 +11,7 @@ import {
 } from '../../../shared/attachments.js';
 import { validateVisualEvidence } from '../../identity/visual-evidence-policy.js';
 import { neutralizeGitHubText } from '../../instructions/primitives.js';
-import { validateAttachmentImage } from '../../repositories/attachment-image-validation.js';
+import { validateAttachmentImage } from '../../slices/artifacts/module.js';
 import { proceed, type EffectsRunner } from '../effects-runner.js';
 import { marker } from '../instructions.js';
 import type { PhaseContext } from '../phase.js';

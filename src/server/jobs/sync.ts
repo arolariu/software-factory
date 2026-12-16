@@ -14,7 +14,7 @@ import {
 } from '../../shared/jobs-schema.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
-import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
+import type { ArtifactGitHubService } from '../slices/artifacts/module.js';
 import { domainOperation } from '../telemetry/domain.js';
 import type { JobStore } from './store.js';
 

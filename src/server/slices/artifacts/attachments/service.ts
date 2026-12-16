@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import Value from 'typebox/value';
+import type { Requester } from '../../../../shared/core/types.js';
 import {
   ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_BYTES,
@@ -10,19 +11,20 @@ import {
   type AttachmentMimeType,
   type AttachmentUploadRequest as UploadInput,
   type AttachmentUploadResponse,
-} from '../../shared/attachments.js';
-import { ApiFailure } from '../http/problems.js';
-import type { Requester } from '../http/portal-modules.js';
+} from '../../../../shared/slices/artifacts/attachments.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { domainOperation } from '../../../core/telemetry/domain.js';
+import { GIT_SHA_40_PATTERN, SHA256_HEX_64_PATTERN } from '../constants.js';
+import type { ArtifactGitHubService } from '../github/types.js';
 import {
   ArtifactRequestIdReuseError,
   type ArtifactEffect,
   type ArtifactEffectStore,
-} from './artifact-effects.js';
-import type { ArtifactGitHubService } from './artifact-github.js';
-import { validateAttachmentImage } from './attachment-image-validation.js';
-import type { RepositoryAccess } from './provider.js';
-import { domainOperation } from '../telemetry/domain.js';
+  type ArtifactRepositoryAccess,
+} from '../types.js';
+import { validateAttachmentImage } from './image-validation.js';
 
+/** Dependencies required to construct {@link createArtifactAttachmentService}. */
 export interface ArtifactAttachmentServiceOptions {
   artifacts: Pick<
     ArtifactGitHubService,
@@ -31,6 +33,7 @@ export interface ArtifactAttachmentServiceOptions {
   effects: Pick<ArtifactEffectStore, 'get' | 'findByKey'>;
 }
 
+/** Domain service managing work-item attachment uploads, rechecks, previews, and batch cancellation. */
 export interface ArtifactAttachmentService {
   upload(requester: Requester, connectionId: string, input: UploadInput): Promise<AttachmentUploadResponse>;
   recheck(requester: Requester, connectionId: string, attachmentId: string): Promise<AttachmentUploadResponse>;
@@ -45,7 +48,7 @@ const attachmentPathPattern = new RegExp(
   `^${ATTACHMENT_DIRECTORY}/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.[a-z]+$`,
 );
 
-const sha40 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const sha40 = (value: unknown): value is string => typeof value === 'string' && GIT_SHA_40_PATTERN.test(value);
 const sha256Hex = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const pathEncode = (path: string) => path.split('/').map(encodeURIComponent).join('/');
 const isAttachmentMimeType = (value: string): value is AttachmentMimeType =>
@@ -97,7 +100,7 @@ function validateUploadInput(input: UploadInput): Buffer {
   return bytes;
 }
 
-function toReceipt(effect: ArtifactEffect, connection: RepositoryAccess): AttachmentUploadResponse {
+function toReceipt(effect: ArtifactEffect, connection: ArtifactRepositoryAccess): AttachmentUploadResponse {
   if (
     effect.namespace !== 'attachments' ||
     !sha40(effect.commitSha) ||
@@ -117,6 +120,7 @@ function toReceipt(effect: ArtifactEffect, connection: RepositoryAccess): Attach
   };
 }
 
+/** Creates the attachment upload, recheck, preview, and cancellation service backed by `ArtifactGitHubService`. */
 export function createArtifactAttachmentService({
   artifacts,
   effects,
@@ -237,7 +241,7 @@ export function createArtifactAttachmentService({
       !Number.isSafeInteger(effect.sizeBytes) ||
       effect.sizeBytes < 1 ||
       effect.sizeBytes > ATTACHMENT_MAX_BYTES ||
-      !/^[a-f0-9]{64}$/.test(effect.contentDigest)
+      !SHA256_HEX_64_PATTERN.test(effect.contentDigest)
     ) {
       throw new ApiFailure('NOT_FOUND');
     }

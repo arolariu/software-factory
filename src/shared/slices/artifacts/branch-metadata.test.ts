@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
-} from './artifacts.js';
+} from './manifest.js';
 import {
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RUN_SNAPSHOT_MAX_BYTES,

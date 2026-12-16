@@ -7,9 +7,9 @@ import {
   AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError, createAttachmentPath,
   sanitizeAttachmentDisplayName, validateAttachmentCount,
   type AttachmentMimeType,
-} from '../../shared/attachments.js';
+} from '../../../../shared/slices/artifacts/attachments.js';
 import { createHash } from 'node:crypto';
-import { validateAttachmentImage } from './attachment-image-validation.js';
+import { validateAttachmentImage } from './image-validation.js';
 
 const fixtures: Record<AttachmentMimeType, Uint8Array> = {
   'image/png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),

@@ -1,6 +1,6 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { migrate } from '../persistence/migrations.js';
+import { migrate } from '../../core/persistence/migrations.js';
 import { createMetadataStore } from './metadata-store.js';
 
 const databases: SQLite.Database[] = [];

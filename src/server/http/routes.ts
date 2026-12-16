@@ -1,6 +1,6 @@
 import { trace } from '@opentelemetry/api';
 import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 'fastify';
-import Type, { type TSchema } from 'typebox';
+import type { TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
 import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
@@ -17,6 +17,7 @@ import {
   type ActivityCategory,
   type ActivityLevelName,
 } from '../runs/activity/types.js';
+import { registerArtifactRoutes } from '../slices/artifacts/routes.js';
 import { registerIdentityRoutes } from '../slices/identity/routes.js';
 import { logEvent } from '../telemetry/logger.js';
 
@@ -112,6 +113,18 @@ export function registerPortalRoutes(
     sseRegistry,
     preSession,
     onRepositoryConnected: options?.modules.repositories.initializeArtifactBranch,
+  });
+  registerArtifactRoutes(app, {
+    artifacts: options
+      ? {
+          getBranch: options.modules.repositories.getArtifactBranch,
+          getDrift: options.modules.repositories.getArtifactBranchDrift,
+          initialize: options.modules.repositories.ensureArtifactBranch,
+          recheck: options.modules.repositories.recheckArtifactBranch,
+          acknowledgeDrift: options.modules.repositories.acknowledgeArtifactBranchDrift,
+        }
+      : undefined,
+    guards,
   });
   function modules(): PortalModules {
     if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
@@ -568,45 +581,6 @@ export function registerPortalRoutes(
     const connectionId = request.params.id;
     const { principal, ports } = await command(request, { kind: 'remove', connectionId });
     return accepted(reply, 'operations', await ports.operations.remove(principal, connectionId));
-  });
-  const nullableArtifactBranchStatus = Type.Union([s.artifactBranchStatus, Type.Null()]);
-  route('GET', '/api/connections/:id/artifacts/branch', { params: 'byId' }, async (request, reply) => {
-    const principal = await requester(request);
-    const getBranch = modules().repositories.getArtifactBranch;
-    if (!getBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    const result = validated<ApiDto<'artifactBranchStatus'> | null>(
-      nullableArtifactBranchStatus,
-      await getBranch(principal, request.params.id),
-    );
-    if (result === null) return reply.type('application/json; charset=utf-8').send('null');
-    return reply.send(result);
-  });
-  route('GET', '/api/connections/:id/artifacts/branch/drift', { params: 'byId', querystring: 'artifactBranchDriftQuery' }, async (request, reply) => {
-    const principal = await requester(request);
-    const getDrift = modules().repositories.getArtifactBranchDrift;
-    if (!getDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    const query: { offset?: number; limit?: number } = {};
-    if (request.query.offset !== undefined) query.offset = Number(request.query.offset);
-    if (request.query.limit !== undefined) query.limit = Number(request.query.limit);
-    const result = Object.keys(query).length > 0
-      ? await getDrift(principal, request.params.id, query)
-      : await getDrift(principal, request.params.id);
-    return json(reply, s.artifactBranchDrift, result);
-  });
-  route('POST', '/api/connections/:id/artifacts/branch/initialize', { params: 'byId', body: 'empty' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    if (!ports.repositories.ensureArtifactBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.artifactBranchStatus, await ports.repositories.ensureArtifactBranch(principal, request.params.id));
-  });
-  route('POST', '/api/connections/:id/artifacts/branch/recheck', { params: 'byId', body: 'empty' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    if (!ports.repositories.recheckArtifactBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.artifactBranchStatus, await ports.repositories.recheckArtifactBranch(principal, request.params.id));
-  });
-  route('POST', '/api/connections/:id/artifacts/branch/acknowledge-drift', { params: 'byId', body: 'empty' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    if (!ports.repositories.acknowledgeArtifactBranchDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.artifactBranchStatus, await ports.repositories.acknowledgeArtifactBranchDrift(principal, request.params.id));
   });
   app.route<{ Params: ApiDto<'byId'>; Body: AttachmentUploadRequest }>({
     method: 'POST', url: '/api/connections/:id/attachments',

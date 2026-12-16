@@ -12,7 +12,7 @@ import { ApiFailure } from '../http/problems.js';
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
-} from '../repositories/artifact-github.js';
+} from '../slices/artifacts/module.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import { domainOperation } from '../telemetry/domain.js';
 import { toJobDto, type JobTargetRepository } from './crud.js';

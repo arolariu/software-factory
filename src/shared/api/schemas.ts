@@ -2,10 +2,12 @@ import Type, { type Static } from 'typebox';
 import {
   analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages, modelProviders,
 } from '../analytics.js';
+import { ATTACHMENT_MAX_COUNT } from '../slices/artifacts/constants.js';
 import {
-  ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
-} from '../artifacts.js';
-import { ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
+  ArtifactBranchDriftQuery,
+  ArtifactBranchDriftResponse,
+  ArtifactBranchStatus as artifactBranchStatus,
+} from '../slices/artifacts/schemas.js';
 import {
   ApiProblemSchema,
   at,
@@ -31,8 +33,6 @@ import {
   urlSchema as url,
 } from '../core/schemas.js';
 import {
-  ArtifactBranchDriftQuery,
-  ArtifactBranchDriftResponse,
   CreateJobRequest,
   DeleteJobRequest,
   DeleteJobResponse,
@@ -66,6 +66,7 @@ export { OPAQUE_ID_SEGMENT, opaqueIdSegment } from '../core/opaque-id.js';
 export * from '../core/schemas.js';
 export * from '../core/telemetry-schemas.js';
 export * from '../slices/identity/schemas.js';
+export { ArtifactBranchStatus, NullableArtifactBranchStatus } from '../slices/artifacts/schemas.js';
 export * from './job-schemas.js';
 
 const object = strictObject;
@@ -368,32 +369,6 @@ const pullFileDigest = Type.String({ pattern: '^[0-9a-f]{64}$' });
 const pullFileContent = Type.Union([
   object({ state: Type.Literal('text'), text: Type.String({ maxLength: 262144 }) }),
   object({ state: Type.Union([Type.Literal('unavailable'), Type.Literal('too_large'), Type.Literal('binary'), Type.Literal('removed')]) }),
-]);
-const artifactBranchStatus = Type.Union([
-  object({
-    connectionId: id,
-    branchName: Type.String({ pattern: `^${ARTIFACT_BRANCH_PREFIX}${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
-    ownerAlias: Type.String({ pattern: `^${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
-    state: names(...artifactBranchStates),
-    reasonCode: nullable(names(...artifactBranchReasons)),
-    rootCommitSha: nullable(gitSha),
-    lastFactoryCommitSha: nullable(gitSha),
-    observedHeadSha: nullable(gitSha),
-    lastVerifiedAt: nullable(at),
-    pendingMetadataCount: Type.Optional(count),
-  }),
-  object({
-    connectionId: id,
-    branchName: Type.Null(),
-    ownerAlias: Type.Null(),
-    state: Type.Literal('needs_recovery'),
-    reasonCode: Type.Literal('OWNER_ALIAS_UNAVAILABLE'),
-    rootCommitSha: Type.Null(),
-    lastFactoryCommitSha: Type.Null(),
-    observedHeadSha: Type.Null(),
-    lastVerifiedAt: nullable(at),
-    pendingMetadataCount: Type.Optional(count),
-  }),
 ]);
 
 const localFailureCategory = names(
@@ -968,4 +943,3 @@ export type ApiDto<K extends keyof typeof ApiSchemas> = Static<(typeof ApiSchema
 export type ActiveSessionSummary = ApiDto<'activeSessions'>;
 export type StartTask = ApiDto<'startTask'>;
 export type OperationView = ApiDto<'operation'>;
-export type ArtifactBranchStatus = ApiDto<'artifactBranchStatus'>;

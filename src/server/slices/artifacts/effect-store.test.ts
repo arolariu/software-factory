@@ -1,15 +1,15 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ARTIFACT_MANIFEST_PATH } from '../../shared/artifacts.js';
-import { ATTACHMENT_MAX_COUNT } from '../../shared/attachments.js';
-import { migrate } from '../persistence/migrations.js';
+import { ARTIFACT_MANIFEST_PATH } from '../../../shared/slices/artifacts/manifest.js';
+import { ATTACHMENT_MAX_COUNT } from '../../../shared/slices/artifacts/attachments.js';
+import { migrate } from '../../core/persistence/migrations.js';
 import {
   ARTIFACT_CANDIDATE_REF,
   ArtifactRequestIdReuseError,
   createArtifactEffectStore,
   type ArtifactEvidence,
   type NewArtifactEffect,
-} from './artifact-effects.js';
+} from './effect-store.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {

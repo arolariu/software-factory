@@ -1,141 +1,55 @@
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import {
+  createAttachmentPath,
+  sanitizeAttachmentDisplayName,
+  validateAttachmentCount,
+  type AttachmentMimeType,
+} from '../../../shared/slices/artifacts/attachments.js';
+import {
   ARTIFACT_BRANCH_PREFIX,
   ARTIFACT_MANIFEST_PATH,
   artifactBranchName,
   artifactNamespaces,
   assertArtifactPath,
   type ArtifactNamespace,
-} from '../../shared/artifacts.js';
+} from '../../../shared/slices/artifacts/manifest.js';
 import {
-  createAttachmentPath,
-  sanitizeAttachmentDisplayName,
-  validateAttachmentCount,
-  type AttachmentMimeType,
-} from '../../shared/attachments.js';
+  ARTIFACT_CANDIDATE_REF,
+  ARTIFACT_HOST_PATTERN,
+  GIT_SHA_40_64_PATTERN,
+  MAX_EFFECT_ATTEMPTS,
+} from './constants.js';
+import {
+  ArtifactRequestIdReuseError,
+  AttachmentBatchEndedError,
+  type ArtifactEffect,
+  type ArtifactEffectNamespace,
+  type ArtifactEffectOperation,
+  type ArtifactEffectState,
+  type ArtifactEffectStore,
+  type ArtifactEvidence,
+  type ArtifactEvidenceKind,
+  type AttachmentBatch,
+  type AttachmentBatchState,
+  type NewArtifactEffect,
+} from './types.js';
 
-export type ArtifactEffectOperation = 'init_branch' | 'put_artifact';
-export type ArtifactEffectNamespace = 'manifest' | ArtifactNamespace;
-export type ArtifactEffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed' | 'abandoned';
-export type ArtifactEvidenceKind = 'path_confirmed' | 'path_absent' | 'provider_unavailable';
-export type AttachmentBatchState = 'active' | 'publishing' | 'published' | 'abandoned';
-
-export const ARTIFACT_CANDIDATE_REF = 'candidate:artifact_write';
-
-export class ArtifactRequestIdReuseError extends Error {
-  readonly effectId: string;
-  constructor(effectId: string) {
-    super('Artifact request id was reused for different content or path.');
-    this.name = 'ArtifactRequestIdReuseError';
-    this.effectId = effectId;
-  }
-}
-
-export class AttachmentBatchEndedError extends Error {
-  readonly batchState: AttachmentBatchState;
-  constructor(batchState: AttachmentBatchState) {
-    super(`Attachment batch is no longer active (${batchState}).`);
-    this.name = 'AttachmentBatchEndedError';
-    this.batchState = batchState;
-  }
-}
-
-export type AttachmentBatch = {
-  userId: string;
-  connectionId: string;
-  batchId: string;
-  state: AttachmentBatchState;
-  issueUrl: string | null;
-  createdAt: number;
-  updatedAt: number;
+export {
+  ARTIFACT_CANDIDATE_REF,
+  ArtifactRequestIdReuseError,
+  AttachmentBatchEndedError,
+  type ArtifactEffect,
+  type ArtifactEffectNamespace,
+  type ArtifactEffectOperation,
+  type ArtifactEffectState,
+  type ArtifactEffectStore,
+  type ArtifactEvidence,
+  type ArtifactEvidenceKind,
+  type AttachmentBatch,
+  type AttachmentBatchState,
+  type NewArtifactEffect,
 };
-
-export type ArtifactEvidence = {
-  kind: ArtifactEvidenceKind;
-  providerRef: string | null;
-  path: string | null;
-  blobSha: string | null;
-  commitSha: string | null;
-  observedAt: number;
-};
-
-export type NewArtifactEffect = {
-  userId: string;
-  connectionId: string;
-  scopeId: string;
-  namespace: ArtifactEffectNamespace;
-  operation: ArtifactEffectOperation;
-  requestId: string;
-  branchName: string;
-  repositoryPath?: string;
-  displayName: string;
-  mimeType: string;
-  sizeBytes: number;
-  contentDigest: string;
-  host: string;
-  referenceUrl?: string | null;
-};
-
-export type ArtifactEffect = {
-  id: string;
-  userId: string;
-  connectionId: string;
-  scopeId: string;
-  namespace: ArtifactEffectNamespace;
-  operation: ArtifactEffectOperation;
-  requestId: string;
-  branchName: string;
-  repositoryPath: string;
-  displayName: string;
-  mimeType: string;
-  sizeBytes: number;
-  contentDigest: string;
-  host: string;
-  referenceUrl: string | null;
-  blobSha: string | null;
-  commitSha: string | null;
-  attempts: number;
-  state: ArtifactEffectState;
-  evidence: ArtifactEvidence | null;
-  reservedAt: number;
-  updatedAt: number;
-};
-
-export interface ArtifactEffectStore {
-  reserve(input: NewArtifactEffect): ArtifactEffect;
-  get(id: string): ArtifactEffect | undefined;
-  findByKey(
-    userId: string,
-    connectionId: string,
-    scopeId: string,
-    operation: ArtifactEffectOperation,
-    requestId: string,
-  ): ArtifactEffect | undefined;
-  listUnsettled(connectionId: string, operation?: ArtifactEffectOperation): ArtifactEffect[];
-  findLatestReusableInit(userId: string, connectionId: string): ArtifactEffect | undefined;
-  begin(id: string, providerRef?: string | null): ArtifactEffect | undefined;
-  recordCandidate(id: string, blobSha: string, commitSha: string): ArtifactEffect | undefined;
-  confirm(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
-  uncertain(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
-  fail(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
-  releaseForRetry(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
-  releaseAfterAbsence(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
-  abandon(id: string): number;
-  confirmedCount(
-    userId: string,
-    connectionId: string,
-    scopeId: string,
-    namespace: ArtifactEffectNamespace,
-  ): number;
-  getAttachmentBatch(userId: string, connectionId: string, batchId: string): AttachmentBatch | undefined;
-  isAttachmentBatchPublishable(userId: string, connectionId: string, batchId: string): boolean;
-  beginAttachmentBatchPublish(userId: string, connectionId: string, batchId: string): boolean;
-  revertAttachmentBatchPublish(userId: string, connectionId: string, batchId: string): void;
-  completeAttachmentBatchPublish(userId: string, connectionId: string, batchId: string, issueUrl: string): void;
-  abandonAttachmentBatch(userId: string, connectionId: string, batchId: string): void;
-  recoverInterrupted(): number;
-}
 
 type Row = {
   id: string;
@@ -167,11 +81,8 @@ type Row = {
   updated_at: number;
 };
 
-const hostPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const shaPattern = /^[0-9a-f]{40,64}$/;
-
-const isValidHost = (host: string) => host === 'localhost' || hostPattern.test(host);
-const isValidSha = (value: string) => shaPattern.test(value);
+const isValidHost = (host: string) => host === 'localhost' || ARTIFACT_HOST_PATTERN.test(host);
+const isValidSha = (value: string) => GIT_SHA_40_64_PATTERN.test(value);
 
 const toEffect = (row: Row): ArtifactEffect => ({
   id: row.id,
@@ -257,6 +168,10 @@ function equivalent(
     && existing.referenceUrl === (input.referenceUrl ?? null);
 }
 
+/**
+ * Creates the SQLite persistence store owning `artifact_effects` and `attachment_batches`,
+ * enforcing synchronous `db.transaction(...).immediate` atomicity across batch reservation and publication.
+ */
 export function createArtifactEffectStore(db: SQLite.Database, now: () => number = Date.now): ArtifactEffectStore {
   const byId = db.prepare<[string], Row>('SELECT * FROM artifact_effects WHERE id = ?');
   const byKey = db.prepare<[string, string, string, ArtifactEffectOperation, string], Row>(
@@ -276,7 +191,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
   const reusableInitStmt = db.prepare<[string, string], Row>(
     `SELECT * FROM artifact_effects
       WHERE user_id = ? AND connection_id = ? AND operation = 'init_branch'
-        AND state = 'reserved' AND attempts < 3
+        AND state = 'reserved' AND attempts < ${MAX_EFFECT_ATTEMPTS}
       ORDER BY updated_at DESC, id DESC LIMIT 1`,
   );
   const activeConnection = db.prepare<[string, string], { id: string }>(
@@ -299,7 +214,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
           evidence_kind = 'provider_unavailable', evidence_provider_ref = ?,
           evidence_path = NULL, evidence_blob_sha = NULL, evidence_commit_sha = NULL,
           evidence_observed_at = ?, updated_at = ?
-      WHERE id = ? AND state = 'reserved' AND attempts < 3
+      WHERE id = ? AND state = 'reserved' AND attempts < ${MAX_EFFECT_ATTEMPTS}
       RETURNING *`,
   );
   const candidateStmt = db.prepare<[string, string, number, number, string], Row>(
@@ -350,7 +265,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
           evidence_provider_ref = ?, evidence_path = ?,
           evidence_blob_sha = NULL, evidence_commit_sha = NULL,
           evidence_observed_at = ?, updated_at = ?
-      WHERE id = ? AND state = 'failed' AND attempts < 3
+      WHERE id = ? AND state = 'failed' AND attempts < ${MAX_EFFECT_ATTEMPTS}
       RETURNING *`,
   );
   const releaseAfterAbsenceStmt = db.prepare<[string | null, string, number, number, string], Row>(
@@ -359,7 +274,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
           evidence_provider_ref = ?, evidence_path = ?,
           evidence_blob_sha = NULL, evidence_commit_sha = NULL,
           evidence_observed_at = ?, updated_at = ?
-      WHERE id = ? AND state IN ('failed', 'uncertain', 'in_flight') AND attempts < 3
+      WHERE id = ? AND state IN ('failed', 'uncertain', 'in_flight') AND attempts < ${MAX_EFFECT_ATTEMPTS}
       RETURNING *`,
   );
   const abandonStmt = db.prepare<[number, string]>(
@@ -376,6 +291,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
       SET state = 'uncertain', evidence_kind = 'provider_unavailable', evidence_observed_at = ?, updated_at = ?
       WHERE state = 'in_flight'`,
   );
+
   type BatchRow = {
     user_id: string;
     connection_id: string;
@@ -488,7 +404,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     if (
       !current
       || current.state !== 'failed'
-      || current.attempts >= 3
+      || current.attempts >= MAX_EFFECT_ATTEMPTS
       || evidence.kind !== 'path_absent'
       || evidence.blobSha !== null
       || evidence.commitSha !== null
@@ -509,7 +425,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     if (
       !current
       || (current.state !== 'failed' && current.state !== 'uncertain' && current.state !== 'in_flight')
-      || current.attempts >= 3
+      || current.attempts >= MAX_EFFECT_ATTEMPTS
       || evidence.kind !== 'path_absent'
       || evidence.blobSha !== null
       || evidence.commitSha !== null

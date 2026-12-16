@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { neutralizeGitHubText } from '../runs/instructions.js';
-import type { ArtifactEffect, ArtifactEffectStore } from './artifact-effects.js';
-import { validateIssueAttachments } from './attachment-publication.js';
+import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
+import type { ArtifactEffect, ArtifactEffectStore } from '../types.js';
+import { validateIssueAttachments } from './publication.js';
 
 const sha = 'a'.repeat(40);
 const artifactUuid = '11111111-1111-4111-8111-111111111111';

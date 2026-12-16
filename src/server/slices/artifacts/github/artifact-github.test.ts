@@ -6,16 +6,16 @@ import { createHash } from 'node:crypto';
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startBackendTelemetry } from '../telemetry/sdk.js';
+import { startBackendTelemetry } from '../../../core/telemetry/sdk.js';
 import {
   ARTIFACT_MANIFEST_PATH,
   branchMetadataSchemaPaths,
   buildArtifactManifest,
-} from '../../shared/artifacts.js';
-import type { RunBranchSnapshot, WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
-import * as branchMetadata from '../../shared/branch-metadata.js';
-import { ArtifactBranchDriftResponse } from '../../shared/api/job-schemas.js';
-import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
+} from '../../../../shared/slices/artifacts/manifest.js';
+import type { RunBranchSnapshot, WorkItemBranchMetadata } from '../../../../shared/slices/artifacts/branch-metadata.js';
+import * as branchMetadata from '../../../../shared/slices/artifacts/branch-metadata.js';
+import { ArtifactBranchDriftResponse } from '../../../../shared/slices/artifacts/schemas.js';
+import { ATTACHMENT_MAX_BYTES } from '../../../../shared/slices/artifacts/attachments.js';
 import {
   JOB_RUN_YAML_MAX_BYTES,
   JOB_YAML_MAX_BYTES,
@@ -25,17 +25,17 @@ import {
   type JobContractDocument,
   type JobRunYamlDocument,
   type JobYamlDocument,
-} from '../../shared/jobs-schema.js';
-import { ApiFailure } from '../http/problems.js';
-import { migrate } from '../persistence/migrations.js';
-import { createArtifactBranchStore } from './artifact-branch-store.js';
-import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from './artifact-effects.js';
+} from '../../../../shared/jobs-schema.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { migrate } from '../../../core/persistence/migrations.js';
+import { createArtifactBranchStore } from '../branch-store.js';
+import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from '../effect-store.js';
+import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
 import {
   ArtifactStaleHeadError,
   createArtifactGitHubService,
   isOwnerVerifiedCommit,
-} from './artifact-github.js';
-import type { RepositoryAccess } from './provider.js';
+} from './service.js';
 
 vi.mock('node:timers/promises', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:timers/promises')>(),

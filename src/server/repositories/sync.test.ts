@@ -946,7 +946,7 @@ it('persists explicit artifact-branch provisioning intent across restart recover
 });
 
 it('annotates synced issues with createdInFactory from work_item_metadata', async () => {
-  const { createMetadataStore } = await import('./metadata-store.js');
+  const { createMetadataStore } = await import('../slices/artifacts/module.js');
   const metadata = createMetadataStore(db, () => clock);
   metadata.upsertWorkItem({
     connectionId: 'conn',

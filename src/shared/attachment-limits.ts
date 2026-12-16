@@ -1,2 +1,1 @@
-export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
-export const ATTACHMENT_MAX_COUNT = 10;
+export { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './slices/artifacts/constants.js';

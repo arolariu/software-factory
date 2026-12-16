@@ -25,9 +25,12 @@ import { createFactoryInstanceStore, type FactoryInstanceStore } from '../slices
 import type { TeamRunSettings } from '../slices/settings/types.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositories/artifact-github.js';
-import type { MetadataStore } from '../repositories/metadata-store.js';
-import type { MetadataSyncService } from '../repositories/metadata-sync.js';
+import type {
+  ArtifactGitHubService,
+  MetadataStore,
+  MetadataSyncService,
+  PutMetadataBatchResult,
+} from '../slices/artifacts/module.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
 import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';

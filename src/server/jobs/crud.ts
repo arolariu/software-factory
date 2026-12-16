@@ -27,7 +27,7 @@ import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
   type CommitArtifactsInput,
-} from '../repositories/artifact-github.js';
+} from '../slices/artifacts/module.js';
 import type {
   HydratedJobRecord,
   HydratedJobRun,

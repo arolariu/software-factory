@@ -2,8 +2,11 @@ import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation, recordByocArtifactPublished } from '../../core/telemetry/domain.js';
 import { logEvent } from '../../core/telemetry/logger.js';
-import type { ArtifactBranchRecord, ArtifactBranchStore } from '../../repositories/artifact-branch-store.js';
-import type { ArtifactGitHubService } from '../../repositories/artifact-github.js';
+import type {
+  ArtifactBranchRecord,
+  ArtifactBranchStore,
+  ArtifactGitHubService,
+} from '../artifacts/module.js';
 import type { ByocStore } from './store/store.js';
 import type { RunnerRecord } from './types.js';
 

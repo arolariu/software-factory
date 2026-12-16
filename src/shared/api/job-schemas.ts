@@ -4,7 +4,7 @@ import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   artifactBranchReasons,
   artifactBranchStates,
-} from '../artifacts.js';
+} from '../slices/artifacts/manifest.js';
 import {
   JOB_INSTRUCTIONS_MAX_BYTES,
   JOB_MAX_DRAFTS_PER_RUN,
@@ -208,31 +208,8 @@ export const ResolveJobDraftRequest = strictObject({
 });
 export type ResolveJobDraftRequest = Static<typeof ResolveJobDraftRequest>;
 
-export const ArtifactBranchDriftQuery = strictObject({
-  offset: Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0,5})$' })),
-  limit: Type.Optional(Type.String({ pattern: '^(?:[1-9]|[1-4][0-9]|50)$' })),
-});
-export type ArtifactBranchDriftQuery = Static<typeof ArtifactBranchDriftQuery>;
-
-export const ArtifactBranchDriftFileDto = strictObject({
-  path: Type.String({ minLength: 1, maxLength: 512 }),
-  status: names('added', 'modified', 'removed', 'renamed'),
-  patch: nullable(Type.String({ maxLength: 65_536 })),
-  valid: Type.Boolean(),
-  validationError: nullable(Type.String({ maxLength: 1000 })),
-});
-export type ArtifactBranchDriftFileDto = Static<typeof ArtifactBranchDriftFileDto>;
-
-export const ArtifactBranchDriftResponse = strictObject({
-  baseSha: nullable(gitSha),
-  headSha: nullable(gitSha),
-  files: Type.Array(ArtifactBranchDriftFileDto, { maxItems: 50 }),
-  valid: Type.Boolean(),
-  totalFiles: count,
-  offset: count,
-  limit: Type.Integer({ minimum: 1, maximum: 50 }),
-  hasMore: Type.Boolean(),
-  truncated: Type.Boolean(),
-  omittedCount: count,
-});
-export type ArtifactBranchDriftResponse = Static<typeof ArtifactBranchDriftResponse>;
+export {
+  ArtifactBranchDriftFileDto,
+  ArtifactBranchDriftQuery,
+  ArtifactBranchDriftResponse,
+} from '../slices/artifacts/schemas.js';

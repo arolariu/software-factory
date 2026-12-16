@@ -1,7 +1,7 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { migrate } from '../persistence/migrations.js';
-import { createArtifactBranchStore } from './artifact-branch-store.js';
+import { migrate } from '../../core/persistence/migrations.js';
+import { createArtifactBranchStore } from './branch-store.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {

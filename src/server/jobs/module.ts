@@ -6,7 +6,7 @@ import type {
   JobsSyncResponse,
 } from '../../shared/api/job-schemas.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
-import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
+import type { ArtifactGitHubService } from '../slices/artifacts/module.js';
 import { createJobCrudService, toJobDto } from './crud.js';
 import {
   createJobDraftPublisher,

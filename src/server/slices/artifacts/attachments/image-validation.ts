@@ -1,16 +1,24 @@
 import { createHash } from 'node:crypto';
 import { createInflate } from 'node:zlib';
 import sharp from 'sharp';
-import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentValidationError, type AttachmentMimeType } from '../../shared/attachments.js';
-
-const MAX_IMAGE_PIXELS = 64 * 1024 * 1024;
-const MAX_CONCURRENT_VALIDATIONS = 2;
+import {
+  ATTACHMENT_MAX_BYTES,
+  attachmentMimeTypes,
+  AttachmentValidationError,
+  type AttachmentMimeType,
+} from '../../../../shared/slices/artifacts/attachments.js';
+import {
+  MAX_CONCURRENT_IMAGE_VALIDATIONS,
+  MAX_IMAGE_PIXELS,
+  MAX_WEBP_ANIMATION_FRAMES,
+  PNG_INFLATE_CHUNK_BYTES,
+} from '../constants.js';
 
 let activeValidations = 0;
 const validationQueue: Array<() => void> = [];
 
 async function withValidationSlot<T>(operation: () => Promise<T>): Promise<T> {
-  if (activeValidations >= MAX_CONCURRENT_VALIDATIONS) {
+  if (activeValidations >= MAX_CONCURRENT_IMAGE_VALIDATIONS) {
     await new Promise<void>((resolve) => { validationQueue.push(resolve); });
   }
   activeValidations += 1;
@@ -123,10 +131,8 @@ async function validPng(bytes: Uint8Array): Promise<boolean> {
     passes.push({ rows, stride });
   }
 
-  // Stream-inflate IDAT scanlines in bounded chunks so large compressible screenshots
-  // (e.g. 7680x4320 RGBA) are validated without materializing a >100 MiB raw buffer.
   return new Promise<boolean>((resolve) => {
-    const inflater = createInflate({ chunkSize: 64 * 1024 });
+    const inflater = createInflate({ chunkSize: PNG_INFLATE_CHUNK_BYTES });
     let passIndex = 0;
     let rowInPass = 0;
     let offsetInRow = 0;
@@ -150,11 +156,9 @@ async function validPng(bytes: Uint8Array): Promise<boolean> {
       let cursor = 0;
       while (cursor < chunk.length && passIndex < passes.length) {
         const currentPass = passes[passIndex]!;
-        if (offsetInRow === 0) {
-          if ((chunk[cursor] ?? 5) > 4) {
-            finish(false);
-            return;
-          }
+        if (offsetInRow === 0 && (chunk[cursor] ?? 5) > 4) {
+          finish(false);
+          return;
         }
         const step = Math.min(currentPass.stride - offsetInRow, chunk.length - cursor);
         cursor += step;
@@ -170,7 +174,8 @@ async function validPng(bytes: Uint8Array): Promise<boolean> {
       }
     });
     inflater.on('error', () => finish(false));
-    inflater.on('end', () => finish(totalInflated === expected && passIndex === passes.length && rowInPass === 0 && offsetInRow === 0));
+    inflater.on('end', () =>
+      finish(totalInflated === expected && passIndex === passes.length && rowInPass === 0 && offsetInRow === 0));
 
     for (const part of idat) {
       if (settled) return;
@@ -221,8 +226,9 @@ function jpegMarkerEnd(bytes: Uint8Array, markerOffset: number): number {
 function jpegReceive(data: Uint8Array, bit: number, count: number): number | undefined {
   if (count < 0 || count > 11 || bit + count > data.length * 8) return undefined;
   let value = 0;
-  for (let index = 0; index < count; index += 1) value = value * 2 +
-    (data[(bit + index) >> 3]! >> (7 - ((bit + index) & 7)) & 1);
+  for (let index = 0; index < count; index += 1) {
+    value = value * 2 + (data[(bit + index) >> 3]! >> (7 - ((bit + index) & 7)) & 1);
+  }
   return value;
 }
 
@@ -304,7 +310,7 @@ function validJpeg(bytes: Uint8Array): boolean {
   let width = 0;
   let height = 0;
   let progressive = false;
-  let frameComponents = new Map<number, JpegComponent>();
+  const frameComponents = new Map<number, JpegComponent>();
   let sawScan = false;
   let offset = 2;
   while (offset < bytes.length) {
@@ -390,7 +396,7 @@ function validJpeg(bytes: Uint8Array): boolean {
       progressive = marker === 0xc2;
       height = bytes[data + 1]! * 256 + bytes[data + 2]!;
       width = bytes[data + 3]! * 256 + bytes[data + 4]!;
-      if (bytes[data] !== 8 || height === 0 || width === 0 || width * height > 64 * 1024 * 1024) return false;
+      if (bytes[data] !== 8 || height === 0 || width === 0 || width * height > MAX_IMAGE_PIXELS) return false;
       const count = bytes[data + 5]!;
       if (!count || count > 4 || data + 6 + count * 3 !== markerEnd) return false;
       for (let index = 0; index < count; index += 1) {
@@ -428,7 +434,7 @@ function readGifSubBlocks(bytes: Uint8Array, offset: number): { end: number; dat
 }
 
 function validGifLzw(data: Uint8Array, minimumCodeSize: number, expectedPixels: number): boolean {
-  if (minimumCodeSize < 2 || minimumCodeSize > 8 || expectedPixels > 64 * 1024 * 1024) return false;
+  if (minimumCodeSize < 2 || minimumCodeSize > 8 || expectedPixels > MAX_IMAGE_PIXELS) return false;
   const clear = 1 << minimumCodeSize;
   const end = clear + 1;
   let next = end + 1;
@@ -612,7 +618,7 @@ function validWebp(bytes: Uint8Array): boolean {
       if (framePixels === undefined) return false;
       frameCount += 1;
       totalAnimationPixels += framePixels;
-      if (frameCount > 1000 || totalAnimationPixels > MAX_IMAGE_PIXELS) return false;
+      if (frameCount > MAX_WEBP_ANIMATION_FRAMES || totalAnimationPixels > MAX_IMAGE_PIXELS) return false;
     }
     offset = paddedEnd;
   }
@@ -639,11 +645,17 @@ async function detectDecodedAttachmentMimeType(bytes: Uint8Array): Promise<Attac
   return undefined;
 }
 
+/**
+ * Decodes and validates an uploaded raster image (`png`/`jpeg`/`gif`/`webp`) against container framing,
+ * `sharp` streaming pixel verification, and `64 MP` / `10 MiB` bounds, returning its SHA-256 digest.
+ */
 export async function validateAttachmentImage(
   bytes: Uint8Array,
   declaredMimeType: string,
 ): Promise<{ mimeType: AttachmentMimeType; sizeBytes: number; contentDigest: string }> {
-  if (bytes.byteLength === 0 || bytes.byteLength > ATTACHMENT_MAX_BYTES) throw new AttachmentValidationError('ATTACHMENT_TOO_LARGE');
+  if (bytes.byteLength === 0 || bytes.byteLength > ATTACHMENT_MAX_BYTES) {
+    throw new AttachmentValidationError('ATTACHMENT_TOO_LARGE');
+  }
   if (!attachmentMimeTypes.includes(declaredMimeType as AttachmentMimeType)) {
     throw new AttachmentValidationError('ATTACHMENT_UNSUPPORTED_TYPE');
   }
@@ -652,7 +664,6 @@ export async function validateAttachmentImage(
     if (!detected) throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
     if (detected !== declaredMimeType) throw new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH');
     try {
-      // Decode every tile/frame through sharp's streaming stats pipeline without materializing a full raw pixel buffer.
       await sharp(Buffer.from(bytes), {
         animated: true,
         sequentialRead: true,

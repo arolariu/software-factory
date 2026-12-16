@@ -1,14 +1,20 @@
 import { readFileSync } from 'node:fs';
-import { createHash, createHmac } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
-import { runSnapshotPath, type ArtifactBranchStatus } from '../../shared/artifacts.js';
+import { runSnapshotPath } from '../../shared/slices/artifacts/manifest.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import type { AttachmentMimeType } from '../../shared/attachments.js';
 import { JOBS_TICK_INTERVAL_MS, WORKER_TICK_INTERVAL_MS } from '../core/constants.js';
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import {
+  createArtifactsModule,
+  createArtifactVisualUploader,
+  validateIssueAttachments,
+  type ArtifactEffect,
+  type WorkItemMetadataRecord,
+} from '../slices/artifacts/module.js';
 import { createFactoryInstanceStore } from '../slices/settings/instance.js';
 import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { parseIdentityConfig } from '../slices/identity/github-hosts.js';
@@ -16,12 +22,6 @@ import { createIdentity } from '../slices/identity/module.js';
 import { createOAuthTransport } from '../slices/identity/oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
-import { createArtifactAttachmentService } from '../repositories/artifact-attachments.js';
-import { createArtifactBranchStore } from '../repositories/artifact-branch-store.js';
-import { createArtifactEffectStore, type ArtifactEffect } from '../repositories/artifact-effects.js';
-import { createArtifactGitHubService, type ArtifactGitHubService } from '../repositories/artifact-github.js';
-import { createMetadataStore, type WorkItemMetadataRecord } from '../repositories/metadata-store.js';
-import { createMetadataSyncService } from '../repositories/metadata-sync.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
@@ -42,51 +42,15 @@ import { createTaskUsage } from '../persistence/task-usage.js';
 import { readCloudTaskEvidence } from '../tasks/cloud-task-status.js';
 import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
-import type { VisualEvidenceUploader } from '../runs/factory-managed/visual-evidence.js';
 import type { RunRecord } from '../runs/types.js';
 import { createJobsModule } from '../jobs/module.js';
 import { createGitHubPort } from '../runs/github/github-port.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
-import { validateIssueAttachments } from '../repositories/attachment-publication.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 
-const visualEvidenceExtensions: Record<AttachmentMimeType, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-};
-
-export function createArtifactVisualUploader(
-  artifacts: Pick<ArtifactGitHubService, 'putArtifact'>,
-): VisualEvidenceUploader {
-  return {
-    async upload({ requesterId, connectionId, runId, key, bytes, mimeType, displayName }) {
-      const digestHex = createHash('sha256').update(`${runId}\0${key}`).digest('hex').slice(0, 32);
-      const repositoryPath = `jobs/${runId}/visual-evidence/${digestHex}.${visualEvidenceExtensions[mimeType]}`;
-      const { effect, connection } = await artifacts.putArtifact({ id: requesterId }, connectionId, {
-        scopeId: `run:${runId}`,
-        namespace: 'jobs',
-        requestId: key,
-        repositoryPath,
-        displayName,
-        mimeType,
-        bytes,
-        commitMessage: `Add visual evidence ${displayName}`,
-      });
-      if (!effect.commitSha || !/^[a-f0-9]{40}$/.test(effect.commitSha)) {
-        throw new ApiFailure('PROVIDER_ERROR');
-      }
-      const { host, scope, name } = connection.target;
-      const encodedPath = effect.repositoryPath.split('/').map(encodeURIComponent).join('/');
-      return {
-        url: `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/raw/${effect.commitSha}/${encodedPath}`,
-      };
-    },
-  };
-}
+export { createArtifactVisualUploader };
 
 export interface IdentityFiles { configFile: string; keyFile: string }
 
@@ -155,16 +119,16 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
 
   const factoryInstance = createFactoryInstanceStore(db);
-  const metadataStore = createMetadataStore(db);
-  const artifactBranches = createArtifactBranchStore(db);
-  const artifactEffects = createArtifactEffectStore(db);
-  artifactBranches.recoverInterrupted();
-  artifactEffects.recoverInterrupted();
-  const artifactGitHub = createArtifactGitHubService({
-    branches: artifactBranches,
-    effects: artifactEffects,
+  let teamRuns: ReturnType<typeof createRuns> | undefined;
+  const artifactsModule = createArtifactsModule({
+    db,
+    instance: factoryInstance,
+    resolveConnection: identity.repositoryContext,
     resolveOwnerAlias: identity.resolveOwnerAlias,
     onFastForwardCommitted: (requester, connectionId, headSha) => {
+      scheduleMetadataHydration(requester, connectionId, headSha);
+    },
+    onHydrateNeeded: (requester, connectionId, headSha) => {
       scheduleMetadataHydration(requester, connectionId, headSha);
     },
     fetcher: request,
@@ -178,16 +142,6 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       const { accessToken } = await identity.readTokens(connection.grantId, requester);
       return { connection, token: accessToken, subject: connection.subject };
     },
-  });
-  let teamRuns: ReturnType<typeof createRuns> | undefined;
-  const metadataSync = createMetadataSyncService({
-    db,
-    metadata: metadataStore,
-    branches: artifactBranches,
-    artifacts: artifactGitHub,
-    instance: factoryInstance,
-    resolveConnection: identity.repositoryContext,
-    resolveOwnerAlias: identity.resolveOwnerAlias,
     ...(runs && {
       listWorkItemRuns: (connectionId, workItemKey) =>
         teamRuns?.listWorkItemRuns(connectionId, workItemKey) ?? [],
@@ -202,7 +156,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         if (!runConnection) return 'ignored';
         if (teamRuns.wouldStepDownOwnedRun({ snapshot, connection: runConnection, requesterId: requester.id })) {
           if (!runConnection.subject) return 'untrusted_ownership_change';
-          const provenance = await artifactGitHub.inspectFileCommitProvenance(
+          const provenance = await artifactsModule.github.inspectFileCommitProvenance(
             requester,
             connection.id,
             runSnapshotPath(snapshot.runId),
@@ -223,17 +177,21 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           requesterId: requester.id,
           onSteppedDown: (runId) => {
             teamRuns?.cancelRun(runId);
-            metadataStore.cancelOutbox(connection.id, 'run', runId);
+            artifactsModule.metadata.cancelOutbox(connection.id, 'run', runId);
           },
         });
       },
     }),
     wrapWork: (signal, work) => workerSignal.run(signal, work),
   });
-  const artifactAttachments = createArtifactAttachmentService({
-    artifacts: artifactGitHub,
+  const {
+    branches: artifactBranches,
     effects: artifactEffects,
-  });
+    metadata: metadataStore,
+    github: artifactGitHub,
+    attachments: artifactAttachments,
+    metadataSync,
+  } = artifactsModule;
 
   const repositories = createRepositoryService({
     db, cursorKey, automaticSync, metadata: metadataStore,
@@ -258,17 +216,15 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     },
   });
 
-  function withPendingMetadataCount(connectionId: string, status: ArtifactBranchStatus | null): ArtifactBranchStatus | null {
-    if (!status) return null;
-    return { ...status, pendingMetadataCount: metadataStore.pendingCount(connectionId) };
-  }
-
   function connectionsWithArtifacts(requester: Requester): ApiDto<'connections'> {
     const base = identity.connections(requester);
     const byConnection = new Map(
       artifactBranches.listForUser(requester.id).map((record) => [
         record.connectionId,
-        withPendingMetadataCount(record.connectionId, artifactGitHub.getBranchStatus(requester, record.connectionId)),
+        artifactsModule.withPendingMetadataCount(
+          record.connectionId,
+          artifactGitHub.getBranchStatus(requester, record.connectionId),
+        ),
       ]),
     );
     return {
@@ -371,7 +327,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     verifyOwnershipBeforeWrite,
     ...(catalog && { catalog }),
     ...(runs.workspacesRoot && { workspacesRoot: runs.workspacesRoot }),
-    visualUploader: createArtifactVisualUploader(artifactGitHub),
+    visualUploader: artifactsModule.visualUploader,
   });
   const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
     resolveConnection: identity.repositoryContext,
@@ -456,34 +412,6 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       });
     pendingArtifactInits.add(task);
     void task.finally(() => { pendingArtifactInits.delete(task); });
-  }
-  function getArtifactBranch(requester: Requester, connectionId: string) {
-    if (!identity.repositoryContext(connectionId, requester)) throw new ApiFailure('NOT_FOUND');
-    return withPendingMetadataCount(connectionId, artifactGitHub.getBranchStatus(requester, connectionId));
-  }
-  async function ensureArtifactBranch(requester: Requester, connectionId: string) {
-    const status = await artifactGitHub.ensureBranch(requester, connectionId, { allowReinitAfterDelete: true });
-    if (status.state === 'ready' && status.observedHeadSha) {
-      scheduleMetadataHydration(requester, connectionId, status.observedHeadSha);
-    }
-    return withPendingMetadataCount(connectionId, status)!;
-  }
-  async function recheckArtifactBranch(requester: Requester, connectionId: string) {
-    const delta = await artifactGitHub.inspectBranchWithDelta(requester, connectionId);
-    if (delta.status.state === 'ready' && delta.headSha) {
-      const branch = artifactBranches.getForUser(connectionId, requester.id);
-      if (delta.headChanged || branch?.lastHydratedCommitSha !== delta.headSha) {
-        scheduleMetadataHydration(requester, connectionId, delta.headSha);
-      }
-    }
-    return withPendingMetadataCount(connectionId, delta.status)!;
-  }
-  async function acknowledgeArtifactBranchDrift(requester: Requester, connectionId: string) {
-    const status = await artifactGitHub.acknowledgeDrift(requester, connectionId);
-    if (status.state === 'ready' && status.observedHeadSha) {
-      scheduleMetadataHydration(requester, connectionId, status.observedHeadSha);
-    }
-    return withPendingMetadataCount(connectionId, status)!;
   }
   const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };
   const disabled = () => { throw new ApiFailure('CAPABILITY_UNAVAILABLE'); };
@@ -1078,11 +1006,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         cancelAttachment: artifactAttachments.cancel,
         abandonAttachmentBatch: artifactAttachments.abandonBatch,
         previewAttachment: artifactAttachments.preview,
-        getArtifactBranch,
-        getArtifactBranchDrift: artifactGitHub.getDriftDiff,
-        ensureArtifactBranch,
-        recheckArtifactBranch,
-        acknowledgeArtifactBranchDrift,
+        getArtifactBranch: artifactsModule.getBranch,
+        getArtifactBranchDrift: artifactsModule.getDrift,
+        ensureArtifactBranch: artifactsModule.initializeBranch,
+        recheckArtifactBranch: artifactsModule.recheckBranch,
+        acknowledgeArtifactBranchDrift: artifactsModule.acknowledgeDrift,
         initializeArtifactBranch,
         pullRequests: repositories.pullRequests, closeIssue: disabled,
       },

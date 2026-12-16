@@ -6,7 +6,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
 import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
-import type { MetadataStore } from './metadata-store.js';
+import type { MetadataStore } from '../slices/artifacts/module.js';
 import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
 import { domainOperation, markActiveDomainFailure } from '../telemetry/domain.js';

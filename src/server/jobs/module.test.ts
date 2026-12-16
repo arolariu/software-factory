@@ -22,7 +22,7 @@ import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
   type CommitArtifactsInput,
-} from '../repositories/artifact-github.js';
+} from '../slices/artifacts/module.js';
 import type { FactoryManagedJobExecutor } from './factory-managed.js';
 import type { GitHubManagedJobExecutor } from './github-managed.js';
 import { createJobsModule } from './module.js';

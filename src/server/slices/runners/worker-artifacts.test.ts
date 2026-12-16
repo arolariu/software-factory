@@ -8,9 +8,13 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { migrate } from '../../core/persistence/migrations.js';
-import { createArtifactBranchStore, type ArtifactBranchRecord } from '../../repositories/artifact-branch-store.js';
-import { createArtifactEffectStore } from '../../repositories/artifact-effects.js';
-import { createArtifactGitHubService, type PutArtifactInput } from '../../repositories/artifact-github.js';
+import {
+  createArtifactBranchStore,
+  createArtifactEffectStore,
+  createArtifactGitHubService,
+  type ArtifactBranchRecord,
+  type PutArtifactInput,
+} from '../artifacts/module.js';
 import type { RepositoryAccess } from '../../repositories/provider.js';
 import { createByocStore, type RunnerRecord } from './store/store.js';
 import { createWorkerArtifactPublisher, type WorkerArtifactPublicationStore } from './worker-artifacts.js';

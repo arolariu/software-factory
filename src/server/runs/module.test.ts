@@ -12,10 +12,13 @@ import type { TeamRunSettings } from '../slices/settings/types.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import { createArtifactBranchStore } from '../repositories/artifact-branch-store.js';
-import type { ArtifactGitHubService, PutMetadataBatchInput } from '../repositories/artifact-github.js';
-import { createMetadataStore } from '../repositories/metadata-store.js';
-import { createMetadataSyncService } from '../repositories/metadata-sync.js';
+import {
+  createArtifactBranchStore,
+  createMetadataStore,
+  createMetadataSyncService,
+  type ArtifactGitHubService,
+  type PutMetadataBatchInput,
+} from '../slices/artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine.js';

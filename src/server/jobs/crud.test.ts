@@ -18,7 +18,7 @@ import { migrate } from '../persistence/migrations.js';
 import {
   ArtifactStaleHeadError,
   type CommitArtifactsInput,
-} from '../repositories/artifact-github.js';
+} from '../slices/artifacts/module.js';
 import { createJobCrudService, slugifyJobName, toJobDto } from './crud.js';
 import { createJobStore } from './store.js';
 import type { JobConnectionInfo, JobSyncService } from './sync.js';

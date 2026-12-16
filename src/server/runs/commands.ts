@@ -9,7 +9,7 @@ import { ApiFailure } from '../http/problems.js';
 import type { FactoryInstanceIdentity } from '../slices/settings/types.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persistence/run-store.js';
-import type { FileCommitProvenanceReason } from '../repositories/artifact-github.js';
+import type { FileCommitProvenanceReason } from '../slices/artifacts/module.js';
 import type { ActivityIngestPort } from './activity/types.js';
 import type { RunCapabilities } from './capabilities.js';
 import { neutralizeGitHubText } from './instructions.js';

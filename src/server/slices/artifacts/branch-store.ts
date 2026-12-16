@@ -4,60 +4,11 @@ import {
   artifactBranchName,
   type ArtifactBranchReasonCode,
   type ArtifactBranchState,
-} from '../../shared/artifacts.js';
+} from '../../../shared/slices/artifacts/manifest.js';
+import { ARTIFACT_HOST_PATTERN, GIT_SHA_40_64_PATTERN } from './constants.js';
+import type { ArtifactBranchRecord, ArtifactBranchStore } from './types.js';
 
-export type ArtifactBranchRecord = {
-  connectionId: string;
-  userId: string;
-  host: string;
-  ownerAlias: string | null;
-  branchName: string | null;
-  manifestVersion: number;
-  state: ArtifactBranchState;
-  reasonCode: ArtifactBranchReasonCode | null;
-  rootCommitSha: string | null;
-  lastFactoryCommitSha: string | null;
-  lastHydratedCommitSha: string | null;
-  observedHeadSha: string | null;
-  etag: string | null;
-  lastVerifiedAt: number | null;
-  createdAt: number;
-  updatedAt: number;
-};
-
-export interface ArtifactBranchStore {
-  get(connectionId: string): ArtifactBranchRecord | undefined;
-  getForUser(connectionId: string, userId: string): ArtifactBranchRecord | undefined;
-  listForUser(userId: string): ArtifactBranchRecord[];
-  ensureRecord(input: { connectionId: string; userId: string; host: string; ownerAlias: string }): ArtifactBranchRecord;
-  markAliasUnavailable(input: { connectionId: string; userId: string; host: string }): ArtifactBranchRecord;
-  markPending(connectionId: string): ArtifactBranchRecord | undefined;
-  markProvisioning(connectionId: string): ArtifactBranchRecord | undefined;
-  markReady(
-    connectionId: string,
-    patch: { rootCommitSha?: string | null; lastFactoryCommitSha: string; observedHeadSha: string; etag?: string | null },
-  ): ArtifactBranchRecord | undefined;
-  markUnavailable(connectionId: string, reasonCode: ArtifactBranchReasonCode): ArtifactBranchRecord | undefined;
-  markNeedsRecovery(connectionId: string, reasonCode: ArtifactBranchReasonCode): ArtifactBranchRecord | undefined;
-  markDrifted(
-    connectionId: string,
-    patch: { reasonCode: ArtifactBranchReasonCode; observedHeadSha: string | null; etag?: string | null },
-  ): ArtifactBranchRecord | undefined;
-  advanceHead(
-    connectionId: string,
-    patch: { commitSha: string; etag?: string | null; manifestVersion?: number },
-  ): ArtifactBranchRecord | undefined;
-  advanceFactoryHead(
-    connectionId: string,
-    patch: { commitSha: string; etag?: string | null },
-  ): ArtifactBranchRecord | undefined;
-  recordVerification(
-    connectionId: string,
-    patch: { observedHeadSha: string; etag?: string | null },
-  ): ArtifactBranchRecord | undefined;
-  markHydrated(connectionId: string, commitSha: string): ArtifactBranchRecord | undefined;
-  recoverInterrupted(): number;
-}
+export type { ArtifactBranchRecord, ArtifactBranchStore };
 
 type Row = {
   connection_id: string;
@@ -78,11 +29,8 @@ type Row = {
   updated_at: number;
 };
 
-const hostPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const shaPattern = /^[0-9a-f]{40,64}$/;
-
-const isValidHost = (host: string) => host === 'localhost' || hostPattern.test(host);
-const isValidSha = (value: string) => shaPattern.test(value);
+const isValidHost = (host: string) => host === 'localhost' || ARTIFACT_HOST_PATTERN.test(host);
+const isValidSha = (value: string) => GIT_SHA_40_64_PATTERN.test(value);
 
 const toRecord = (row: Row): ArtifactBranchRecord => ({
   connectionId: row.connection_id,
@@ -103,6 +51,7 @@ const toRecord = (row: Row): ArtifactBranchRecord => ({
   updatedAt: row.updated_at,
 });
 
+/** Creates the SQLite persistence store owning the `artifact_branches` table. */
 export function createArtifactBranchStore(db: SQLite.Database, now: () => number = Date.now): ArtifactBranchStore {
   const byId = db.prepare<[string], Row>('SELECT * FROM artifact_branches WHERE connection_id = ?');
   const byIdAndUser = db.prepare<[string, string], Row>(

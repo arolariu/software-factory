@@ -22,7 +22,7 @@ import {
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
-} from '../repositories/artifact-github.js';
+} from '../slices/artifacts/module.js';
 import { toJobExecutionDto } from './crud.js';
 import type { FactoryManagedJobExecutor } from './factory-managed.js';
 import type { GitHubManagedJobExecutor } from './github-managed.js';

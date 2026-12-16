@@ -1,119 +1,35 @@
 import type SQLite from 'better-sqlite3';
-import { assertArtifactPath, runSnapshotPath, workItemMetadataPath } from '../../shared/artifacts.js';
-import type { WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import {
+  assertArtifactPath,
+  runSnapshotPath,
+  workItemMetadataPath,
+} from '../../../shared/slices/artifacts/manifest.js';
+import { GIT_SHA_40_64_PATTERN } from './constants.js';
+import type {
+  DueOutboxGroup,
+  MetadataEntityKind,
+  MetadataOutboxItem,
+  MetadataStore,
+  SyncedBlobRecord,
+  UpsertWorkItemMetadataInput,
+  WorkItemAttachmentMeta,
+  WorkItemDraftMeta,
+  WorkItemMetadataOrigin,
+  WorkItemMetadataRecord,
+} from './types.js';
 
-export type MetadataEntityKind = 'work_item' | 'run';
-export type WorkItemMetadataOrigin = 'composer' | 'draft' | 'run_piece' | 'backfill';
-export type WorkItemDraftMeta = NonNullable<WorkItemBranchMetadata['draft']>;
-export type WorkItemAttachmentMeta = {
-  repositoryPath: string;
-  commitSha: string;
-  mimeType: string;
-  displayName: string;
+export type {
+  DueOutboxGroup,
+  MetadataEntityKind,
+  MetadataOutboxItem,
+  MetadataStore,
+  SyncedBlobRecord,
+  UpsertWorkItemMetadataInput,
+  WorkItemAttachmentMeta,
+  WorkItemDraftMeta,
+  WorkItemMetadataOrigin,
+  WorkItemMetadataRecord,
 };
-
-export type WorkItemMetadataRecord = {
-  connectionId: string;
-  workItemKey: string;
-  userId: string;
-  repoId: string;
-  createdInFactory: boolean;
-  origin: WorkItemMetadataOrigin;
-  issueUrl: string;
-  title: string;
-  createdByDeviceId: string | null;
-  createdByDeviceName: string | null;
-  draftMeta: WorkItemDraftMeta | null;
-  attachments: WorkItemAttachmentMeta[];
-  createdAt: number;
-  updatedAt: number;
-  remoteBlobSha: string | null;
-};
-
-export type UpsertWorkItemMetadataInput = {
-  connectionId: string;
-  workItemKey: string;
-  userId: string;
-  repoId: string;
-  createdInFactory: boolean;
-  origin: WorkItemMetadataOrigin;
-  issueUrl: string;
-  title: string;
-  createdByDeviceId?: string | null;
-  createdByDeviceName?: string | null;
-  draftMeta?: WorkItemDraftMeta | null;
-  attachments?: WorkItemAttachmentMeta[];
-  createdAt?: number;
-  updatedAt?: number;
-  remoteBlobSha?: string | null;
-};
-
-export type SyncedBlobRecord = {
-  connectionId: string;
-  repositoryPath: string;
-  blobSha: string;
-  commitSha: string;
-  syncedAt: number;
-};
-
-export type MetadataOutboxItem = {
-  connectionId: string;
-  entityKind: MetadataEntityKind;
-  entityKey: string;
-  userId: string;
-  repositoryPath: string;
-  targetVersion: number;
-  attempts: number;
-  lastErrorCode: string | null;
-  nextAttemptAt: number;
-  updatedAt: number;
-};
-
-export type DueOutboxGroup = {
-  connectionId: string;
-  userId: string;
-  items: MetadataOutboxItem[];
-};
-
-export interface MetadataStore {
-  upsertWorkItem(input: UpsertWorkItemMetadataInput): WorkItemMetadataRecord;
-  updateWorkItemRemoteBlobSha(
-    connectionId: string,
-    workItemKey: string,
-    remoteBlobSha: string,
-    maxUpdatedAt: number,
-  ): boolean;
-  getWorkItem(connectionId: string, workItemKey: string): WorkItemMetadataRecord | undefined;
-  listWorkItemKeysCreatedInFactory(connectionId: string): Set<string>;
-  listSyncedBlobs(connectionId: string): Map<string, SyncedBlobRecord>;
-  recordSyncedBlobs(
-    connectionId: string,
-    commitSha: string,
-    entries: Array<{ repositoryPath: string; blobSha: string }>,
-  ): void;
-  enqueueOutbox(input: {
-    connectionId: string;
-    userId: string;
-    entityKind: MetadataEntityKind;
-    entityKey: string;
-    repositoryPath: string;
-    targetVersion: number;
-    readyAt?: number;
-  }): void;
-  listDueOutbox(limitConnections?: number): DueOutboxGroup[];
-  completeOutbox(
-    connectionId: string,
-    published: Array<{ entityKind: MetadataEntityKind; entityKey: string; targetVersion: number }>,
-  ): void;
-  cancelOutbox(connectionId: string, entityKind: MetadataEntityKind, entityKey: string): void;
-  deferOutbox(
-    connectionId: string,
-    keys: Array<{ entityKind: MetadataEntityKind; entityKey: string }>,
-    errorCode: string,
-    nextAttemptAt: number,
-  ): void;
-  pendingCount(connectionId: string): number;
-}
 
 type WorkItemRow = {
   connection_id: string;
@@ -154,10 +70,8 @@ type OutboxRow = {
   updated_at: number;
 };
 
-const shaPattern = /^[0-9a-f]{40,64}$/;
-
 const assertSha = (value: string, label: string): void => {
-  if (!shaPattern.test(value)) {
+  if (!GIT_SHA_40_64_PATTERN.test(value)) {
     throw new TypeError(`Invalid ${label}: expected 40-64 lowercase hex characters.`);
   }
 };
@@ -213,28 +127,12 @@ const toOutboxItem = (row: OutboxRow): MetadataOutboxItem => ({
   updatedAt: row.updated_at,
 });
 
+/** Creates the SQLite persistence store owning `work_item_metadata`, `synced_artifact_blobs`, and `artifact_metadata_outbox`. */
 export function createMetadataStore(db: SQLite.Database, now: () => number = Date.now): MetadataStore {
   const upsertWorkItemStmt = db.prepare<[
-    string,
-    string,
-    string,
-    string,
-    number,
-    WorkItemMetadataOrigin,
-    string,
-    string,
-    string | null,
-    string | null,
-    string | null,
-    string,
-    number,
-    number,
-    string | null,
-    number,
-    number,
-    number,
-    number,
-    number,
+    string, string, string, string, number, WorkItemMetadataOrigin, string, string,
+    string | null, string | null, string | null, string, number, number, string | null,
+    number, number, number, number, number,
   ], WorkItemRow>(
     `INSERT INTO work_item_metadata (
       connection_id, work_item_key, user_id, repo_id, created_in_factory, origin, issue_url, title,
@@ -288,14 +186,7 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
   );
 
   const enqueueOutboxStmt = db.prepare<[
-    string,
-    MetadataEntityKind,
-    string,
-    string,
-    string,
-    number,
-    number,
-    number,
+    string, MetadataEntityKind, string, string, string, number, number, number,
   ]>(
     `INSERT INTO artifact_metadata_outbox (
       connection_id, entity_kind, entity_key, user_id, repository_path,

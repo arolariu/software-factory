@@ -23,7 +23,7 @@ import {
   runSnapshotPath,
   sanitizeOwnerAlias,
   workItemMetadataPath,
-} from './artifacts.js';
+} from './manifest.js';
 
 describe('shared artifact contracts', () => {
   it('exposes the canonical artifact branch constants and enums', () => {

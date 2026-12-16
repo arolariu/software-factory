@@ -6,8 +6,10 @@ import type {
 } from '../../../shared/slices/runners/schemas.js';
 import { observeByocRunners } from '../../core/telemetry/domain.js';
 import { logEvent } from '../../core/telemetry/logger.js';
-import type { ArtifactBranchStore } from '../../repositories/artifact-branch-store.js';
-import type { ArtifactGitHubService } from '../../repositories/artifact-github.js';
+import type {
+  ArtifactBranchStore,
+  ArtifactGitHubService,
+} from '../artifacts/module.js';
 import type { CredentialVault, Tokens } from '../identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import type { RunLoadoutStore } from '../loadouts/module.js';

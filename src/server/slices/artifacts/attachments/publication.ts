@@ -1,14 +1,16 @@
 import { marked } from 'marked';
-import { ARTIFACT_BRANCH_PREFIX, assertArtifactPath } from '../../shared/artifacts.js';
+import type { Requester } from '../../../../shared/core/types.js';
 import {
   ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_COUNT,
-} from '../../shared/attachments.js';
-import { ApiFailure } from '../http/problems.js';
-import type { Requester } from '../http/portal-modules.js';
-import type { ArtifactEffectStore } from './artifact-effects.js';
+} from '../../../../shared/slices/artifacts/attachments.js';
+import { ARTIFACT_BRANCH_PREFIX, assertArtifactPath } from '../../../../shared/slices/artifacts/manifest.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { GIT_SHA_40_PATTERN, MAX_PATH_NORMALIZATION_PASSES } from '../constants.js';
+import type { ArtifactEffectStore } from '../types.js';
 
-type Publication = {
+/** Input parameters validated by {@link validateIssueAttachments} before publishing a work-item body. */
+export type AttachmentPublicationInput = {
   store: Pick<ArtifactEffectStore, 'get' | 'isAttachmentBatchPublishable'>;
   requester: Requester;
   connectionId: string;
@@ -79,7 +81,7 @@ function normalizePathSegments(rawPath: string): string {
   for (let i = 0; ; i++) {
     const next = decoded.replace(/\/\.\//g, '/').replace(/\/[^/\s]+\/\.\.\//g, '/');
     if (next === decoded) break;
-    if (i === 64) invalid();
+    if (i === MAX_PATH_NORMALIZATION_PASSES) invalid();
     decoded = next;
   }
   return decoded.toLowerCase();
@@ -91,8 +93,6 @@ function hasRawQueryParam(rawQuery: string): boolean {
     .some((param) => decodePercentEscapes(param.split('=', 1)[0]!).toLowerCase() === 'raw');
 }
 
-// Canonicalize HTTP(S)/protocol-relative authorities (stripping default ports and extra scheme slashes)
-// and decode alternate path/query spellings before recognizing reserved Factory attachment destinations.
 function normalizeDestination(text: string): {
   kind: 'http' | 'other_scheme' | 'relative';
   hostname: string;
@@ -159,7 +159,6 @@ const createReservedMatcher = (target: { host: string; scope: string; name: stri
 function parseHtmlTagAttributes(tagBody: string): Array<{ name: string; value: string }> {
   const attributes: Array<{ name: string; value: string }> = [];
   let cursor = 0;
-  // Skip tag name (e.g. "img" or "a").
   while (cursor < tagBody.length && !/[\s/>]/.test(tagBody[cursor]!)) cursor += 1;
   while (cursor < tagBody.length) {
     while (cursor < tagBody.length && /[\s/]/.test(tagBody[cursor]!)) cursor += 1;
@@ -213,7 +212,6 @@ function validateBodyUrls(body: string, urls: Set<string>, target: { host: strin
         }
       }
       if (end === text.length) {
-        // Malformed/unclosed HTML tag: fail closed if any token resolves to a reserved destination.
         const unclosed = text.slice(start);
         if (unclosed.split(/[\s"'<>`,]+/).some((part) =>
           reservedDestination(decodeHtmlEntities(part.replace(/^[a-z][a-z0-9_-]*=/i, ''))))) {
@@ -241,7 +239,6 @@ function validateBodyUrls(body: string, urls: Set<string>, target: { host: strin
   const imageDescriptions = new WeakSet<object>();
   marked.walkTokens(tokens, (token) => {
     if (token.type === 'image' && !imageDescriptions.has(token)) {
-      // Image descriptions render as alt text, not nested images.
       marked.walkTokens(token.tokens ?? [], (child) => { imageDescriptions.add(child); });
     }
   });
@@ -263,7 +260,11 @@ function validateBodyUrls(body: string, urls: Set<string>, target: { host: strin
   if (found.size !== urls.size) invalid();
 }
 
-export function validateIssueAttachments(input: Publication): void {
+/**
+ * Verifies that every Factory attachment URL inside `input.body` corresponds 1-to-1 with a confirmed
+ * receipt in the active `input.batchId`, rejecting spoofed, unconfirmed, duplicate, or HTML-embedded links.
+ */
+export function validateIssueAttachments(input: AttachmentPublicationInput): void {
   const { store, requester, connectionId, target, body = '', batchId, receiptIds } = input;
   if ((batchId === undefined) !== (receiptIds === undefined)) invalid();
   const ids = receiptIds ?? [];
@@ -285,7 +286,7 @@ export function validateIssueAttachments(input: Publication): void {
       receipt.state !== 'confirmed' ||
       receipt.host !== target.host ||
       !receipt.commitSha ||
-      !/^[0-9a-f]{40}$/.test(receipt.commitSha) ||
+      !GIT_SHA_40_PATTERN.test(receipt.commitSha) ||
       !receipt.repositoryPath.startsWith(`${ATTACHMENT_DIRECTORY}/`)
     ) {
       invalid();

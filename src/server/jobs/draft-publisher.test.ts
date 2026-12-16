@@ -19,12 +19,10 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import {
   ArtifactRequestIdReuseError,
-  createArtifactEffectStore,
-} from '../repositories/artifact-effects.js';
-import {
   ArtifactStaleHeadError,
+  createArtifactEffectStore,
   type CommitArtifactsInput,
-} from '../repositories/artifact-github.js';
+} from '../slices/artifacts/module.js';
 import { createJobDraftPublisher, draftPublishMarker } from './draft-publisher.js';
 import { createJobStore, jobDraftPublishFingerprint } from './store.js';
 import type { JobConnectionInfo, JobSyncService } from './sync.js';

@@ -12,9 +12,11 @@ import { createJobsModule } from '../../server/jobs/module.js';
 import type { FactoryManagedJobClient } from '../../server/jobs/factory-managed.js';
 import { migrate } from '../../server/persistence/migrations.js';
 import { openDatabase } from '../../server/persistence/open.js';
-import { createArtifactBranchStore } from '../../server/repositories/artifact-branch-store.js';
-import { createArtifactEffectStore } from '../../server/repositories/artifact-effects.js';
-import { createArtifactGitHubService } from '../../server/repositories/artifact-github.js';
+import {
+  createArtifactBranchStore,
+  createArtifactEffectStore,
+  createArtifactGitHubService,
+} from '../../server/slices/artifacts/module.js';
 import { serializeJobVersionYaml, serializeJobYaml } from '../../shared/jobs-schema.js';
 
 interface FakeCommit {

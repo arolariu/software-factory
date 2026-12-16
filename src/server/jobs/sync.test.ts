@@ -15,7 +15,7 @@ import {
 } from '../../shared/jobs-schema.js';
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
-import type { ArtifactTreeEntry } from '../repositories/artifact-github.js';
+import type { ArtifactTreeEntry } from '../slices/artifacts/module.js';
 import { createJobStore } from './store.js';
 import { createJobSyncService, type JobConnectionInfo } from './sync.js';
 
