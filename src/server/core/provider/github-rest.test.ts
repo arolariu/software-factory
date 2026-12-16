@@ -2,9 +2,18 @@ import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@ope
 import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
+import Type from 'typebox';
 import { expect, it, vi } from 'vitest';
+import { ApiFailure } from '../http/problems.js';
 import { startBackendTelemetry } from '../../telemetry/sdk.js';
-import { createGitHubRest } from './rest.js';
+import { createGitHubRest, lookup, payload } from './github-rest.js';
+import {
+  classifyProviderOperation,
+  publicHttpsUrl,
+  rateLimitFailure,
+  record,
+  sanitizeProviderOperation,
+} from './http.js';
 
 function setup(token: string, responses: Response[] = [], clock = { now: 0 }) {
   const fetcher = vi.fn<typeof fetch>();
@@ -15,6 +24,50 @@ function setup(token: string, responses: Response[] = [], clock = { now: 0 }) {
 
 const linkedTo = (url: string) => ({ headers: { link: `<${url}>; rel="next", <${url}&last=1>; rel="last"` } });
 const headers = { Authorization: 'Bearer ghu_headers', Accept: 'application/vnd.github+json', 'User-Agent': 'software-factory' };
+
+it('validates provider payloads, converts NOT_FOUND lookups to null, and classifies provider operations safely', async () => {
+  const NumberBox = Type.Object({ count: Type.Number() });
+  expect(payload(NumberBox, { count: 3 })).toEqual({ count: 3 });
+  expect(() => payload(NumberBox, { count: 'nope' })).toThrowError(expect.objectContaining({ code: 'PROVIDER_ERROR' }));
+
+  await expect(lookup(Promise.resolve('found'))).resolves.toBe('found');
+  await expect(lookup(Promise.reject(new ApiFailure('NOT_FOUND')))).resolves.toBeNull();
+  await expect(lookup(Promise.reject(new ApiFailure('ACCESS_DENIED')))).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+
+  expect(sanitizeProviderOperation(' Issues.Get ')).toBe('issues.get');
+  expect(sanitizeProviderOperation('123 invalid!')).toBe('other');
+
+  expect(classifyProviderOperation('POST', '/graphql')).toBe('graphql');
+  expect(classifyProviderOperation('POST', '/org/proj/_apis/wit/wiql')).toBe('wit.wiql');
+  expect(classifyProviderOperation('GET', '/org/proj/_apis/wit/workitemtypes')).toBe('wit.states');
+  expect(classifyProviderOperation('GET', '/org/proj/_apis/wit/workitems/1/comments')).toBe('wit.comments');
+  expect(classifyProviderOperation('PATCH', '/org/proj/_apis/wit/workitems/1')).toBe('wit.patch');
+  expect(classifyProviderOperation('GET', '/org/proj/_apis/git/repositories/r/pullrequests')).toBe('pulls.get');
+  expect(classifyProviderOperation('POST', '/repos/o/n/issues/1/comments')).toBe('issues.comments');
+  expect(classifyProviderOperation('GET', '/repos/o/n/pulls/1')).toBe('pulls.get');
+  expect(classifyProviderOperation('GET', '/repos/o/n/labels')).toBe('labels.list');
+  expect(classifyProviderOperation('GET', '/repos/o/n/assignees')).toBe('assignees.list');
+  expect(classifyProviderOperation('GET', '/repos/o/n/git/refs/heads/main')).toBe('git_refs.get');
+  expect(classifyProviderOperation('POST', '/repos/o/n/git/blobs')).toBe('git_content.post');
+  expect(classifyProviderOperation('GET', '/repos/o/n/git/trees/abc')).toBe('git_trees.get');
+  expect(classifyProviderOperation('GET', '/repos/o/n/compare/a...b')).toBe('git_commits.get');
+  expect(classifyProviderOperation('???', 'http://[::1')).toBe('rest.other');
+
+  expect(rateLimitFailure(new Response('', { status: 429, headers: { 'retry-after': '5' } })))
+    .toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
+  expect(rateLimitFailure(new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } })))
+    .toMatchObject({ code: 'RATE_LIMITED' });
+  expect(rateLimitFailure(new Response('', { status: 200 }))).toBeUndefined();
+
+  expect(record({ ok: 1 })).toEqual({ ok: 1 });
+  expect(() => record(null)).toThrowError(expect.objectContaining({ code: 'PROVIDER_ERROR' }));
+  expect(() => record([1])).toThrowError(expect.objectContaining({ code: 'PROVIDER_ERROR' }));
+
+  expect(publicHttpsUrl('https://github.com/org/repo')).toBe('https://github.com/org/repo');
+  expect(publicHttpsUrl('http://github.com/org/repo')).toBeNull();
+  expect(publicHttpsUrl('https://user@github.com/org/repo')).toBeNull();
+  expect(publicHttpsUrl(42)).toBeNull();
+});
 
 it('sends bearer, accept and API version headers', async () => {
   const link = '<https://api.github.com/repositories/81/issues?page=2>; rel="next"';
@@ -55,14 +108,22 @@ it('requests the GitHub content object representation without changing the defau
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
-it('returns explicitly accepted error responses without changing normal error handling', async () => {
+it('returns explicitly accepted error responses while still throwing RATE_LIMITED on quota-exhausted 403', async () => {
   const { rest } = setup('ghu_status', [
     Response.json({ failure_reason: 'RATE_LIMITED' }, { status: 429, headers: { 'retry-after': '9' } }),
+    Response.json({ message: 'Forbidden by policy' }, { status: 403, headers: { 'x-ratelimit-remaining': '10' } }),
+    Response.json({ message: 'API rate limit exceeded' }, { status: 403, headers: { 'x-ratelimit-remaining': '0', 'retry-after': '5' } }),
     Response.json({ message: 'Conflict' }, { status: 409 }),
   ]);
   await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review', {
     acceptedStatuses: [409, 429],
   })).resolves.toEqual({ status: 429, data: { failure_reason: 'RATE_LIMITED' }, link: null, etag: null, retryAfter: 9 });
+  await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review', {
+    acceptedStatuses: [403],
+  })).resolves.toEqual({ status: 403, data: { message: 'Forbidden by policy' }, link: null, etag: null, retryAfter: 60 });
+  await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review', {
+    acceptedStatuses: [403],
+  })).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
   await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review')).rejects.toMatchObject({
     code: 'INVALID_REQUEST',
   });

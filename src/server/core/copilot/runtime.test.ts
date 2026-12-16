@@ -3,8 +3,8 @@ import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@ope
 import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
-import { startBackendTelemetry } from '../telemetry/sdk.js';
-import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
+import { createSdk, raceWithAbort, startCopilotRuntime, withCopilotRuntime, type Runtime, type RuntimeOptions } from './runtime.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -33,6 +33,25 @@ it('does not construct a runtime when already cancelled', async () => {
   await expect(withCopilotRuntime('fixture', create, async () => {}, 85_000, 20_000, AbortSignal.abort()))
     .rejects.toMatchObject({ name: 'AbortError' });
   expect(create).not.toHaveBeenCalled();
+});
+
+it('passes only allowlisted isolation env vars and exposes startCopilotRuntime alias', async () => {
+  let capturedOptions: RuntimeOptions | undefined;
+  const previousSecret = process.env['GITHUB_TOKEN'];
+  process.env['GITHUB_TOKEN'] = 'ghp_must_not_leak';
+  try {
+    const out = await startCopilotRuntime('fixture', async (options) => {
+      capturedOptions = options;
+      return runtime();
+    }, async () => 'isolated');
+    expect(out).toBe('isolated');
+    expect(capturedOptions).toBeDefined();
+    expect(Object.keys(capturedOptions!.env).sort()).toEqual(['PATH', 'SystemRoot', 'TEMP', 'TMP']);
+    expect(capturedOptions!.env['GITHUB_TOKEN']).toBeUndefined();
+  } finally {
+    if (previousSecret === undefined) delete process.env['GITHUB_TOKEN'];
+    else process.env['GITHUB_TOKEN'] = previousSecret;
+  }
 });
 
 it('stops a runtime constructed after cancellation and never starts it', async () => {

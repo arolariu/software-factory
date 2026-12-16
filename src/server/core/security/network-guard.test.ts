@@ -4,8 +4,7 @@ import * as http from 'node:http';
 import type * as https from 'node:https';
 import { isIP, type AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { HttpTransport } from './mcp-listing.js';
-import { createGuardedTransport, isPublicAddress } from './network-guard.js';
+import { createGuardedTransport, isPublicAddress, type HttpTransport } from './network-guard.js';
 
 type LookupCallback = (error: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void;
 

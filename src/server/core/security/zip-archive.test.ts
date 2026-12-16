@@ -201,12 +201,18 @@ it('blocks zip bombs and enforces archive, file count, per-file, and total unpac
 it('handles empty archives, directory entries, overlong paths, and malformed central/local headers', () => {
   expect(readZipArchive(writeZipArchive([]))).toEqual([]);
 
-  // Directory entries (nested & root '/') are ignored; overlong path is rejected
+  // Directory entries (nested & root '/') are ignored; overlong or invalid UTF-8 paths are rejected
   const withDirs = buildCustomZip([
+    { name: '/', data: new Uint8Array(0) },
     { name: 'dir/', data: new Uint8Array(0) },
-    { name: 'dir/file.txt', data: new Uint8Array(0), crcOverride: 0 },
+    { name: 'dir/file.txt', data: new Uint8Array(0), crcOverride: 0, flags: 0x0808 },
   ]);
   expect(readZipArchive(withDirs).map((e) => e.path)).toEqual(['file.txt']);
+
+  const nonUtf8Zip = Uint8Array.from(writeZipArchive([{ path: 'a.txt', bytes: enc('hi'), mode: '100644' }]));
+  const nonUtf8CdOff = new DataView(nonUtf8Zip.buffer).getUint32(nonUtf8Zip.length - 6, true);
+  nonUtf8Zip[nonUtf8CdOff + 46] = 0xff;
+  expect(() => readZipArchive(nonUtf8Zip)).toThrowError(expect.objectContaining({ code: 'UNSAFE_PATH' }));
 
   const longPathZip = buildCustomZip([{ name: `${'a'.repeat(300)}.txt`, data: enc('x') }]);
   expect(() => readZipArchive(longPathZip, { maxPathBytes: 64 }))

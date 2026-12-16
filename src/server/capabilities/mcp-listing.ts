@@ -1,35 +1,13 @@
 import { addAbortListener } from 'node:events';
+import {
+  ListingFailure,
+  type HttpReply,
+  type HttpTransport,
+} from '../core/security/network-guard.js';
 import { domainOperation } from '../telemetry/domain.js';
 import type { ListedToolInput } from './tool-definitions.js';
 
-// Header names are in lower case.
-export interface HttpReply {
-  status: number;
-  headers: Record<string, string>;
-  body: string;
-}
-
-// Every request is a POST.
-export type HttpTransport = (request: {
-  url: string;
-  headers: Record<string, string>;
-  body: string;
-  signal: AbortSignal;
-  maxBytes: number;
-}) => Promise<HttpReply>;
-
-export type ListingReason =
-  | 'PRIVATE_ADDRESS' | 'REDIRECT_REFUSED' | 'AUTH_FAILED' | 'HTTP_ERROR' | 'TIMEOUT' | 'RESPONSE_TOO_LARGE' | 'MALFORMED_RESPONSE'
-  | 'UNSUPPORTED_PROTOCOL' | 'SERVER_ERROR' | 'TOO_MANY_TOOLS' | 'NETWORK_ERROR';
-
-export class ListingFailure extends Error {
-  readonly reason: ListingReason;
-
-  constructor(reason: ListingReason) {
-    super(`The MCP tool listing failed: ${reason}.`);
-    this.reason = reason;
-  }
-}
+export { ListingFailure, type HttpReply, type HttpTransport, type ListingReason } from '../core/security/network-guard.js';
 
 export const supportedProtocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
 

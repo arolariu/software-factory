@@ -6,6 +6,7 @@ import type SQLite from 'better-sqlite3';
 import { runSnapshotPath, type ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { AttachmentMimeType } from '../../shared/attachments.js';
+import { JOBS_TICK_INTERVAL_MS, WORKER_TICK_INTERVAL_MS } from '../core/constants.js';
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../management/instance.js';
@@ -104,8 +105,8 @@ async function untilAborted<T>(signal: AbortSignal | undefined, operation: () =>
 type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: typeof probeCloudTaskWithSdk };
 type IssueRow = ApiDto<'issue'>['issue'];
 
-const workerIntervalMs = 500;
-const jobsTickIntervalMs = 30_000;
+const workerIntervalMs = WORKER_TICK_INTERVAL_MS;
+const jobsTickIntervalMs = JOBS_TICK_INTERVAL_MS;
 
 export function openIdentityPortal(db: SQLite.Database, dataDir: string, files: IdentityFiles, fetcher = fetch, launch?: LaunchOptions) {
   let setup: ReturnType<typeof parseIdentityConfig>;

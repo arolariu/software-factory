@@ -11,6 +11,16 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
 import { buildApp, type BuildAppOptions, type BuildMetadata } from './build-app.js';
+import {
+  CLI_STOP_DEADLINE_MS,
+  DEFAULT_GITHUB_CLIENT_ID,
+  DEFAULT_HTTP_PORT,
+  DESKTOP_CHANNEL_TOKEN_PATTERN,
+  DESKTOP_ORIGIN,
+  MAX_TCP_PORT,
+  MIN_TCP_PORT,
+  SUPPORTED_CONTAINER_FILESYSTEMS,
+} from './core/constants.js';
 import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
 import { hasCurrentSchema, migrate, schemaVersion } from './persistence/migrations.js';
@@ -57,7 +67,7 @@ export interface CliRuntimeOptions {
   attachTelemetryFile?: boolean;
 }
 
-const supportedDataFilesystems = new Set(['ext4', 'xfs', 'btrfs', 'zfs']);
+const supportedDataFilesystems = new Set<string>(SUPPORTED_CONTAINER_FILESYSTEMS);
 const dataDirErrorCodes = new Set(['ENOENT', 'EACCES', 'EPERM']);
 const invalidPort = 'PORT must be a valid TCP port.';
 const invalidGatewayPort = 'FACTORY_GATEWAY_PORT must be a valid UDP port.';
@@ -80,10 +90,10 @@ const startupFailureCodes: Readonly<Record<string, string>> = {
   'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
   'Owner rebind requires an interactive operator terminal.': 'REBIND_TERMINAL_REQUIRED',
 };
-export const desktopOrigin = 'https://factory.localhost';
+export const desktopOrigin = DESKTOP_ORIGIN;
 // Public Client ID of the arolariu-software-factory GitHub App (device flow enabled; not a secret).
-export const defaultGitHubClientId = 'Iv23liltv4OpmsNxSuQU';
-const channelPattern = /^[a-f0-9]{64}$/;
+export const defaultGitHubClientId = DEFAULT_GITHUB_CLIENT_ID;
+const channelPattern = DESKTOP_CHANNEL_TOKEN_PATTERN;
 export class StartupAssetsError extends Error {}
 export class DataDirectoryUnavailableError extends Error {}
 
@@ -167,7 +177,7 @@ export function parseGatewayPort(value: string | undefined): number | null {
   if (value === undefined) return null;
   if (!/^[0-9]+$/.test(value)) throw new Error(invalidGatewayPort);
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(invalidGatewayPort);
+  if (!Number.isInteger(port) || port < MIN_TCP_PORT || port > MAX_TCP_PORT) throw new Error(invalidGatewayPort);
   return port;
 }
 
@@ -330,7 +340,7 @@ export async function runCli(
       throw new Error('Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.');
     }
     const container = args.includes('--container');
-    const port = parsePort(env['PORT'] ?? '3000');
+    const port = parsePort(env['PORT'] ?? String(DEFAULT_HTTP_PORT));
     const configuredDir = env['FACTORY_DATA_DIR'];
     const dataDir = configuredDir ?? (container ? '/data' : resolve(artifactDir, '..', 'data'));
     const publicOrigin = env['FACTORY_PUBLIC_ORIGIN'] ?? (container ? '' : `http://127.0.0.1:${port}`);
@@ -381,7 +391,7 @@ export async function runCli(
     });
     const stop = async () => {
       process.off('SIGTERM', stop).off('SIGINT', stop);
-      const deadline = setTimeout(() => process.exit(1), 8_000).unref();
+      const deadline = setTimeout(() => process.exit(1), CLI_STOP_DEADLINE_MS).unref();
       try {
         try {
           await server.close();

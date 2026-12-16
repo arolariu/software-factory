@@ -2,7 +2,8 @@ import Type, { type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../shared/api/schemas.js';
 
-const sourceName = /^[a-z-]{1,40}$/;
+export { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../core/security/text-neutralizer.js';
+
 const maxDiagnosticMessageChars = 240;
 const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
@@ -92,26 +93,6 @@ export function formatTypeBoxDiagnostics(schema: TSchema, value: unknown, maxIte
     if (diagnostics.length >= maxItems) break;
   }
   return diagnostics;
-}
-
-// Model and CI text that the factory posts to GitHub as the requester must not @-mention anyone (on a PR, @copilot
-// starts Copilot work) or forge a marker. GitHub decodes character references such as &#64; before it finds mentions,
-// so an & that starts one (numeric with or without a ;, or named with a ;) is broken up first. Every @ is broken up,
-// because GitHub also folds look-alike letters such as U+212A KELVIN SIGN into usernames.
-export const neutralizeGitHubText = (text: string): string =>
-  text
-    .replace(/&(?!lt;!--)(?=#|[A-Za-z][A-Za-z0-9]*;)/g, '&\u200b')
-    .replace(/<!--/g, '&lt;!--')
-    .replace(/@(?!\u200b)/g, '@\u200b');
-
-// JSON escapes leave the data unchanged for the agent but keep raw mentions, character references, tags and comments
-// out of the text.
-export const escapeJsonUntrusted = (value: unknown): string =>
-  JSON.stringify(value, null, 2).replace(/[<@&]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
-
-export function fenceUntrusted(source: string, text: string): string {
-  if (!sourceName.test(source)) throw new Error('An untrusted-data source is 1 to 40 lowercase letters or hyphens.');
-  return `<untrusted-data source="${source}">\n${text.replace(/<\/untrusted-data/gi, '<\\/untrusted-data')}\n</untrusted-data>`;
 }
 
 // The block opens at the last top-level ```json fence, which must be closed, and exposes its closing offset and trailing text.

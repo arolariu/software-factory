@@ -8,6 +8,8 @@ it('counts every invisible and bidirectional-control character once, astral ones
     '\uFFA0', '\u{E0000}', '\u{E007F}', '\u{E0100}', '\u{E01EF}',
   ];
   expect(countHiddenCharacters(hidden.join('x'))).toBe(hidden.length);
+  // Repeated invocations stay stateless.
+  expect(countHiddenCharacters(hidden.join('x'))).toBe(hidden.length);
 });
 
 it('counts a byte order mark wherever it appears', () => {

@@ -1,3 +1,4 @@
+import { FATAL_SHUTDOWN_DEADLINE_MS } from './core/constants.js';
 import { startBackendTelemetry } from './telemetry/sdk.js';
 import { installProcessErrorLogging } from './telemetry/errors.js';
 import type { TelemetryStdoutStream } from './telemetry/sink.js';
@@ -5,7 +6,7 @@ import type { TelemetryStdoutStream } from './telemetry/sink.js';
 export const backendTelemetry = startBackendTelemetry(process.env);
 installProcessErrorLogging(process, {
   terminate: () => {
-    const deadline = setTimeout(() => process.exit(1), 1_000);
+    const deadline = setTimeout(() => process.exit(1), FATAL_SHUTDOWN_DEADLINE_MS);
     void backendTelemetry.shutdown().finally(() => {
       clearTimeout(deadline);
       process.exit(1);

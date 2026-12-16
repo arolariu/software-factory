@@ -1,9 +1,9 @@
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
-import { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../instructions/primitives.js';
+import { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../core/security/text-neutralizer.js';
 import type { Finding, Plan, PlanPiece, Verdict, WorkMode } from './types.js';
 
+export { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../core/security/text-neutralizer.js';
 export { planProblemNote } from '../instructions/plan-v2.js';
-export { fenceUntrusted, neutralizeGitHubText } from '../instructions/primitives.js';
 export { verdictProblemNote } from '../instructions/verdict-v2.js';
 
 type FailingCheck = { name: string; url: string | null };

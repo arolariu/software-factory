@@ -1,7 +1,7 @@
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import Fastify from 'fastify';
 import { afterEach, expect, it } from 'vitest';
-import { startBackendTelemetry } from '../telemetry/sdk.js';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import { ApiFailure, sendProblem } from './problems.js';
 
 afterEach(() => {
@@ -12,12 +12,12 @@ afterEach(() => {
   context.disable();
 });
 
-async function problemFor(failure: ApiFailure) {
+async function problemFor(failure: unknown, path = '/') {
   const app = Fastify();
   app.setErrorHandler(sendProblem);
-  app.get('/', () => { throw failure; });
+  app.get(path, () => { throw failure; });
   try {
-    return await app.inject('/');
+    return await app.inject(path);
   } finally {
     await app.close();
   }
@@ -44,11 +44,23 @@ it('returns the existing ID only when a failure has one', async () => {
   expect((await problemFor(new ApiFailure('SKILL_NAME_TAKEN'))).json()).not.toHaveProperty('existingId');
 });
 
-it('marks recorded effect failures without marking ordinary problems', async () => {
-  const failed = new ApiFailure('RATE_LIMITED');
+it('marks recorded effect failures and finite Retry-After headers without marking ordinary problems', async () => {
+  const failed = new ApiFailure('RATE_LIMITED', 15);
   failed.effectFailed = true;
-  expect((await problemFor(failed)).headers['x-effect-state']).toBe('failed');
-  expect((await problemFor(new ApiFailure('RATE_LIMITED'))).headers['x-effect-state']).toBeUndefined();
+  const failedRes = await problemFor(failed);
+  expect(failedRes.headers['x-effect-state']).toBe('failed');
+  expect(failedRes.headers['retry-after']).toBe('15');
+
+  const nanRetry = await problemFor(new ApiFailure('RATE_LIMITED', Number.NaN));
+  expect(nanRetry.headers['x-effect-state']).toBeUndefined();
+  expect(nanRetry.headers['retry-after']).toBeUndefined();
+
+  const clientInputErr = await problemFor(Object.assign(new Error('bad body'), { statusCode: 400 }));
+  expect(clientInputErr.statusCode).toBe(400);
+  expect(clientInputErr.json()).toMatchObject({ status: 400, code: 'INVALID_REQUEST' });
+
+  const excludedTelemetryErr = await problemFor(new ApiFailure('AUTH_REQUIRED'), '/api/telemetry/recent');
+  expect(excludedTelemetryErr.statusCode).toBe(401);
 });
 
 it('maps artifact branch conflict codes to 409 problem responses', async () => {
@@ -134,7 +146,7 @@ it('emits correlated warn logs without erroring spans for 4xx problems while mar
       type: 'ApiFailure',
       code: 'RUN_ALREADY_ACTIVE',
     });
-    expect(conflictLog.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
+    expect(conflictLog.error?.frames?.some((f) => f.includes('src/server/core/http/problems.test.ts:'))).toBe(true);
 
     const conflictSpan = traceRecords.find((r) => r.signal === 'trace' && r.spanId === conflictSpanId);
     expect(conflictSpan).toBeDefined();
@@ -151,7 +163,7 @@ it('emits correlated warn logs without erroring spans for 4xx problems while mar
       type: 'TypeError',
       code: 'INTERNAL_ERROR',
     });
-    expect(crashLog.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
+    expect(crashLog.error?.frames?.some((f) => f.includes('src/server/core/http/problems.test.ts:'))).toBe(true);
 
     const crashSpan = traceRecords.find((r) => r.signal === 'trace' && r.spanId === crashSpanId);
     expect(crashSpan).toBeDefined();
@@ -159,7 +171,7 @@ it('emits correlated warn logs without erroring spans for 4xx problems while mar
     expect(crashSpan.status).toBe('error');
     expect(crashSpan.error?.type).toBe('TypeError');
     expect(crashSpan.error?.code).toBe('INTERNAL_ERROR');
-    expect(crashSpan.error?.frames?.some((f) => f.includes('src/server/http/problems.test.ts:'))).toBe(true);
+    expect(crashSpan.error?.frames?.some((f) => f.includes('src/server/core/http/problems.test.ts:'))).toBe(true);
 
     const serialized = JSON.stringify({ logRecords, traceRecords });
     expect(serialized).not.toContain('ghp_1234567890abcdefghij');
