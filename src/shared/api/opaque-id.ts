@@ -1,1 +1,1 @@
-export const opaqueIdSegment = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
+export { OPAQUE_ID_SEGMENT, opaqueIdSegment } from '../core/opaque-id.js';

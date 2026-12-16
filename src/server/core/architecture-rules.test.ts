@@ -1,0 +1,216 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { scanArchitectureViolations } from './architecture-rules.js';
+
+function writeTree(root: string, files: Record<string, string>): void {
+  for (const [relPath, content] of Object.entries(files)) {
+    const fullPath = join(root, relPath);
+    mkdirSync(dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, content, 'utf8');
+  }
+}
+
+function lines(count: number, line = 'export const value = 1;'): string {
+  return `${Array.from({ length: count }, (_, idx) => `${line} // ${idx}`).join('\n')}\n`;
+}
+
+describe('scanArchitectureViolations', () => {
+  const tempDirs: string[] = [];
+
+  function makeTempRoot(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-arch-rules-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('flags non-test non-SQL files exceeding 1,000 lines while allowing 1,000-line files, tests, SQL, and portal.css', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/server/oversized.ts': lines(1001),
+      'src/server/at-limit.ts': lines(1000),
+      'src/server/empty.ts': '',
+      'src/server/huge.test.ts': lines(2500),
+      'src/server/huge.e2e.test.ts': lines(1800),
+      'src/server/core/persistence/migrations/001-init.sql': lines(2000, 'SELECT 1;'),
+      'src/web/portal.css': lines(2200, ':root { --token: 1px; }'),
+    });
+
+    const violations = scanArchitectureViolations({ rootDir: root });
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatchObject({
+      rule: 'max-file-lines',
+      file: 'src/server/oversized.ts',
+      lineCount: 1001,
+    });
+  });
+
+  it('respects custom maxImplementationLines and files without trailing newline', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/shared/core/compact.ts': 'const a = 1;\nconst b = 2;\nconst c = 3;',
+    });
+
+    expect(scanArchitectureViolations({ rootDir: root, maxImplementationLines: 3 })).toEqual([]);
+    const violations = scanArchitectureViolations({ rootDir: root, maxImplementationLines: 2 });
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatchObject({
+      rule: 'max-file-lines',
+      file: 'src/shared/core/compact.ts',
+      lineCount: 3,
+    });
+  });
+
+  it('forbids pass-through index.ts barrel files while allowing index.html and ignoring node_modules', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/shared/core/index.ts': "export * from './constants.js';\n",
+      'src/node_modules/pkg/index.ts': 'export const ignored = 1;\n',
+      'src/web/index.html': '<!doctype html><html></html>\n',
+    });
+
+    const violations = scanArchitectureViolations({ rootDir: root });
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toMatchObject({
+      rule: 'no-barrel-index',
+      file: 'src/shared/core/index.ts',
+    });
+  });
+
+  it('forbids src/web non-e2e files from importing src/server while allowing *.e2e.test.ts and ignoring comments and templates', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/server/core/app.ts': 'export const app = true;\n',
+      'src/web/slices/runs/RunsPage.svelte': [
+        '<!-- <script>import "../../../server/core/app.js";</script> -->',
+        '<script lang="ts">',
+        '  // import { app } from "../../../server/core/app.js";',
+        '  import { app } from "../../../server/core/app.js";',
+        '</script>',
+        '<p>{app}</p>',
+      ].join('\n'),
+      'src/web/slices/runs/RunsPage.test.ts': "import type { app } from '../../../server/core/app.js';\n",
+      'src/web/shell/AppShell.e2e.test.ts': "import { app } from '../../server/core/app.js';\n",
+      'src/web/slices/runs/clean.ts': [
+        '/* import { app } from "../../../server/core/app.js"; */',
+        'export const snippet = `import { app } from "../../../server/core/app.js"`;',
+        'export const url = "https://example.com/server/core";',
+      ].join('\n'),
+    });
+
+    const violations = scanArchitectureViolations({ rootDir: root });
+    expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
+      { rule: 'no-web-to-server-import', file: 'src/web/slices/runs/RunsPage.svelte' },
+      { rule: 'no-web-to-server-import', file: 'src/web/slices/runs/RunsPage.test.ts' },
+    ]);
+  });
+
+  it('forbids core/ and shell/ from importing slices/ outside composition roots', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/shared/slices/runs/schemas.ts': 'export const RunSchema = {};\n',
+      'src/server/slices/runs/module.ts': 'export const createRuns = () => ({});\n',
+      'src/web/slices/runs/RunsPage.svelte': '<p>runs</p>\n',
+      'src/shared/core/bad.ts': "export * from '../slices/runs/schemas.js';\n",
+      'src/server/core/http/bad-guard.ts': [
+        'import {',
+        '  createRuns,',
+        "} from '../../slices/runs/module.js';",
+        'export const ref = createRuns;',
+      ].join('\n'),
+      'src/web/shell/layout/BadRail.svelte': [
+        '<script lang="ts">',
+        "  const load = () => import('../../slices/runs/RunsPage.svelte');",
+        '</script>',
+      ].join('\n'),
+      'src/server/core/composition/portal.ts': "import { createRuns } from '../../slices/runs/module.js';\nexport const p = createRuns;\n",
+      'src/web/shell/AppShell.svelte': '<script lang="ts">\n  const page = () => import("../slices/runs/RunsPage.svelte");\n</script>\n',
+      'src/web/shell/AppShell.test.ts': "import { RunSchema } from '../slices/runs/schemas.js';\nexport const t = RunSchema;\n",
+      'src/web/shell/AppShell.e2e.test.ts': "import { createRuns } from '../../server/slices/runs/module.js';\nexport const e = createRuns;\n",
+    });
+
+    const violations = scanArchitectureViolations({ rootDir: root });
+    expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
+      { rule: 'no-core-or-shell-to-slices-import', file: 'src/server/core/http/bad-guard.ts' },
+      { rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad.ts' },
+      { rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/layout/BadRail.svelte' },
+    ]);
+  });
+
+  it('forbids server/slices/<A> from importing server/slices/<B>/{store,routes} internals while allowing module, type-only store ports, tests, and standalone entrypoints', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/server/slices/beta/store.ts': 'export interface BetaStore { readonly ok: boolean }\nexport const createBetaStore = () => ({ ok: true });\n',
+      'src/server/slices/beta/store/queries.ts': 'export const selectBeta = () => [];\n',
+      'src/server/slices/beta/branch-store.ts': 'export const createBranchStore = () => ({});\n',
+      'src/server/slices/beta/routes.ts': 'export const registerBetaRoutes = () => {};\n',
+      'src/server/slices/beta/module.ts': "import { createBetaStore } from './store.js';\nexport const beta = createBetaStore;\n",
+      'src/server/slices/alpha/bad-store.ts': "import { createBetaStore } from '../beta/store.js';\nexport const x = createBetaStore;\n",
+      'src/server/slices/alpha/bad-nested-store.ts': "import { selectBeta } from '../beta/store/queries.js';\nexport const x = selectBeta;\n",
+      'src/server/slices/alpha/bad-named-store.ts': "import { createBranchStore } from '../beta/branch-store.js';\nexport const x = createBranchStore;\n",
+      'src/server/slices/alpha/bad-routes.ts': "import '../beta/routes.js';\n",
+      'src/server/slices/alpha/good-module.ts': [
+        "import { beta } from '../beta/module.js';",
+        "import { type BetaStore } from '../beta/store.js';",
+        'export type Port = BetaStore;',
+        'export const m = beta;',
+      ].join('\n'),
+      'src/server/slices/alpha/integration.test.ts': "import { createBetaStore } from '../beta/store.js';\nexport const t = createBetaStore;\n",
+      'src/server/slices/runs/proofs/prove-team-runs.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
+      'src/server/slices/tasks/trials/copilot-cloud-trial.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
+      'src/server/slices/identity/copilot-access.ts': "import { createBetaStore } from '../beta/store.js';\nexport const p = createBetaStore;\n",
+      'src/server/slices/settings/desktop-sidecar.ts': "import { registerBetaRoutes } from '../beta/routes.js';\nexport const p = registerBetaRoutes;\n",
+    });
+
+    const violations = scanArchitectureViolations({ rootDir: root });
+    expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
+      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-named-store.ts' },
+      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-nested-store.ts' },
+      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-routes.ts' },
+      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-store.ts' },
+    ]);
+  });
+
+  it('reports missing scopedDirs and supports scanning directly from src/ rootDir', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/shared/core/constants.ts': 'export const LIMIT = 10;\n',
+    });
+
+    expect(scanArchitectureViolations({
+      rootDir: join(root, 'src'),
+      scopedDirs: ['src/shared/core'],
+    })).toEqual([]);
+
+    const missing = scanArchitectureViolations({
+      rootDir: root,
+      scopedDirs: ['src/shared/core', 'src/server/slices/missing', 'unscoped-missing'],
+    });
+    expect(missing).toEqual([
+      expect.objectContaining({
+        rule: 'missing-scoped-dir',
+        file: 'src/server/slices/missing',
+      }),
+      expect.objectContaining({
+        rule: 'missing-scoped-dir',
+        file: 'unscoped-missing',
+      }),
+    ]);
+  });
+
+  it('enforces zero violations on live migrated paths src/shared/core and src/server/core', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    expect(scanArchitectureViolations({
+      rootDir: repoRoot,
+      scopedDirs: ['src/shared/core', 'src/server/core'],
+    })).toEqual([]);
+  });
+});

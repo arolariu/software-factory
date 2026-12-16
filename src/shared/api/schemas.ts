@@ -1,4 +1,4 @@
-import Type, { type Static, type TSchema } from 'typebox';
+import Type, { type Static } from 'typebox';
 import {
   analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages, modelProviders,
 } from '../analytics.js';
@@ -6,6 +6,30 @@ import {
   ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
 } from '../artifacts.js';
 import { ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
+import {
+  ApiProblemSchema,
+  at,
+  availability,
+  availablePage,
+  BuildSchema,
+  ByIdParams,
+  ByKeyParams,
+  cursorSchema as cursor,
+  EmptySchema,
+  HealthSchema,
+  id,
+  listOf as list,
+  names,
+  nullable,
+  page,
+  pagination,
+  paginationLimitSchema as limit,
+  PagingQuery,
+  reasonCodeSchema as reasonCode,
+  snapshot,
+  strictObject,
+  urlSchema as url,
+} from '../core/schemas.js';
 import {
   ArtifactBranchDriftQuery,
   ArtifactBranchDriftResponse,
@@ -24,45 +48,17 @@ import {
   TriggerJobRunRequest,
   UpdateJobContractRequest,
 } from './job-schemas.js';
-import { opaqueIdSegment } from './opaque-id.js';
 
-export { opaqueIdSegment } from './opaque-id.js';
+export { OPAQUE_ID_SEGMENT, opaqueIdSegment } from '../core/opaque-id.js';
+export * from '../core/schemas.js';
+export * from '../core/telemetry-schemas.js';
 export * from './job-schemas.js';
-export * from './telemetry-schemas.js';
 
-export const strictObject = <P extends Record<string, TSchema>>(properties: P) =>
-  Type.Object(properties, { additionalProperties: false });
 const object = strictObject;
-const names = <const T extends readonly string[]>(...values: T) => Type.Enum(values);
-const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
-export const id = Type.String({ pattern: `^${opaqueIdSegment}$` });
 const text = Type.String();
 const nonempty = Type.String({ minLength: 1 });
-const url = Type.String({ format: 'uri', pattern: '^https://[^\\s/@\\\\?#]+(?:[/?#][^\\s\\\\]*)?$', maxLength: 4096 });
-export const at = Type.String({
-  format: 'date-time',
-  pattern: '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z$',
-});
 const count = Type.Integer({ minimum: 0 });
 const credits = Type.Number({ minimum: 0 });
-const reasonCode = Type.String({ pattern: '^[A-Z][A-Z0-9_]*$', maxLength: 80 });
-const cursor = Type.String({ minLength: 1, maxLength: 2048 });
-const limit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|100)$' }));
-export const pagination = { cursor: Type.Optional(cursor), limit };
-export const page = <T extends TSchema>(item: T) => object({ items: Type.Array(item), nextCursor: nullable(cursor) });
-const list = <T extends TSchema>(item: T) => object({ items: Type.Array(item) });
-const snapshot = <T extends TSchema>(item: T) => Type.Union([
-  object({ freshness: names('not_synced', 'unavailable', 'syncing'), items: Type.Null(), nextCursor: Type.Null(), fetchedAt: Type.Null() }),
-  object({ freshness: names('current', 'stale'), items: Type.Array(item), nextCursor: nullable(cursor), fetchedAt: at }),
-]);
-
-const available = object({ available: Type.Literal(true) });
-const unavailable = object({ available: Type.Literal(false), reasonCode });
-const availability = Type.Union([available, unavailable]);
-const availablePage = <T extends TSchema>(item: T) => Type.Union([
-  object({ availability: available, items: Type.Array(item), nextCursor: nullable(cursor) }),
-  object({ availability: unavailable, items: Type.Null(), nextCursor: Type.Null() }),
-]);
 const provider = names('github', 'azure_devops');
 const runtime = names('github_cloud', 'ado_worktree');
 const runningStates = ['queued', 'starting', 'running', 'waiting_input', 'publishing', 'stopping', 'needs_auth', 'needs_recovery'] as const;
@@ -499,19 +495,14 @@ const runActivity = object({
 });
 
 export const ApiSchemas = {
-  empty: object({}),
+  empty: EmptySchema,
   syncRequest: object({ trigger: Type.Optional(names('manual', 'automatic')) }),
-  problem: object({
-    type: Type.Literal('about:blank'), title: nonempty, status: Type.Integer({ minimum: 400, maximum: 599 }),
-    code: reasonCode, requestId: nonempty,
-    fields: Type.Optional(Type.Array(object({ field: nonempty, code: reasonCode }))),
-    existingId: Type.Optional(id),
-  }),
-  byId: object({ id }),
-  byKey: object({ id, key: id }),
+  problem: ApiProblemSchema,
+  byId: ByIdParams,
+  byKey: ByKeyParams,
   byRunQuestion: object({ id, questionId: id }),
   providerPath: object({ provider: names('github', 'azure-devops') }),
-  paging: object(pagination),
+  paging: PagingQuery,
   issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
   issueCreateOptionsQuery: object({ page: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{0,5}$' })) }),
@@ -522,8 +513,8 @@ export const ApiSchemas = {
     Type.Object({ state: cursor, code: nonempty, error: Type.Optional(Type.Never()) }),
     Type.Object({ state: cursor, error: nonempty, code: Type.Optional(Type.Never()) }),
   ]),
-  health: object({ status: names('ok', 'unavailable') }),
-  build: object({ revision: nullable(Type.String({ pattern: '^[a-f0-9]{40}$' })), builtAt: nullable(at), runUrl: nullable(url) }),
+  health: HealthSchema,
+  build: BuildSchema,
   csrf: object({ csrfToken: nonempty }),
   me: object({
     user: object({ ...person.properties, avatarUrl: nullable(url) }),
@@ -999,7 +990,6 @@ export const ApiSchemas = {
 } as const;
 
 export type ApiDto<K extends keyof typeof ApiSchemas> = Static<(typeof ApiSchemas)[K]>;
-export type ApiProblem = ApiDto<'problem'>;
 export type ActiveSessionSummary = ApiDto<'activeSessions'>;
 export type StartTask = ApiDto<'startTask'>;
 export type OperationView = ApiDto<'operation'>;

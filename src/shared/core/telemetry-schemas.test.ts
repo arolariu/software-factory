@@ -9,13 +9,23 @@ import {
   TelemetryQuerySchema,
   TelemetryRecentResponseSchema,
   TelemetryRecordSchema,
+  TelemetrySchemas,
   TraceLinkSchema,
-} from './schemas.js';
+} from './telemetry-schemas.js';
 
 describe('telemetry shared wire schemas', () => {
   const validTraceId = '0123456789abcdef0123456789abcdef';
   const validSpanId = '0123456789abcdef';
   const validTs = '2026-12-13T21:00:00.000Z';
+
+  it('exposes grouped TelemetrySchemas references', () => {
+    expect(TelemetrySchemas.configResponse).toBe(TelemetryConfigResponseSchema);
+    expect(TelemetrySchemas.ingestRequest).toBe(TelemetryIngestRequestSchema);
+    expect(TelemetrySchemas.recentResponse).toBe(TelemetryRecentResponseSchema);
+    expect(TelemetrySchemas.query).toBe(TelemetryQuerySchema);
+    expect(TelemetrySchemas.record).toBe(TelemetryRecordSchema);
+    expect(TelemetrySchemas.browserIngestRecord).toBe(BrowserIngestRecordSchema);
+  });
 
   it('validates SafeErrorInfoSchema and enforces frame count and code patterns', () => {
     expect(Value.Check(SafeErrorInfoSchema, {
