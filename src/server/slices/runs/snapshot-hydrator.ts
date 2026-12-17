@@ -11,7 +11,7 @@ import type { MetadataSyncService } from '../artifacts/module.js';
 import type { RepositoryAccess } from '../repositories/types.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { RunConnection } from './capabilities.js';
-import { serializeRunSnapshot } from './snapshot-codec.js';
+import { serializeRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
 import type { RunEffects } from './store/run-effects.js';
 import type {
   HydratedActivity,
@@ -762,17 +762,12 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     LIMIT 200
   `);
 
-  function serializeRunForBranch(runId: string): {
-    repositoryPath: string;
-    snapshot: RunBranchSnapshot;
-    bytes: Buffer;
-    snapshotVersion: number;
-  } | null {
+  function snapshotInput(runId: string): SerializeRunSnapshotInput | null {
     const run = store.run(runId);
     if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
     const pieces = store.pieces(runId);
     const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
-    const { snapshot, bytes } = serializeRunSnapshot({
+    return {
       run,
       revisions: store.revisions(runId),
       pieces,
@@ -786,9 +781,15 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
       activity: store.activity(runId, RUN_SNAPSHOT_MAX_ACTIVITY),
       instance: factoryInstance.get(),
       now: now(),
-    });
+    };
+  }
+
+  function serializeRunForBranch(runId: string) {
+    const input = snapshotInput(runId);
+    if (!input) return null;
+    const { snapshot, bytes } = serializeRunSnapshot(input);
     return {
-      repositoryPath: runSnapshotPath(run.id),
+      repositoryPath: runSnapshotPath(runId),
       snapshot,
       bytes,
       snapshotVersion: snapshot.snapshotVersion,
@@ -892,6 +893,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
   }
 
   return {
+    snapshotInput,
     serializeRunForBranch,
     enqueueStartupBackfill,
     pendingTakeoverConnections,

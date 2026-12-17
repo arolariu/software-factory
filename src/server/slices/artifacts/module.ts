@@ -202,6 +202,7 @@ export interface ArtifactsModuleOptions {
   onHydrateNeeded?: ((requester: Requester, connectionId: string, headSha: string) => void) | undefined;
   listWorkItemRuns?: MetadataSyncOptions['listWorkItemRuns'];
   runSerializer?: MetadataSyncOptions['runSerializer'];
+  localCheckpointWriter?: MetadataSyncOptions['localCheckpointWriter'];
   onRunSnapshotSynced?: MetadataSyncOptions['onRunSnapshotSynced'];
   runHydrator?: MetadataSyncOptions['runHydrator'];
   hasActivePortalSession?: MetadataSyncOptions['hasActivePortalSession'];
@@ -265,6 +266,7 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     resolveOwnerAlias: options.resolveOwnerAlias,
     listWorkItemRuns: options.listWorkItemRuns,
     runSerializer: options.runSerializer,
+    localCheckpointWriter: options.localCheckpointWriter,
     onRunSnapshotSynced: options.onRunSnapshotSynced,
     runHydrator: options.runHydrator,
     hasActivePortalSession: options.hasActivePortalSession,

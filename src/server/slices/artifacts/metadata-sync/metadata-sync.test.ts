@@ -207,6 +207,28 @@ it('records created work items, flushes a coalesced batch commit with v1->v2 man
   expect(metadata.getWorkItem('conn-1', '42')?.remoteBlobSha).toBe(gitBlob(capturedInputs[0]!.files[0]!.bytes));
 });
 
+it('drains coalesced Classic Git checkpoints without a hosted connection and retains failed work', async () => {
+  const branches = seedReadyBranch(1, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { now: () => clock });
+  const delivered: string[] = [];
+  const sync = createMetadataSyncService({
+    db, metadata, branches, instance, artifacts: makeArtifactsMock(), now: () => clock,
+    resolveConnection: () => undefined,
+    resolveOwnerAlias: async () => { throw new Error('Unexpected hosted connection'); },
+    localCheckpointWriter: () => async (runId, version) => {
+      if (runId === 'waiting') throw new ApiFailure('LOCAL_GIT_DRIFT');
+      delivered.push(`${runId}:${version}`);
+    },
+  });
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'first', 1);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'first', 3);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'waiting', 1);
+  await sync.flushDueOutbox();
+  expect(delivered).toEqual(['first:3']);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+});
+
 it('completes outbox entries when the publisher reports an already matching blob', async () => {
   const head = sha('a');
   const branches = seedReadyBranch(2, head);

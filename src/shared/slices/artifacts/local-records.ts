@@ -2,6 +2,7 @@ import Type, { type Static } from 'typebox';
 import { at, id, names, nullable, strictObject } from '../../core/schemas.js';
 import { ISSUE_BODY_MAX_LENGTH, ISSUE_LABEL_MAX_LENGTH, ISSUE_LABELS_MAX_ITEMS, ISSUE_TITLE_MAX_LENGTH } from '../issues/constants.js';
 import { ARTIFACT_OWNER_ALIAS_PATTERN } from './constants.js';
+import { branchPlanSchema, branchVerdictSchema, RunBranchSnapshot } from './branch-metadata.js';
 
 export const LocalManifest = strictObject({
   kind: Type.Literal('software-factory-classic-git'),
@@ -36,6 +37,37 @@ export const LocalPull = strictObject({
   reviewedHead: nullable(sha), reviewedBase: nullable(sha), mergedSha: nullable(sha),
 });
 export type LocalPull = Static<typeof LocalPull>;
+
+const snapshot = RunBranchSnapshot.properties;
+const commonHistory = { schemaVersion: Type.Literal(1), runId: snapshot.runId, headSha: sha };
+export const LocalHistory = Type.Union([
+  strictObject({ ...commonHistory, kind: Type.Literal('plan'), revision: counter, plan: branchPlanSchema,
+    outsideFiles: Type.Integer({ minimum: 0 }), createdAt: Type.Integer({ minimum: 0 }) }),
+  strictObject({ ...commonHistory, kind: Type.Literal('decision'), revision: counter,
+    decision: Type.Union([Type.Literal('approve'), Type.Literal('reject'), Type.Literal('request_changes')]),
+    feedback: nullable(Type.String({ maxLength: 4_000 })),
+    decidedAt: Type.Integer({ minimum: 0 }) }),
+  strictObject({ ...commonHistory, kind: Type.Literal('review'), pieceId: id, attempt: counter,
+    documentSha: sha, verdict: branchVerdictSchema }),
+]);
+export type LocalHistory = Static<typeof LocalHistory>;
+
+const digest = Type.String({ pattern: '^[a-f0-9]{64}$' });
+export const LocalCheckpoint = strictObject({
+  schemaVersion: Type.Literal(1), kind: Type.Literal('software-factory-local-run'), provider: Type.Literal('local_git'),
+  runId: snapshot.runId, repositoryId: LocalManifest.properties.repositoryId, snapshotVersion: counter,
+  ownership: snapshot.ownership, createdAt: at, updatedAt: at,
+  issueKey: key, issueRevision: counter, title, targetRef: Type.String({ minLength: 1 }), baseSha: sha,
+  runRef: Type.String({ minLength: 1 }),
+  config: strictObject({ ...snapshot.config.properties, workMode: Type.Literal('factory_managed') }),
+  status: strictObject({ ...snapshot.status.properties,
+    pull: nullable(strictObject({ number: counter, headSha: sha, draft: Type.Boolean() })) }),
+  pieces: snapshot.pieces, sessions: snapshot.sessions, reviewRounds: snapshot.reviewRounds,
+  costCheckpoints: snapshot.costCheckpoints, conflictStage: snapshot.conflictStage,
+  conflictAttempts: snapshot.conflictAttempts, effects: snapshot.effects, activity: snapshot.activity,
+  history: Type.Array(strictObject({ path: Type.String({ maxLength: 512 }), digest })), historyDigest: digest,
+});
+export type LocalCheckpoint = Static<typeof LocalCheckpoint>;
 
 const recordPaths = [
   /^(?:manifest|local\/counters)\.json$/,

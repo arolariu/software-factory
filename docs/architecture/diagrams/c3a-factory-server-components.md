@@ -38,11 +38,16 @@ flowchart TB
     jobs --> artifacts
     byoc --> artifacts
     runs --> artifacts
+    repos --> classic["Classic Git connector"]
+    runs --> classic
+    artifacts -->|Local checkpoint outbox| classic
   end
   identity --> vault[("Credential vault")]
   stores --> vault
   mcpGw --> vault
-  repos --> db[("Application SQLite (v49)<br/>run_loadout_blobs, byoc_leases,<br/>byoc_questions, byoc_tool_audit")]
+  repos --> db[("Application SQLite (v50)<br/>run_loadout_blobs, byoc_leases,<br/>byoc_questions, byoc_tool_audit")]
+  classic --> db
+  classic --> localRepo["Host-approved Git repository"]
   identity --> db
   profiles --> db
   stores --> db

@@ -44,7 +44,6 @@ import {
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import { createTasksModule } from '../../slices/tasks/module.js';
 import { ApiFailure } from '../http/problems.js';
-import { recordSafeFailure } from '../telemetry/errors.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import {
   CREDENTIAL_VAULT_FILENAME,
@@ -195,6 +194,7 @@ export function createConfiguredPortal(
         teamRuns?.listWorkItemRuns(connectionId, workItemKey) ?? [],
       runSerializer: (_connection, _userId, runId) =>
         teamRuns?.serializeRunForBranch(runId)?.snapshot ?? null,
+      localCheckpointWriter: (requester, connectionId) => teamRuns?.localCheckpointWriter(requester, connectionId),
       onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
         teamRuns?.markSnapshotSynced(runId, blobSha, syncedVersion);
       },
@@ -339,17 +339,7 @@ export function createConfiguredPortal(
       artifacts: artifactGitHub,
       metadata: metadataStore,
       metadataSync,
-      async verifyOwnershipBeforeWrite(run, signal) {
-        const requester = { id: run.requesterId };
-        if (!localGit?.resolve(run.connectionId, requester)) return workers.verifyOwnershipBeforeWrite(run, signal);
-        try {
-          await localGit.verify(run.connectionId, requester);
-          return 'owned';
-        } catch (error) {
-          recordSafeFailure(error, 'warn', { 'error.code': 'LOCAL_GIT_OWNERSHIP_UNVERIFIED' });
-          return 'unverified';
-        }
-      },
+      verifyOwnershipBeforeWrite: workers.verifyOwnershipBeforeWrite,
       ...(catalog && { catalog }),
       ...(runs.workspacesRoot && { workspacesRoot: runs.workspacesRoot }),
       visualUploader: artifactsModule.visualUploader,

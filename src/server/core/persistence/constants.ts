@@ -23,6 +23,7 @@ export const REQUIRED_SCHEMA_TABLES = [
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
+  'run_local_history',
   'run_cost_checkpoints', 'run_workspaces', 'run_local_turns', 'run_local_session_events', 'run_activity_events',
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',

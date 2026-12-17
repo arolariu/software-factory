@@ -34,7 +34,7 @@ import {
   type HydrateConnectionResult,
   type RunSnapshotHydrator,
 } from './hydrator.js';
-import { createMetadataOutboxWorker } from './outbox-worker.js';
+import { createMetadataOutboxWorker, type LocalCheckpointWriter } from './outbox-worker.js';
 
 export type { HydrateConnectionResult };
 
@@ -99,6 +99,7 @@ export interface MetadataSyncOptions {
       ) => RunBranchSnapshot | null)
     | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
+  localCheckpointWriter?: LocalCheckpointWriter | undefined;
   runHydrator?: RunSnapshotHydrator | undefined;
   hasActivePortalSession?: (() => boolean) | undefined;
   wrapWork?: (<T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) | undefined;
@@ -225,6 +226,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
   });
 
   const outboxWorker = createMetadataOutboxWorker({
+    localCheckpointWriter: options.localCheckpointWriter,
     metadata,
     branches,
     artifacts,

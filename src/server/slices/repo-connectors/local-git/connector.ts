@@ -19,6 +19,7 @@ import { localWorkItems } from './work-items.js';
 import { createLocalMedia } from './media.js';
 import { createLocalSource } from './source.js';
 import { createLocalRunHost } from './pulls.js';
+import { localCheckpoints } from './checkpoints.js';
 import type { RunRecord } from '../../runs/types.js';
 
 interface ConnectionRow {
@@ -196,7 +197,12 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return createLocalRunHost(binding, tracker(binding), workItems(id, requester), row.alias, row.subject, run);
   }
 
-  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems, media, image, documentation, runHost };
+  function checkpoints(binding: LocalBinding) {
+    return localCheckpoints(binding, tracker(binding));
+  }
+
+  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
+    media, image, documentation, runHost, checkpoints };
 }
 
 export type LocalGitConnector = ReturnType<typeof createLocalGitConnector>;

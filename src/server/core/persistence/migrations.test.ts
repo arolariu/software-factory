@@ -76,6 +76,7 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
 });
 
 function rollbackMigrations43To45(db: SQLite.Database) {
+  db.exec('DROP TABLE run_local_history');
   db.exec('DROP TABLE local_git_operations; DROP TABLE local_git_bindings; DROP TABLE local_git_selections;');
   const fkEnabled = db.pragma('foreign_keys', { simple: true }) === 1;
   if (fkEnabled) db.pragma('foreign_keys = OFF');
@@ -263,12 +264,11 @@ const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_arti
 
 const readSql = (name: string) => readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8');
 
-it.each([45, 46, 48])('upgrades v%s without guessing hosted connector authorization', (version) => {
+it.each([45, 46, 48, 49])('upgrades v%s without guessing hosted connector authorization', (version) => {
   const db = migrated();
   try {
-    db.exec(`
-      DROP TABLE identity_linked_flows;
-    `);
+    db.exec('DROP TABLE run_local_history');
+    if (version < 49) db.exec('DROP TABLE identity_linked_flows');
     if (version < 48) {
       db.exec('DROP TABLE repo_connector_bindings; DROP TABLE connector_profiles; DROP TABLE identity_grant_bindings;');
     }
@@ -287,11 +287,12 @@ it.each([45, 46, 48])('upgrades v%s without guessing hosted connector authorizat
     db.pragma(`user_version = ${version}`);
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
-    for (const table of ['identity_grant_bindings', 'connector_profiles', 'repo_connector_bindings', 'identity_linked_flows']) {
+    for (const table of ['identity_grant_bindings', 'connector_profiles', 'repo_connector_bindings', 'identity_linked_flows', 'run_local_history']) {
       expect(db.prepare(`SELECT count(*) AS total FROM ${table}`).get()).toEqual({ total: 0 });
     }
     expect(db.prepare('SELECT identity_id,generation FROM repo_connections WHERE id=?').get('connection'))
       .toEqual({ identity_id: 'actor', generation: 1 });
+    expect(db.pragma('foreign_key_check')).toEqual([]);
     db.exec('DROP INDEX connector_profiles_by_owner');
     expect(hasCurrentSchema(db)).toBe(false);
   } finally {
@@ -814,7 +815,7 @@ it('migration 35 adds cross-device ownership columns, scopes active indexes, and
 });
 
 it('migration 36 creates run_workspaces, run_local_turns, active turn index, merger_effort, and extends run_effects kinds', () => {
-  expect(schemaVersion).toBe(49);
+  expect(schemaVersion).toBe(50);
   const db = migrated();
   try {
     db.exec(`
@@ -873,7 +874,7 @@ it('migration 36 creates run_workspaces, run_local_turns, active turn index, mer
 });
 
 it('migration 37 adds local session telemetry columns and run_local_session_events table with indexes', () => {
-  expect(schemaVersion).toBe(49);
+  expect(schemaVersion).toBe(50);
   const db = migrated();
   try {
     db.exec(`
@@ -1048,7 +1049,7 @@ it('migration 40 creates plugin tables, immutability triggers, and mcp_servers.o
 });
 
 it('migration 42 adds agent attribution columns to run_local_turns and backfills pre-v42 rows', () => {
-  expect(schemaVersion).toBe(49);
+  expect(schemaVersion).toBe(50);
   const db = migrated();
   try {
     db.exec(`
@@ -1630,7 +1631,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 
     migrate(db);
 
-    expect(schemaVersion).toBe(49);
+    expect(schemaVersion).toBe(50);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
     expect(hasCurrentSchema(db)).toBe(true);
 
@@ -1810,7 +1811,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 });
 
 it('migrations 43-45 add BYOC work mode, run loadouts, and BYOC lease/question/audit tables with strict checks and FKs', () => {
-  expect(schemaVersion).toBe(49);
+  expect(schemaVersion).toBe(50);
   const db = migrated();
   try {
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
