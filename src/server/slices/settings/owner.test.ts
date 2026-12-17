@@ -1,14 +1,11 @@
-import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { assertInstanceOwner } from './owner.js';
 
 it('accepts only the bound instance owner with a live portal grant', () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   try {
-    db.pragma('foreign_keys = ON');
-    migrate(db);
     db.exec(`INSERT INTO users VALUES ('owner'), ('guest');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES
         ('owner-id','owner','github','portal:github.com','42'), ('guest-id','guest','github','portal:github.com','43');

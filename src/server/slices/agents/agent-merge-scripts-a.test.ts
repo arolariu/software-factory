@@ -12,17 +12,12 @@ import {
   runScript,
 } from './agent-scripts.test-helper.js';
 
-let emptyMainTemplate!: Awaited<ReturnType<typeof createGitTemplate>>;
+let emptyMainTemplate: Awaited<ReturnType<typeof createGitTemplate>>;
 
 beforeAll(async () => {
-  [, emptyMainTemplate] = await Promise.all([
-    preloadAgentScripts(),
-    createGitTemplate(),
-  ]);
-});
-
-afterAll(() => {
-  emptyMainTemplate?.dispose();
+  await preloadAgentScripts();
+  emptyMainTemplate = await createGitTemplate();
+  return emptyMainTemplate.dispose;
 });
 
 describe('check-merge-state.mjs', () => {
@@ -142,166 +137,88 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('active-merge mode allows resolved MERGE_HEAD and inherited .github/workflows changes while rejecting locally modified workflows and skipping binary files', { timeout: 30_000 }, async ({ onTestFinished }) => {
-    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
-    mkdirSync(join(dir, 'src'), { recursive: true });
-    mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
-    mkdirSync(join(dir, 'assets'), { recursive: true });
+  describe('active merge with an inherited workflow change', { timeout: 30_000 }, () => {
+    let conflict: Awaited<ReturnType<typeof createGitTemplate>>;
+    let headSha: string;
+    let baseSha: string;
 
-    writeFileSync(join(dir, 'src', 'app.txt'), 'header\nshared\n', 'utf8');
-    writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: push\n', 'utf8');
-    // Binary file containing NUL byte in first 8 KiB plus conflict-marker-like bytes.
-    writeFileSync(
-      join(dir, 'assets', 'blob.bin'),
-      Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]),
-        Buffer.from('\n<<<<<<< HEAD\n=======\n>>>>>>> main\n', 'utf8'),
-      ]),
-    );
-    await gitAsync(dir, ['add', '.']);
-    await gitCommitAsync(dir, 'initial commit');
+    beforeAll(async () => {
+      conflict = await createGitTemplate({
+        'src/app.txt': 'header\nshared\n',
+        '.github/workflows/ci.yml': 'name: CI\non: push\n',
+        'assets/blob.bin': Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]),
+          Buffer.from('\n<<<<<<< HEAD\n=======\n>>>>>>> main\n'),
+        ]),
+      });
+      const dir = conflict.root;
+      await gitAsync(dir, ['checkout', '-b', 'feature']);
+      writeFileSync(join(dir, 'src', 'app.txt'), 'header\nfeature side\n');
+      await gitAsync(dir, ['add', '.']);
+      headSha = await gitCommitAsync(dir, 'feature change');
+      await gitAsync(dir, ['checkout', 'main']);
+      writeFileSync(join(dir, 'src', 'app.txt'), 'header\nbase side\n');
+      writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push, pull_request]\n');
+      await gitAsync(dir, ['add', '.']);
+      baseSha = await gitCommitAsync(dir, 'base update with workflow change');
+      await gitAsync(dir, ['checkout', 'feature']);
+      await expect(gitAsync(dir, ['merge', '--no-commit', '--no-ff', 'main'])).rejects.toMatchObject({ code: 1 });
+    }, 30_000);
+    afterAll(() => conflict?.dispose());
 
-    // Feature branch edits src/app.txt
-    await gitAsync(dir, ['checkout', '-b', 'feature']);
-    writeFileSync(join(dir, 'src', 'app.txt'), 'header\nfeature side\n', 'utf8');
-    await gitAsync(dir, ['add', '.']);
-    const headSha = await gitCommitAsync(dir, 'feature change');
-
-    // Base branch edits both src/app.txt (conflicting) and .github/workflows/ci.yml (inherited cleanly)
-    await gitAsync(dir, ['checkout', 'main']);
-    writeFileSync(join(dir, 'src', 'app.txt'), 'header\nbase side\n', 'utf8');
-    writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push, pull_request]\n', 'utf8');
-    await gitAsync(dir, ['add', '.']);
-    const baseSha = await gitCommitAsync(dir, 'base update with workflow change');
-
-    // Switch back to feature and start a real conflicting merge
-    await gitAsync(dir, ['checkout', 'feature']);
-    let mergeFailed = false;
-    try {
-      await gitAsync(dir, ['merge', '--no-commit', '--no-ff', 'main']);
-    } catch {
-      mergeFailed = true;
-    }
-    expect(mergeFailed).toBe(true);
-
-    // While conflicted: exit 1 with unmergedFiles and conflictMarkers populated, binary file skipped
-    const conflicted = runScript(CHECK_MERGE_STATE, [
-      '--workspace', dir,
-      '--mode', 'active-merge',
-      '--base-ref', 'main',
-      '--expected-head', headSha,
-      '--expected-base', baseSha,
+    const check = (dir: string, mode = 'active-merge') => runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir, '--mode', mode, '--base-ref', 'main',
+      '--expected-head', headSha, '--expected-base', baseSha,
     ]);
-    expect(conflicted.exitCode).toBe(1);
-    expect(conflicted.json).toMatchObject({
-      ok: false,
-      mode: 'active-merge',
-      headSha,
-      baseSha,
-      headMoved: false,
-      baseMoved: false,
-      mergeInProgress: true,
-      unmergedFiles: ['src/app.txt'],
-      forbiddenPaths: [],
-    });
-    const markers = (conflicted.json as { conflictMarkers: Array<{ path: string; line: number; marker: string }> }).conflictMarkers;
-    expect(markers.length).toBeGreaterThanOrEqual(3);
-    expect(markers.every((m) => m.path === 'src/app.txt')).toBe(true);
-    expect(markers.some((m) => m.path === 'assets/blob.bin')).toBe(false);
 
-    // Resolve src/app.txt in the working tree WITHOUT staging (factory-managed working-tree resolution flow) -> exit 0
-    writeFileSync(join(dir, 'src', 'app.txt'), 'header\nbase side\nfeature side\n', 'utf8');
-    const resolvedUnstaged = runScript(CHECK_MERGE_STATE, [
-      '--workspace', dir,
-      '--mode', 'active-merge',
-      '--base-ref', 'main',
-      '--expected-head', headSha,
-      '--expected-base', baseSha,
-    ]);
-    expect(resolvedUnstaged.exitCode).toBe(0);
-    expect(resolvedUnstaged.json).toMatchObject({
-      ok: true,
-      mode: 'active-merge',
-      headSha,
-      baseSha,
-      headMoved: false,
-      baseMoved: false,
-      mergeInProgress: true,
-      unmergedFiles: ['src/app.txt'],
-      conflictMarkers: [],
-      forbiddenPaths: [],
+    it('reports unresolved markers only in the conflicting text file, not binary files', ({ onTestFinished }) => {
+      const dir = cloneTempGitDir(conflict.root, 'factory-check-merge-state-', onTestFinished);
+      const conflicted = check(dir);
+      expect(conflicted.exitCode).toBe(1);
+      expect(conflicted.json).toMatchObject({
+        ok: false, mode: 'active-merge', headSha, baseSha, headMoved: false, baseMoved: false,
+        mergeInProgress: true, unmergedFiles: ['src/app.txt'], forbiddenPaths: [],
+      });
+      const markers = (conflicted.json as { conflictMarkers: Array<{ path: string }> }).conflictMarkers;
+      expect(markers.length).toBeGreaterThanOrEqual(3);
+      expect(markers.every((m) => m.path === 'src/app.txt')).toBe(true);
+      expect(markers.some((m) => m.path === 'assets/blob.bin')).toBe(false);
     });
 
-    // Staging src/app.txt while keeping MERGE_HEAD active also passes -> exit 0
-    await gitAsync(dir, ['add', 'src/app.txt']);
-    const resolved = runScript(CHECK_MERGE_STATE, [
-      '--workspace', dir,
-      '--mode', 'active-merge',
-      '--base-ref', 'main',
-      '--expected-head', headSha,
-      '--expected-base', baseSha,
-    ]);
-    expect(resolved.exitCode).toBe(0);
-    expect(resolved.json).toMatchObject({
-      ok: true,
-      mode: 'active-merge',
-      headSha,
-      baseSha,
-      headMoved: false,
-      baseMoved: false,
-      mergeInProgress: true,
-      unmergedFiles: [],
-      conflictMarkers: [],
-      forbiddenPaths: [],
+    it('accepts working-tree and staged resolutions but still rejects clean mode', async ({ onTestFinished }) => {
+      const dir = cloneTempGitDir(conflict.root, 'factory-check-merge-state-', onTestFinished);
+      writeFileSync(join(dir, 'src', 'app.txt'), 'header\nbase side\nfeature side\n');
+      const resolved = {
+        ok: true, mode: 'active-merge', headSha, baseSha, headMoved: false, baseMoved: false,
+        mergeInProgress: true, conflictMarkers: [], forbiddenPaths: [],
+      };
+      const unstaged = check(dir);
+      expect(unstaged.exitCode).toBe(0);
+      expect(unstaged.json).toMatchObject({ ...resolved, unmergedFiles: ['src/app.txt'] });
+      await gitAsync(dir, ['add', 'src/app.txt']);
+      const staged = check(dir);
+      expect(staged.exitCode).toBe(0);
+      expect(staged.json).toMatchObject({ ...resolved, unmergedFiles: [] });
+      const clean = check(dir, 'clean');
+      expect(clean.exitCode).toBe(1);
+      expect(clean.json).toMatchObject({
+        ok: false, mergeInProgress: true, forbiddenPaths: ['.github/workflows/ci.yml'],
+      });
     });
 
-    // Clean mode must still reject an active merge
-    const cleanDuringMerge = runScript(CHECK_MERGE_STATE, [
-      '--workspace', dir,
-      '--mode', 'clean',
-      '--base-ref', 'main',
-      '--expected-head', headSha,
-      '--expected-base', baseSha,
-    ]);
-    expect(cleanDuringMerge.exitCode).toBe(1);
-    expect(cleanDuringMerge.json).toMatchObject({
-      ok: false,
-      mergeInProgress: true,
-      forbiddenPaths: ['.github/workflows/ci.yml'],
-    });
-
-    // Locally edit .github/workflows/ci.yml -> exit 1 with forbiddenPaths containing .github/workflows/ci.yml
-    writeFileSync(
-      join(dir, '.github', 'workflows', 'ci.yml'),
-      'name: CI\non: [push, pull_request]\n# unauthorized local edit\n',
-      'utf8',
-    );
-    const localWorkflowEdit = runScript(CHECK_MERGE_STATE, [
-      '--workspace', dir,
-      '--mode', 'active-merge',
-      '--base-ref', 'main',
-      '--expected-head', headSha,
-      '--expected-base', baseSha,
-    ]);
-    expect(localWorkflowEdit.exitCode).toBe(1);
-    expect(localWorkflowEdit.json).toMatchObject({
-      ok: false,
-      forbiddenPaths: ['.github/workflows/ci.yml'],
-    });
-
-    // Even if staged, locally modified workflow must still be rejected
-    await gitAsync(dir, ['add', '.github/workflows/ci.yml']);
-    const stagedWorkflowEdit = runScript(CHECK_MERGE_STATE, [
-      '--workspace', dir,
-      '--mode', 'active-merge',
-      '--base-ref', 'main',
-      '--expected-head', headSha,
-      '--expected-base', baseSha,
-    ]);
-    expect(stagedWorkflowEdit.exitCode).toBe(1);
-    expect(stagedWorkflowEdit.json).toMatchObject({
-      ok: false,
-      forbiddenPaths: ['.github/workflows/ci.yml'],
+    it('rejects local edits to the inherited workflow before and after staging', async ({ onTestFinished }) => {
+      const dir = cloneTempGitDir(conflict.root, 'factory-check-merge-state-', onTestFinished);
+      writeFileSync(join(dir, 'src', 'app.txt'), 'header\nbase side\nfeature side\n');
+      await gitAsync(dir, ['add', 'src/app.txt']);
+      writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push, pull_request]\n# unauthorized local edit\n');
+      const forbidden = { ok: false, forbiddenPaths: ['.github/workflows/ci.yml'] };
+      const unstaged = check(dir);
+      expect(unstaged.exitCode).toBe(1);
+      expect(unstaged.json).toMatchObject(forbidden);
+      await gitAsync(dir, ['add', '.github/workflows/ci.yml']);
+      const staged = check(dir);
+      expect(staged.exitCode).toBe(1);
+      expect(staged.json).toMatchObject(forbidden);
     });
   });
 

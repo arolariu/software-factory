@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import CompileType from 'typebox/compile';
-import { Check as CheckSchema, Compile, Meta } from 'typebox/schema';
+import { Check as CheckSchema, Compile, Meta, type Validator } from 'typebox/schema';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   ARTIFACT_PROVIDERS,
@@ -412,9 +412,9 @@ export type BranchMetadataSchemaArtifact = {
   bytes: Uint8Array;
 };
 
-type BranchMetadataSchemaDefinition = Omit<BranchMetadataSchemaArtifact, 'bytes' | 'repositoryPath'> & {
-  repositoryPath: string;
-  schema: TSchema;
+type BranchMetadataSchemaDefinition = Omit<BranchMetadataSchemaArtifact, 'bytes'> & {
+  readonly json: string;
+  validator?: Validator<TSchema>;
 };
 
 const branchMetadataSchemaDefinitions: readonly BranchMetadataSchemaDefinition[] = [
@@ -425,7 +425,7 @@ const branchMetadataSchemaDefinitions: readonly BranchMetadataSchemaDefinition[]
     kind: 'software-factory-work-item',
     schemaVersion: 1,
     maxBytes: WORK_ITEM_METADATA_MAX_BYTES,
-    schema: WorkItemBranchMetadata,
+    json: JSON.stringify(WorkItemBranchMetadata),
   },
   {
     repositoryPath: branchMetadataSchemaPath('runs'),
@@ -434,12 +434,11 @@ const branchMetadataSchemaDefinitions: readonly BranchMetadataSchemaDefinition[]
     kind: 'software-factory-run',
     schemaVersion: 1,
     maxBytes: RUN_SNAPSHOT_MAX_BYTES,
-    schema: RunBranchSnapshot,
+    json: JSON.stringify(RunBranchSnapshot),
   },
 ];
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
-const serializeSchema = (schema: TSchema): string => JSON.stringify(schema);
 const jsonSchemaMeta = Meta['https://json-schema.org/draft/2020-12/schema'];
 const supportedSchemaKeywords = new Set([
   '$comment', '$id', '$schema', 'additionalProperties', 'anyOf', 'const', 'default', 'deprecated',
@@ -519,22 +518,10 @@ function jsonSchemaValuesEqual(left: unknown, right: unknown): boolean {
       && jsonSchemaValuesEqual(leftRecord[key], rightRecord[key]));
 }
 
-const canonicalSchemasByPath = new Map<string, unknown>();
-
-function canonicalSchemaForDefinition(definition: BranchMetadataSchemaDefinition): unknown {
-  let cached = canonicalSchemasByPath.get(definition.repositoryPath);
-  if (cached === undefined) {
-    cached = JSON.parse(serializeSchema(definition.schema));
-    canonicalSchemasByPath.set(definition.repositoryPath, cached);
-  }
-  return cached;
-}
-
-/** Parses and structurally verifies a committed JSON Schema artifact for `repositoryPath`. */
-export function parseBranchMetadataSchemaArtifact(
+function verifyBranchMetadataSchema(
   repositoryPath: string,
   bytes: Uint8Array,
-): TSchema {
+): { json: string; validator: Validator<TSchema> } {
   const definition = definitionForPath(repositoryPath);
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" is empty or is not a byte array.`);
@@ -545,22 +532,34 @@ export function parseBranchMetadataSchemaArtifact(
     );
   }
 
+  let json: string;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(utf8Decoder.decode(bytes));
+    json = utf8Decoder.decode(bytes);
+    // Only the two exact, previously verified documents can reuse a compiled validator.
+    if (json === definition.json && definition.validator) return { json, validator: definition.validator };
+    parsed = JSON.parse(json);
   } catch {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" is not valid UTF-8 JSON.`);
   }
+  let validator: Validator<TSchema>;
   try {
     assertSupportedJsonSchema(parsed);
-    Compile(parsed as TSchema);
+    validator = Compile(parsed);
   } catch {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" is not a valid JSON Schema.`);
   }
-  if (!jsonSchemaValuesEqual(parsed, canonicalSchemaForDefinition(definition))) {
+  if (json === definition.json) {
+    definition.validator = validator;
+  } else if (!jsonSchemaValuesEqual(parsed, JSON.parse(definition.json))) {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" does not match ${definition.source}.`);
   }
-  return parsed as TSchema;
+  return { json, validator };
+}
+
+/** Parses a verified schema without exposing the object retained by the validator. */
+export function parseBranchMetadataSchemaArtifact(repositoryPath: string, bytes: Uint8Array): TSchema {
+  return JSON.parse(verifyBranchMetadataSchema(repositoryPath, bytes).json);
 }
 
 /** Compiles a verified branch metadata JSON Schema artifact into a fast boolean JSON text validator. */
@@ -568,7 +567,7 @@ export function compileBranchMetadataSchemaArtifact(
   repositoryPath: string,
   bytes: Uint8Array,
 ): (rawText: string) => boolean {
-  const validator = Compile(parseBranchMetadataSchemaArtifact(repositoryPath, bytes));
+  const { validator } = verifyBranchMetadataSchema(repositoryPath, bytes);
   return (rawText) => {
     try {
       return validator.Check(JSON.parse(rawText));
@@ -583,10 +582,10 @@ let cachedSchemaArtifacts: BranchMetadataSchemaArtifact[] | undefined;
 /** Materializes deterministic UTF-8 JSON Schema byte artifacts for `work-items` and `runs` namespaces. */
 export function getBranchMetadataSchemaArtifacts(): BranchMetadataSchemaArtifact[] {
   cachedSchemaArtifacts ??= branchMetadataSchemaDefinitions.map((definition) => {
-    const bytes = utf8Encoder.encode(serializeSchema(definition.schema));
-    parseBranchMetadataSchemaArtifact(definition.repositoryPath, bytes);
+    const bytes = utf8Encoder.encode(definition.json);
+    verifyBranchMetadataSchema(definition.repositoryPath, bytes);
     return {
-      repositoryPath: definition.repositoryPath as BranchMetadataSchemaArtifact['repositoryPath'],
+      repositoryPath: definition.repositoryPath,
       namespace: definition.namespace,
       source: definition.source,
       kind: definition.kind,

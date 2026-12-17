@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   CHECK_MERGE_STATE,
   CHECK_SCOPE,
@@ -15,24 +15,19 @@ import {
   runScript,
 } from './agent-scripts.test-helper.js';
 
-let seededTemplate!: Awaited<ReturnType<typeof createGitTemplate>>;
+let seededTemplate: Awaited<ReturnType<typeof createGitTemplate>>;
 
 beforeAll(async () => {
-  [, seededTemplate] = await Promise.all([
-    preloadAgentScripts(),
-    createGitTemplate({
-      'src/app.ts': 'export const value = 1;\n',
-      'src/other.ts': 'export const other = 1;\n',
-    }),
-  ]);
-});
-
-afterAll(() => {
-  seededTemplate?.dispose();
+  await preloadAgentScripts();
+  seededTemplate = await createGitTemplate({
+    'src/app.ts': 'export const value = 1;\n',
+    'src/other.ts': 'export const other = 1;\n',
+  });
+  return seededTemplate.dispose;
 });
 
 describe('check-scope.mjs', () => {
-  it('passes on scoped git changes and reports out-of-target warnings', async ({ onTestFinished }) => {
+  it('passes on scoped git changes and reports out-of-target warnings', ({ onTestFinished }) => {
     const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
     const baseSha = seededTemplate.headSha;
 
@@ -75,7 +70,7 @@ describe('check-scope.mjs', () => {
     });
   }, 15_000);
 
-  it('fails on empty diff, forbidden .github/workflows edits, and workspace-escaping symlinks', async ({ onTestFinished }) => {
+  it('fails on empty diff, forbidden .github/workflows edits, and workspace-escaping symlinks', ({ onTestFinished }) => {
     const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
 
     const clean = runScript(CHECK_SCOPE, ['--workspace', dir]);
@@ -132,7 +127,7 @@ describe('check-scope.mjs', () => {
     const baseSha = await gitCommitAsync(dir, 'add workflow');
 
     await gitAsync(dir, ['mv', '.github/workflows/ci.yml', 'moved.yml']);
-    await gitCommitAsync(dir, 'rename workflow out of forbidden directory');
+    await gitAsync(dir, ['commit', '-m', 'rename workflow out of forbidden directory']);
 
     const renamed = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
     expect(renamed.exitCode).toBe(1);
@@ -300,7 +295,7 @@ describe('check-scope.mjs', () => {
       forbiddenPaths: ['.software-factory/visual-evidence/before.png'],
     });
 
-    await gitCommitAsync(dir, 'accidentally commit visual evidence');
+    await gitAsync(dir, ['commit', '-m', 'accidentally commit visual evidence']);
     const committedRes = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
     expect(committedRes.exitCode).toBe(1);
     expect(committedRes.json).toMatchObject({

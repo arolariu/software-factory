@@ -113,44 +113,6 @@ export function runScript(
   };
 }
 
-export function git(cwd: string, args: string[]): string {
-  return execFileSync(
-    'git',
-    [
-      '-c', `core.hooksPath=${NULL_HOOKS_PATH}`,
-      '-c', 'user.email=test@example.com',
-      '-c', 'user.name=Test User',
-      ...args,
-    ],
-    {
-      cwd,
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: '0',
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: NULL_HOOKS_PATH,
-      },
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  ).trim();
-}
-
-export function initGitRepo(dir: string): string {
-  git(dir, ['init']);
-  mkdirSync(join(dir, 'src'), { recursive: true });
-  writeFileSync(join(dir, 'src', 'app.ts'), 'export const value = 1;\n', 'utf8');
-  writeFileSync(join(dir, 'src', 'other.ts'), 'export const other = 1;\n', 'utf8');
-  git(dir, ['add', '.']);
-  git(dir, ['-c', 'user.email=test@example.com', '-c', 'user.name=Test User', 'commit', '-m', 'initial']);
-  return git(dir, ['rev-parse', 'HEAD']);
-}
-
-export function gitCommit(cwd: string, message: string): string {
-  git(cwd, ['-c', 'user.email=test@example.com', '-c', 'user.name=Test User', 'commit', '-m', message]);
-  return git(cwd, ['rev-parse', 'HEAD']);
-}
-
 export async function gitAsync(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync(
     'git',
@@ -180,32 +142,30 @@ export async function gitCommitAsync(cwd: string, message: string): Promise<stri
   return gitAsync(cwd, ['rev-parse', 'HEAD']);
 }
 
+function removeTempDir(dir: string): void {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+}
+
 export async function createGitTemplate(
-  files?: Record<string, string | Buffer>,
+  files: Record<string, string | Buffer> = {},
   branch = 'main',
 ): Promise<{ root: string; headSha: string; dispose: () => void }> {
   const root = mkdtempSync(join(tmpdir(), 'factory-git-tpl-'));
-  await gitAsync(root, ['init']);
-  await gitAsync(root, ['checkout', '-B', branch]);
-  let headSha = '';
-  if (files && Object.keys(files).length > 0) {
+  const dispose = () => removeTempDir(root);
+  try {
+    await gitAsync(root, ['init', '-b', branch]);
     for (const [relPath, content] of Object.entries(files)) {
       const abs = join(root, relPath);
       mkdirSync(dirname(abs), { recursive: true });
-      if (typeof content === 'string') {
-        writeFileSync(abs, content, 'utf8');
-      } else {
-        writeFileSync(abs, content);
-      }
+      writeFileSync(abs, content);
     }
+    if (Object.keys(files).length === 0) return { root, headSha: '', dispose };
     await gitAsync(root, ['add', '.']);
-    headSha = await gitCommitAsync(root, 'initial');
+    return { root, headSha: await gitCommitAsync(root, 'initial'), dispose };
+  } catch (error) {
+    dispose();
+    throw error;
   }
-  return {
-    root,
-    headSha,
-    dispose: () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
-  };
 }
 
 export function makeScopedTempDir(
@@ -213,9 +173,7 @@ export function makeScopedTempDir(
   registerCleanup: (fn: () => void) => void,
 ): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  registerCleanup(() => {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  });
+  registerCleanup(() => removeTempDir(dir));
   return dir;
 }
 

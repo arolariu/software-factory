@@ -1,10 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// The Playwright server must get its real polling and graceful-shutdown deadlines.
+vi.unmock('node:timers/promises');
 
 const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
@@ -14,6 +17,7 @@ const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
 describe('tooling scripts', () => {
   const tempDirs: string[] = [];
   afterEach(() => {
+    vi.unstubAllEnvs();
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
@@ -148,9 +152,10 @@ describe('tooling scripts', () => {
   it('starts an isolated unclaimed server on the requested port and cleans up its temp data directory on shutdown', async () => {
     const webserverScript = resolve(repoRoot, 'scripts/playwright-webserver.mjs');
     const { startPlaywrightWebServer } = (await import(pathToFileURL(webserverScript).href)) as {
-      startPlaywrightWebServer: (port: number) => Promise<{
+      startPlaywrightWebServer: (port: number, serverArgs?: string[]) => Promise<{
         dataDir: string;
         origin: string;
+        child: ChildProcess;
         stop: () => Promise<void>;
       }>;
     };
@@ -161,15 +166,33 @@ describe('tooling scripts', () => {
         { encoding: 'utf8' },
       ).trim(),
     );
-    const handle = await startPlaywrightWebServer(probePort);
+    const artifacts = mkdtempSync(join(tmpdir(), 'sf-webserver-assets-'));
+    tempDirs.push(artifacts);
+    const stamp = { revision: 'c'.repeat(40), builtAt: null, runUrl: null };
+    mkdirSync(join(artifacts, 'web', 'assets'), { recursive: true });
+    writeFileSync(join(artifacts, 'web', 'index.html'), '<main>Portal</main>');
+    writeFileSync(join(artifacts, 'build.json'), JSON.stringify(stamp));
+
+    // Run the real server against fixture assets; only Playwright needs a production build.
+    vi.stubEnv('OTEL_SDK_DISABLED', 'true');
+    const serverArgs = [
+      '--import', tsLoaderUrl, '--input-type=module', '-e',
+      "import { runCli } from './src/server/main.js'; await runCli(process.env, process.argv, process.argv[1]);",
+      artifacts,
+    ];
+    const handle = await startPlaywrightWebServer(probePort, serverArgs);
     try {
       const health = await fetch(`${handle.origin}/healthz`);
       expect(health.status).toBe(200);
+      expect(await (await fetch(`${handle.origin}/api/build`)).json()).toEqual(stamp);
       const setup = (await (await fetch(`${handle.origin}/api/setup/status`)).json()) as { state: string };
       expect(setup.state).toBe('unclaimed');
+      const duplicate = startPlaywrightWebServer(probePort, serverArgs).then((other) => other.stop());
+      await expect(duplicate).rejects.toMatchObject({ code: 'EADDRINUSE' });
     } finally {
       await handle.stop();
     }
+    expect(handle.child.exitCode ?? handle.child.signalCode).not.toBeNull();
     const { existsSync } = await import('node:fs');
     expect(existsSync(handle.dataDir)).toBe(false);
   });
@@ -361,15 +384,11 @@ setInterval(() => {}, 10000);
     expect(() =>
       buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha, BUILD_RUN_URL: 'https://evil.example/runs/1' } }),
     ).toThrow('Invalid BUILD_RUN_URL');
-  });
 
-  it('resolves node:timers/promises setTimeout immediately in Vitest while rejecting aborted signals', async () => {
-    const { setTimeout: delay } = await import('node:timers/promises');
-    const t0 = performance.now();
-    const val = await delay(2_500, 'fast-value');
-    expect(val).toBe('fast-value');
-    expect(performance.now() - t0).toBeLessThan(250);
-
-    await expect(delay(2_500, 'never', { signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
+    rmSync(join(fakeRoot, 'src/server/core/persistence/migrations/001-init.sql'));
+    rmSync(join(fakeRoot, 'dist/build.json'));
+    expect(() => buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha } }))
+      .toThrow(/no SQL migrations/i);
+    expect(existsSync(join(fakeRoot, 'dist/build.json'))).toBe(false);
   });
 });

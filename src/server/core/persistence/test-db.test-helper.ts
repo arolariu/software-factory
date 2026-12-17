@@ -26,7 +26,7 @@ function getMigratedSnapshot(): Buffer {
  */
 export function openMigratedTestDb(options?: {
   readonly instrument?: DbInstance | undefined;
-  readonly verbose?: ((message?: unknown, ...additionalArgs: unknown[]) => void) | undefined;
+  readonly verbose?: SQLite.Options['verbose'];
 }): SQLite.Database {
   const db = new SQLite(
     getMigratedSnapshot(),

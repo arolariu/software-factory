@@ -386,6 +386,14 @@ describe('branch metadata schemas and parsers', () => {
     )).toThrow('not a valid JSON Schema');
     expect(() => parseBranchMetadataSchemaArtifact(
       workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"object","properties":{"nested":{"type":"string","minLength":-5}}}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      run.repositoryPath,
+      new TextEncoder().encode('{"type":"array","items":{"anyOf":[{"type":"unknown"}]}}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
       new TextEncoder().encode('null'),
     )).toThrow('not a valid JSON Schema');
     expect(() => parseBranchMetadataSchemaArtifact(
@@ -557,32 +565,24 @@ describe('branch metadata schemas and parsers', () => {
     expect(parseRunBranchSnapshot(oversized, expected)).toBeNull();
   });
 
-  it('memoizes getBranchMetadataSchemaArtifacts in O(N) with defensive byte copies and still rejects nested invalid Draft 2020-12 types', () => {
-    const first = getBranchMetadataSchemaArtifacts();
-    const originalByte0 = first[0]!.bytes[0]!;
-    first[0]!.bytes[0] = originalByte0 ^ 0xff;
+  it('keeps verified schema bytes and validators independent of caller mutations', () => {
+    const { repositoryPath, bytes } = getBranchMetadataSchemaArtifacts()[0]!;
+    const schema = parseBranchMetadataSchemaArtifact(repositoryPath, bytes);
+    Object.assign(schema, { type: 'string' });
+    bytes[0] = 0xff;
+    expect(() => compileBranchMetadataSchemaArtifact(repositoryPath, bytes)).toThrow('not valid UTF-8 JSON');
+    const fresh = getBranchMetadataSchemaArtifacts()[0]!;
+    expect(parseBranchMetadataSchemaArtifact(repositoryPath, fresh.bytes)).toHaveProperty('type', 'object');
+    expect(compileBranchMetadataSchemaArtifact(repositoryPath, fresh.bytes)(JSON.stringify(sampleWorkItemMetadata())))
+      .toBe(true);
+  });
 
-    const second = getBranchMetadataSchemaArtifacts();
-    expect(second[0]!.bytes[0]).toBe(originalByte0);
-
+  it('materializes repeated schema catalogs without rebuilding the validators', () => {
+    getBranchMetadataSchemaArtifacts();
     const t0 = performance.now();
     for (let i = 0; i < 50; i += 1) {
       getBranchMetadataSchemaArtifacts();
     }
     expect(performance.now() - t0).toBeLessThan(200);
-
-    expect(() =>
-      parseBranchMetadataSchemaArtifact(
-        WORK_ITEM_METADATA_SCHEMA_PATH,
-        new TextEncoder().encode(
-          JSON.stringify({
-            type: 'object',
-            properties: {
-              nested: { type: 'string', minLength: -5 },
-            },
-          }),
-        ),
-      ),
-    ).toThrow('not a valid JSON Schema');
   });
 });

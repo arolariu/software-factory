@@ -1,4 +1,4 @@
-import Module from 'node:module';
+import { fileURLToPath } from 'node:url';
 import {
   context,
   logs,
@@ -34,44 +34,34 @@ import {
   type SpanExporter,
 } from '@opentelemetry/sdk-trace';
 import { Value } from 'typebox/value';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const calls = vi.hoisted(() => [] as { type: string; url: string }[]);
-const exporter = vi.hoisted(() => (type: string) => class {
+const mockedExporters = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('node:module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  return {
+    ...actual,
+    createRequire(from: string | URL) {
+      const load = actual.createRequire(from);
+      return (id: string) => mockedExporters.get(id) ?? load(id);
+    },
+  };
+});
+
+const calls: { type: string; url: string }[] = [];
+const exporter = (type: string) => class {
   constructor(options: { url: string }) { calls.push({ type, url: options.url }); }
   export(_data: unknown, callback: (result: { code: number }) => void) { callback({ code: 0 }); }
   shutdown() { return Promise.resolve(); }
   forceFlush() { return Promise.resolve(); }
   selectAggregationTemporality() { return 1; }
-});
-
-const mockedExporters: Array<[string, Record<string, unknown>]> = [
-  ['exporter-trace-otlp-grpc', { OTLPTraceExporter: exporter('trace-grpc') }],
-  ['exporter-trace-otlp-http', { OTLPTraceExporter: exporter('trace-json') }],
-  ['exporter-trace-otlp-proto', { OTLPTraceExporter: exporter('trace-proto') }],
-  ['exporter-metrics-otlp-grpc', { OTLPMetricExporter: exporter('metric-grpc') }],
-  ['exporter-metrics-otlp-http', { OTLPMetricExporter: exporter('metric-json') }],
-  ['exporter-metrics-otlp-proto', { OTLPMetricExporter: exporter('metric-proto') }],
-];
-
-type ModuleWithLoad = typeof Module & {
-  _load(request: string, parent: unknown, isMain: boolean): unknown;
 };
-const cjsModule = Module as ModuleWithLoad;
-const originalLoad = cjsModule._load.bind(cjsModule);
-cjsModule._load = (request: string, parent: unknown, isMain: boolean): unknown => {
-  const normalized = request.replace(/\\/g, '/');
-  for (const [needle, stub] of mockedExporters) {
-    if (normalized.includes(`@opentelemetry/${needle}`)) {
-      return stub;
-    }
-  }
-  return originalLoad(request, parent, isMain);
-};
-
-afterAll(() => {
-  cjsModule._load = originalLoad;
-});
+for (const [suffix, type] of [['grpc', 'grpc'], ['http', 'json'], ['proto', 'proto']] as const) {
+  const entry = (signal: string) => fileURLToPath(import.meta.resolve(`@opentelemetry/exporter-${signal}-otlp-${suffix}`));
+  mockedExporters.set(entry('trace'), { OTLPTraceExporter: exporter(`trace-${type}`) });
+  mockedExporters.set(entry('metrics'), { OTLPMetricExporter: exporter(`metric-${type}`) });
+  mockedExporters.set(entry('logs'), { OTLPLogExporter: exporter(`log-${type}`) });
+}
 
 import {
   TelemetryRecordSchema,
@@ -106,7 +96,7 @@ it.each([
   ['grpc', 'grpc'],
   ['http/json', 'json'],
   ['http/protobuf', 'proto'],
-] as const)('selects %s exporters for both signals', async (protocol, type) => {
+] as const)('selects %s exporters for all three signals', async (protocol, type) => {
   const telemetry = startBackendTelemetry({
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector:4318/base',
     OTEL_EXPORTER_OTLP_PROTOCOL: protocol,
@@ -114,6 +104,7 @@ it.each([
   expect(calls).toEqual([
     { type: `trace-${type}`, url: `http://collector:4318/base${protocol === 'grpc' ? '' : '/v1/traces'}` },
     { type: `metric-${type}`, url: `http://collector:4318/base${protocol === 'grpc' ? '' : '/v1/metrics'}` },
+    { type: `log-${type}`, url: `http://collector:4318/base${protocol === 'grpc' ? '' : '/v1/logs'}` },
   ]);
   await telemetry.shutdown();
 });
@@ -130,6 +121,7 @@ it('honors per-signal protocols and blank endpoint fallback', async () => {
   expect(calls).toEqual([
     { type: 'trace-json', url: 'http://collector:4318/base/v1/traces' },
     { type: 'metric-proto', url: 'http://collector:4318/custom' },
+    { type: 'log-grpc', url: 'http://collector:4318/base/' },
   ]);
   await telemetry.shutdown();
 });
@@ -144,6 +136,7 @@ it('falls back for a blank metric endpoint and an unsupported protocol', async (
   expect(calls).toEqual([
     { type: 'trace-proto', url: 'http://collector:4318/custom' },
     { type: 'metric-proto', url: 'http://collector:4318/v1/metrics' },
+    { type: 'log-proto', url: 'http://collector:4318/v1/logs' },
   ]);
   await telemetry.shutdown();
 });

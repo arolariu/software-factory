@@ -1,8 +1,11 @@
-# Fast Tooling Pipeline (Wave 2): Sub-30s Server Tests, Sub-20s UI Tests, and Sub-7s Builds
+# Fast Tooling Pipeline (Wave 2): Test and build performance targets
 
-**Date:** 2026-12-17  
-**Status:** Approved (2026-12-17)  
-**Base branch:** `agents/codebase-refactor-analysis-tools` ([PR #156](https://github.com/arolariu/software-factory/pull/156))  
+**Date:** 2026-12-17
+
+**Status:** Approved (2026-12-17)
+
+**Base branch:** `agents/codebase-refactor-analysis-tools` ([PR #156](https://github.com/arolariu/software-factory/pull/156))
+
 **Relates to:** [`2026-12-17-fast-tooling-pipeline-design.md`](2026-12-17-fast-tooling-pipeline-design.md), ADRs [`0000`](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md), [`0002`](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md), [`0003`](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md), [`0024`](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), [`0031`](../../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md), [`0032`](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)
 
 ---
@@ -11,7 +14,7 @@
 
 Wave 1 ([PR #156](https://github.com/arolariu/software-factory/pull/156)) upgraded Software Factory to TypeScript `7.0.2` (`npm run check`: `221.2s → 6.6s` warm / `20.4s` cold), eliminated all baseline test failures, sharded `WorkPages.test.ts`, and enabled zero-build source execution for live proofs.
 
-Post-Wave-1 per-file and per-test profiling (`960.9s` cumulative server file time across `230` files = `169.7s` wall-clock; `299.3s` cumulative UI file time across `82` files = `35.8s` wall-clock; `14.4s–19.5s` `npm run build`; `26.1s` `npm run test:browser`) revealed six remaining bottlenecks that explain **>85% of all remaining test and build latency**:
+Post-Wave-1 profiling (`169.7s` server wall-clock across `230` files; `35.8s` UI wall-clock across `82` files; `14.4s–19.5s` `npm run build`; `26.1s` `npm run test:browser`) identified six areas to investigate. File timings overlap across workers and cannot be added to predict elapsed time.
 
 1. **Hidden 1-Second `GITHUB_WRITE_SPACING_MS` Real-Time Sleeps in Unit Tests (`~120s+` idle wait):**
    - `src/server/core/provider/github-rest.ts` spaces consecutive non-`GET` calls per token by `1,000ms` using `setTimeout` from `node:timers/promises`. Six test files manually mocked `node:timers/promises`, while `portal.test.ts` (`64.4s`: individual tests sleeping `8,288ms`, `7,190ms`, `3,966ms`, `3,202ms`), `metadata-sync.test.ts` (`28.9s`), `repositories/sync.test.ts` (`15.8s`), and `hydrate-costs.test.ts` (`15.0s`) sleep for dozens of real seconds against mocked `fetch` transports.
@@ -65,8 +68,8 @@ Post-Wave-1 per-file and per-test profiling (`960.9s` cumulative server file tim
 
 - Only 5 production files in `src/server/` import `setTimeout` from `node:timers/promises` (`github-rest.ts` write spacing plus 4 CLI/proof entrypoints). Six test files already mock `node:timers/promises` ad-hoc (`artifact-github.test.ts`, `artifacts/routes.test.ts`, `attachments/service.test.ts`, `worker-artifacts.test.ts`, `owner-rebind.test.ts`, `prove-team-runs.test.ts`), while `github-rest.test.ts` injects an explicit `sleep = vi.fn()` spy to test write spacing.
 - Create `src/server/core/test-timers.test-helper.ts` registered via `setupFiles: ['./src/server/core/test-timers.test-helper.ts']` in `vitest.config.ts`:
-  - Uses `vi.mock('node:timers/promises', async (importOriginal) => ({ ...(await importOriginal<typeof import('node:timers/promises')>()), setTimeout: async (_ms?: number, value?: unknown, options?: { signal?: AbortSignal }) => { options?.signal?.throwIfAborted(); return value; } }))`.
-  - Respecting `options?.signal?.throwIfAborted()` ensures any test verifying aborted `setTimeout` signals still rejects with `AbortError` immediately!
+  - Delegate `setTimeout` to the native promise-based `setImmediate(value, options)`. This yields to I/O and preserves Node's `AbortError` and cause for both pre-aborted and mid-wait signals.
+  - Keep real timers for the Playwright server lifecycle test, which must wait for the child process to close.
   - Also clear `lastWrites` or isolate write-spacing state cleanly, while `github-rest.test.ts`'s explicit `sleep` spy tests continue verifying exact `GITHUB_WRITE_SPACING_MS` math (`slot - current`).
   - Remove redundant duplicate `vi.mock('node:timers/promises', ...)` blocks in the 6 test files if desired or leave compatible.
 
@@ -75,9 +78,9 @@ Post-Wave-1 per-file and per-test profiling (`960.9s` cumulative server file tim
 1. **Eliminate quadratic `CheckSchema(jsonSchemaMeta, ...)` recursion:**
    - `CheckSchema(jsonSchemaMeta, schema)` validates the entire JSON Schema tree against Draft 2020-12 recursively. Calling it only at the root (`if (depth === 0 && !CheckSchema(jsonSchemaMeta, schema))`) while keeping the full recursive `supportedSchemaKeywords`, `depth <= 64`, and structural node checks at every depth preserves **100% identical acceptance/rejection behavior** in `O(nodes)` instead of `O(nodes²)`.
 2. **Memoize canonical serialized strings & `getBranchMetadataSchemaArtifacts()`:**
-   - Precompute `canonicalJson` and `canonicalParsed` once per `branchMetadataSchemaDefinitions` entry, and cache the verified artifact templates in `getBranchMetadataSchemaArtifacts()`, returning `{ ...cached, bytes: cached.bytes.slice() }` so each caller receives a fresh defensive `Uint8Array` copy (preserving immutability if a test mutates returned bytes!) in `<0.01ms` instead of `~250ms`.
+   - Precompute the canonical JSON once per definition, cache only validators for exact verified matches, and return fresh byte copies from `getBranchMetadataSchemaArtifacts()`. Reordered documents still require full validation and structural comparison.
 3. **Pre-compile `WorkItemBranchMetadata` and `RunBranchSnapshot` validators:**
-   - Use `Compile(WorkItemBranchMetadata)` and `Compile(RunBranchSnapshot)` from `typebox/schema` (already imported on line 2 of `branch-metadata.ts`!) inside `parseWorkItemBranchMetadata` and `parseRunBranchSnapshot` instead of dynamic `Value.Check(...)`.
+   - Compile the typed records with `typebox/compile` on first use, preserving type narrowing. Use `typebox/schema` for the committed JSON Schema documents.
 
 ### 4.3 Lazy Synchronous OTel SDK, OTLP & Auto-Instrumentation Loading in `src/server/core/telemetry/sdk.ts`
 
@@ -87,7 +90,7 @@ Post-Wave-1 per-file and per-test profiling (`960.9s` cumulative server file tim
 - Replace top-level value imports of heavy SDK packages (`@opentelemetry/sdk-node`, `@opentelemetry/exporter-{logs,metrics,trace}-otlp-{grpc,http,proto}`, `@opentelemetry/instrumentation-http`, `@opentelemetry/instrumentation-undici`, `@fastify/otel`) with `import type` declarations plus a lazy loader backed by `createRequire(import.meta.url)` from `node:module` invoked **only after** `if (config.disabled)` returns early:
   - When `config.disabled === true` (`OTEL_SDK_DISABLED: 'true'`, the default in `buildApp` and unit tests), `startBackendTelemetry` returns `noopSink` immediately **without loading `NodeSDK`, `@grpc/grpc-js`, `protobufjs`, `@fastify/otel`, or HTTP/Undici instrumentations**.
   - When `config.disabled === false`, `NodeSDK` and active instrumentations load lazily on first enabled startup, and the specific `@opentelemetry/exporter-*-otlp-*` constructor is required only when that signal's exporter is `'otlp'` and no test override was supplied.
-  - All existing `sdk.test.ts`, `exporters.test.ts`, `fastify.test.ts`, and `telemetry.e2e.test.ts` cases pass unchanged.
+  - Resolve the public ESM entry with `import.meta.resolve` before synchronous loading. Test all three signals and protocols without patching Node's private loader.
 
 ### 4.4 Repo-Wide Rollout of `openMigratedTestDb()` Across Remaining Test Suites
 
@@ -107,7 +110,7 @@ Post-Wave-1 per-file and per-test profiling (`960.9s` cumulative server file tim
    - Update `scripts/build-artifacts.sh` to `exec node "$root/scripts/build-artifacts.mjs"` so external callers of `scripts/build-artifacts.sh` keep working identically, and update `package.json` `"build"` to call `node scripts/build-artifacts.mjs` directly (eliminating Git Bash startup on Windows).
    - Allowlist `!scripts/build-artifacts.mjs` in `.containerignore` and add unit tests in `src/server/core/tooling-scripts.test.ts` covering valid/invalid `BUILD_REVISION`, `BUILD_TIMESTAMP`, and `BUILD_RUN_URL`.
 2. **UI Vitest Parallelism (`vitest.ui.config.ts`):**
-   - Configure parallel browser execution / shard the two remaining 20s+ UI monoliths (`src/web/slices/skills/SkillsPage.test.ts` [62 tests, `26.9s`] and `src/web/shell/AppShell.test.ts` [88 tests, `20.6s`]) or configure multi-tab concurrency in `vitest.ui.config.ts` so UI wall-clock drops from `35.8s` into the `~15–22s` range while preserving ≥95% UI coverage.
+   - Split `src/web/slices/skills/SkillsPage.test.ts` (48 cases, `26.9s`) across browser workers and measure the remaining long files, including `src/web/shell/AppShell.test.ts` (88 tests, `20.6s`). Preserve ≥95% UI coverage.
 
 ---
 
@@ -124,5 +127,5 @@ Post-Wave-1 per-file and per-test profiling (`960.9s` cumulative server file tim
 1. `npm run check` passes with `0` errors and `0` warnings (`skipLibCheck: false` intact).
 2. `npm run build` succeeds after `rm -rf dist` in `<9s` on Windows and produces identical `dist/build.json`, `dist/agents/`, `dist/web/`, and `dist/server/` outputs; invalid `BUILD_REVISION` / `BUILD_TIMESTAMP` / `BUILD_RUN_URL` values exit non-zero in unit tests.
 3. `branch-metadata.test.ts` (and new regression assertions) confirm malformed/unsupported/non-Draft-2020-12 schemas still throw `TypeError` and mutating `getBranchMetadataSchemaArtifacts()[0].bytes` does not corrupt subsequent calls.
-4. `sdk.test.ts`, `exporters.test.ts`, and `telemetry.e2e.test.ts` pass 100%, and a new unit assertion verifies `@grpc/grpc-js` is not loaded into `Module._cache` when `startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' })` runs.
+4. `sdk.test.ts`, `exporters.test.ts`, and `telemetry.e2e.test.ts` pass, and a fresh Node process observes no resolution of the Node SDK, exporters, instrumentations or gRPC when `startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' })` runs.
 5. `npm test`, `npm exec -- vitest run --config vitest.ui.config.ts`, `npm run coverage` (both ≥95% gates), and `npm run test:browser` pass 100% with zero flakes, recording before/after wall-clock benchmarks.

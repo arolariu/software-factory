@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 
-const scriptDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(scriptDir, '..');
+const repoRoot = resolve(import.meta.dirname, '..');
 
 export function hasCompleteDistArtifacts(rootDir = repoRoot) {
   const serverEntry = resolve(rootDir, 'dist', 'server', 'main.js');
@@ -30,21 +30,26 @@ function ensureBuiltArtifacts() {
   if (hasCompleteDistArtifacts(repoRoot)) {
     return serverEntry;
   }
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const build = spawnSync(npmCmd, ['run', 'build'], {
+  const build = spawnSync('npm run build', {
     cwd: repoRoot,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: true,
+    timeout: 90_000,
     windowsHide: true,
   });
+  if (build.error) throw build.error;
   if (build.status !== 0) {
     throw new Error(`npm run build failed with exit code ${build.status ?? 1}.`);
   }
   return serverEntry;
 }
 
-export async function startPlaywrightWebServer(port) {
-  const serverEntry = ensureBuiltArtifacts();
+export async function startPlaywrightWebServer(port, serverArgs = [ensureBuiltArtifacts()]) {
+  // A successful health check alone cannot distinguish another instance on this port.
+  const probe = createServer().listen(port, '127.0.0.1');
+  await once(probe, 'listening');
+  await new Promise((done, reject) => probe.close((error) => error ? reject(error) : done()));
+
   const origin = `http://127.0.0.1:${port}`;
   const dataDir = mkdtempSync(join(tmpdir(), 'sf-playwright-web-'));
 
@@ -57,7 +62,7 @@ export async function startPlaywrightWebServer(port) {
   delete childEnv['VITEST'];
 
   const stderrChunks = [];
-  const child = spawn(process.execPath, [serverEntry], {
+  const child = spawn(process.execPath, serverArgs, {
     cwd: repoRoot,
     env: childEnv,
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -66,15 +71,16 @@ export async function startPlaywrightWebServer(port) {
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk) => stderrChunks.push(chunk));
 
+  const running = () => child.exitCode === null && child.signalCode === null;
   let stopped = false;
   const stop = async () => {
     if (stopped) return;
     stopped = true;
-    if (child.exitCode === null) {
+    if (running()) {
       const exited = new Promise((resolveDone) => child.once('close', () => resolveDone()));
       child.kill('SIGTERM');
-      await Promise.race([exited, delay(5_000)]);
-      if (child.exitCode === null && child.pid !== undefined) {
+      await Promise.race([exited, delay(5_000, undefined, { ref: false })]);
+      if (running() && child.pid !== undefined) {
         if (process.platform === 'win32') {
           spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
             stdio: 'ignore',
@@ -91,9 +97,9 @@ export async function startPlaywrightWebServer(port) {
   try {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      if (child.exitCode !== null) {
+      if (!running()) {
         throw new Error(
-          `Playwright webServer exited early with code ${child.exitCode}: ${stderrChunks.join('')}`,
+          `Playwright webServer exited early (${child.signalCode ?? child.exitCode}): ${stderrChunks.join('')}`,
         );
       }
       try {
@@ -113,18 +119,12 @@ export async function startPlaywrightWebServer(port) {
   }
 }
 
-const selfPath = fileURLToPath(import.meta.url);
-const isMain =
-  process.argv[1] !== undefined &&
-  (() => {
-    try {
-      return realpathSync(resolve(process.argv[1])) === realpathSync(selfPath);
-    } catch {
-      return false;
-    }
-  })();
+export default async function setupPlaywrightWebServer() {
+  const { stop } = await startPlaywrightWebServer(Number(process.env['FACTORY_PLAYWRIGHT_PORT']));
+  return stop;
+}
 
-if (isMain) {
+if (import.meta.main) {
   const port = Number(process.argv[2]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     process.stderr.write('Usage: node scripts/playwright-webserver.mjs <port>\n');

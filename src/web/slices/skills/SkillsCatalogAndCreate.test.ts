@@ -778,4 +778,3 @@ it('compares added, removed, binary and oversized files', async () => {
   // An added empty file has no lines, but its line endings didn't change either.
   expect(change(root, 'empty.txt')?.textContent).not.toContain('Line endings changed.');
 });
-

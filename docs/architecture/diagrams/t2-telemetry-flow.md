@@ -4,9 +4,12 @@ How do browser and server diagnostics reach local outputs and an optional collec
 
 ```mermaid
 flowchart LR
+  Boot["Server bootstrap"] -->|OTEL_SDK_DISABLED=true| Off["No-op telemetry"]
+  Boot -->|Enabled| SDK["Load and register Node SDK before Fastify"]
+  SDK --> Server["Server spans, logs and metrics"]
   UI["Portal spans and events"] -->|Batched POST| Ingest["/api/telemetry/ingest"]
   UI -->|traceparent| HTTP["API requests"]
-  HTTP --> Server["Server spans, logs and metrics"]
+  HTTP --> Server
   Ingest --> Gate["Sanitization and attribute limits"]
   Server --> Gate
   Gate --> Sink["NDJSON sink"]

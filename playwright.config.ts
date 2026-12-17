@@ -5,7 +5,12 @@ const externalBaseUrl = process.env['FACTORY_SMOKE_URL'];
 
 function resolvePlaywrightPort(): string {
   const existing = process.env['FACTORY_PLAYWRIGHT_PORT'];
-  if (existing) return existing;
+  if (existing) {
+    if (!/^[1-9]\d{0,4}$/.test(existing) || Number(existing) > 65535) {
+      throw new Error('FACTORY_PLAYWRIGHT_PORT must be a TCP port from 1 to 65535.');
+    }
+    return existing;
+  }
   const allocated = execFileSync(
     process.execPath,
     [
@@ -18,22 +23,15 @@ function resolvePlaywrightPort(): string {
   return allocated;
 }
 
-const localPort = externalBaseUrl ? undefined : resolvePlaywrightPort();
-const localOrigin = localPort ? `http://127.0.0.1:${localPort}` : undefined;
+const baseURL = externalBaseUrl || `http://127.0.0.1:${resolvePlaywrightPort()}`;
 
 export default defineConfig({
   testDir: './src/web',
   testMatch: '**/*.e2e.test.ts',
   use: {
-    baseURL: externalBaseUrl ?? localOrigin!,
+    baseURL,
     viewport: { width: 1080, height: 720 },
   },
-  ...(!externalBaseUrl && {
-    webServer: {
-      command: `node scripts/playwright-webserver.mjs ${localPort}`,
-      url: `${localOrigin}/healthz`,
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
-  }),
+  // Playwright force-kills webServer commands on Windows, bypassing directory cleanup.
+  ...(!externalBaseUrl && { globalSetup: './scripts/playwright-webserver.mjs' }),
 });

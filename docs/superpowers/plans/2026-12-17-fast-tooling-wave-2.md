@@ -10,6 +10,27 @@
 
 **Spec:** [`docs/superpowers/specs/2026-12-17-fast-tooling-wave-2-design.md`](../specs/2026-12-17-fast-tooling-wave-2-design.md)
 
+## Implementation notes
+
+The step timings below are targets. On Windows the final server/shared run
+took 91.56s without `dist/` (169.7s in Wave 1), and a clean build took
+7.76s (14.4–19.5s in Wave 1). Chromium took 37.47s versus 35.8s; the five
+polling cases improved in isolation, not the full UI suite. Playwright took
+25.2s versus 26.1s. The full suites did not reach the 5x target.
+
+- Keep each Vitest file isolated. Sharing workers leaked fake timers across
+  suites. Prebundling TypeBox instead cut the 27 shared suites from 10.30s
+  to 1.85s warm on this machine.
+- Run the Git fixtures in parallel across files, not within a file.
+  Synchronous validator calls otherwise consume sibling tests' deadlines.
+  Clone the real conflicting merge and diverged branches per scenario.
+- Exercise the real server from source with temporary web assets in Vitest.
+  Only the Playwright command should build missing production assets.
+  Use Playwright global setup and its returned teardown function: a force-killed
+  web server wrapper cannot remove the temporary instance on Windows.
+- Advance virtual time for the Issues and Settings polling tests, then wait
+  for the browser to finish decoding responses and rendering.
+
 ## Global Constraints
 
 - Base branch is `agents/codebase-refactor-analysis-tools` ([PR #156](https://github.com/arolariu/software-factory/pull/156)); do not add new npm dependencies or semver ranges (`^`/`~`, ADR 0024).
@@ -21,7 +42,7 @@
 
 ## Review Focus
 
-1. **Aborted `AbortSignal` handling in `test-timers.test-helper.ts`:** When a caller passes `{ signal }` to `timers/promises` `setTimeout(ms, value, { signal })` with an already-aborted or mid-wait aborted signal, the test helper rejects with an `AbortError` (`signal.throwIfAborted()`) instead of silently resolving. *(Tested in Task 1.)*
+1. **Aborted `AbortSignal` handling in `test-timers.test-helper.ts`:** An already-aborted or mid-wait aborted signal must reject with an `AbortError` and preserve the abort reason as its cause. *(Tested in Task 1.)*
 2. **Invalid build stamp rejection & clean `dist/agents` replacement in `scripts/build-artifacts.mjs`:** Invalid `BUILD_REVISION` (non-40-hex), `BUILD_RUN_URL`, or non-canonical `BUILD_TIMESTAMP` (e.g. `2026-02-30T00:00:00.000Z`) exits non-zero with `Invalid BUILD_*`, and stale files inside an existing `dist/agents/` directory are removed before copying `agents/`. *(Tested in Task 1.)*
 3. **Defensive byte-slice immutability & nested invalid-schema rejection in `branch-metadata.ts`:** Mutating `bytes[0]` on an artifact returned by `getBranchMetadataSchemaArtifacts()` never corrupts subsequent calls, and an invalid nested property keyword or bad Draft 2020-12 type deep inside `properties`/`items`/`anyOf` still throws `TypeError` when `CheckSchema` runs once at `depth === 0`. *(Tested in Task 2.)*
 4. **Zero `@grpc/grpc-js` / `NodeSDK` load when `OTEL_SDK_DISABLED: 'true'` while preserving active OTLP exporters:** In a fresh child Node process importing `sdk.ts` and calling `startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' })`, `@grpc/grpc-js` is never loaded, while calling `startBackendTelemetry` with `OTEL_TRACES_EXPORTER: 'otlp'` still instantiates the gRPC/HTTP/Proto exporter cleanly. *(Tested in Task 2.)*
@@ -42,10 +63,10 @@
 - **Modify:**
   - `scripts/build-artifacts.sh` & `package.json` — delegate `build-artifacts.sh` to `scripts/build-artifacts.mjs` and invoke `node scripts/build-artifacts.mjs` directly in `"build"`.
   - `vitest.config.ts` & `.containerignore` — register `setupFiles: ['./src/server/core/test-timers.test-helper.ts']` and allowlist added/split files.
-  - `src/server/core/tooling-scripts.test.ts` — unit tests for `test-timers.test-helper.ts` and `scripts/build-artifacts.mjs`.
+  - `src/server/core/tooling-scripts.test.ts` and `src/server/core/provider/github-rest.test.ts` — build, server lifecycle and promise timer tests.
   - `src/shared/slices/artifacts/branch-metadata.ts` & `src/shared/slices/artifacts/branch-metadata.test.ts` — root-only `CheckSchema`, memoized `getBranchMetadataSchemaArtifacts` with `.slice()` defensive copies, and pre-compiled `WorkItemBranchMetadata` / `RunBranchSnapshot` validators.
   - `src/server/core/telemetry/sdk.ts` & `src/server/core/telemetry/sdk.test.ts` — lazy synchronous `createRequire` loading of `NodeSDK`, OTLP exporters, `@fastify/otel`, and HTTP/Undici instrumentations behind `if (!config.disabled)`.
-  - `src/server/slices/agents/agent-scripts.test-helper.ts`, `agent-scope-scripts.test.ts`, `agent-merge-scripts-a.test.ts`, `agent-merge-scripts-b.test.ts` — `beforeAll` seeded git template + `cpSync` + async `gitAsync` + `describe.concurrent`.
+  - `src/server/slices/agents/agent-scripts.test-helper.ts`, `agent-scope-scripts.test.ts`, `agent-merge-scripts-a.test.ts`, `agent-merge-scripts-b.test.ts` — `beforeAll` Git templates, `cpSync`, asynchronous Git commands and per-test cleanup.
   - Remaining non-migration server test files (`github-managed/conflicts.test.ts`, `github-managed/pieces.test.ts`, `runs/store/run-store.test.ts`, `repositories/sync.test.ts`, `runs/commands/commands.test.ts`, `factory-managed/conflicts/conflicts.test.ts`, `runs/reads.test.ts`, `factory-managed/pieces/pieces.test.ts`, `github-managed/planning.test.ts`, `factory-managed/sessions/local-sessions.test.ts`, `artifacts/metadata-sync/metadata-sync.test.ts`, `runs/hydrate-costs.test.ts`, `byoc/conflicts.test.ts`, `factory-managed/visual-evidence.test.ts`, plus remaining `:memory:` + `migrate(db)` slice tests).
 
 ---
@@ -79,25 +100,7 @@ Expected: FAIL (`Cannot find module '.../scripts/build-artifacts.mjs'` and `setT
 
 - [ ] **Step 3: Implement `src/server/core/test-timers.test-helper.ts`, `scripts/build-artifacts.mjs`, `scripts/build-artifacts.sh`, `package.json`, `vitest.config.ts`, and `.containerignore`**
 
-- `src/server/core/test-timers.test-helper.ts`:
-  ```ts
-  import { vi } from 'vitest';
-
-  vi.mock('node:timers/promises', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('node:timers/promises')>();
-    return {
-      ...actual,
-      setTimeout: async <T = void>(
-        _delay?: number,
-        value?: T,
-        options?: { signal?: AbortSignal | undefined },
-      ): Promise<T> => {
-        options?.signal?.throwIfAborted();
-        return value as T;
-      },
-    };
-  });
-  ```
+- `src/server/core/test-timers.test-helper.ts`: substitute the native promise-based `setImmediate(value, options)` for `setTimeout`. Keep the real `node:timers/promises` module in the tooling suite.
 - `vitest.config.ts`: Add `setupFiles: ['./src/server/core/test-timers.test-helper.ts']` under `test`.
 - `scripts/build-artifacts.mjs`: Match `scripts/build-artifacts.sh` 1:1 using `node:fs` (`mkdirSync`, `readdirSync`, `copyFileSync`, `rmSync`, `cpSync`, `writeFileSync`) and `execFileSync('git', ['rev-parse', 'HEAD'])` fallback when `BUILD_REVISION` is empty.
 - `scripts/build-artifacts.sh`: Replace body with `root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"` + `exec node "$root/scripts/build-artifacts.mjs"`.
@@ -138,7 +141,7 @@ git commit -m "perf(build,tests): add Node build-artifacts runner and zero-delay
 1. In `src/shared/slices/artifacts/branch-metadata.test.ts`:
    - Add a test asserting that mutating `first[0]!.bytes[0] ^= 0xff` on the result of `getBranchMetadataSchemaArtifacts()` does not alter `getBranchMetadataSchemaArtifacts()[0]!.bytes` on a subsequent call, that 50 consecutive calls to `getBranchMetadataSchemaArtifacts()` complete in `< 200ms` (currently `> 10,000ms` due to quadratic `CheckSchema`!), and that nested unsupported keywords / invalid Draft 2020-12 types inside `properties` still throw `TypeError` (Review Focus #3).
 2. In `src/server/core/telemetry/sdk.test.ts`:
-   - Add a test spawning a clean Node child process (`node --import ./scripts/ts-loader.mjs -e ...`) that imports `./src/server/core/telemetry/sdk.js`, calls `startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' })`, and inspects `process.moduleLoadList` (or `Module._cache`) to assert zero `@grpc/grpc-js` or `@opentelemetry/sdk-node` modules were loaded (Review Focus #4).
+   - Add a test spawning a clean Node child process (`node --import ./scripts/ts-loader.mjs -e ...`) and observing resolution via `node:module`'s `registerHooks` before importing the SDK wrapper. Require zero `@grpc/grpc-js` or `@opentelemetry/sdk-node` resolutions on the disabled path (Review Focus #4).
 
 - [ ] **Step 2: Run `branch-metadata.test.ts` and `sdk.test.ts` to confirm RED failure**
 
@@ -248,12 +251,12 @@ git commit -m "perf(tests): adopt pre-migrated SQLite snapshots across remaining
 - Modify: `.containerignore`
 
 **Interfaces:**
-- Produces: Two balanced colocated UI spec files preserving all 46 `it(...)` tests from `SkillsPage.test.ts` with zero dropped assertions.
+- Produces: Two colocated UI spec files preserving all 48 cases (46 `it(...)` tests and two `it.each` cases) with zero dropped assertions.
 
 - [ ] **Step 1: Extract shared helpers into `skills-page.test-helper.ts`, split `SkillsPage.test.ts` into two balanced spec files, and update `.containerignore`**
 
 - Extract `serve`, `skill`, `planner`, `otherBuiltIns`, `conventions`, `listing`, `summary`, `detailOf`, `saved`, `conventionsMd`, `versionOf`, `spaces`, `tabs`, and row/file helpers into `src/web/slices/skills/skills-page.test-helper.ts`.
-- Split tests `1..18` (lines `125..647`, 17 tests: listing, paging, upload, AI create/generate/cancel) into `SkillsCatalogAndCreate.test.ts` and tests `19..46` (lines `648..EOF`, 29 tests: version diffing, CRLF, archive/delete, copy, bundle editor) into `SkillsVersionsAndBundle.test.ts`, verifying exact test count `46 === 46`.
+- Split at the CRLF helper into `SkillsCatalogAndCreate.test.ts` (25 cases) and `SkillsVersionsAndBundle.test.ts` (23 cases). Check the concatenated test bodies against the original.
 - Delete `src/web/slices/skills/SkillsPage.test.ts` and update `.containerignore` (`!src/web/slices/skills/SkillsCatalogAndCreate.test.ts`, `!src/web/slices/skills/SkillsVersionsAndBundle.test.ts`, `!src/web/slices/skills/skills-page.test-helper.ts`, removing `!src/web/slices/skills/SkillsPage.test.ts`).
 
 - [ ] **Step 2: Run the complete Wave 2 verification & benchmark gate**

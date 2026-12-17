@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
 const SHA40_PATTERN = /^[0-9a-f]{40}$/;
 const RUN_URL_PATTERN =
@@ -15,8 +14,7 @@ function fail(name) {
 }
 
 export function buildArtifacts(options = {}) {
-  const scriptDir = dirname(fileURLToPath(import.meta.url));
-  const rootDir = options.rootDir ? resolve(options.rootDir) : resolve(scriptDir, '..');
+  const rootDir = options.rootDir ? resolve(options.rootDir) : resolve(import.meta.dirname, '..');
   const env = options.env ?? process.env;
 
   let revision = env['BUILD_REVISION'] ?? '';
@@ -24,16 +22,15 @@ export function buildArtifacts(options = {}) {
   const runUrl = env['BUILD_RUN_URL'] ?? '';
 
   if (revision === '') {
-    try {
-      revision = execFileSync('git', ['rev-parse', 'HEAD'], {
-        cwd: rootDir,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        windowsHide: true,
-      }).trim();
-    } catch {
-      revision = '';
-    }
+    // Source archives and container build contexts may have neither Git nor a checkout.
+    const git = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    if (git.error && git.error.code !== 'ENOENT') throw git.error;
+    if (git.status === 0) revision = git.stdout.trim();
   }
 
   if (builtAt === '' && revision !== '') {
@@ -62,11 +59,11 @@ export function buildArtifacts(options = {}) {
 
   const srcMigrationsDir = join(rootDir, 'src', 'server', 'core', 'persistence', 'migrations');
   const distMigrationsDir = join(rootDir, 'dist', 'server', 'core', 'persistence', 'migrations');
+  const migrations = readdirSync(srcMigrationsDir).filter((entry) => entry.endsWith('.sql'));
+  if (migrations.length === 0) throw new Error('No SQL migrations found in the build inputs.');
   mkdirSync(distMigrationsDir, { recursive: true });
-  for (const entry of readdirSync(srcMigrationsDir)) {
-    if (entry.endsWith('.sql')) {
-      copyFileSync(join(srcMigrationsDir, entry), join(distMigrationsDir, entry));
-    }
+  for (const entry of migrations) {
+    copyFileSync(join(srcMigrationsDir, entry), join(distMigrationsDir, entry));
   }
 
   const distAgentsDir = join(rootDir, 'dist', 'agents');
@@ -82,18 +79,7 @@ export function buildArtifacts(options = {}) {
   return metadata;
 }
 
-const selfPath = fileURLToPath(import.meta.url);
-const isMain =
-  process.argv[1] !== undefined &&
-  (() => {
-    try {
-      return realpathSync(resolve(process.argv[1])) === realpathSync(selfPath);
-    } catch {
-      return false;
-    }
-  })();
-
-if (isMain) {
+if (import.meta.main) {
   try {
     buildArtifacts();
   } catch (error) {

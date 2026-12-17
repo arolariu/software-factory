@@ -32,10 +32,19 @@ For browser tests, run `npm exec -- playwright install chromium` once.
 | End-to-end flow | `npm run build` then `npm run test:browser` |
 | Desktop, container or runner | [Platform builds and checks](docs/operations.md) · [Development proofs](docs/live-proofs.md) |
 
-Playwright can reuse a server on port 3000. Use a disposable development instance,
-not one with real grants or work. `npm start` serves the **built** application;
-rebuild after editing. Live proofs are separate, can spend credits and may write
-to GitHub. They are never a prerequisite for routine changes.
+For a local edit, use `npm test -- --changed HEAD` or
+`npm exec -- vitest run --config vitest.ui.config.ts --changed HEAD` to run
+affected tests. Run both full suites before submitting: dependency selection
+can miss files read at runtime. Server tests isolate each file and prebundle
+TypeBox. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
+promise-based delays with one event-loop turn. Use `vi.unmock('node:timers/promises')`
+in suites that need real process deadlines.
+
+`npm test` works without a build. Playwright starts a separate loopback server
+with a temporary data directory and builds if the output is missing. Rebuild
+after editing: existing output is reused. Set `FACTORY_SMOKE_URL` only for a
+disposable instance. [Live proofs](docs/live-proofs.md) are separate, can spend
+credits and may write to GitHub. They are never required for routine changes.
 
 ## Review before submitting
 
