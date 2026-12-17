@@ -18,8 +18,11 @@
   import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { studioSave } from '../../shell/ui/keys.js';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './api.js';
+  import { readFrontmatter } from './frontmatter.js';
+  import FrontmatterNotice from './FrontmatterNotice.svelte';
 
   const { files, originals, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false, submitLabel = 'Save' }: {
     files: SkillFile[];
@@ -39,7 +42,8 @@
   // The editor keeps its own draft, so it only reads the files and note it opens with. SKILL.md is always text: the server refuses it
   // as base64.
   const initial = untrack(() => files);
-  let opened = $state(untrack(() => originals ?? initial));
+  const baseline = untrack(() => originals ?? initial);
+  let opened = $state(baseline);
   let skillMd = $state(initial.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join(''));
   let others = $state(initial.filter((file) => file.path !== 'SKILL.md'));
   // svelte-ignore state_referenced_locally
@@ -86,8 +90,17 @@
     return result;
   }
 
+  const draft = $derived(buffer());
+  const dirty = $derived(!!note || draft.length !== baseline.length || draft.some((file, i) => {
+    const before = baseline[i];
+    return !before || before.path !== file.path || ('text' in file
+      ? !('text' in before) || file.text !== before.text
+      : !('base64' in before) || file.base64 !== before.base64);
+  }));
+  const problems = $derived(dirty ? readFrontmatter(skillMd).problems : []);
+
   $effect(() => {
-    const next = buffer();
+    const next = draft;
     const changeNote = note;
     untrack(() => onbuffer?.(next, changeNote, opened));
   });
@@ -138,9 +151,9 @@
   }
 </script>
 
-<form class="editor" onsubmit={(event) => {
+<form class="editor" use:studioSave onsubmit={(event) => {
   event.preventDefault();
-  onsave(buffer(), note);
+  onsave(draft, note);
 }}>
   {#if allowGeneration}
   <section class="generation" aria-label="Generate a skill with AI">
@@ -173,8 +186,12 @@
     {/if}
   </section>
   {/if}
-  <label for={`${id}-skill-md`}>SKILL.md</label>
+  <div class="controls">
+    <label for={`${id}-skill-md`}>SKILL.md</label>
+    {#if dirty}<span class="muted dirty">Unsaved changes</span>{/if}
+  </div>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>
+  <FrontmatterNotice text={skillMd} {problems} strip={(pattern) => (skillMd = skillMd.replace(pattern, ''))} />
   <div>
     <button type="button" aria-pressed={previewing} onclick={() => (previewing = !previewing)}>Preview</button>
   </div>
@@ -205,7 +222,7 @@
   <label for={`${id}-note`}>Note</label>
   <input id={`${id}-note`} bind:value={note} maxlength="500" autocomplete="off" />
   <div class="controls">
-    <button class="primary" type="submit" disabled={saving}>{submitLabel}</button>
+    <button class="primary" type="submit" data-save={dirty && !problems.length && !generating ? '' : undefined} disabled={saving}>{submitLabel}</button>
     <button type="button" onclick={oncancel}>Cancel</button>
   </div>
 </form>

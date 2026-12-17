@@ -257,6 +257,8 @@ it('imports after a dry run and sends the values the owner keeps as plain text',
   for (const value of ['sk-live-1', 'tok-live-2', 'debug']) expect(table).not.toContain(value);
 
   await keepPlain('docs env LOG_LEVEL').click();
+  expect(cells(previewRow(root, 'docs'))[2]).toContain('Kept as plain config value');
+  expect(cells(previewRow(root, 'sentry'))[2]).toContain('Stored encrypted in Factory Vault');
   await keepPlain('sentry header Authorization').click();
   await keepPlain('sentry header Authorization').click();
   await expect.element(keepPlain('docs env LOG_LEVEL')).toBeChecked();
@@ -333,6 +335,27 @@ it('explains an import that can\'t be read, has problems or would take a name', 
   await expect.element(page.getByLabelText('Configuration JSON')).toHaveValue('');
 });
 
+it('diagnoses malformed JSON drops locally and clears the diagnostic before the next preview', async () => {
+  const bodies: unknown[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(factory),
+    [`POST ${base}/import`]: (body) => { bodies.push(body); return imported(sentryImport); },
+  });
+  const root = mountServers();
+  await page.getByRole('button', { name: 'Import JSON…' }).click();
+  const field = page.getByLabelText('Configuration JSON');
+  const dataTransfer = new DataTransfer();
+  dataTransfer.items.add(new File(['{\n  "mcpServers": [\n}'], 'config.json'));
+  field.element().dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+  await expect.element(page.getByText(/line 3, column 1/i)).toBeVisible();
+  expect(bodies).toHaveLength(0);
+  await field.fill(config);
+  await expect.element(page.getByText(/line 3, column 1/i)).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Preview' }).click();
+  await vi.waitFor(() => expect(previewRow(root, 'sentry')).toBeDefined());
+  expect(bodies).toEqual([{ json: config, dryRun: true }]);
+});
+
 it('previews the import of a chosen file', async () => {
   const bodies: unknown[] = [];
   serve({
@@ -401,7 +424,7 @@ it('creates a local server with its arguments, environment and declared tools', 
   await page.getByLabelText('Timeout in seconds').fill('90');
   await page.getByLabelText('Declared tools').fill('search_docs — Searches the docs\nget_page');
   await page.getByLabelText('Note').fill('From the docs team');
-  await page.getByRole('button', { name: 'Save' }).click();
+  page.getByLabelText('Note').element().dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', ctrlKey: true, bubbles: true }));
   await vi.waitFor(() => expect(statusText(root)).toBe('Saved docs v1.'));
   expect(bodies).toEqual([{
     name: 'docs', transport: 'local',

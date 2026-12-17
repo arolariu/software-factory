@@ -453,6 +453,13 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
 
   // Switch back to Edit, add a new file via + File template, edit content, test conflict, then save v3
   await userEvent.click(page.getByRole('tab', { name: 'Edit' }));
+  const files = page.getByRole('tablist', { name: 'Open files' });
+  await page.getByRole('region', { name: 'Package files' }).getByRole('button', { name: 'plugin.json' }).click();
+  const manifest = files.getByRole('tab', { name: 'plugin.json' });
+  await expect.element(manifest).toHaveAttribute('aria-selected', 'true');
+  manifest.element().dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+  await expect.element(manifest).not.toBeInTheDocument();
+  await expect.element(files.getByRole('tab', { name: /planner\.md/ })).toHaveAttribute('aria-selected', 'true');
   await userEvent.click(page.getByRole('button', { name: '+ File' }));
   await userEvent.click(page.getByRole('button', { name: '+ Doc' }));
   await userEvent.click(page.getByRole('button', { name: 'Add file' }));
@@ -471,7 +478,7 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
 
   // Retry succeeds
   failConflict = false;
-  await userEvent.click(page.getByRole('button', { name: 'Save as v3' }));
+  editor.element().dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', ctrlKey: true, bubbles: true }));
   await expect.element(page.getByText('Saved acme-kit v3.')).toBeVisible();
 
   // Switching to historical v1 marks IDE read-only and disables Save/Remove
@@ -539,7 +546,9 @@ it('manages inline MCP vault secrets, tool listing/acceptance, .zip import previ
   // Upload .zip preview & install flow
   await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }));
   const zipFile = new File([new Uint8Array([80, 75, 5, 6])], 'zip-kit.zip', { type: 'application/zip' });
-  await userEvent.upload(page.getByLabelText(/Choose \.zip file/i), zipFile);
+  const dataTransfer = new DataTransfer();
+  dataTransfer.items.add(zipFile);
+  page.getByLabelText(/Choose \.zip file/i).element().dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
   await expect.element(page.getByText(/1 literal secret moved to vault/i)).toBeVisible();
   await userEvent.click(page.getByRole('button', { name: 'Install zip-kit v1' }));
   await expect.element(page.getByText(/Installed acme-kit v1 from archive/i)).toBeVisible();

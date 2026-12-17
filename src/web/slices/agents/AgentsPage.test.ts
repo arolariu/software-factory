@@ -195,6 +195,14 @@ it('switches open files without overwriting an edit or making defaults editable'
   await expect.element(page.getByText('name: reviewer', { exact: true })).toBeVisible();
   await tabs.getByRole('tab', { name: 'security-auditor.agent.md' }).click();
   await expect.element(body).toHaveValue('Keep my edit.');
+  const dirty = tabs.getByRole('tab', { name: 'security-auditor.agent.md' });
+  await expect.element(dirty).toHaveAccessibleDescription(/unsaved/i);
+  dirty.element().dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+  await expect.element(dirty).not.toBeInTheDocument();
+  await page.getByRole('button', { name: auditor.name, exact: true }).click();
+  await expect.element(body).toHaveValue('Keep my edit.');
+  await page.getByRole('button', { name: 'Close others' }).click();
+  await expect.element(tabs.getByRole('tab', { name: 'reviewer.agent.md' })).not.toBeInTheDocument();
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
@@ -399,16 +407,21 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
   const rawInput = page.getByLabelText('.agent.md source');
   await expect.element(rawInput).toBeVisible();
   await userEvent.fill(rawInput, 'not valid frontmatter');
+  await expect.element(page.getByText(/line 1.*frontmatter/i)).toBeVisible();
   await page.getByRole('button', { name: 'Structured form' }).click();
   await expect.element(page.getByText(/Fix these issues in Raw \.agent\.md/)).toBeVisible();
-  await userEvent.fill(rawInput, generatedMd);
+  await userEvent.fill(rawInput, `${generatedMd}\u200B`);
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(rawInput).toHaveValue(generatedMd);
   await page.getByRole('button', { name: 'Structured form' }).click();
 
   // Preview Markdown and save.
   await page.getByRole('button', { name: 'Preview Markdown' }).click();
   await expect.element(page.getByRole('region', { name: 'Markdown preview' })).toBeVisible();
   await userEvent.fill(page.getByLabelText('Commit note (git history)'), 'Initial AI agent');
-  await page.getByRole('button', { name: 'Save & commit v1' }).click();
+  page.getByLabelText('Commit note (git history)').element().dispatchEvent(
+    new KeyboardEvent('keydown', { code: 'KeyS', bubbles: true, metaKey: true }),
+  );
   await expect.element(page.getByRole('status')).toHaveTextContent('Committed a11y-reviewer v1 to software-factory/agents.');
 });
 

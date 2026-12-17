@@ -76,7 +76,6 @@
   let artifactPollAttempts = $state(0);
   let flow = $state<DeviceApprovalFlow>();
   let flowState = $state<FlowStatus['state']>('pending');
-  let copiedCode = $state(false);
   let code = $state('');
   let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
   let visualEvidenceEnabled = $state(false);
@@ -251,11 +250,14 @@
   onMount(() => {
     followHash(initialHash);
     const onHash = () => followHash(location.hash);
-    const release = shell.guardLeave?.(() => runDefaultsDirty || !!settings && (
-      teamRunsMode !== settings.teamRuns || visualEvidenceEnabled !== settings.visualEvidenceEnabled ||
-      factoryManagedMaxConcurrent !== (settings.factoryManagedMaxConcurrent ?? DEFAULT_FACTORY_MANAGED_CONCURRENT) ||
-      deviceLabel !== settings.deviceLabel
-    ));
+    const release = shell.guardLeave?.(() => {
+      if (runDefaultsDirty || loadoutsSummary?.unsaved) return 'unsaved Agentic Runs settings';
+      return !!settings && (
+        teamRunsMode !== settings.teamRuns || visualEvidenceEnabled !== settings.visualEvidenceEnabled ||
+        factoryManagedMaxConcurrent !== (settings.factoryManagedMaxConcurrent ?? DEFAULT_FACTORY_MANAGED_CONCURRENT) ||
+        deviceLabel !== settings.deviceLabel
+      );
+    });
     window.addEventListener('hashchange', onHash);
     void perform(load);
     return () => {
@@ -310,7 +312,6 @@
   });
 
   const start = (intent: AuthorizationIntent) => {
-    copiedCode = false;
     void perform(async () => { flow = await startDeviceFlowAction(intent, lifetime.signal); flowState = 'pending'; });
   };
 
@@ -379,7 +380,7 @@
     {#if message}<p class="notice banner-notice" role="alert">{message}</p>{/if}
 
     {#if flow || !(me && settings)}
-      <SetupClaimPanel {flow} {flowState} bind:copiedCode bind:code {setup} {paired} {busy}
+      <SetupClaimPanel {flow} {flowState} bind:code {setup} {paired} {busy}
         onPair={pair} onStartSignIn={() => start({ intent: 'sign_in', hostId: 'github.com' })} onCheckFlow={check} onCancelFlow={cancel} />
     {:else}
       {@const currentSettings = settings}
@@ -407,7 +408,8 @@
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}
           {runDefaultsDirty} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
           bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState} {loadoutsSummary}
-          onSaveRunDefaults={saveRunDefaults} onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
+          onSaveRunDefaults={saveRunDefaults} onResetRunDefaults={() => { if (savedRunDefaults) showRunDefaults(savedRunDefaults); }}
+          onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
         <RuntimesSettingsTab active={activeTab === 'runtimes'} bind:runtime bind:teamRunsMode bind:visualEvidenceEnabled
           bind:factoryManagedMaxConcurrent bind:deviceLabel {busy} {runnersData} {relaySettings} {loadoutsSummary}
           onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)}

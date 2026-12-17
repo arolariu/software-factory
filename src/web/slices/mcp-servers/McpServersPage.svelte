@@ -15,6 +15,9 @@
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { fileDrop } from '../../shell/ui/file-drop.js';
+  import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
+  import { diagnoseJsonSyntax } from './json-diagnostics.js';
   import { fieldMessage, readStore, sendStore } from './api.js';
   import {
     DEFAULT_SERVER_REGISTER_WIDTH_PX,
@@ -54,6 +57,7 @@
   let panel = $state<'create' | 'import'>();
   let createTransport = $state<CreateServer['transport']>();
   let importJson = $state('');
+  let syntax = $state('');
   let preview = $state<ImportResult['servers']>();
   let kept = $state<KeptPlain[]>([]);
   let busy = $state(false);
@@ -150,16 +154,21 @@
   function closePanel() {
     panel = undefined;
     importJson = '';
-    preview = undefined;
-    kept = [];
+    changed();
   }
 
   function changed() {
+    syntax = '';
     preview = undefined;
     kept = [];
   }
 
   async function dryRun(json: string, traceContext?: Context) {
+    const result = diagnoseJsonSyntax(json);
+    if (!result.valid) {
+      syntax = `Line ${result.line}, column ${result.column}: ${result.message}`;
+      return;
+    }
     preview = (await sendStore<ImportResult>(
       MCP_SERVERS_IMPORT_API_PATH,
       'POST',
@@ -169,12 +178,10 @@
     ))!.servers;
   }
 
-  function choose(input: HTMLInputElement) {
-    const [file] = input.files!;
-    input.value = '';
+  function choose(file: File) {
+    changed();
     void perform(async () => {
-      importJson = await file!.text();
-      changed();
+      importJson = await file.text();
       await dryRun(importJson);
     }, MCP_IMPORT_PROBLEMS);
   }
@@ -265,14 +272,16 @@
             <McpServerEditor defaultTransport={createTransport} saving={busy} onsave={create} oncancel={() => { panel = undefined; createTransport = undefined; }} />
           </div>
         {:else}
-          <div class="group import">
+          <div class="group import" {@attach fileDrop({ extension: '.json', disabled: busy, onFile: choose,
+            onReject: (message) => { changed(); syntax = message; } })}>
             <h3>Import JSON</h3>
-            <p class="muted">Paste the mcpServers or servers object of a Copilot CLI or VS Code configuration, or choose its file. Each literal value in env or headers becomes a secret unless you keep it as plain text. Nothing is saved until you import.</p>
+            <p class="muted">Drop a .json file here, choose it, or paste the mcpServers or servers object from Copilot CLI or VS Code. Each literal value in env or headers becomes a secret unless you keep it as plain text. Nothing is saved until you import.</p>
             <label for="import-json">Configuration JSON</label>
-            <textarea id="import-json" bind:value={importJson} oninput={changed} rows="10" spellcheck="false" disabled={busy}></textarea>
+            <textarea id="import-json" bind:value={importJson} oninput={changed} rows="10" spellcheck="false" disabled={busy} aria-invalid={!!syntax}></textarea>
+            {#if syntax}<NoticeBanner variant="alert" message={syntax} />{/if}
             <div class="controls">
               <label class="control-link upload">Choose file…<input type="file" accept=".json,application/json" disabled={busy}
-                onchange={(event) => choose(event.currentTarget)} /></label>
+                onchange={({ currentTarget }) => { const file = currentTarget.files?.[0]; currentTarget.value = ''; if (file) choose(file); }} /></label>
               <button type="button" disabled={busy || importJson.trim() === ''}
                 onclick={() => void perform(() => dryRun(importJson), MCP_IMPORT_PROBLEMS)}>Preview</button>
               <button type="button" disabled={busy} onclick={closePanel}>Cancel</button>
@@ -305,6 +314,9 @@
                                 aria-label={`Keep as plain text: ${server.name} ${literal.kind} ${literal.key}`}
                                 onchange={(event) => keep({ server: server.name, kind: literal.kind, key: literal.key }, event.currentTarget.checked)} />
                                 Keep as plain text</label>
+                              <span class="status" data-family={isKept(server.name, literal.key) ? 'action' : 'ready'}>
+                                {isKept(server.name, literal.key) ? 'Kept as plain config value' : 'Stored encrypted in Factory Vault'}
+                              </span>
                             </div>
                           {:else}
                             None

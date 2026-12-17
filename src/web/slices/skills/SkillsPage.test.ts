@@ -279,6 +279,99 @@ it('shows field messages for an invalid skill', async () => {
   expect(alertText(root)).toContain("notes:draft.txt has a path the factory can't store");
 });
 
+it('searches the skill index by description and name without clearing the origin filter', async () => {
+  serve({ 'GET /api/settings/skills?archived=false': () => listing(planner, conventions) });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, planner.name)).toBeDefined());
+  const query = page.getByRole('searchbox', { name: 'Search skills' });
+  await query.fill('ACME');
+  expect(rowOf(root, planner.name)).toBeUndefined();
+  expect(rowOf(root, conventions.name)?.querySelector('mark')?.textContent).toBe('acme');
+  await query.fill('factory-');
+  expect(rowOf(root, planner.name)?.querySelector('mark')?.textContent).toBe('factory-');
+  await page.getByRole('button', { name: 'Custom (1)' }).click();
+  await expect.element(page.getByText(/No skills match/)).toBeVisible();
+  await page.getByRole('button', { name: 'Clear search' }).click();
+  expect(rowOf(root, planner.name)).toBeUndefined();
+  expect(rowOf(root, conventions.name)).toBeDefined();
+});
+
+it('only accepts a Markdown file or skill folder on the upload target', async () => {
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills': (body) => { bodies.push(body); return saved(conventions, 1); },
+  });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, planner.name)).toBeDefined());
+  const target = page.getByLabelText('Upload SKILL.md').element();
+  function drop(name: string) {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([tabs], name));
+    for (const type of ['dragover', 'drop']) {
+      const event = new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+  }
+  drop('notes.txt');
+  await vi.waitFor(() => expect(alertText(root)).toMatch(/\.md/));
+  drop('playbook.md');
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
+  expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }] }]);
+});
+
+it('reads every page of a dropped skill folder with relative paths and without VCS files', async () => {
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills': (body) => { bodies.push(body); return saved(conventions, 1); },
+  });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, planner.name)).toBeDefined());
+  const file = (name: string, text: string) => ({
+    isFile: true, name, file: (resolve: FileCallback) => resolve(new File([text], name)),
+  });
+  const directory = (name: string, ...pages: object[][]) => ({
+    isDirectory: true, name,
+    createReader: () => ({ readEntries: (resolve: (page: object[]) => void) => resolve(pages.shift() ?? []) }),
+  });
+  const folder = directory('tools', [file('SKILL.md', tabs), directory('.git', [file('HEAD', 'ignore')])],
+    [directory('docs', [file('guide.md', 'Help')])]);
+  const dataTransfer = new DataTransfer();
+  dataTransfer.items.add(new File([], 'tools'));
+  Object.defineProperty(dataTransfer, 'items', { value: [{ kind: 'file', webkitGetAsEntry: () => folder }] });
+  page.getByLabelText('Upload folder…').element().dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
+  expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }, { path: 'docs/guide.md', text: 'Help' }] }]);
+});
+
+it('diagnoses skill frontmatter before shortcut save and removes only hidden characters', async () => {
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills': (body) => { bodies.push(body); return saved(conventions, 1); },
+  });
+  const root = mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  const field = page.getByLabelText('SKILL.md');
+  const save = () => field.element().dispatchEvent(new KeyboardEvent('keydown', {
+    code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true,
+  }));
+  await field.fill('---\nname: Not valid\ndescription: \n---\n');
+  await expect.element(page.getByText(/line 2.*name/i)).toBeVisible();
+  await expect.element(page.getByText(/line 3.*description/i)).toBeVisible();
+  expect(save()).toBe(false);
+  expect(bodies).toHaveLength(0);
+  await field.fill(conventionsMd('Use\u200B tabs.\u202E\n'));
+  await expect.element(page.getByText(/2 hidden characters.*line 5/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(field).toHaveValue(tabs);
+  expect(save()).toBe(false);
+  await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
+  expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }] }]);
+});
+
 it('uploads a single file as SKILL.md, whatever its name', async () => {
   const bodies: unknown[] = [];
   serve({
@@ -456,18 +549,19 @@ it('cancels the request, announces the result, and retains the description and c
       requestSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
     }),
   });
-  const root = mountSkills();
+  mountSkills();
   await page.getByRole('button', { name: 'New skill' }).click();
   await page.getByLabelText('SKILL.md').fill('My exact draft');
   await page.getByLabelText('Note').fill('Keep this note');
   await page.getByLabelText('Describe the skill you want Copilot to create').fill('A request that will be cancelled.');
   await page.getByRole('button', { name: 'Generate with AI' }).click();
-  await expect.element(page.getByRole('status')).toBeVisible();
-  expect(root.querySelector('[role=status]')?.textContent).toContain('Generating a validated proposal');
+  const progress = page.getByRole('region', { name: 'Generate a skill with AI' }).getByRole('status');
+  await expect.element(progress).toBeVisible();
+  await expect.element(progress).toMatchTextContent('Generating a validated proposal');
   await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeDisabled();
   await page.getByRole('button', { name: 'Cancel generation' }).click();
-  await expect.element(page.getByRole('status')).toBeVisible();
-  expect(root.querySelector('[role=status]')?.textContent).toContain('Generation cancelled');
+  await expect.element(progress).toBeVisible();
+  await expect.element(progress).toMatchTextContent('Generation cancelled');
   expect(requestSignal?.aborted).toBe(true);
   await expect.element(page.getByLabelText('Describe the skill you want Copilot to create')).toHaveValue('A request that will be cancelled.');
   await expect.element(page.getByLabelText('SKILL.md')).toHaveValue('My exact draft');

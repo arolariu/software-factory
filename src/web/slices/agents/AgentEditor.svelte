@@ -14,7 +14,7 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import {
     AgentInvalid,
     agentPhases,
@@ -24,7 +24,10 @@
   } from '../../../shared/slices/agents/format.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { studioSave } from '../../shell/ui/keys.js';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
+  import { readFrontmatter } from '../skills/frontmatter.js';
+  import FrontmatterNotice from '../skills/FrontmatterNotice.svelte';
   import { fieldMessage, generateAgent } from './api.js';
   import { AGENT_PHASE_EDITOR_LABELS, AGENT_STARTER_BODY } from './constants.js';
 
@@ -37,6 +40,7 @@
     focusGeneration = false,
     buffer,
     onleave,
+    ondirty,
     submitLabel = 'Save',
     onsave,
     oncancel,
@@ -49,6 +53,7 @@
     focusGeneration?: boolean;
     buffer?: AgentBuffer | undefined;
     onleave?: (buffer: AgentBuffer) => void;
+    ondirty?: ((dirty: boolean) => void) | undefined;
     submitLabel?: string;
     onsave: (agentMd: string, note: string) => void;
     oncancel: () => void;
@@ -94,8 +99,6 @@
   let generationError = $state('');
   let generationFields = $state<string[]>([]);
   let previousDraft = $state<AgentFields>();
-  // svelte-ignore state_referenced_locally (A buffer is a one-time snapshot, not a live binding.)
-  if (buffer) restore(buffer.fields);
   let destroyed = false;
 
   const generationProblems: Record<string, string> = {
@@ -123,6 +126,27 @@
 
   const parseCsv = (value: string) =>
     value.split(',').map((item) => item.trim()).filter(Boolean);
+
+  const original = untrack(currentAgentMd);
+  // svelte-ignore state_referenced_locally (Restore a parked buffer only after capturing the saved baseline.)
+  if (buffer) restore(buffer.fields);
+  const source = $derived(currentAgentMd());
+  const dirty = $derived(source !== original || !!note);
+  const problems = $derived(dirty ? readFrontmatter(source).problems : []);
+
+  $effect(() => { ondirty?.(dirty); });
+
+  function strip(pattern: RegExp) {
+    if (mode === 'raw') rawMd = rawMd.replace(pattern, '');
+    else {
+      name = name.replace(pattern, '');
+      description = description.replace(pattern, '');
+      customModel = customModel.replace(pattern, '');
+      skillsText = skillsText.replace(pattern, '');
+      toolsText = toolsText.replace(pattern, '');
+      body = body.replace(pattern, '');
+    }
+  }
 
   function buildFromStructured(): string {
     return serializeAgentMd({
@@ -244,9 +268,9 @@
   }
 </script>
 
-<form class="editor" onsubmit={(event) => {
+<form class="editor" use:studioSave onsubmit={(event) => {
   event.preventDefault();
-  onsave(currentAgentMd(), note);
+  onsave(source, note);
 }}>
   <div class="mode-bar">
     <div class="segmented" role="group" aria-label="Editor format">
@@ -254,6 +278,7 @@
       <button type="button" aria-pressed={mode === 'raw'} onclick={() => switchMode('raw')}>Raw .agent.md</button>
     </div>
     <span class="muted hint">Both views stay synced 1:1 on save.</span>
+    {#if dirty}<span class="dirty muted">Unsaved changes</span>{/if}
   </div>
 
   {#if modeError.length > 0}
@@ -410,6 +435,7 @@
     </div>
   {/if}
 
+  <FrontmatterNotice text={source} {problems} {strip} />
   {#if previewing}
     <section class="preview" aria-label="Markdown preview">{@html safeMarkdown(currentPreviewBody())}</section>
   {/if}
@@ -420,7 +446,7 @@
   </div>
 
   <div class="controls">
-    <button class="primary" type="submit" disabled={saving}>{submitLabel}</button>
+    <button class="primary" type="submit" data-save={dirty && !problems.length && !generationController ? '' : undefined} disabled={saving}>{submitLabel}</button>
     <button type="button" onclick={oncancel}>Cancel</button>
   </div>
 </form>

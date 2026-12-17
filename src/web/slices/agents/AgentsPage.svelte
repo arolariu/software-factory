@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { lineDiff } from '../../../shared/core/line-diff.js';
   import {
     AGENT_GIT_BRANCH,
@@ -20,7 +21,7 @@
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
-  import { tabKeys } from '../../shell/ui/keys.js';
+  import OpenFileTabs from '../../shell/ui/OpenFileTabs.svelte';
   import AgentDetail from './AgentDetail.svelte';
   import AgentEditor from './AgentEditor.svelte';
   import AgentSource from './AgentSource.svelte';
@@ -61,6 +62,7 @@
   let explorerWidth = $state(264);
   const split = $derived(width >= 680);
   let opened = $state<string[]>([]);
+  const dirtyFiles = new SvelteSet<string>();
   const openFiles = $derived(opened.flatMap((id) => agents.filter((agent) => agent.id === id)));
   let showDefaults = $state(true);
   let showCustom = $state(true);
@@ -96,7 +98,7 @@
         agent.skills.some((skill) => skill.toLowerCase().includes(query));
     });
   });
-  const selectedAgent = $derived(agents.find((agent) => agent.id === selectedId) ?? defaults[0] ?? customAgents[0]);
+  const selectedAgent = $derived(agents.find((agent) => agent.id === selectedId));
   const activeBranch = $derived(agents[0]?.gitBranch ?? AGENT_GIT_BRANCH);
 
   async function perform(action: () => Promise<void>) {
@@ -485,18 +487,20 @@
         value={explorerWidth} onResize={(n) => { explorerWidth = n; }} />
     {/if}
     <div class="files">
-    {#if openFiles.length}
-      <div class="proof-tabs" role="tablist" aria-label="Open files" use:tabKeys={(index) => selectAgent(openFiles[index]!)}>
-        {#each openFiles as agent (agent.id)}
-          <button type="button" role="tab" class="mono" aria-selected={selectedId === agent.id}
-            tabindex={selectedId === agent.id ? 0 : -1} title={agent.gitPath}
-            onclick={() => selectAgent(agent)}>{agent.name}.agent.md</button>
-        {/each}
-      </div>
-    {/if}
+    <OpenFileTabs selected={selectedId} files={openFiles.map((agent) => ({
+      id: agent.id, label: `${agent.name}.agent.md`, path: agent.gitPath, dirty: dirtyFiles.has(agent.id),
+    }))}
+      onSelect={(id) => selectAgent(openFiles.find((agent) => agent.id === id)!)}
+      onClose={(remaining, next) => {
+        opened = remaining;
+        if (!next) { selectedId = undefined; inspected = undefined; void loadBrief(undefined); }
+        else if (next !== selectedId) selectAgent(agents.find((agent) => agent.id === next)!);
+      }} />
     {#if inspected}
+      {@const currentId = inspected.id}
       {#key `${inspected.id}:${inspected.edit}`}
         <AgentDetail id={inspected.id} startEditing={inspected.edit} onback={backFromDetail}
+          ondirty={(dirty) => { if (dirty) dirtyFiles.add(currentId); else dirtyFiles.delete(currentId); }}
           onopen={(id) => { selectedId = id; if (!opened.includes(id)) opened.push(id); inspected = { id, edit: false }; }}
           onchanged={() => void load()} />
       {/key}
@@ -693,8 +697,6 @@
   .folder::before { content: ''; inline-size: 6px; block-size: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
   .folder[aria-expanded='true']::before { transform: rotate(45deg); }
   .folder[aria-expanded='true'] { color: var(--action); }
-  .proof-tabs { flex-wrap: nowrap; overflow-x: auto; }
-  .proof-tabs button { white-space: nowrap; flex: none; font-size: var(--text-label); }
   .sheet-head {
     display: flex;
     flex-wrap: wrap;

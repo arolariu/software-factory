@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { studioSave } from '../../shell/ui/keys.js';
   import type {
     CreateServer,
     DeclaredToolDto,
@@ -42,6 +44,9 @@
       .join('\n') ?? '',
   );
   let note = $state('');
+  const fields = () => [name, transport, command, args, env, url, headers, timeout, tools, note];
+  const original = untrack(fields);
+  const dirty = $derived(fields().some((value, index) => value !== original[index]));
 
   const lines = (text: string) => text.split('\n').filter((line) => line.trim() !== '');
 
@@ -78,7 +83,8 @@
   }
 </script>
 
-<form class="editor" onsubmit={submit}>
+<form class="editor" onsubmit={submit} use:studioSave>
+  {#if dirty}<span class="dirty muted">Unsaved server changes</span>{/if}
   {#if !opened}
     <label for={`${id}-name`}>Name</label>
     <input id={`${id}-name`} bind:value={name} required maxlength="64" autocomplete="off" spellcheck="false" />
@@ -115,7 +121,7 @@
   <label for={`${id}-note`}>Note</label>
   <input id={`${id}-note`} bind:value={note} maxlength="500" autocomplete="off" />
   <div class="controls">
-    <button class="primary" type="submit" disabled={saving}>Save</button>
+    <button class="primary" type="submit" data-save={dirty ? '' : undefined} disabled={saving}>Save</button>
     <button type="button" onclick={oncancel}>Cancel</button>
   </div>
 </form>

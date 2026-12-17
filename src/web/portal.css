@@ -182,6 +182,7 @@ button[aria-disabled='true'], button[aria-disabled='true']:hover { color: var(--
 }
 .muted { color: var(--muted); }
 .dirty::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-inline-end: var(--space-2); border-radius: 50%; background: var(--action); }
+[data-file-over] { outline: 2px dashed var(--action); outline-offset: 2px; }
 .chip {
   display: inline-flex;
   align-items: center;

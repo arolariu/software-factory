@@ -5,7 +5,8 @@
   } from '../../../shared/slices/plugins/schemas.js';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import FileTree from '../../shell/ui/FileTree.svelte';
-  import { tabKeys } from '../../shell/ui/keys.js';
+  import { studioSave, tabKeys } from '../../shell/ui/keys.js';
+  import OpenFileTabs from '../../shell/ui/OpenFileTabs.svelte';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import { estimateFileBytes, formatByteCount, starterFileStub } from './api.js';
 
@@ -99,15 +100,33 @@
   );
 
   const sortedFiles = $derived([...activeFiles].sort((a, b) => Number(a.path > b.path) - Number(a.path < b.path)));
+  let opened = $state<string[]>([]);
+  let closedAll = $state(false);
+  const paths = $derived(new Map(activeFiles.map((file) => [file.path, file])));
+  const savedPaths = $derived(new Map(shown.files.map((file) => [file.path, file])));
+  const openFiles = $derived(opened.filter((path) => paths.has(path)).map((path) => {
+    const before = savedPaths.get(path);
+    return { id: path, path, label: path.split('/').at(-1)!,
+      dirty: !readonly && (!before || (before.text ?? null) !== fileText(paths.get(path))) };
+  }));
 
   $effect(() => {
     if (sortedFiles.length === 0) {
       selectedPath = '';
-    } else if (!sortedFiles.some((f) => f.path === selectedPath)) {
+    } else if (!paths.has(selectedPath) && !closedAll) {
       const preferred = sortedFiles.find((f) => f.path.startsWith('com.github.copilot/agents/')) ?? sortedFiles[0]!;
       selectedPath = preferred.path;
     }
+    if (selectedPath && !opened.includes(selectedPath)) {
+      closedAll = false;
+      opened.push(selectedPath);
+    }
   });
+
+  function openFile(path: string) {
+    selectedPath = path;
+    if (activeTab === 'mcp' || activeTab === 'loadout') onSelectTab('edit');
+  }
 
   const selectedFile = $derived(sortedFiles.find((f) => f.path === selectedPath));
   const selectedText = $derived(fileText(selectedFile));
@@ -301,10 +320,7 @@
     <div class="tree-scroll" role="region" aria-label="Package files">
       {#each treeGroups as group (group.key)}
         <div class="tree-cat"><span>{group.label}</span><span data-numeric>{group.items.length}</span></div>
-        <FileTree paths={group.items.map((file) => file.path)} selected={selectedPath} onSelect={(path) => {
-          selectedPath = path;
-          if (activeTab === 'mcp' || activeTab === 'loadout') onSelectTab('edit');
-        }} />
+        <FileTree paths={group.items.map((file) => file.path)} selected={selectedPath} onSelect={openFile} />
       {:else}
         <p class="tree-empty muted">No files in this category.</p>
       {/each}
@@ -315,11 +331,16 @@
     <PaneDivider storageKey="plugins.tree" label="Package tree width" axis="x" value={treeWidth} initial={198} min={150}
       max={Math.min(440, width - 318)} onResize={(n) => { treeWidth = n; }} />
   {/if}
-  <div class="editor-pane">
+  <div class="editor-pane" use:studioSave>
+    <OpenFileTabs files={openFiles} selected={selectedPath} onSelect={openFile} onClose={(remaining, next) => {
+      opened = remaining;
+      closedAll = !next;
+      selectedPath = next ?? '';
+    }} />
     <div class="ed-toolbar">
       <span class="ed-filepath" title={selectedPath}>{selectedPath || '(no file selected)'}</span>
       {#if selectedFile}<span class="muted" data-numeric>{formatByteCount(estimateFileBytes(selectedFile))}</span>{/if}
-      {#if dirty && !readonly}<span class="chip">Unsaved draft</span>{/if}
+      {#if (dirty || versionNote) && !readonly}<span class="chip dirty">Unsaved draft</span>{/if}
       {#if readonly}<span class="chip">Read-only</span>{/if}
       <div class="ed-tabs" role="tablist" aria-label="Plugin inspector view" use:tabKeys={(index) => onSelectTab(tabs[index]!)}>
         {#each tabs as tab}
@@ -352,7 +373,9 @@
     {/if}
 
     <div class="ed-body">
-      {#if activeTab === 'edit'}
+      {#if !selectedFile && (activeTab === 'edit' || activeTab === 'preview')}
+        <p class="subview muted">Select a package file to open it.</p>
+      {:else if activeTab === 'edit'}
         {#if selectedText !== null}
           <div class="code-editor-wrap">
             <div class="gutter" aria-hidden="true" bind:this={gutterEl}>{lineNumbers}</div>
@@ -534,7 +557,7 @@
           aria-label="Version change note"
           disabled={readonly || busy}
         />
-        <button type="button" class="compact-btn danger-action" disabled={readonly || busy || draftFiles.length <= 1 || selectedPath === 'plugin.json'}
+        <button type="button" class="compact-btn danger-action" disabled={!selectedFile || readonly || busy || draftFiles.length <= 1 || selectedPath === 'plugin.json'}
           onclick={removeSelectedFile}>Remove file</button>
         <button type="button" class="compact-btn" disabled={readonly || busy || (!dirty && !versionNote)} onclick={onDiscard}>Discard</button>
         {#if staleBase}
@@ -542,7 +565,7 @@
             {`Review against v${shown.version}`}
           </button>
         {:else}
-          <button type="button" class="compact-btn primary" disabled={readonly || busy || !dirty} onclick={handleSave}>
+          <button type="button" class="compact-btn primary" data-save disabled={readonly || busy || !dirty} onclick={handleSave}>
             {`Save as v${detail.plugin.latestVersion + 1}`}
           </button>
         {/if}
