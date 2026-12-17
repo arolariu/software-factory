@@ -66,6 +66,7 @@ src/server/core/persistence/**
 !src/server/core/persistence/open.image.test.ts
 !src/server/core/persistence/open.test.ts
 !src/server/core/persistence/open.ts
+!src/server/core/persistence/test-db.test-helper.ts
 !src/server/core/persistence/migrations/
 src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/001-foundation.sql

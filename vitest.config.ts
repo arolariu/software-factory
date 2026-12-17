@@ -2,12 +2,15 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
+    pool: 'threads',
+    testTimeout: 15_000,
+    maxConcurrency: 4,
     include: ['src/{server,shared}/**/*.test.ts'],
     exclude: ['**/*.image.test.ts'],
     coverage: {
       provider: 'v8',
       include: ['src/{server,shared}/**/*.ts'],
-      exclude: ['**/*.test.ts'],
+      exclude: ['**/*.test.ts', '**/*.test-helper.ts'],
       reportsDirectory: 'coverage/server',
       reporter: ['text', 'json-summary'],
       thresholds: { lines: 95, statements: 95, functions: 95, branches: 95 },

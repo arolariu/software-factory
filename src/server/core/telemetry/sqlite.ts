@@ -1,4 +1,14 @@
-import { context, metrics, SpanKind, trace, type Attributes, type Span } from '@opentelemetry/api';
+import {
+  context,
+  metrics,
+  SpanKind,
+  trace,
+  type Attributes,
+  type Counter,
+  type Histogram,
+  type Meter,
+  type Span,
+} from '@opentelemetry/api';
 import SQLite from 'better-sqlite3';
 import {
   DB_TABLE_IDENTIFIER_PATTERN,
@@ -26,6 +36,29 @@ export type DbOperation = 'select' | 'insert' | 'update' | 'delete' | 'pragma' |
 type InternalDbOperation = DbOperation | 'tx' | 'backup';
 
 const instrumentedDatabases = new WeakSet<object>();
+
+interface CachedDbInstruments {
+  readonly isNoop: boolean;
+  readonly queryCount: Counter;
+  readonly queryDuration: Histogram;
+  readonly queryErrors: Counter;
+}
+
+const meterInstruments = new WeakMap<Meter, CachedDbInstruments>();
+
+function getDbInstruments(meter: Meter): CachedDbInstruments {
+  let cached = meterInstruments.get(meter);
+  if (cached === undefined) {
+    const queryCount = meter.createCounter('factory.db.query.count');
+    const queryDuration = meter.createHistogram('factory.db.query.duration', { unit: 's' });
+    const queryErrors = meter.createCounter('factory.db.errors');
+    const isNoop =
+      meter.constructor.name === 'NoopMeter' || queryCount.constructor.name === 'NoopCounterMetric';
+    cached = { isNoop, queryCount, queryDuration, queryErrors };
+    meterInstruments.set(meter, cached);
+  }
+  return cached;
+}
 
 interface SqlToken {
   kind: 'word' | 'ident' | 'punct' | 'literal';
@@ -321,39 +354,37 @@ export function instrumentDatabase(
   const slowQueryMs = options?.slowQueryMs ?? DEFAULT_SLOW_QUERY_MS;
 
   function buildAttrs(operation: InternalDbOperation, table?: string): Attributes {
-    return {
+    return Object.freeze({
       'db.system': 'sqlite',
       'db.instance': instance,
       'db.operation': operation,
       ...(table !== undefined ? { 'db.table': table } : {}),
-    };
+    });
   }
 
   function recordMetrics(
-    operation: InternalDbOperation,
-    table: string | undefined,
+    instruments: CachedDbInstruments,
+    attrs: Attributes,
     durationMs: number,
     errorCode?: string,
   ): void {
-    const meter = metrics.getMeter(SQLITE_TELEMETRY_SCOPE);
-    const attrs = buildAttrs(operation, table);
-    meter.createCounter('factory.db.query.count').add(1, attrs);
-    meter.createHistogram('factory.db.query.duration', { unit: 's' }).record(durationMs / 1_000, attrs);
+    if (instruments.isNoop) return;
+    instruments.queryCount.add(1, attrs);
+    instruments.queryDuration.record(durationMs / 1_000, attrs);
     if (errorCode !== undefined) {
-      meter.createCounter('factory.db.errors').add(1, { ...attrs, 'error.code': errorCode });
+      instruments.queryErrors.add(1, { ...attrs, 'error.code': errorCode });
     }
   }
 
   function recordSlowIfNeeded(
     span: Span,
-    operation: InternalDbOperation,
-    table: string | undefined,
+    attrs: Attributes,
     durationMs: number,
   ): void {
     if (durationMs < slowQueryMs) return;
     span.setAttribute('db.slow', true);
     logEvent('warn', 'DB_SLOW_QUERY', {
-      ...buildAttrs(operation, table),
+      ...attrs,
       duration_ms: Math.round(durationMs * 100) / 100,
     });
   }
@@ -361,36 +392,41 @@ export function instrumentDatabase(
   function traceSync<T>(
     spanName: string,
     operation: InternalDbOperation,
-    table: string | undefined,
+    attrs: Attributes,
     work: () => T,
     onSuccess?: (span: Span, result: T) => void,
   ): T {
     if (isTelemetrySuppressed()) return work();
-    const attrs = buildAttrs(operation, table);
-    return trace
+    const instruments = getDbInstruments(metrics.getMeter(SQLITE_TELEMETRY_SCOPE));
+    const span = trace
       .getTracer(SQLITE_TELEMETRY_SCOPE)
-      .startActiveSpan(spanName, { kind: SpanKind.CLIENT, attributes: attrs }, (span) => {
-        const start = performance.now();
-        try {
-          const result = work();
-          onSuccess?.(span, result);
-          const durationMs = performance.now() - start;
-          recordSlowIfNeeded(span, operation, table, durationMs);
-          recordMetrics(operation, table, durationMs);
-          return result;
-        } catch (error) {
-          const durationMs = performance.now() - start;
-          if (operation === 'tx' && !isSqliteError(error)) {
-            recordMetrics(operation, table, durationMs);
-          } else {
-            const info = recordSafeFailure(error, 'error', attrs);
-            recordMetrics(operation, table, durationMs, info.code);
-          }
-          throw error;
-        } finally {
-          span.end();
+      .startSpan(spanName, { kind: SpanKind.CLIENT, attributes: attrs });
+    if (!span.isRecording() && instruments.isNoop) {
+      return work();
+    }
+    const spanCtx = trace.setSpan(context.active(), span);
+    return context.with(spanCtx, () => {
+      const start = performance.now();
+      try {
+        const result = work();
+        onSuccess?.(span, result);
+        const durationMs = performance.now() - start;
+        recordSlowIfNeeded(span, attrs, durationMs);
+        recordMetrics(instruments, attrs, durationMs);
+        return result;
+      } catch (error) {
+        const durationMs = performance.now() - start;
+        if (operation === 'tx' && !isSqliteError(error)) {
+          recordMetrics(instruments, attrs, durationMs);
+        } else {
+          const info = recordSafeFailure(error, 'error', attrs);
+          recordMetrics(instruments, attrs, durationMs, info.code);
         }
-      });
+        throw error;
+      } finally {
+        span.end();
+      }
+    });
   }
 
   function wrapStatement<T extends SQLite.Statement>(
@@ -398,11 +434,12 @@ export function instrumentDatabase(
     summary: { operation: DbOperation; table: string },
   ): T {
     const spanName = `sqlite.${summary.operation}.${summary.table.toLowerCase()}`;
+    const baseAttrs = buildAttrs(summary.operation, summary.table);
     const proxy = new Proxy(stmt, {
       get(target, prop, _receiver) {
         if (prop === 'get' || prop === 'all') {
           return (...params: unknown[]) =>
-            traceSync(spanName, summary.operation, summary.table, () =>
+            traceSync(spanName, summary.operation, baseAttrs, () =>
               (target[prop] as (...args: unknown[]) => unknown)(...params),
             );
         }
@@ -411,7 +448,7 @@ export function instrumentDatabase(
             traceSync(
               spanName,
               summary.operation,
-              summary.table,
+              baseAttrs,
               () => target.run(...params),
               (span, result) => {
                 span.setAttribute('db.rows_changed', Number(result.changes));
@@ -424,10 +461,14 @@ export function instrumentDatabase(
               yield* target.iterate(...params);
               return;
             }
-            const attrs = buildAttrs(summary.operation, summary.table);
+            const instruments = getDbInstruments(metrics.getMeter(SQLITE_TELEMETRY_SCOPE));
             const span = trace
               .getTracer(SQLITE_TELEMETRY_SCOPE)
-              .startSpan(spanName, { kind: SpanKind.CLIENT, attributes: attrs });
+              .startSpan(spanName, { kind: SpanKind.CLIENT, attributes: baseAttrs });
+            if (!span.isRecording() && instruments.isNoop) {
+              yield* target.iterate(...params);
+              return;
+            }
             const spanCtx = trace.setSpan(context.active(), span);
             const start = performance.now();
             let failed = false;
@@ -439,16 +480,16 @@ export function instrumentDatabase(
             } catch (error) {
               failed = true;
               const durationMs = performance.now() - start;
-              const info = context.with(spanCtx, () => recordSafeFailure(error, 'error', attrs));
-              recordMetrics(summary.operation, summary.table, durationMs, info.code);
+              const info = context.with(spanCtx, () => recordSafeFailure(error, 'error', baseAttrs));
+              recordMetrics(instruments, baseAttrs, durationMs, info.code);
               throw error;
             } finally {
               if (!failed) {
                 const durationMs = performance.now() - start;
                 context.with(spanCtx, () =>
-                  recordSlowIfNeeded(span, summary.operation, summary.table, durationMs),
+                  recordSlowIfNeeded(span, baseAttrs, durationMs),
                 );
-                recordMetrics(summary.operation, summary.table, durationMs);
+                recordMetrics(instruments, baseAttrs, durationMs);
               }
               span.end();
             }
@@ -468,9 +509,12 @@ export function instrumentDatabase(
     return proxy;
   }
 
+  const txAttrs = buildAttrs('tx', undefined);
+  const backupAttrs = buildAttrs('backup', undefined);
+
   function wrapTransactionVariant<F extends (...args: never[]) => unknown>(variant: F): F {
     return ((...args: Parameters<F>) =>
-      traceSync('sqlite.transaction', 'tx', undefined, () => variant(...args))) as F;
+      traceSync('sqlite.transaction', 'tx', txAttrs, () => variant(...args))) as F;
   }
 
   const dbProxy = new Proxy(db, {
@@ -487,7 +531,9 @@ export function instrumentDatabase(
         return (source: string) => {
           const summary = parseSqlSummary(source);
           const spanName = `sqlite.${summary.operation}.${summary.table.toLowerCase()}`;
-          traceSync(spanName, summary.operation, summary.table, () => target.exec(source));
+          traceSync(spanName, summary.operation, buildAttrs(summary.operation, summary.table), () =>
+            target.exec(source),
+          );
           return dbProxy;
         };
       }
@@ -496,7 +542,7 @@ export function instrumentDatabase(
         return (source: string, pragmaOptions?: SQLite.PragmaOptions) => {
           const summary = parseSqlSummary(`PRAGMA ${source}`);
           const spanName = `sqlite.pragma.${summary.table.toLowerCase()}`;
-          return traceSync(spanName, 'pragma', summary.table, () =>
+          return traceSync(spanName, 'pragma', buildAttrs('pragma', summary.table), () =>
             target.pragma(source, pragmaOptions),
           );
         };
@@ -517,22 +563,22 @@ export function instrumentDatabase(
       if (prop === 'backup') {
         return (destinationFile: string, backupOptions?: SQLite.BackupOptions) => {
           if (isTelemetrySuppressed()) return target.backup(destinationFile, backupOptions);
-          const attrs = buildAttrs('backup', undefined);
+          const instruments = getDbInstruments(metrics.getMeter(SQLITE_TELEMETRY_SCOPE));
           return trace.getTracer(SQLITE_TELEMETRY_SCOPE).startActiveSpan(
             'sqlite.backup',
-            { kind: SpanKind.CLIENT, attributes: attrs },
+            { kind: SpanKind.CLIENT, attributes: backupAttrs },
             async (span) => {
               const start = performance.now();
               try {
                 const result = await target.backup(destinationFile, backupOptions);
                 const durationMs = performance.now() - start;
-                recordSlowIfNeeded(span, 'backup', undefined, durationMs);
-                recordMetrics('backup', undefined, durationMs);
+                recordSlowIfNeeded(span, backupAttrs, durationMs);
+                recordMetrics(instruments, backupAttrs, durationMs);
                 return result;
               } catch (error) {
                 const durationMs = performance.now() - start;
-                const info = recordSafeFailure(error, 'error', attrs);
-                recordMetrics('backup', undefined, durationMs, info.code);
+                const info = recordSafeFailure(error, 'error', backupAttrs);
+                recordMetrics(instruments, backupAttrs, durationMs, info.code);
                 throw error;
               } finally {
                 span.end();

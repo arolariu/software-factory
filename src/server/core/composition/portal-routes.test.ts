@@ -5,8 +5,9 @@ import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-tr
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ATTACHMENT_MAX_BYTES } from '../../../shared/slices/artifacts/attachments.js';
 import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
@@ -22,8 +23,8 @@ import type {
 } from '../../../shared/slices/runs/schemas.js';
 import { buildApp } from '../app.js';
 import { ApiFailure } from '../http/problems.js';
-import { migrate } from '../persistence/migrations.js';
-import { openDatabase } from '../persistence/open.js';
+import { openMigratedTestDb } from '../persistence/test-db.test-helper.js';
+import { instrumentDatabase } from '../telemetry/sqlite.js';
 import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { createInsightsModule } from '../../slices/insights/module.js';
 import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
@@ -80,7 +81,8 @@ it('validates and authorizes Insights reads', async () => {
 });
 
 it('serves real Insights pages without exposing another requester', async () => {
-  migrate(db);
+  db.close();
+  db = openMigratedTestDb({ instrument: 'factory' });
   const now = 1_000_000_000;
   const store = createRunStore(db, () => now);
   const add = (issueNumber: number, patch: Parameters<typeof seedRun>[2] = {}) => {
@@ -158,21 +160,27 @@ const issue = {
   linkedPr: null, launch: { available: false as const, reasonCode: 'UNVERIFIED' },
 };
 let directory: string;
-let db: ReturnType<typeof openDatabase>;
+let db: SQLite.Database;
 let app: FastifyInstance | undefined;
 
-beforeEach(() => {
+beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-api-'));
   mkdirSync(join(directory, 'assets'));
   writeFileSync(join(directory, 'index.html'), '<main>Portal</main>');
-  db = openDatabase(join(directory, 'factory.sqlite'));
+});
+
+afterAll(() => {
+  rmSync(directory, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  db = instrumentDatabase(new SQLite(':memory:'), 'factory');
 });
 
 afterEach(async () => {
   await app?.close();
   app = undefined;
   db.close();
-  rmSync(directory, { recursive: true });
 });
 
 function fixtures() {

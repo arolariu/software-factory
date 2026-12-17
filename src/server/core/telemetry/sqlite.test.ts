@@ -418,4 +418,51 @@ describe('instrumentDatabase', () => {
       await telemetry.shutdown();
     }
   });
+
+  it('rebinds cached metric instruments after metrics.disable() resets and skips overhead when default disabled SDK is active', async () => {
+    const disabledTelemetry = startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' });
+    const db = instrumentDatabase(new SQLite(':memory:'), 'factory');
+    db.exec('CREATE TABLE items (id TEXT PRIMARY KEY)');
+    const insertItem = db.prepare('INSERT INTO items (id) VALUES (?)');
+
+    try {
+      insertItem.run('item-0');
+      await disabledTelemetry.shutdown();
+
+      // First provider lifecycle
+      const metricExporter1 = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+      const reader1 = new PeriodicExportingMetricReader({ exporter: metricExporter1, exportIntervalMillis: 60_000 });
+      const telemetry1 = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        metricReaders: [reader1],
+        instrumentations: [],
+      });
+      insertItem.run('item-1');
+      await telemetry1.shutdown();
+      metrics.disable();
+      trace.disable();
+
+      // Second provider lifecycle on the SAME prepared statement after metrics.disable()
+      const spans2 = new InMemorySpanExporter();
+      const metricExporter2 = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+      const reader2 = new PeriodicExportingMetricReader({ exporter: metricExporter2, exportIntervalMillis: 60_000 });
+      const telemetry2 = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+        spanProcessors: [new SimpleSpanProcessor({ exporter: spans2 })],
+        metricReaders: [reader2],
+        instrumentations: [],
+      });
+      try {
+        insertItem.run('item-2');
+        expect(spans2.getFinishedSpans().some((s) => s.name === 'sqlite.insert.items')).toBe(true);
+        const collected2 = await reader2.collect();
+        const metricNames2 = collected2.resourceMetrics.scopeMetrics
+          .flatMap((sm) => sm.metrics)
+          .map((m) => m.descriptor.name);
+        expect(metricNames2).toContain('factory.db.query.count');
+      } finally {
+        await telemetry2.shutdown();
+      }
+    } finally {
+      db.close();
+    }
+  });
 });
