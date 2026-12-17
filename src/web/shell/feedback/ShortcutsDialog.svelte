@@ -1,38 +1,17 @@
 <script lang="ts">
   import { shortcuts } from '../ui/preferences.svelte.js';
   import ShortcutSetting from './ShortcutSetting.svelte';
+  import DialogShell from './DialogShell.svelte';
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
-  let dialog: HTMLDialogElement;
-  let closeButton: HTMLButtonElement;
-  let previousFocus: HTMLElement | null = null;
 
   const mode = $derived(shortcuts.mode);
   const key = (ch: string) => mode === 'modifier' ? `Alt ${ch}` : ch;
   const goKey = $derived(mode === 'modifier' ? 'Alt G then Alt O, R, I, P or N' : 'G then O, R, I, P or N');
 
-  $effect(() => {
-    if (open) {
-      if (!dialog.open) {
-        previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        dialog.showModal();
-      }
-      closeButton.focus();
-    } else if (dialog.open) {
-      dialog.close();
-      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
-      previousFocus = null;
-    }
-  });
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="shortcuts-heading"
-  oncancel={(event) => { event.preventDefault(); open = false; }}
-  onclick={(event) => { if (event.target === dialog) open = false; }}>
-  <div class="head">
-    <h2 id="shortcuts-heading">Keyboard shortcuts</h2>
-    <button type="button" bind:this={closeButton} onclick={() => { open = false; }}>Close</button>
-  </div>
+<DialogShell bind:open title="Keyboard shortcuts" width="680px">
   <div class="mode"><ShortcutSetting compact /></div>
   <div class="body">
     <section>
@@ -70,22 +49,9 @@
     </section>
   {/if}
   <p class="foot muted">Saved in this browser. Single-key shortcuts are inactive in text fields.</p>
-</dialog>
+</DialogShell>
 
 <style>
-  dialog {
-    inline-size: min(680px, calc(100vw - 24px));
-    max-block-size: 85vh;
-    padding: 0;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--ink);
-    box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 20%, transparent);
-  }
-  dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
-  .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4) var(--space-5); border-block-end: 1px solid var(--line); }
-  h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   h3 { margin: 0 0 var(--space-2); font-size: var(--text-section); font-weight: 650; }
   .body { display: grid; grid-template-columns: 1fr 1fr; }
   .mode, section { padding: var(--space-4) var(--space-5); }

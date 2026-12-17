@@ -1187,8 +1187,6 @@ it('restores only the original issue draft, never an enhancement or a signed-out
 
 it.each(['the account menu', 'Settings'])('checks the leave guard before signing out from %s and prompts only once', async (source) => {
   const wire = editableSession('/settings');
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-  vi.stubGlobal('confirm', confirm);
   const signOut = async () => {
     if (source === 'Settings') await page.getByRole('tab', { name: 'Connections' }).click();
     else await page.getByRole('button', { name: 'Account: Owner' }).click();
@@ -1196,14 +1194,15 @@ it.each(['the account menu', 'Settings'])('checks the leave guard before signing
   };
   await (await factoryDevice()).fill('Unsaved host');
   await signOut();
-  await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  await page.getByRole('button', { name: 'Keep editing' }).click();
   expect(reads(wire, '/api/auth/logout')).toBe(0);
   await expect.element(await factoryDevice()).toHaveValue('Unsaved host');
   expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
   await signOut();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
   await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
   expect(reads(wire, '/api/auth/logout')).toBe(1);
-  expect(confirm).toHaveBeenCalledTimes(2);
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
   expect(location.pathname + location.hash).toBe('/settings');
 });
 
@@ -1487,7 +1486,7 @@ it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and
   });
   await page.elementLocator(form.querySelector('button[type="submit"]')!).click();
   await expect.element(page.getByText('Settings saved.')).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+  await page.getByRole('button', { name: 'Dismiss notification: Settings saved.' }).click();
   await expect.element(page.getByText('Settings saved.')).not.toBeInTheDocument();
 });
 

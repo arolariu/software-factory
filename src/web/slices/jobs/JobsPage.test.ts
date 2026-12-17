@@ -551,7 +551,7 @@ it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync,
 
 it('protects instructions typed before a new job has a name, including when switching the register', async () => {
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
-  let unsafe = () => false;
+  let unsafe: () => boolean | string = () => false;
   const context = shellContext({ guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
   app = mount(JobsPage, { target, context });
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);

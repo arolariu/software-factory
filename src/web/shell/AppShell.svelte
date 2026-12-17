@@ -19,8 +19,8 @@
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
   import { createDrafts, provideShell } from './context.js';
-  import { ToastController, type ActiveToast } from './feedback/toast.js';
-  import Toast from './feedback/Toast.svelte';
+  import { createConfirmController } from './feedback/confirm.svelte.js';
+  import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
   import { createToastQueue } from './feedback/toasts.svelte.js';
   import { accessProblem, readCopilotCatalog, readOwner, readPortal, requestVersion } from './http/client.js';
@@ -45,12 +45,16 @@
   import { formatAiCreditsUsdEstimate } from './ui/units.js';
   import '../portal.css';
 
-  const navigation = createNavigation();
+  const confirmation = createConfirmController();
+  const navigation = createNavigation((reasons) => confirmation.ask({
+    title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
+    detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
+  }));
   const toasts = createToastQueue();
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
-  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}:${workspaceVersion}`);
+  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${navigation.visit}:${workspaceVersion}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
@@ -119,8 +123,6 @@
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
-  let toast = $state<ActiveToast | null>(null);
-  const toastController = new ToastController((next) => { toast = next; });
   const commands = $derived(buildCommands({ hrefs, connections, scope }));
   const summary = $derived.by(() => {
     if (connections === null) return null;
@@ -277,7 +279,7 @@
       if (me && me.user.id !== owner?.user.id) retireDrafts();
       me = owner;
     }, () => {
-      if (!signal.aborted) toastController.show({ kind: 'error', message: 'Could not refresh your account. Try again.' });
+      if (!signal.aborted) toasts.push({ tone: 'error', message: 'Could not refresh your account. Try again.' });
     });
     tracedFetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
@@ -339,7 +341,9 @@
     get accessVersion() { return accessVersion; },
     checkAccess,
     reportFreshness(next) { freshness = next; },
-    notifyToast(notification) { toastController.show(notification); },
+    notifyToast({ kind, message }) { toasts.push({ tone: kind, message }); },
+    pushToast: toasts.push,
+    confirm: confirmation.ask,
     showToast: toasts.show,
     navigate: navigation.go,
     refreshSummary: loadShellSummary,
@@ -371,7 +375,7 @@
         stopAccessChecks?.();
         stopAccessChecks = null;
       }
-      if (connectionId !== null) toastController.show({ kind: 'error', message: 'Could not check repository access. Try again.' });
+      if (connectionId !== null) toasts.push({ tone: 'error', message: 'Could not check repository access. Try again.' });
     } finally {
       if (!signal.aborted && connectionId !== null) {
         const next = new Set(checking);
@@ -388,7 +392,7 @@
   }
 
   async function signOut(component: 'AppShell' | 'Management' = 'AppShell') {
-    if (!navigation.confirmLeave()) return;
+    if (!await navigation.confirmLeave()) return;
     signOutError = false;
     try {
       await trackAction('ui.action.auth.logout', { 'ui.component': component }, async (ctx) => {
@@ -422,8 +426,6 @@
   }
 
   function openNeedsYou() {
-    unknownRepository = false;
-    remember(null);
     navigation.go('/runs?needs=1', { state: { scope: null } });
   }
 
@@ -433,9 +435,10 @@
     else sessionStorage.setItem(SCOPE_STORAGE_KEY, repoId);
   }
 
-  function applyScope(repoId: string | null) {
+  async function applyScope(repoId: string | null) {
     const { view, scoped } = route;
-    if (scoped && repoId !== scope && !navigation.confirmLeave()) return;
+    const allowed = (!scoped && !view) || repoId === scope || navigation.confirmLeave();
+    if (allowed !== true && !await allowed) return;
     unknownRepository = false;
     remember(repoId);
     const entry = { scope: repoId };
@@ -443,7 +446,7 @@
     const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
     if (view && target) {
       const same = target.id === route.connectionId;
-      navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: !same, state: entry });
+      navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: false, state: entry });
     } else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
     // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
     else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
@@ -596,7 +599,7 @@
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;
-      toastController.dispose();
+      confirmation.dispose();
       sessionController.abort();
       shellController.abort();
       navigation.dispose();
@@ -646,9 +649,7 @@
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
   </TopBar>
-  {#if toast}
-    {#key toast.id}<Toast {toast} ondismiss={(id) => toastController.dismiss(id)} />{/key}
-  {/if}
+  <ConfirmDialog controller={confirmation} />
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>

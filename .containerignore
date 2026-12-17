@@ -836,9 +836,10 @@ src/web/shell/feedback/**
 !src/web/shell/feedback/ShortcutsDialog.test.ts
 !src/web/shell/feedback/ShortcutSetting.svelte
 !src/web/shell/feedback/ShortcutSetting.test.ts
-!src/web/shell/feedback/Toast.svelte
-!src/web/shell/feedback/toast.test.ts
-!src/web/shell/feedback/toast.ts
+!src/web/shell/feedback/confirm.svelte.ts
+!src/web/shell/feedback/ConfirmDialog.svelte
+!src/web/shell/feedback/ConfirmDialog.test.ts
+!src/web/shell/feedback/DialogShell.svelte
 !src/web/shell/feedback/ToastHost.svelte
 !src/web/shell/feedback/ToastHost.test.ts
 !src/web/shell/feedback/toasts.svelte.ts

@@ -108,7 +108,7 @@ afterEach(async () => {
 });
 
 function mountPage() {
-  let unsafe = () => false;
+  let unsafe: () => boolean | string = () => false;
   app = mount(RunnersPage, {
     target,
     context: shellContext({

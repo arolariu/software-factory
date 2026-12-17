@@ -134,6 +134,15 @@ a:hover { text-decoration-thickness: 2px; }
 .quiet-action { border-color: transparent; background: transparent; color: var(--action-hover); transition: background-color var(--motion), color var(--motion); }
 .danger-action { color: var(--danger); }
 .danger-action:hover:not(:disabled) { background: var(--danger-surface); }
+.danger-solid:not(:disabled) { background: var(--danger); color: var(--surface); border-color: var(--danger); }
+.danger-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 86%, black); }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open], dialog[open]::backdrop { transition: opacity var(--motion), translate var(--motion); }
+  @starting-style {
+    dialog[open], dialog[open]::backdrop { opacity: 0; }
+    dialog[open] { translate: 0 4px; }
+  }
+}
 .compact-list :where(button, .primary, .control-link, .quiet-action) { min-height: var(--target); padding-block: 0; }
 /* After .compact-list, so a roomy region inside a list, like an issue opened in place, keeps its roomy controls. */
 .roomy { font-size: var(--text-roomy); line-height: 1.5; }
