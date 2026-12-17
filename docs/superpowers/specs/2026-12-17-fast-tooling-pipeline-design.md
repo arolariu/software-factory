@@ -177,8 +177,8 @@ The goal of this design is to deliver **5×–30× faster typechecking, builds, 
 
 2. **Isolated Playwright WebServer & Fast Telemetry E2E (`playwright.config.ts`, `*.e2e.test.ts`):**
    - Create `scripts/playwright-webserver.mjs` used by `playwright.config.ts` when `FACTORY_SMOKE_URL` is **not** set:
-     - Allocates a deterministic free port (or uses `PLAYWRIGHT_PORT` resolved before config export in `playwright.config.ts`), creates a fresh temporary `FACTORY_DATA_DIR` (cleaned up on `SIGTERM`/`SIGINT`/`exit`), ensures `dist/web/index.html` exists (running `npx vite build` once only if missing), and boots the Factory server (`src/server/main.ts` via `ts-loader.mjs` with `artifactDir = resolve('dist')`, or `dist/server/main.js` when fresh) with `reuseExistingServer: false`.
-     - Guarantees `/setup` always starts in a clean, unclaimed state and never collides with port `3000` or local `./data`.
+     - The config selects a loopback port once (`FACTORY_PLAYWRIGHT_PORT` can supply one). Playwright global setup builds missing artifacts and forks the compiled server with a temporary `FACTORY_DATA_DIR`. The runner waits for that child to report its listening address over IPC before checking `/healthz`; another service on the same port is never considered ready.
+     - The runner stops the child and removes its directory on teardown, failed startup or cancellation. The Vitest smoke test uses the same launcher with the TypeScript entry and fixture web assets so `npm test` does not trigger a build.
      - When `FACTORY_SMOKE_URL` **is** set (`scripts/container-smoke.sh --browser`), `playwright.config.ts` continues targeting `FACTORY_SMOKE_URL` with no local `webServer`.
    - In `src/web/shell/telemetry/telemetry.e2e.test.ts`:
      - Lower `OTEL_METRIC_EXPORT_INTERVAL` from `'1000'` to `'200'`, poll `/healthz` every `50ms` instead of `150ms`, and start `expect.poll` intervals at `[50, 100, 250]` instead of `[250, 500, 1000]`.

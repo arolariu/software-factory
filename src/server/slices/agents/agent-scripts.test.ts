@@ -369,7 +369,7 @@ describe('validate-plan.mjs', () => {
       'utf8',
     );
 
-    const res = runScript(VALIDATE_PLAN, ['--plan', planFile, '--adr', adrFile, '--issue', '7']);
+    const res = runScriptSubprocess(VALIDATE_PLAN, ['--plan', planFile, '--adr', adrFile, '--issue', '7']);
     expect(res.exitCode).toBe(1);
     expect(Buffer.byteLength(res.stdout, 'utf8')).toBeGreaterThan(65_536);
     expect(res.json).toMatchObject({ ok: false });

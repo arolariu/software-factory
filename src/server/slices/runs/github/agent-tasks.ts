@@ -31,7 +31,7 @@ const providerTask = Type.Object({
 const pullNode = Type.Object({ node: Type.Union([Type.Object({
   number: Type.Optional(databaseId), repository: Type.Optional(Type.Object({ databaseId })),
 }), Type.Null()]) });
-const listedPull = Type.Object({ id: databaseId, number: databaseId });
+const listedPulls = Type.Array(Type.Object({ id: databaseId, number: databaseId }));
 
 const pullNodeQuery = 'query($id: ID!) { node(id: $id) { ... on PullRequest { number repository { databaseId } } } }';
 
@@ -77,14 +77,14 @@ export function createAgentTasks({ rest, resolver, owner, name, repoId }: {
 
   // Lists recent pull requests on first use, and falls back to open pull requests if the 300-PR listing was truncated.
   function pullListing() {
-    let listing: Promise<{ items: Static<typeof listedPull>[]; complete: boolean }> | undefined;
-    let openListing: Promise<Static<typeof listedPull>[]> | undefined;
+    let listing: Promise<{ items: Static<typeof listedPulls>; complete: boolean }> | undefined;
+    let openListing: Promise<Static<typeof listedPulls>> | undefined;
     const all = () => listing ??= pullReader.paginate(`/repos/${repo}/pulls`, {
       apiVersion, maxPages: 3, query: { state: 'all', sort: 'created', direction: 'desc' },
-    }).then(({ items, complete }) => ({ items: payload(Type.Array(listedPull), items), complete }));
+    }).then(({ items, complete }) => ({ items: payload(listedPulls, items), complete }));
     const open = () => openListing ??= pullReader.paginate(`/repos/${repo}/pulls`, {
       apiVersion, maxPages: 3, query: { state: 'open', sort: 'updated', direction: 'desc' },
-    }).then(({ items }) => payload(Type.Array(listedPull), items));
+    }).then(({ items }) => payload(listedPulls, items));
     return async (id: number): Promise<number | null> => {
       const recent = await all();
       const found = recent.items.find((pull) => pull.id === id);

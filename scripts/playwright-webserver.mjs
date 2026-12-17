@@ -1,14 +1,13 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { fork, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
-import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
-const scriptDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(scriptDir, '..');
+const repoRoot = resolve(import.meta.dirname, '..');
 
 export function hasCompleteDistArtifacts(rootDir = repoRoot) {
   const serverEntry = resolve(rootDir, 'dist', 'server', 'main.js');
@@ -30,21 +29,23 @@ function ensureBuiltArtifacts() {
   if (hasCompleteDistArtifacts(repoRoot)) {
     return serverEntry;
   }
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const build = spawnSync(npmCmd, ['run', 'build'], {
+  const build = spawnSync('npm run build', {
     cwd: repoRoot,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: true,
+    timeout: 90_000,
     windowsHide: true,
   });
+  if (build.error) throw build.error;
   if (build.status !== 0) {
     throw new Error(`npm run build failed with exit code ${build.status ?? 1}.`);
   }
   return serverEntry;
 }
 
-export async function startPlaywrightWebServer(port) {
-  const serverEntry = ensureBuiltArtifacts();
+export async function startPlaywrightWebServer(port, { entry, artifactDir, signal } = {}) {
+  signal?.throwIfAborted();
+  const serverEntry = entry ?? ensureBuiltArtifacts();
   const origin = `http://127.0.0.1:${port}`;
   const dataDir = mkdtempSync(join(tmpdir(), 'sf-playwright-web-'));
 
@@ -56,93 +57,85 @@ export async function startPlaywrightWebServer(port) {
   };
   delete childEnv['VITEST'];
 
-  const stderrChunks = [];
-  const child = spawn(process.execPath, [serverEntry], {
-    cwd: repoRoot,
-    env: childEnv,
-    stdio: ['ignore', 'ignore', 'pipe'],
-    windowsHide: true,
-  });
-  child.stderr?.setEncoding('utf8');
-  child.stderr?.on('data', (chunk) => stderrChunks.push(chunk));
-
-  let stopped = false;
-  const stop = async () => {
-    if (stopped) return;
-    stopped = true;
-    if (child.exitCode === null) {
-      const exited = new Promise((resolveDone) => child.once('close', () => resolveDone()));
-      child.kill('SIGTERM');
-      await Promise.race([exited, delay(5_000)]);
-      if (child.exitCode === null && child.pid !== undefined) {
-        if (process.platform === 'win32') {
-          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            windowsHide: true,
-          });
-        } else {
-          child.kill('SIGKILL');
-        }
-      }
-    }
-    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  const interrupted = new AbortController();
+  const timeout = AbortSignal.timeout(30_000);
+  const startup = AbortSignal.any([interrupted.signal, timeout, ...(signal ? [signal] : [])]);
+  let child;
+  let closed;
+  let stopping;
+  const stop = () => stopping ??= shutdown();
+  const interrupt = () => {
+    interrupted.abort();
+    void stop();
   };
 
-  try {
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      if (child.exitCode !== null) {
-        throw new Error(
-          `Playwright webServer exited early with code ${child.exitCode}: ${stderrChunks.join('')}`,
-        );
-      }
-      try {
-        const res = await fetch(`${origin}/healthz`);
-        if (res.ok) {
-          return { dataDir, origin, child, stop };
+  async function shutdown() {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+    try {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGTERM');
+        const force = setTimeout(() => child.kill('SIGKILL'), 5_000).unref();
+        try {
+          await closed;
+        } finally {
+          clearTimeout(force);
         }
-      } catch {
-        // Still starting.
       }
-      await delay(50);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
-    throw new Error(`Timed out waiting for ${origin}/healthz.`);
+  }
+
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', interrupt);
+  try {
+    child = fork(import.meta.filename, ['--serve', serverEntry, ...(artifactDir ? [artifactDir] : [])], {
+      cwd: repoRoot,
+      env: childEnv,
+      execArgv: serverEntry.endsWith('.ts') ? ['--import', new URL('./ts-loader.mjs', import.meta.url).href] : [],
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+      windowsHide: true,
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    closed = new Promise((done) => child.once('close', done));
+    // Only our child can report the result of its own successful listen().
+    const [address] = await Promise.race([
+      once(child, 'message', { signal: startup }),
+      closed.then(() => {
+        throw new Error(`Playwright server exited before startup (${child.signalCode ?? child.exitCode}): ${stderr}`);
+      }),
+    ]);
+    if (address !== origin) throw new Error(`Playwright server did not bind ${origin}.`);
+    const health = await fetch(`${origin}/healthz`, { signal: startup });
+    if (!health.ok) throw new Error(`Playwright server health check failed: ${health.status}.`);
+    return { dataDir, origin, child, stop };
   } catch (error) {
     await stop();
+    if (timeout.aborted) throw new Error(`Timed out waiting for ${origin}/healthz.`, { cause: error });
     throw error;
   }
 }
 
-const selfPath = fileURLToPath(import.meta.url);
-const isMain =
-  process.argv[1] !== undefined &&
-  (() => {
-    try {
-      return realpathSync(resolve(process.argv[1])) === realpathSync(selfPath);
-    } catch {
-      return false;
-    }
-  })();
+export default async function setupPlaywrightWebServer() {
+  const { stop } = await startPlaywrightWebServer(Number(process.env['FACTORY_PLAYWRIGHT_PORT']));
+  return stop;
+}
 
-if (isMain) {
+if (import.meta.main && process.send && process.argv[2] === '--serve') {
+  const { runCli } = await import(pathToFileURL(process.argv[3]).href);
+  const server = await runCli(process.env, [], process.argv[4]);
+  if (server) process.send(server.address);
+} else if (import.meta.main) {
   const port = Number(process.argv[2]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     process.stderr.write('Usage: node scripts/playwright-webserver.mjs <port>\n');
     process.exit(2);
   }
   const handle = await startPlaywrightWebServer(port);
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  handle.child.once('close', async (code, signal) => {
     await handle.stop();
-    process.exit(0);
-  };
-  process.once('SIGINT', () => void shutdown());
-  process.once('SIGTERM', () => void shutdown());
-  handle.child.once('close', (code) => {
-    if (shuttingDown) return;
-    rmSync(handle.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    process.exit(code ?? 1);
+    process.exitCode = code ?? (signal === 'SIGTERM' ? 0 : 1);
   });
 }

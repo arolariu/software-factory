@@ -1,19 +1,34 @@
-import { execFileSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
 const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
 const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
 
+async function webServerLauncher() {
+  const script = pathToFileURL(resolve(repoRoot, 'scripts/playwright-webserver.mjs')).href;
+  return await import(script) as {
+    startPlaywrightWebServer: (port: number, options: { entry: string; artifactDir?: string; signal?: AbortSignal }) => Promise<{
+      dataDir: string;
+      origin: string;
+      child: ChildProcess;
+      stop: () => Promise<void>;
+    }>;
+    hasCompleteDistArtifacts: (rootDir: string) => boolean;
+  };
+}
+
 describe('tooling scripts', () => {
   const tempDirs: string[] = [];
   afterEach(() => {
+    vi.unstubAllEnvs();
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
@@ -59,6 +74,16 @@ describe('tooling scripts', () => {
     expect(res.exitCode).toBe(2);
     expect(Date.now() - start).toBeLessThan(10_000);
     expect(chunks.join('')).toContain('boom-msg');
+  });
+
+  it('drains large piped compiler diagnostics before the parallel CLI exits', () => {
+    const output = execFileSync(process.execPath, [
+      runParallelPath,
+      `check=${JSON.stringify(process.execPath)} -e "process.stdout.write('x'.repeat(524288) + 'end')"`,
+    ], { encoding: 'utf8' });
+    const diagnostics = output.slice(output.indexOf('\n') + 1);
+    expect(diagnostics).toHaveLength(524_288 + 4);
+    expect(diagnostics.endsWith('end\n')).toBe(true);
   });
 
   it('rewrites relative .js imports to .ts in source files without rewriting node_modules imports, including paths with spaces', () => {
@@ -145,33 +170,66 @@ describe('tooling scripts', () => {
     ]);
   });
 
-  it('starts an isolated unclaimed server on the requested port and cleans up its temp data directory on shutdown', async () => {
-    const webserverScript = resolve(repoRoot, 'scripts/playwright-webserver.mjs');
-    const { startPlaywrightWebServer } = (await import(pathToFileURL(webserverScript).href)) as {
-      startPlaywrightWebServer: (port: number) => Promise<{
-        dataDir: string;
-        origin: string;
-        stop: () => Promise<void>;
-      }>;
-    };
-    const probePort = Number(
-      execFileSync(
-        process.execPath,
-        ['-e', 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();});'],
-        { encoding: 'utf8' },
-      ).trim(),
-    );
-    const handle = await startPlaywrightWebServer(probePort);
+  it('starts an isolated unclaimed server from source without a production build', { timeout: 40_000 }, async ({ signal }) => {
+    const { startPlaywrightWebServer } = await webServerLauncher();
+    const probe = createServer().listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const address = probe.address();
+    await new Promise<void>((done) => probe.close(() => done()));
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+
+    const artifactDir = mkdtempSync(join(tmpdir(), 'sf-webserver-assets-'));
+    tempDirs.push(artifactDir);
+    const stamp = { revision: 'c'.repeat(40), builtAt: null, runUrl: null };
+    mkdirSync(join(artifactDir, 'web', 'assets'), { recursive: true });
+    writeFileSync(join(artifactDir, 'web', 'index.html'), '<main>Portal</main>');
+    writeFileSync(join(artifactDir, 'build.json'), JSON.stringify(stamp));
+    vi.stubEnv('OTEL_SDK_DISABLED', 'true');
+    const handle = await startPlaywrightWebServer(address.port, {
+      entry: resolve(repoRoot, 'src/server/main.ts'), artifactDir, signal,
+    });
     try {
       const health = await fetch(`${handle.origin}/healthz`);
       expect(health.status).toBe(200);
+      expect(await (await fetch(`${handle.origin}/api/build`)).json()).toEqual(stamp);
       const setup = (await (await fetch(`${handle.origin}/api/setup/status`)).json()) as { state: string };
       expect(setup.state).toBe('unclaimed');
     } finally {
       await handle.stop();
     }
-    const { existsSync } = await import('node:fs');
+    expect(handle.child.exitCode ?? handle.child.signalCode).not.toBeNull();
     expect(existsSync(handle.dataDir)).toBe(false);
+  });
+
+  it('never accepts a healthy unrelated listener and cleans up failed and cancelled launches', async () => {
+    const { startPlaywrightWebServer } = await webServerLauncher();
+    const root = mkdtempSync(join(tmpdir(), 'sf-launch-failure-'));
+    tempDirs.push(root);
+    for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, root);
+    const entry = join(root, 'server.mjs');
+    const instances = () => readdirSync(root).filter((name) => name.startsWith('sf-playwright-web-'));
+    let requests = 0;
+    const other = createServer((_req, res) => { requests += 1; res.end('ok'); }).listen(0, '127.0.0.1');
+    await once(other, 'listening');
+    try {
+      const address = other.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+      writeFileSync(entry, 'export async function runCli() { process.exitCode = 1; }\n');
+      const failed = startPlaywrightWebServer(address.port, { entry }).then((handle) => handle.stop());
+      await expect(failed).rejects.toThrow('exited');
+      expect(requests).toBe(0);
+      expect(instances()).toEqual([]);
+
+      writeFileSync(entry, 'export async function runCli() { await new Promise(r => setTimeout(r, 5000)); }\n');
+      const controller = new AbortController();
+      const pending = startPlaywrightWebServer(address.port, { entry, signal: controller.signal });
+      expect(instances()).toHaveLength(1);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(instances()).toEqual([]);
+    } finally {
+      await new Promise<void>((done) => other.close(() => done()));
+    }
   });
 
   it('reports non-zero exit code when a child task in run-parallel.mjs closes with code === null from a signal', async () => {
@@ -249,7 +307,7 @@ describe('tooling scripts', () => {
     expect(stillAlive).toBe(false);
   });
 
-  it('strips trailing --dist before -- and forwards SIGTERM to child in run-ts-entry.mjs', async () => {
+  it('strips trailing --dist on all platforms and forwards SIGTERM on POSIX', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sf-entry-sig-'));
     tempDirs.push(root);
     writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
@@ -265,14 +323,15 @@ describe('tooling scripts', () => {
     );
     expect(trailingDistOut.trim()).toBe('from-dist --flag,1');
 
-    // Verify SIGTERM forwarding to child process
+    // Windows terminates the wrapper without forwarding SIGTERM to the daemon.
+    if (process.platform === 'win32') return;
     const sigMarker = join(root, 'sigterm.txt');
     writeFileSync(
       join(root, 'src/daemon.ts'),
       `import { writeFileSync } from 'node:fs';
 process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(sigMarker)}, 'caught-sigterm'); process.exit(0); });
 console.log('daemon-ready');
-setInterval(() => {}, 10000);
+setTimeout(() => process.exit(1), 10000);
 `,
     );
     const { spawn } = await import('node:child_process');
@@ -290,17 +349,12 @@ setInterval(() => {}, 10000);
     const exited = new Promise<void>((resolveExit) => wrapper.once('close', () => resolveExit()));
     wrapper.kill('SIGTERM');
     await exited;
-    if (process.platform !== 'win32') {
-      const { readFileSync } = await import('node:fs');
-      expect(readFileSync(sigMarker, 'utf8')).toBe('caught-sigterm');
-    }
+    const { readFileSync } = await import('node:fs');
+    expect(readFileSync(sigMarker, 'utf8')).toBe('caught-sigterm');
   });
 
   it('requires dist/build.json alongside main.js and web/index.html in hasCompleteDistArtifacts', async () => {
-    const webserverScript = resolve(repoRoot, 'scripts/playwright-webserver.mjs');
-    const { hasCompleteDistArtifacts } = (await import(pathToFileURL(webserverScript).href)) as {
-      hasCompleteDistArtifacts: (rootDir: string) => boolean;
-    };
+    const { hasCompleteDistArtifacts } = await webServerLauncher();
     const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-pw-artifacts-'));
     tempDirs.push(fakeRoot);
     mkdirSync(join(fakeRoot, 'dist/server'), { recursive: true });
