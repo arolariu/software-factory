@@ -4241,3 +4241,89 @@ it('blocks createWorkItem when referencedReceipts belong to a different connecti
   expect(sawCreateBusy).toBe(false);
   expect(issueCreatePosts).toBe(0);
 });
+
+it('preserves composer AI undo buffers, page-2 labels, and safe Close across Open/Closed queue switches', async () => {
+  let resolveClosedIssues: ((response: Response) => void) | undefined;
+  let resolveArchivedIssues: ((response: Response) => void) | undefined;
+  const createdBodies: Record<string, unknown>[] = [];
+
+  const snapshotOf = (items: typeof sampleIssue[]) => ({
+    freshness: 'current' as const,
+    fetchedAt: '2026-12-01T10:00:00Z',
+    items,
+    nextCursor: null,
+  });
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(url, location.origin);
+    if (parsed.pathname === '/api/connections') return Response.json({ items: connections });
+    if (parsed.pathname === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-tok' });
+    if (parsed.pathname === '/api/connections/c1/issue-create-options') {
+      const p = parsed.searchParams.get('page') ?? '1';
+      return p === '2'
+        ? Response.json({ labels: ['page-two-only'], hasMore: false })
+        : Response.json({ labels: ['bug'], hasMore: true });
+    }
+    if (parsed.pathname === '/api/connections/c1/issues/draft' && init?.method === 'POST') {
+      return Response.json({
+        title: 'AI suggested title',
+        body: 'AI suggested body',
+        labels: ['page-two-only'],
+      });
+    }
+    if (parsed.pathname === '/api/connections/c1/issues' && init?.method === 'POST') {
+      createdBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({
+        issue: { ...sampleIssue, key: '99', title: 'Original manual title' },
+        description: { format: 'markdown', content: 'Original manual body' },
+      }, { status: 201 });
+    }
+    if (parsed.pathname === '/api/connections/c1/issues') {
+      const state = parsed.searchParams.get('state');
+      if (state === 'closed') {
+        return await new Promise<Response>((resolve) => { resolveClosedIssues = resolve; });
+      }
+      if (state === 'archived') {
+        return await new Promise<Response>((resolve) => { resolveArchivedIssues = resolve; });
+      }
+      return Response.json(snapshotOf([sampleIssue]));
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: /New work item/ }).click();
+
+  // Load page 2 of labels and select 'page-two-only'
+  await page.getByRole('button', { name: 'Next labels' }).click();
+  await page.getByRole('checkbox', { name: 'page-two-only' }).click();
+
+  // Enter manual text and run whole-draft AI so previousDraft undo buffer is populated
+  await page.getByLabelText('Title', { exact: true }).fill('Original manual title');
+  await page.getByLabelText('Description (Markdown)', { exact: true }).fill('Original manual body');
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('AI suggested title');
+  await expect.element(page.getByRole('button', { name: 'Undo AI edit' })).toBeVisible();
+
+  // Switch to Closed: queue snapshot stays pending first, then resolves
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await vi.waitFor(() => expect(resolveClosedIssues).toBeDefined());
+  resolveClosedIssues!(Response.json(snapshotOf([])));
+
+  // Composer must retain both its AI Undo buffer AND remembered page-2 label validity!
+  await expect.element(page.getByRole('button', { name: 'Undo AI edit' })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original manual title');
+
+  const submitBtn = page.getByRole('button', { name: 'Create work item', exact: true });
+  await expect.element(submitBtn).toBeEnabled();
+
+  // Also verify clicking header 'Close' while Archived queue load is still pending never throws
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await vi.waitFor(() => expect(resolveArchivedIssues).toBeDefined());
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: /New work item/ })).toBeVisible();
+  resolveArchivedIssues!(Response.json(snapshotOf([])));
+  expect(createdBodies).toHaveLength(0);
+});
+

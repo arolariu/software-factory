@@ -46,7 +46,7 @@
     bodyPreview,
     referencedReceiptsCount,
     getSelection,
-    composer,
+    composer = $bindable(),
     attachmentError = $bindable(),
     attachmentStatus = $bindable(),
   }: Props = $props();

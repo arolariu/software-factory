@@ -392,7 +392,7 @@
         {#if githubTargets.length > 0}
           <button type="button" class="primary" aria-expanded={composer.creating}
             disabled={composer.createBusy || runStartBusy || scopedStarts.length > 0}
-            onclick={() => { if (composer.creating) composerPanel!.clearAiRequest(); composer.creating = !composer.creating; composer.createError = ''; }}>
+            onclick={() => { if (composer.creating) composerPanel?.clearAiRequest(); composer.creating = !composer.creating; composer.createError = ''; }}>
             {#if !composer.creating}<svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.plus} /></svg>{/if}
             {composer.creating ? 'Close' : 'New work item'}
           </button>
@@ -416,6 +416,14 @@
       {/if}
     </div>
   {/each}
+
+  {#if !loader.signedOut && (loader.data?.connections.length ?? 0) > 0}
+    <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {githubTargets} {selectedCreateConn}
+      {editingKey} {composerKey} {unsafeToLeave} {runStartBusy}
+      hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
+      queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
+      onDiscard={discardComposer} onIssueCreated={handleIssueCreated} />
+  {/if}
 
   {#if loader.signedOut}
     <SignedOutPanel heading="Sign in to browse issues and start runs" detail="Connect a GitHub.com repository in Settings to triage open issues and start Copilot runs." />
@@ -443,10 +451,6 @@
       automaticSyncAttempted: autoSync.automaticSyncAttempted, automaticSyncTargets: autoSync.automaticSyncTargets,
       automaticScopeTargets,
     })}
-    <IssueComposerPanel bind:this={composerPanel} {uid} {composer} {githubTargets} {selectedCreateConn}
-      {editingKey} {composerKey} {unsafeToLeave} {runStartBusy}
-      hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
-      onDiscard={discardComposer} onIssueCreated={handleIssueCreated} />
     {#if editing}
       <IssueEditDialog connectionId={editing.connection.id} issueKey={editing.item.key} lifetime={loader.signal}
         onClose={() => { editing = null; }} onSaved={handleIssueSaved} />

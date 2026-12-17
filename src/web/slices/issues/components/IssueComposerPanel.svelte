@@ -24,14 +24,14 @@
   import AttachmentStrip from './AttachmentStrip.svelte';
 
   let {
-    uid, composer, githubTargets, selectedCreateConn, editingKey, composerKey,
-    unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime,
+    uid, composer = $bindable(), githubTargets, selectedCreateConn, editingKey, composerKey,
+    unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
     onDiscard, onIssueCreated,
   }: {
     uid: string; composer: ComposerDraftState; githubTargets: readonly Connection[];
     selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
-    signedOut: boolean; lifetime: AbortSignal; onDiscard: () => void;
+    signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean; onDiscard: () => void;
     onIssueCreated: (
       payload: {
         connection: Connection; issue: IssueCreatedDto['issue'];
@@ -303,9 +303,9 @@
   }
 
   const showPendingRepoNotice = $derived(
-    Boolean(composer.creating && selectedCreateConn && editingKey !== composerKey && unsafeToLeave),
+    Boolean(queueReady && composer.creating && selectedCreateConn && editingKey !== composerKey && unsafeToLeave),
   );
-  const showForm = $derived(Boolean(composer.creating && selectedCreateConn && !showPendingRepoNotice));
+  const showForm = $derived(Boolean(queueReady && composer.creating && selectedCreateConn && !showPendingRepoNotice));
 </script>
 
 {#if showPendingRepoNotice}
@@ -376,7 +376,7 @@
         </div>
         <AttachmentStrip bind:this={attachmentStrip} {uid} {selectedCreateConn} {lifetime} {aiBusy} {bodyPreview}
           referencedReceiptsCount={referencedReceipts.length} getSelection={selection}
-          {composer} bind:attachmentError bind:attachmentStatus />
+          bind:composer bind:attachmentError bind:attachmentStatus />
         {#key selectedCreateConn.id}
           <AiAssistance mode="field" field="description" context={fieldContext} disabled={aiBusy || composer.createBusy}
             canUndo={previousFields.description !== undefined}

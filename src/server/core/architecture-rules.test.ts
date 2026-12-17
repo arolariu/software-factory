@@ -779,18 +779,25 @@ describe('scanArchitectureViolations', () => {
       return out;
     };
 
-    const topLevelDocs = ['AGENTS.md', 'GLOSSARY.md', 'CONTRIBUTING.md', 'PRODUCT.md', 'README.md'].map((name) =>
-      resolve(repoRoot, name),
-    );
+    const topLevelDocs = [
+      'AGENTS.md',
+      'GLOSSARY.md',
+      'CONTRIBUTING.md',
+      'PRODUCT.md',
+      'README.md',
+      'DESIGN.md',
+    ].map((name) => resolve(repoRoot, name));
     const docsRootFiles = readdirSync(resolve(repoRoot, 'docs'), { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
       .map((entry) => resolve(repoRoot, 'docs', entry.name));
+    const adrDocs = collectMarkdownFiles(resolve(repoRoot, 'docs/adr'));
     const architectureDocs = collectMarkdownFiles(resolve(repoRoot, 'docs/architecture'));
+    const allCheckedDocs = [...topLevelDocs, ...docsRootFiles, ...adrDocs, ...architectureDocs];
 
     const brokenLinks: string[] = [];
     const linkPattern = /\[[^\]]+\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g;
 
-    for (const mdPath of [...topLevelDocs, ...docsRootFiles, ...architectureDocs]) {
+    for (const mdPath of allCheckedDocs) {
       const content = readFileSync(mdPath, 'utf8');
       for (const match of content.matchAll(linkPattern)) {
         const href = match[1]!;
@@ -807,5 +814,87 @@ describe('scanArchitectureViolations', () => {
     }
 
     expect(brokenLinks).toEqual([]);
+  });
+
+  it('allowlists all non-src test inputs in .containerignore so Containerfile npm test succeeds', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    const rawRules = readFileSync(resolve(repoRoot, '.containerignore'), 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#'));
+
+    const globToRegExp = (pattern: string): RegExp => {
+      const normalized = pattern.replace(/^\//, '').replace(/\/$/, '');
+      let regex = '^';
+      for (let i = 0; i < normalized.length; i++) {
+        const ch = normalized[i]!;
+        if (ch === '*' && normalized[i + 1] === '*') {
+          regex += '.*';
+          i += 1;
+        } else if (ch === '*') {
+          regex += '[^/]*';
+        } else if (ch === '?') {
+          regex += '[^/]';
+        } else if ('\\^$+?.()|[]{}'.includes(ch)) {
+          regex += `\\${ch}`;
+        } else {
+          regex += ch;
+        }
+      }
+      regex += '$';
+      return new RegExp(regex);
+    };
+
+    const parsedRules = rawRules.map((raw) => {
+      const negated = raw.startsWith('!');
+      const body = negated ? raw.slice(1) : raw;
+      const dirOnly = body.endsWith('/');
+      return { negated, dirOnly, matcher: globToRegExp(body) };
+    });
+
+    const isIncludedInContainerContext = (relFilePath: string): boolean => {
+      const parts = relFilePath.split('/');
+      for (let depth = 1; depth <= parts.length; depth++) {
+        const isDir = depth < parts.length;
+        const candidate = parts.slice(0, depth).join('/');
+        let ignored = false;
+        for (const rule of parsedRules) {
+          if (rule.dirOnly && !isDir) continue;
+          if (rule.matcher.test(candidate)) {
+            ignored = !rule.negated;
+          }
+        }
+        if (ignored) return false;
+      }
+      return true;
+    };
+
+    const collectMarkdownRelPaths = (relDir: string, out: string[] = []): string[] => {
+      for (const entry of readdirSync(resolve(repoRoot, relDir), { withFileTypes: true })) {
+        const childRel = `${relDir}/${entry.name}`;
+        if (entry.isDirectory()) collectMarkdownRelPaths(childRel, out);
+        else if (entry.isFile() && entry.name.endsWith('.md')) out.push(childRel);
+      }
+      return out;
+    };
+
+    const requiredNonSrcTestInputs = [
+      'scripts/desktop-targets.json',
+      'scripts/package-desktop-sidecar.sh',
+      'AGENTS.md',
+      'GLOSSARY.md',
+      'CONTRIBUTING.md',
+      'PRODUCT.md',
+      'README.md',
+      'DESIGN.md',
+      ...readdirSync(resolve(repoRoot, 'docs'), { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+        .map((entry) => `docs/${entry.name}`),
+      ...collectMarkdownRelPaths('docs/adr'),
+      ...collectMarkdownRelPaths('docs/architecture'),
+    ];
+
+    const excludedInputs = requiredNonSrcTestInputs.filter((relPath) => !isIncludedInContainerContext(relPath));
+    expect(excludedInputs).toEqual([]);
   });
 });

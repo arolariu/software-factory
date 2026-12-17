@@ -33,10 +33,10 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 
 ### Platform-neutral seams
 
-6. The factory-managed orchestrator (`src/server/runs/factory-managed/`) MUST depend only on three narrow ports so local Git, Azure DevOps, and GitLab adapters can plug in without rewriting phase orchestration:
-   - **`GitWorkspacePort`** (`workspace.ts`, `git-exec.ts`): per-run local workspace lifecycle (`ensureWorkspace`, `resetToHead`, `validateChanges`, `diffFiles`, `readFile`, `commitAll`, `push`, `syncBaseAndTestMerge`, `startConflictMerge`, `scanConflictMarkers`, `cleanup`).
+6. The factory-managed orchestrator (`src/server/slices/runs/runtimes/factory-managed/`) MUST depend only on three narrow ports so local Git, Azure DevOps, and GitLab adapters can plug in without rewriting phase orchestration:
+   - **`GitWorkspacePort`** (`workspace/workspace.ts`, `git-exec.ts`): per-run local workspace lifecycle (`ensureWorkspace`, `resetToHead`, `validateChanges`, `diffFiles`, `readFile`, `commitAll`, `push`, `syncBaseAndTestMerge`, `startConflictMerge`, `scanConflictMarkers`, `cleanup`).
    - **`PullRequestHostPort`** (`host-port.ts`): issue reads, branch heads, draft PR creation (`createPull`), PR body updates (`updatePull`), head lookup (`findPullByHead`), pull/check/status/workflow reads, `approveWorkflowRun`, `markReadyForReview`, and `mergePull`—excluding all Copilot cloud-agent methods.
-   - **`LocalSessionSupervisor`** (`local-sessions.ts`): asynchronous in-process `@github/copilot-sdk` turn execution, FIFO concurrency scheduling, live activity streaming, SDK usage/cost capture, timeouts, and abort handling off the run-engine tick loop.
+   - **`LocalSessionSupervisor`** (`sessions/supervisor.ts`): asynchronous in-process `@github/copilot-sdk` turn execution, FIFO concurrency scheduling, live activity streaming, SDK usage/cost capture, timeouts, and abort handling off the run-engine tick loop.
 7. Phase 1 implements `PullRequestHostPort` for GitHub repositories. Future non-GitHub connectors implement the same `GitWorkspacePort` and `PullRequestHostPort` contracts.
 
 ### Workspace shell tools, permission guard, and trust boundary
@@ -91,7 +91,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 - **Refactor `github-managed/` around a generic `PassExecutor` shared by `@copilot` comments and local SDK sessions.** Rejected: `github-managed/` is coupled to PR comment collision guards, Agent Tasks discovery windows, and GitHub Copilot Code Review API remediation; forcing local SDK execution through those seams creates leaky abstractions and risks regressions in existing GitHub-managed runs.
 - **Reuse the dormant multi-PR / sub-issue path (`src/server/runs/phases/*` and `work-modes.ts`).** Rejected: it relied on rejected Copilot cloud sessions, diverged from the single-draft-PR workflow, lacked conflict resolution and visual-evidence recovery, and depended on GitHub-only sub-issue GraphQL APIs.
 - **Require an OS-level kernel sandbox before shipping workspace shell tools.** Rejected for Phase 1: cross-platform kernel sandboxing for arbitrary developer toolchains (Node, Rust, Python, Git) across Windows, macOS, and Linux containers is deferred; BYOC session containers already provide the container-isolation tier for untrusted repositories.
-- **Dedicated `src/server/runs/factory-managed/` local SDK orchestrator sharing contracts, blueprints, policies, store, effect ledger, and portal UI.** Chosen.
+- **Dedicated `src/server/slices/runs/runtimes/factory-managed/` local SDK orchestrator sharing contracts, blueprints, policies, store, effect ledger, and portal UI.** Chosen.
 
 ## Consequences
 
