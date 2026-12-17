@@ -83,7 +83,9 @@ a:hover { text-decoration-thickness: 2px; }
 button[aria-disabled='true'], button[aria-disabled='true']:hover { color: var(--muted); background: var(--quiet); border-color: var(--line); cursor: not-allowed; }
 :where(input, textarea) { padding: .45rem .65rem; caret-color: var(--action); }
 :where(input::placeholder, textarea::placeholder) { color: var(--muted); }
-:where(time, [data-numeric]) { font-variant-numeric: tabular-nums; }
+:where(h1, h2, h3, .state-heading) { text-wrap: balance; }
+:where(p, li, dd, blockquote, .notice) { text-wrap: pretty; }
+:where(time, [data-numeric], .badge, .chip, .countdown, .count, .checks, .tab-count) { font-variant-numeric: tabular-nums; }
 * { scrollbar-color: var(--line) transparent; scrollbar-width: thin; }
 
 .proof-tabs {
@@ -107,6 +109,9 @@ button[aria-disabled='true'], button[aria-disabled='true']:hover { color: var(--
   stroke: var(--muted); stroke-width: 2; fill: none; transform: rotate(-90deg);
 }
 .row-toggle[aria-expanded='true'] .disclosure { stroke: var(--action); transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .row-toggle .disclosure, .shell .drawer, .shell .drawer::backdrop { transition: none; animation: none; }
+}
 
 .primary, .control-link, .quiet-action {
   display: inline-flex;
@@ -145,6 +150,10 @@ button[aria-disabled='true'], button[aria-disabled='true']:hover { color: var(--
   }
 }
 .compact-list :where(button, .primary, .control-link, .quiet-action) { min-height: var(--target); padding-block: 0; }
+.shell[data-density='comfortable'] .compact-list > li,
+.shell[data-density='comfortable'] .compact-list > table > tbody > tr:not(.detail-row) > td {
+  padding-block: var(--space-3);
+}
 /* After .compact-list, so a roomy region inside a list, like an issue opened in place, keeps its roomy controls. */
 .roomy { font-size: var(--text-roomy); line-height: 1.5; }
 .roomy :where(button, input, select, .primary, .control-link, .quiet-action) { min-height: var(--control-roomy); }

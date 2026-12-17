@@ -7,6 +7,11 @@ export const LAST_WORKBENCH_STORAGE_KEY = 'factory.last-workbench';
 /** Local-storage key storing the owner's single-key shortcut preference (`'on' | 'modifier' | 'off'`). */
 export const SHORTCUT_STORAGE_KEY = 'factory.shortcuts';
 
+/** Browser display preferences only; do not add document or input state. */
+export const DISPLAY_KEYS = {
+  rail: 'sf.rail.collapsed', density: 'sf.list.density', panes: 'sf.panes', files: 'sf.runFiles', merge: 'sf.mergeMethod',
+} as const;
+
 /** Default single-key keyboard shortcut mode when no valid preference is stored. */
 export const DEFAULT_SHORTCUT_MODE = 'on' as const;
 
