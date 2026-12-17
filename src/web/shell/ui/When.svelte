@@ -12,5 +12,4 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Expose the exact timestamp on focus.) -->
 <time datetime={at} title={stamp.utc} tabindex="0" {@attach tooltip(() => ({
   text: `Local: ${stamp.local}`, detail: `${stamp.utc}${when.relative ? ` · ${when.text} ago` : ''}`,
-}))}>{ago && when.relative ? `${when.text} ago` : when.text}</time>
-{#if copyable}<CopyButton quiet text={at} label="Copy timestamp" />{/if}
+}))}>{ago && when.relative ? `${when.text} ago` : when.text}</time>{#if copyable}<CopyButton quiet text={at} label="Copy timestamp" />{/if}

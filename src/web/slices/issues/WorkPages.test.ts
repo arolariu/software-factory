@@ -1062,6 +1062,57 @@ async function pullQueue(title = 'Adjust page size') {
   await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/web#102' })).toBeVisible();
 }
 
+it('sorts issues in place, highlights literal matches and supports keyboard label selection', async () => {
+  const older = { ...sampleIssue, key: '12', title: '[foo] older', createdAt: '2025-11-07T00:00:00Z', run: null };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: sampleIssue, description: { format: 'markdown', content: 'Expanded' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [sampleIssue, older], nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await page.getByLabelText('Sort issues').selectOptions('oldest');
+  expect(target.querySelector('tbody tr')?.textContent).toContain('older');
+  await expect.element(page.getByText('Expanded')).toBeVisible();
+  await page.getByLabelText('Sort issues').selectOptions('active_run');
+  expect(target.querySelector('tbody tr')?.textContent).toContain(sampleIssue.title);
+  await page.getByLabelText('Search issues').fill('[foo');
+  expect(target.querySelector('mark')?.textContent).toBe('[foo');
+  (document.activeElement as HTMLElement).blur();
+  await userEvent.keyboard('n');
+  const filter = page.getByRole('searchbox', { name: 'Filter Labels (optional)' });
+  await filter.fill('front');
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
+  await filter.fill('');
+  await filter.click();
+  await userEvent.keyboard('{Backspace}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).not.toBeChecked();
+});
+
+it('sorts ready pull requests before drafts and copies the full source branch of a disclosure', async () => {
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const ready = { ...samplePull, key: '91', title: 'Ready for review', draft: false };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs')) return Response.json({ runs: [] });
+    return Response.json({ items: [samplePull, ready], freshness: 'current', nextCursor: null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await page.getByRole('button', { name: samplePull.title }).click();
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await page.getByLabelText('Sort pull requests').selectOptions('ready_first');
+    expect(target.querySelector('tbody tr')?.textContent).toContain(ready.title);
+    await page.getByRole('button', { name: 'Copy branch' }).click();
+    expect(write).toHaveBeenCalledWith('copilot/issue-42');
+  } finally { write.mockRestore(); }
+});
+
 it('combines filters and closes a PR in place', async () => {
   await pullQueue();
   await page.getByRole('button', { name: 'Filters', exact: true }).click();
@@ -1425,7 +1476,9 @@ it('shares the manual Sync in-flight guard and keeps manual re-entry usable', as
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   const syncNow = page.getByRole('button', { name: 'Sync now', exact: true });
-  await syncNow.click();
+  await expect.element(syncNow).toBeVisible();
+  await userEvent.keyboard('s');
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Syncing…', exact: true })).toBeDisabled();
   await syncNow.click({ force: true }).catch(() => {});
   expect(syncRequests).toBe(1);

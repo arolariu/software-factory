@@ -281,18 +281,9 @@
               <ChoicePicker label="Labels" options={field.options} bind:value={values.labels} max={EDIT_DIALOG_LABELS_MAX} disabled={saving || aiBusy || busy.labels || uncertain} />
               {#if field.required && !values.labels.length}<p role="alert">Select at least one label.</p>{/if}
             {:else}
-              <fieldset disabled={saving || aiBusy || busy.assignees || uncertain}><legend>Assignees</legend>
-                {#each field.value.filter((person) => values.assignees.includes(person.id) && !field.options.some((option) => option.id === person.id)) as person (person.id)}
-                  <label><input type="checkbox" checked onchange={() => {
-                    values.assignees = values.assignees.filter((id) => id !== person.id);
-                  }} />{` ${person.displayName} (unavailable)`}</label>
-                {/each}
-                {#each field.options as option (option.id)}
-                  <label><input type="checkbox" checked={values.assignees.includes(option.id)} onchange={(e) => {
-                    values.assignees = e.currentTarget.checked ? [...values.assignees, option.id] : values.assignees.filter((id) => id !== option.id);
-                  }} />{` ${option.displayName}`}</label>
-                {/each}
-              </fieldset>
+              {@const people = new Map([...field.value, ...field.options].map((person) => [person.id, person.displayName]))}
+              <ChoicePicker label="Assignees" options={field.options.map((person) => person.id)} displayName={(id) => people.get(id) ?? id}
+                bind:value={values.assignees} max={EDIT_DIALOG_LABELS_MAX} disabled={saving || aiBusy || busy.assignees || uncertain} />
               {#if field.required && !values.assignees.length}<p role="alert">Select at least one assignee.</p>{/if}
             {/if}
             {#if field.generation === 'available'}
@@ -352,5 +343,4 @@
   p { margin: 0; }
   textarea, input { font: inherit; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  fieldset { min-inline-size: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); border: 1px solid var(--line); }
 </style>

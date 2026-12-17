@@ -26,6 +26,10 @@
         <div><dt>Search pages and repositories</dt><dd><kbd>{key('/')}</kbd></dd></div>
         <div><dt>Choose repositories</dt><dd><kbd>{key('R')}</kbd></dd></div>
         <div><dt>Show these shortcuts</dt><dd><kbd>{key('?')}</kbd></dd></div>
+        <div><dt>New work item in Issues</dt><dd><kbd>{key('N')}</kbd> or <kbd>{key('C')}</kbd></dd></div>
+        <div><dt>Sync Issues or Pull requests</dt><dd><kbd>{key('S')}</kbd></dd></div>
+        <div><dt>Toggle run selection</dt><dd><kbd>{key('X')}</kbd></dd></div>
+        <div><dt>Previous or next changed file</dt><dd><kbd>{key('[')}</kbd> <kbd>{key(']')}</kbd></dd></div>
       {/if}
     </dl>
     </section>

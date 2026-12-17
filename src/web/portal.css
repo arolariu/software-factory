@@ -233,3 +233,4 @@ button[aria-disabled='true'], button[aria-disabled='true']:hover { color: var(--
   border-color: color-mix(in srgb, var(--blue-mark) 35%, transparent);
 }
 .notice[role='alert'] { background: var(--danger-surface); color: var(--danger); border-color: color-mix(in srgb, var(--red-ink) 35%, transparent); }
+details.notice { white-space: pre-line; overflow-wrap: anywhere; }

@@ -1,6 +1,6 @@
 import { KEYBOARD_SCROLL_MIN_STEP_PX, SHORTCUT_SEQUENCE_TIMEOUT_MS } from '../constants.js';
 import type { RailId } from '../routing/routes.js';
-import type { ShortcutMode } from './preferences.svelte.js';
+import { shortcuts, type ShortcutMode } from './preferences.svelte.js';
 
 /** High-level shell action decoded from a global keyboard shortcut or `G` chord. */
 export type KeyIntent =
@@ -81,6 +81,24 @@ function insideDialog(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   const dialog = target.closest('dialog[open], [role="dialog"]');
   return dialog !== null && !dialog.hasAttribute('hidden');
+}
+
+/** Route queue accelerators through the same preconditions as the visible controls. */
+export function queueKeys(node: HTMLElement) {
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.shiftKey ||
+      shortcuts.mode === 'off' || event.altKey !== (shortcuts.mode === 'modifier') ||
+      isEditable(event.target) || insideDialog(event.target) || document.querySelector('dialog[open]')) return;
+    const create = event.code === 'KeyN' || event.code === 'KeyC';
+    if (!create && event.code !== 'KeyS') return;
+    const button = node.querySelector<HTMLButtonElement>(create ? '[data-new-issue]' : '[data-sync]');
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    if (!create || button.getAttribute('aria-expanded') !== 'true') button.click();
+    if (create) queueMicrotask(() => node.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+  }
+  window.addEventListener('keydown', keydown);
+  return { destroy: () => window.removeEventListener('keydown', keydown) };
 }
 
 /** Creates a stateful keyboard shortcut reader honoring the active {@link ShortcutMode} and `G` chord timeout. */

@@ -4,29 +4,63 @@
   interface Props {
     label: string;
     options: readonly string[];
+    displayName?: (option: string) => string;
     value: string[];
     disabled?: boolean;
     max?: number;
   }
-  let { label, options, value = $bindable(), disabled = false, max = DEFAULT_CHOICE_PICKER_MAX }: Props = $props();
+  let { label, options, value = $bindable(), disabled = false, max = DEFAULT_CHOICE_PICKER_MAX, displayName = (id) => id }: Props = $props();
+  let search = $state('');
+  let picker: HTMLFieldSetElement;
+  const choices = $derived([...new Set([...value, ...options])].filter((item) =>
+    value.includes(item) || displayName(item).toLowerCase().includes(search.trim().toLowerCase())));
+
+  function keys(event: KeyboardEvent) {
+    if (disabled || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || !(event.target instanceof HTMLInputElement)) return;
+    const field = event.target;
+    if (field.type === 'search' && !search && event.key === 'Backspace' && value.length) {
+      event.preventDefault();
+      value = value.slice(0, -1);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    const available = [...picker.querySelectorAll<HTMLInputElement>('input[type=checkbox]:enabled')];
+    if (event.key === 'Enter') {
+      if (field.type === 'checkbox') field.click();
+      else available.find((item) => !item.checked)?.click();
+    } else {
+      const index = available.indexOf(field);
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      const next = index === -1 ? (direction > 0 ? 0 : available.length - 1) : index + direction;
+      (available[next] ?? picker.querySelector('input'))?.focus();
+    }
+  }
 </script>
 
-<fieldset {disabled}>
+<fieldset {disabled} bind:this={picker}>
   <legend>{label}</legend>
-  {#each [...new Set([...value, ...options])] as option (option)}
-    <label>
+  {#if options.length}
+    <input type="search" aria-label={`Filter ${label}`} placeholder="Filter choices" bind:value={search} onkeydown={keys} />
+  {/if}
+  {#each choices as option (option)}
+    <label class:selected={value.includes(option)}>
       <input type="checkbox" checked={value.includes(option)}
+        onkeydown={keys}
         disabled={!value.includes(option) && (value.length >= max || !options.includes(option))}
         onchange={(event) => {
           value = event.currentTarget.checked ? [...value, option] : value.filter((item) => item !== option);
         }} />
-      {`${option}${options.includes(option) ? '' : ' (unavailable)'}`}
+      {`${displayName(option)}${options.includes(option) ? '' : ' (unavailable)'}`}
     </label>
   {/each}
+  {#if search && choices.length === value.length}<span class="muted">No other matches.</span>{/if}
 </fieldset>
 
 <style>
-  fieldset { display: flex; flex-wrap: wrap; gap: var(--space-2); border: 0; padding: 0; margin: 0; }
+  fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+  .selected { background: var(--selection); border-radius: var(--radius); color: var(--action-hover); }
+  input[type=search] { width: 16ch; }
   legend { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
   label { display: inline-flex; gap: var(--space-1); align-items: center; }
 </style>

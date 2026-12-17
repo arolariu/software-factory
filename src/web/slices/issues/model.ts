@@ -37,6 +37,7 @@ import type {
   IssueRow,
   IssuesData,
   IssueStateFilter,
+  IssueSortKey,
   ScopedIssue,
 } from './types.js';
 
@@ -254,6 +255,7 @@ export function validateComposerFieldDraftResult(
 export function filterIssueRows(
   rows: readonly ScopedIssue[],
   filters: {
+    sort?: IssueSortKey;
     query: string;
     factoryOnly: boolean;
     hasRunOnly: boolean;
@@ -276,7 +278,11 @@ export function filterIssueRows(
       }
       return true;
     })
-    .toSorted((left, right) => right.item.createdAt.localeCompare(left.item.createdAt));
+    .toSorted(({ item: a }, { item: b }) => {
+      if (filters.sort === 'title') return a.title.localeCompare(b.title);
+      if (filters.sort === 'active_run' && !!a.run !== !!b.run) return a.run ? -1 : 1;
+      return filters.sort === 'oldest' ? a.createdAt.localeCompare(b.createdAt) : b.createdAt.localeCompare(a.createdAt);
+    });
 }
 
 /** Overlays locally created and edited open work items onto synced snapshot rows within checked scope. */
