@@ -17,19 +17,24 @@ below. Use [local setup](README.md#quick-start) for a checkout and
 
 ## Runs and jobs
 
-**Start run is unavailable.** Expand an open GitHub.com issue, check for an
-existing run and read the reason under **Configure run**. Verify the default
-Copilot account, [installation permissions](docs/architecture/runtime-capability-matrix.md#admission-and-defaults)
-and the **Team runs** policy in **Settings → Managed Runtimes → GitHub**.
-Select **All runtimes** to allow GitHub-managed or BYOC. Factory-managed runs
-require Git 2.38+ on the factory host under either policy that permits them.
-A catalog check alone does not grant repository access.
+**Start run is missing.** Expand an open GitHub.com issue and check for an
+existing run. If you see “Task launch is unavailable for this issue,” check
+**Team runs** in **Settings → Managed Runtimes → GitHub**. Choose
+**Factory-managed only** or **All runtimes** and select **Save team runs**.
+The separate **Start task** button is for the [development trial](docs/live-proofs.md#single-session-trials).
+
+**Start run is disabled.** Open **Configure run** to see the reason for
+each runtime. Verify the default Copilot account and [installation permissions](docs/architecture/runtime-capability-matrix.md#admission-and-defaults).
+GitHub-managed and BYOC require **All runtimes**. Factory-managed runs need
+Git 2.38+ on the factory host. A catalog check alone does not grant repository access.
 
 **A runner is paired but cannot take work.** Check its own Copilot grant,
 `factory-runner status` and `factory-runner doctor` on the runner host.
 Resolve [role loadout problems](docs/architecture/runtime-capability-matrix.md#what-a-loadout-preview-means),
 including local stdio MCP tools. A busy runner can queue a pass. BYOC executes
 issue runs, not [scheduled jobs](docs/architecture/README.md#schedule-a-job).
+After `RUNNER_LOST`, **Recheck** can [bind another eligible runner](docs/architecture/diagrams/m4-runner-and-lease-states.md)
+if the original machine is still unavailable.
 
 **A write or merge was interrupted.** Inspect the linked issue, PR or artifact
 branch before using **Recheck**. A timeout is not proof that a write failed.

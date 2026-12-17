@@ -6,7 +6,7 @@ import {
   lifecycleActivitySourceVersion,
   redactAndTruncate,
   redactSecrets,
-} from './redact.js';
+} from '../../../core/security/activity-redact.js';
 
 describe('runs activity redaction and lifecycle projection', () => {
   it('redacts known secrets and inline tokens through the shared security kernel', () => {
@@ -25,15 +25,15 @@ describe('runs activity redaction and lifecycle projection', () => {
       occurredAt: 1_700_000_000_000,
       kind: 'state',
       pieceId: 'piece-1',
-      label: 'ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD',
+      label: 'Authorization: Bearer synthetic-value',
     };
     const ev = buildLifecycleActivityEvent('run-1', source, 2, { mirrored: true });
     expect(ev.sdkType).toBe(lifecycleActivitySdkType('state'));
     expect(ev.sourceVersion).toBe(lifecycleActivitySourceVersion(source, 2));
-    expect(ev.title).toBe('[REDACTED]');
+    expect(ev.title).toBe('Authorization: Bearer [REDACTED]');
     expect(ev.payload).toMatchObject({
       kind: 'state',
-      label: '[REDACTED]',
+      label: 'Authorization: Bearer [REDACTED]',
       mirrored: true,
       pieceId: 'piece-1',
     });

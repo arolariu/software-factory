@@ -33,6 +33,10 @@ shared schema does not by itself make a capability available.
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
   `/api/build` identifies the artifact.
+- The [TypeScript build](../../tsconfig.build.json) starts from the server,
+  desktop sidecar and development CLIs. Test fixtures and the architecture
+  scanner stay out of the compiled application. [Build artifacts](../../scripts/build-artifacts.sh)
+  include migrations, bundled agent packages and build metadata.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
@@ -91,8 +95,10 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
 3. The [engine](../../src/server/slices/runs/engine/engine.ts) dispatches each phase
    to the selected runtime: [GitHub tasks and mentions](diagrams/s5-github-managed-run.md),
    [local SDK turns](diagrams/s6-factory-managed-run.md) or
-   [BYOC leases](diagrams/s8-byoc-run.md). Implementation and review proceed
-   one piece at a time on the same branch. Reviews can lead to bounded fixes.
+   [BYOC leases](diagrams/s8-byoc-run.md). All three use the same
+   [piece order and approved plan](../../src/server/slices/runs/piece-context.ts)
+   and [review policy](../../src/server/slices/runs/review-policy.ts).
+   Implementation and review proceed one piece at a time on the same branch.
    Checks, visual evidence (GitHub-managed and factory-managed), runner questions
    (BYOC) and conflicts can require owner action.
 4. `ready_for_review` is a run state, not proof that GitHub has marked the PR ready.

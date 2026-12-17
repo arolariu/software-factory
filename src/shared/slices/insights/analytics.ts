@@ -1,8 +1,6 @@
 import {
-  ANALYTICS_TIME_WINDOW_IDS,
   ANALYTICS_TIME_WINDOW_SPECS,
   ANALYTICS_TIME_WINDOWS,
-  COST_BUCKET_IDS,
   COST_BUCKETS,
   INSIGHTS_STAGES,
   MODEL_PROVIDERS,
@@ -25,8 +23,6 @@ export {
 
 /** Backward-compatible camelCase alias for {@link ANALYTICS_TIME_WINDOWS}. */
 export const analyticsTimeWindows = ANALYTICS_TIME_WINDOWS;
-/** Backward-compatible camelCase alias for {@link ANALYTICS_TIME_WINDOW_IDS}. */
-export const analyticsTimeWindowIds = ANALYTICS_TIME_WINDOW_IDS;
 /** Backward-compatible camelCase alias for {@link ANALYTICS_TIME_WINDOW_SPECS}. */
 export const analyticsTimeWindowSpecs = ANALYTICS_TIME_WINDOW_SPECS;
 /** Backward-compatible camelCase alias for {@link INSIGHTS_STAGES}. */
@@ -35,8 +31,6 @@ export const insightsStages = INSIGHTS_STAGES;
 export const modelProviders = MODEL_PROVIDERS;
 /** Backward-compatible camelCase alias for {@link COST_BUCKETS}. */
 export const costBuckets = COST_BUCKETS;
-/** Backward-compatible camelCase alias for {@link COST_BUCKET_IDS}. */
-export const costBucketIds = COST_BUCKET_IDS;
 
 /** Returns the human-readable label for a supported {@link AnalyticsTimeRange}. */
 export function analyticsTimeWindowLabel(range: AnalyticsTimeRange): string {

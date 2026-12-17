@@ -29,7 +29,8 @@ unmerged PR would require an owner retry, not automatic reopening. Keep
   the owner. Resume only after acquiring capacity, with the same checkout,
   Copilot home and pinned loadout. Specify retention and cleanup before
   keeping that state on disk. A live reconnect is **not** session resumption.
-- A move to another paired runner would require explicit owner selection.
+- Unlike today's **Recheck** after `RUNNER_LOST`, a **Move run** command
+  would let the owner choose a specific replacement runner.
   Reconcile outstanding writes, retire old leases and resume from verified
   pushed heads. No automatic failover or change of runtime. This differs from
   [taking over a run on another factory](../../architecture/diagrams/s14-run-takeover.md).

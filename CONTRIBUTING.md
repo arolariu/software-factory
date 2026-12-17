@@ -46,7 +46,9 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
   enforce import boundaries, file budgets and the ban on `index.ts` barrels.
 - Keep dependency and protocol versions exact. Use Bash for automation and
   `--locked` for Cargo builds and tests. Update the [container allowlist](.containerignore)
-  when adding, moving or removing build inputs, including tests.
+  when adding, moving or removing build inputs, including tests. The
+  [server build](tsconfig.build.json) follows imports from entry points;
+  register new standalone CLIs there.
 - Use the owning slice for writes. Never edit a merged migration. Follow
   [the migration procedure](docs/architecture/data-model.md#migrations).
   Before moving data across a boundary, use the [trust checklist](docs/architecture/threat-model.md#review-checklist-for-pull-requests-that-touch-a-boundary).

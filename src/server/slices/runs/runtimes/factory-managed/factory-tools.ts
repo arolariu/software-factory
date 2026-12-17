@@ -5,7 +5,7 @@ import { escapeJsonUntrusted, fenceUntrusted, isSafeRepoRelativePath } from '../
 import { validateReviewDocument } from '../../instructions/verdict-v2.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
 import type { LocalPassKind, LocalSessionEventKind } from '../../types.js';
-import { redactSecrets } from './redact.js';
+import { redactSecrets } from '../../../../core/security/activity-redact.js';
 import type { HeadlessToolResult, LocalSdkTool } from './windows-shell-tool.js';
 
 const HEAD_SHA_REGEX = /^[0-9a-f]{40}$/;

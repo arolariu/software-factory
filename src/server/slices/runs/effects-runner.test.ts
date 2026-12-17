@@ -9,7 +9,7 @@ import { createFakePorts, seedRun, type FakePull } from './fake-ports.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
 import { marker } from './instructions/shared-instructions.js';
-import type { PhaseContext, WorkModeStrategy } from './phase.js';
+import type { PhaseContext } from './phase.js';
 import { RunAccessLost, type EffectKind, type Plan, type WorkMode } from './types.js';
 
 const databases: SQLite.Database[] = [];
@@ -23,8 +23,6 @@ const plan: Plan = {
     { id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.', acceptanceChecks: ['Docs name it'], dependsOn: ['p1'] },
   ],
 };
-const unused = () => Promise.reject(new Error('Effects never use the work mode.'));
-const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const issueInput = { pieceId: null, kind: 'create_issue', subject: 'issue:p1' } as const;
 // Copilot's draft pull request for the parent issue.
 const draftPull = (number: number): FakePull => ({
@@ -46,7 +44,7 @@ function fixture(mode: WorkMode = 'factory_managed') {
   ports.state.now = now;
   const run = seedRun(db, store, { workMode: mode });
   const runner = createEffectsRunner({ effects, store, now });
-  const ctx: PhaseContext = { run, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined };
+  const ctx: PhaseContext = { run, ports, store, effects: runner, now, newId: () => 'unused', signal: undefined };
   const createIssue = (subject = 'issue:p1') => async () => {
     const issue = await ports.github.createIssue({ title: 'Page cursor encoding', body: `Scope\n\n${marker(run.id, subject)}` });
     return `${issue.id}#${issue.number}`;

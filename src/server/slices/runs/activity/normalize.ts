@@ -17,7 +17,7 @@ import {
   parseTimestamp,
   type ToolCallTracker,
 } from './payload-extractors.js';
-import { fitActivityPayload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS, redactSecrets } from './redact.js';
+import { fitActivityPayload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS, redactSecrets } from '../../../core/security/activity-redact.js';
 import {
   createShellOutputCoalescer,
   deriveSdkEventId,

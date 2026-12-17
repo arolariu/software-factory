@@ -1,7 +1,22 @@
+import { CHECKS_WAIT_MS } from './constants.js';
+import type { Checks } from './pull-checks.js';
 import { runLimits, type ChecksState, type Verdict } from './types.js';
 
-/** Maximum wait (`30` minutes) for pending CI checks before concluding a review round. */
-export const checksWaitMs = 1_800_000;
+const maxCheckNameChars = 300;
+const maxCheckUrlChars = 2_000;
+
+/** Clip display names by code point, but omit rather than truncate an oversized URL. */
+export function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
+  return checks.map(({ name, url }) => {
+    const trimmedName = name.trim() || 'Unnamed check';
+    const chars = Array.from(trimmedName);
+    const trimmedUrl = url?.trim() ?? '';
+    return {
+      name: chars.length <= maxCheckNameChars ? trimmedName : `${chars.slice(0, maxCheckNameChars - 1).join('')}…`,
+      url: trimmedUrl.length > 0 && Array.from(trimmedUrl).length <= maxCheckUrlChars ? trimmedUrl : null,
+    };
+  });
+}
 
 /** Determines whether a reviewed piece should `follow_up`, `wait_for_checks`, or become `ready`. */
 export function nextReviewStep(input: {
@@ -12,6 +27,6 @@ export function nextReviewStep(input: {
     return roundsUsed < runLimits.maxReviewRounds ? 'follow_up' : 'ready_with_findings';
   }
   if (checks === 'awaiting_approval') return 'wait_for_checks';
-  if (checks === 'pending' && (checksWaitStartedAt === null || now - checksWaitStartedAt < checksWaitMs)) return 'wait_for_checks';
+  if (checks === 'pending' && (checksWaitStartedAt === null || now - checksWaitStartedAt < CHECKS_WAIT_MS)) return 'wait_for_checks';
   return 'ready';
 }

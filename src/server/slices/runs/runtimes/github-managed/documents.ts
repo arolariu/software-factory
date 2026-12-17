@@ -7,7 +7,7 @@ import {
   type VerdictV2,
 } from '../../instructions/verdict-v2.js';
 import type { PhaseContext } from '../../phase.js';
-import type { PullFile, RunRecord } from '../../types.js';
+import type { PullFile, RoundRecord, RunRecord } from '../../types.js';
 
 /** Copilot writes a run's plan documents, and later its reviews, in the run's pull request under the parent issue's directory. */
 export function documentPaths(issueNumber: number): { directory: string; plan: string; adr: string } {
@@ -18,6 +18,12 @@ export function documentPaths(issueNumber: number): { directory: string; plan: s
 /** Returns the canonical repository path for piece `pieceId` review round `round`. */
 export function reviewPath(issueNumber: number, pieceId: string, round: number): string {
   return `${documentPaths(issueNumber).directory}/reviews/piece-${pieceId}-round-${round}.md`;
+}
+
+/** Ignore failed or discarded rounds that cannot supply a prior review document. */
+export function previousReviewPath(issueNumber: number, pieceId: string, rounds: readonly RoundRecord[]): string | null {
+  const prior = rounds.findLast(({ state }) => state === 'posted' || state === 'followed_up' || state === 'concluded');
+  return prior === undefined ? null : reviewPath(issueNumber, pieceId, prior.attempt);
 }
 
 /** Builds the GitHub blob URL for `path` at `headSha`. */

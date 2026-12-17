@@ -1,15 +1,19 @@
-import Value from 'typebox/value';
-import { legacyPlanV1Schema, planDocumentV2Schema } from '../../instructions/plan-v2.js';
+import {
+  currentPiece,
+  holdIncompatiblePlan,
+  implementerCommitMessage,
+  pieceInstructionContext,
+  pieceNotes,
+  piecePromptSummary,
+} from '../../piece-context.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
 import { renderLocalInstruction } from '../factory-managed/instructions/builders.js';
-import { classifyChanges, documentPaths, reviewPath } from '../github-managed/documents.js';
-import { pieceNotes, pieceOrder } from '../github-managed/pieces.js';
+import { classifyChanges, documentPaths, previousReviewPath, reviewPath } from '../github-managed/documents.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
-import { nextReviewStep } from '../../review-policy.js';
+import { nextReviewStep, normalizeFailingChecks } from '../../review-policy.js';
 import {
   runLimits,
-  type LocalPassKind,
   type PieceBlocker,
   type PieceRecord,
   type PullInfo,
@@ -40,151 +44,14 @@ const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
 const cleared = { attentionCode: null, attentionNote: null } as const;
 const parked = ({ state, attentionCode }: RunRecord) =>
   state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
-const incompatiblePlanCode = 'PLAN_INCOMPATIBLE';
-const incompatiblePlanNote =
-  'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.';
 const interruptedImplementerNote = 'The BYOC implementation session was interrupted before completion.';
 const interruptedReviewerNote = 'The BYOC review session was interrupted before completion.';
 const missingBaseBranchNote = 'The repository default branch could not be read.';
-const priorReviewStates = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
-const maxCheckNameChars = 300;
-const maxCheckUrlChars = 2_000;
-const unnamedCheck = 'Unnamed check';
-
-const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 const isWorking = (ctx: ByocPhaseContext): boolean => {
   const current = ctx.store.run(ctx.run.id);
   return current !== undefined && (current.state === 'working' || parked(current));
 };
-
-const currentPiece = (ctx: ByocPhaseContext): PieceRecord | undefined =>
-  pieceOrder(ctx.store.pieces(ctx.run.id)).find(({ state }) => state !== 'ready' && state !== 'skipped');
-
-function holdIncompatiblePlan(ctx: ByocPhaseContext): void {
-  const { run, store } = ctx;
-  store.atomic(() => {
-    for (const session of store.sessions(run.id).filter(({ active }) => active)) {
-      retireByocSession(ctx, session);
-    }
-    if (store.transition(run.id, ['working', 'needs_attention'], 'needs_attention', {
-      attentionCode: incompatiblePlanCode,
-      attentionNote: incompatiblePlanNote,
-    })) {
-      store.addActivity(run.id, 'note', incompatiblePlanNote);
-    }
-  });
-}
-
-function pieceInstructionContext(ctx: ByocPhaseContext, piece: PieceRecord) {
-  const { run, store } = ctx;
-  const approvedPlan = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
-  const ordered = pieceOrder(store.pieces(run.id));
-  const index = ordered.findIndex(({ pieceId }) => pieceId === piece.pieceId) + 1;
-  const pieceProgress = ordered.map((item) => ({
-    id: item.pieceId,
-    title: item.title,
-    status: item.pieceId === piece.pieceId
-      ? 'current' as const
-      : item.state === 'ready'
-        ? 'completed' as const
-        : item.state === 'skipped'
-          ? 'skipped' as const
-          : 'upcoming' as const,
-    dependsOn: item.dependsOn,
-  }));
-
-  if (Value.Check(planDocumentV2Schema, approvedPlan)) {
-    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
-    if (!approvedPiece) return null;
-    return {
-      piece: {
-        id: approvedPiece.id,
-        title: approvedPiece.title,
-        scope: approvedPiece.scope,
-        targetPaths: approvedPiece.targetPaths,
-        acceptanceChecks: approvedPiece.acceptanceChecks,
-        verification: approvedPiece.verification,
-        dependsOn: approvedPiece.dependsOn,
-        visualEvidenceRequired: false,
-      },
-      planContext: {
-        summary: approvedPlan.summary,
-        goal: approvedPlan.goal,
-        nonGoals: approvedPlan.nonGoals,
-        constraints: approvedPlan.constraints,
-      },
-      piecePosition: { index, total: ordered.length },
-      pieceProgress,
-    };
-  }
-
-  if (Value.Check(legacyPlanV1Schema, approvedPlan)) {
-    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
-    if (!approvedPiece) return null;
-    return {
-      piece: {
-        id: approvedPiece.id,
-        title: approvedPiece.title,
-        scope: approvedPiece.scope,
-        acceptanceChecks: approvedPiece.acceptanceChecks,
-        dependsOn: approvedPiece.dependsOn,
-        visualEvidenceRequired: false,
-      },
-      planContext: {
-        summary: approvedPlan.summary,
-      },
-      piecePosition: { index, total: ordered.length },
-      pieceProgress,
-    };
-  }
-
-  return null;
-}
-
-function previousReviewPath(issueNumber: number, pieceId: string, rounds: readonly RoundRecord[]): string | null {
-  const prior = rounds.findLast(({ state }) => priorReviewStates.has(state));
-  return prior === undefined ? null : reviewPath(issueNumber, pieceId, prior.attempt);
-}
-
-function clipCodePoints(text: string, maxChars: number): string {
-  const codePoints = Array.from(text);
-  return codePoints.length <= maxChars
-    ? text
-    : `${codePoints.slice(0, maxChars - 1).join('')}…`;
-}
-
-function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
-  return checks.map(({ name, url }) => {
-    const trimmedName = name.trim();
-    const trimmedUrl = url?.trim() ?? '';
-    return {
-      name: trimmedName.length > 0 ? clipCodePoints(trimmedName, maxCheckNameChars) : unnamedCheck,
-      url: trimmedUrl.length > 0 && Array.from(trimmedUrl).length <= maxCheckUrlChars ? trimmedUrl : null,
-    };
-  });
-}
-
-function implementerCommitMessage(piece: PieceRecord, passKind: LocalPassKind): string {
-  const title = oneLine(piece.title);
-  return passKind === 'fix_piece'
-    ? `fix(${piece.pieceId}): address review findings for ${title}`
-    : `feat(${piece.pieceId}): ${title}`;
-}
-
-function piecePromptSummary(
-  passKind: 'implement_piece' | 'review_piece' | 'fix_piece',
-  piece: PieceRecord,
-): string {
-  switch (passKind) {
-    case 'review_piece':
-      return `Review piece ${piece.pieceId}: ${piece.title}`;
-    case 'fix_piece':
-      return `Fix review findings for piece ${piece.pieceId}: ${piece.title}`;
-    default:
-      return `Implement piece ${piece.pieceId}: ${piece.title}`;
-  }
-}
 
 function block(
   ctx: ByocPhaseContext,
@@ -300,11 +167,8 @@ function launchPieceLease(
 
 async function requestImplementation(ctx: ByocPhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
-  const context = pieceInstructionContext(ctx, piece);
-  if (context === null) {
-    holdIncompatiblePlan(ctx);
-    return;
-  }
+  const context = pieceInstructionContext(ctx, piece, { supportsVisualEvidence: false });
+  if (context === null) return holdIncompatiblePlan(ctx, retireByocSession);
 
   const baseSha = await resolveBaseSha(ctx, run, pull);
   if (baseSha === null) {
@@ -443,11 +307,8 @@ async function requestReview(
   rounds: readonly RoundRecord[],
 ): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
-  const context = pieceInstructionContext(ctx, piece);
-  if (context === null) {
-    holdIncompatiblePlan(ctx);
-    return;
-  }
+  const context = pieceInstructionContext(ctx, piece, { supportsVisualEvidence: false });
+  if (context === null) return holdIncompatiblePlan(ctx, retireByocSession);
 
   const baseSha = await resolveBaseSha(ctx, run, pull);
   if (baseSha === null) {
@@ -651,11 +512,8 @@ async function requestFix(
   failingChecks: Checks['failing'],
 ): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
-  const context = pieceInstructionContext(ctx, piece);
-  if (context === null) {
-    holdIncompatiblePlan(ctx);
-    return;
-  }
+  const context = pieceInstructionContext(ctx, piece, { supportsVisualEvidence: false });
+  if (context === null) return holdIncompatiblePlan(ctx, retireByocSession);
 
   const baseSha = await resolveBaseSha(ctx, run, pull);
   if (baseSha === null) {

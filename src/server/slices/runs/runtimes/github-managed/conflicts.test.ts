@@ -5,7 +5,7 @@ import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import { runLimits } from '../../types.js';
 import { reconcileDelayMs } from '../../effects-runner.js';
 import { enterConflictStage, githubConflicts } from './conflicts.js';
@@ -18,7 +18,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   for (const db of databases.splice(0)) db.close();
 });
-const unused = () => Promise.reject(new Error('Unused by the conflict stage.'));
 
 function fixture(
   conflictResolution: boolean,
@@ -46,10 +45,9 @@ function fixture(
   const pull = ports.state.pulls[0]!;
   store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
   store.transition(run.id, ['planning'], 'working');
-  const workMode: WorkModeStrategy = { conflictResolution, start: unused, observe: unused, followUp: unused, retry: unused };
   const runner = createEffectsRunner({ effects, store, now: () => clock.now });
   const ctx = (): PhaseContext => ({
-    run: store.run(run.id)!, ports, store, effects: runner, workMode, now: () => clock.now,
+    run: store.run(run.id)!, ports, store, effects: runner, supportsConflictResolution: conflictResolution, now: () => clock.now,
     newId: () => 'unused', signal: undefined,
   });
   return { db, clock, store, effects, runner, run, ports, pull, ctx };

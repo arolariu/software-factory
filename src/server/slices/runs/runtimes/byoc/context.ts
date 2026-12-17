@@ -3,7 +3,7 @@ import type { RunStore } from '../../store/store.js';
 import type { RunLoadoutRole } from '../../../loadouts/module.js';
 import type { EffectsRunner } from '../../effects-runner.js';
 import type { LocalAuthor } from '../factory-managed/context.js';
-import { redactAndTruncate } from '../factory-managed/redact.js';
+import { redactAndTruncate } from '../../../../core/security/activity-redact.js';
 import type { PhaseContext } from '../../phase.js';
 import type { GitHubPort, PullInfo, RunRecord, SessionRecord } from '../../types.js';
 

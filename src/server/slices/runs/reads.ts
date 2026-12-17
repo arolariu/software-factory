@@ -32,7 +32,7 @@ import {
 } from './control-room.js';
 import { gateNotes } from './pull-checks.js';
 import { documentPaths, documentUrl } from './runtimes/github-managed/documents.js';
-import { pieceNotes } from './runtimes/github-managed/pieces.js';
+import { pieceNotes } from './piece-context.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import type { RunEffects } from './store/run-effects.js';

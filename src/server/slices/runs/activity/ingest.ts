@@ -12,7 +12,7 @@ import {
   MAX_TITLE_CHARS,
   SPAN_MIRRORED_SDK_TYPES,
 } from './constants.js';
-import { fitActivityPayload, redactSecrets } from './redact.js';
+import { fitActivityPayload, redactSecrets } from '../../../core/security/activity-redact.js';
 import {
   numberToLevel,
   type ActivityEventInput,

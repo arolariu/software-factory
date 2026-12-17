@@ -13,7 +13,7 @@ import {
   type SessionRecord,
 } from '../../../types.js';
 import { reviewPath } from '../../github-managed/documents.js';
-import { pieceNotes, pieceOrder } from '../../github-managed/pieces.js';
+import { currentPiece, pieceNotes } from '../../../piece-context.js';
 import {
   commitSubject,
   effectivePhaseCtx,
@@ -43,11 +43,6 @@ import {
 } from './turn-executor.js';
 
 const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
-
-const currentPiece = (ctx: LocalPhaseContext): PieceRecord | undefined =>
-  pieceOrder(ctx.store.pieces(ctx.run.id)).find(
-    ({ state }) => state !== 'ready' && state !== 'skipped',
-  );
 
 function useUpRound(
   ctx: LocalPhaseContext,

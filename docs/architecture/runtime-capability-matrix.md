@@ -36,7 +36,7 @@ GitHub-managed, factory-managed and BYOC, in that order. Starting a run checks
 the **requested** mode, re-reads the issue to ensure it is open and verifies the
 immutable repository ID. For BYOC, a supplied `runnerId` must be eligible. If
 omitted, the server picks the eligible default runner or the first eligible
-runner. Neither selection authorizes a later switch.
+runner. An unavailable explicit selection is never silently replaced at start.
 
 | Requirement | Factory-managed | GitHub-managed | BYOC |
 |---|---|---|---|
@@ -75,7 +75,8 @@ GitHub policy, entitlement and branch protection still apply.
   free disk at 10 GiB per session, rounded down with a minimum of 1. CPU and
   memory per session are [configurable](../live-proofs.md#runner-checks).
   `ask_owner` supports up to 64 choices and waits up to 10 minutes.
-  See [lease expiry and recovery](diagrams/m4-runner-and-lease-states.md).
+  After `RUNNER_LOST`, an owner **Recheck** can select another eligible BYOC
+  runner. See [lease expiry and recovery](diagrams/m4-runner-and-lease-states.md).
 - [MCP gateway](../../src/server/slices/mcp-gateway/): remote HTTPS calls enforce 60-second
   timeout, 1 MiB response cap (768 KiB inline, spill to 60-second memory blob), 4
   concurrent calls per session, 60 calls per minute per run, and live canonical

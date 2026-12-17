@@ -1,5 +1,5 @@
 import type { LocalSessionEventKind } from '../../../types.js';
-import { maxConsoleInlineChars } from '../redact.js';
+import { MAX_CONSOLE_INLINE_CHARS } from '../../../../../core/security/activity-redact.js';
 
 /** Default maximum concurrent factory-managed local Copilot SDK sessions (`2`). */
 export const DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS = 2;
@@ -57,7 +57,7 @@ export const NANO_UNITS_PER_CREDIT = 1e9;
 export const MAX_SUMMARY_CHARS = 240;
 
 /** Maximum character length for console event `detail` strings. */
-export const MAX_DETAIL_CHARS = maxConsoleInlineChars;
+export const MAX_DETAIL_CHARS = MAX_CONSOLE_INLINE_CHARS;
 
 /** Maximum character length for `errorNote` strings (`2,000`). */
 export const MAX_ERROR_NOTE_CHARS = 2_000;

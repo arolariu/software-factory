@@ -4,5 +4,12 @@
     "noEmit": false,
     "rootDir": "src",
     "outDir": "dist"
-  }
+  },
+  "include": [
+    "src/server/main.ts",
+    "src/server/slices/settings/desktop-sidecar.ts",
+    "src/server/slices/identity/copilot-access.ts",
+    "src/server/slices/tasks/trials/*.ts",
+    "src/server/slices/runs/proofs/prove-team-runs.ts"
+  ]
 }

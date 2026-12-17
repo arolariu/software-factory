@@ -45,7 +45,10 @@ as do lapsed leases during the 30-minute grace period. On reconnect the
 the held lease, session and epoch. It increments the epoch for a match and
 fails missing active, waiting or lapsed sessions with `SESSION_MISSING`.
 Expiry fails a lapsed lease with `RUNNER_LOST`; the [run](../../../src/server/slices/runs/byoc-bridge.ts)
-can enter `needs_recovery`. There is no automatic failover.
+can enter `needs_recovery`. There is no automatic failover. When the owner
+selects [Recheck](../../../src/server/slices/runs/commands/decisions-and-actions.ts),
+the factory prefers the original runner if eligible. Otherwise it can rebind
+the run to the eligible default or first eligible runner. The runtime stays BYOC.
 
 For clarity the diagram shows revocation and session completion only from
 `active`. Stop or unpair can revoke any outstanding lease. A waiting session

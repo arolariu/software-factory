@@ -36,7 +36,7 @@ import {
   STEPPED_DOWN_ABORT,
 } from './constants.js';
 import { createDispatchHelpers } from './dispatch.js';
-import { createReconcileHelpers, defaultWorkMode, pollCadence } from './reconcile.js';
+import { createReconcileHelpers, pollCadence } from './reconcile.js';
 import type {
   ByocEngineDeps,
   ByocPhase,
@@ -72,7 +72,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     store,
     effects,
     access,
-    workModes = defaultWorkMode,
+    supportsConflictResolution = () => true,
     offered = () => true,
     visualEvidenceEnabled = () => true,
     activityIngest,
@@ -106,14 +106,13 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     effects,
     runner,
     access,
-    workModes,
+    supportsConflictResolution,
     offered,
     visualEvidenceEnabled,
     activityIngest,
     local,
     byoc,
     onRunChanged: deps.onRunChanged,
-    onPieceIssueFiled: deps.onPieceIssueFiled,
     verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite,
     requestKey,
     now,

@@ -11,7 +11,7 @@ import { migrate } from '../../core/persistence/migrations.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from './store/store.js';
 import { createCursorCodec } from '../repositories/cursors.js';
-import { pieceNotes } from './runtimes/github-managed/pieces.js';
+import { pieceNotes } from './piece-context.js';
 import { gateNotes } from './pull-checks.js';
 import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';

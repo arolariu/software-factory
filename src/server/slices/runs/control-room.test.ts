@@ -5,7 +5,7 @@ import { RunDetailResponse, RunsOverviewResponse } from '../../../shared/slices/
 import { migrate } from '../../core/persistence/migrations.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
-import { pieceNotes } from './runtimes/github-managed/pieces.js';
+import { pieceNotes } from './piece-context.js';
 import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';
 import {

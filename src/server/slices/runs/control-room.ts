@@ -1,11 +1,13 @@
 import {
   analyticsTimeWindowSpecs, type AnalyticsTimeRange,
 } from '../../../shared/slices/insights/analytics.js';
+import { DAY_MS, HOUR_MS } from '../../../shared/slices/insights/constants.js';
 import type {
   RunsOverviewDto,
   RunsOverviewQueryDto,
 } from '../../../shared/slices/runs/schemas.js';
-import { pieceNotes } from './runtimes/github-managed/pieces.js';
+import { VISUAL_EVIDENCE_ATTENTION_CODE } from './constants.js';
+import { pieceNotes } from './piece-context.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, runActions } from './states.js';
 import {
@@ -33,8 +35,6 @@ export interface RunMaterial {
 
 const iso = (at: number) => new Date(at).toISOString();
 const dayKey = (at: number) => iso(at).slice(0, 10);
-const hourMs = 3_600_000;
-const dayMs = 86_400_000;
 const liveStates = new Set<AgentTaskState>(['queued', 'in_progress']);
 const openRounds = new Set(['reviewing', 'posted']);
 const strayLabels = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
@@ -64,7 +64,7 @@ function buildBuckets(spec: RangeSpec, now: number) {
       starts.push(Date.UTC(y, m, day, h, slotMin) - back * 60_000);
     } else if (spec.unit === 'hour') {
       const slotHour = Math.floor(h / spec.step) * spec.step;
-      starts.push(Date.UTC(y, m, day, slotHour) - back * hourMs);
+      starts.push(Date.UTC(y, m, day, slotHour) - back * HOUR_MS);
     } else if (spec.unit === 'day') {
       starts.push(Date.UTC(y, m, day - back));
     } else if (spec.unit === 'month') {
@@ -380,7 +380,7 @@ export function runPendingItems(
       actionLabel: 'Stop run',
       externalUrl: null,
     });
-  } else if (run.state === 'needs_attention' && code === 'VISUAL_EVIDENCE_INVALID') {
+  } else if (run.state === 'needs_attention' && code === VISUAL_EVIDENCE_ATTENTION_CODE) {
     items.push({
       id: 'visual-evidence',
       kind: 'action',
@@ -645,7 +645,7 @@ export function summarizeControlRoom(
 
   // Runs in flight on each of the last 7 days (sparkline).
   const dailyRunsInFlight = Array.from({ length: 7 }, (_, idx) => {
-    const date = dayKey(now - (6 - idx) * dayMs);
+    const date = dayKey(now - (6 - idx) * DAY_MS);
     const endOfDay = Date.parse(`${date}T23:59:59.999Z`);
     const startOfDay = Date.parse(`${date}T00:00:00.000Z`);
     const count = materials.filter(({ run }) =>

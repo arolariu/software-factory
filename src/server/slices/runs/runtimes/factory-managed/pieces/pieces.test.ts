@@ -11,8 +11,8 @@ import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.js';
 import { reviewPath } from '../../github-managed/documents.js';
-import { pieceNotes } from '../../github-managed/pieces.js';
-import type { PhaseContext, WorkModeStrategy } from '../../../phase.js';
+import { pieceNotes } from '../../../piece-context.js';
+import type { PhaseContext } from '../../../phase.js';
 import { runLimits, type Plan, type PullFile, type PullInfo, type RunPorts } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
@@ -172,13 +172,6 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
     },
   };
 }
-
-const unusedWorkMode: WorkModeStrategy = {
-  start: forbiddenCall('workMode.start'),
-  observe: forbiddenCall('workMode.observe'),
-  followUp: forbiddenCall('workMode.followUp'),
-  retry: forbiddenCall('workMode.retry'),
-};
 
 function createMockWorkspace(workspacesRoot: string, fakePorts: ReturnType<typeof createFakePorts>) {
   const workingTree = new Map<string, string>();
@@ -400,7 +393,6 @@ function fixture(options: FixtureOptions = {}) {
       ports: strictPorts,
       store,
       effects: runner,
-      workMode: unusedWorkMode,
       now,
       newId: () => 'id-1',
       signal: options.signal,

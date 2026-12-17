@@ -42,7 +42,6 @@ export interface DecisionsAndActionsDeps {
   now(): number;
 }
 
-const approved = () => 'working' as const;
 const parked = (run: RunRecord) =>
   run.state === 'needs_attention' &&
   (run.attentionCode === 'PIECES_BLOCKED' || run.attentionCode === 'LOCAL_SESSION_TRANSFERRED');
@@ -246,62 +245,22 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
       store.addActivity(run.id, 'state', 'Conflict resolution recheck');
       return;
     }
-    if (run.state === 'needs_attention' && run.attentionCode === 'LOCAL_SESSION_TRANSFERRED') {
-      if (run.resumeState === 'awaiting_approval' || run.resumeState === 'filing') {
-        store.resume(run.id);
-        return;
-      }
-      if (
-        pieces.length > 0 &&
-        (run.resumeState === 'working' ||
-          run.resumeState === 'waiting_for_merge' ||
-          run.resumeState === 'ready_for_review')
-      ) {
-        const derived = deriveWorkingState(pieces);
-        if (derived === 'needs_attention') {
-          store.transition(run.id, ['needs_attention'], 'needs_attention', {
-            attentionCode: 'PIECES_BLOCKED',
-            attentionNote: null,
-          });
-        } else {
-          store.transition(run.id, ['needs_attention'], derived, {
-            attentionCode: null,
-            attentionNote: null,
-          });
-        }
-        return;
-      }
-      if (run.resumeState !== null) {
-        store.resume(run.id);
-        return;
-      }
-      if (pieces.length > 0) {
-        const derived = deriveWorkingState(pieces);
-        if (derived === 'needs_attention') {
-          store.transition(run.id, ['needs_attention'], 'needs_attention', {
-            attentionCode: 'PIECES_BLOCKED',
-            attentionNote: null,
-          });
-        } else {
-          store.transition(run.id, ['needs_attention'], derived, {
-            attentionCode: null,
-            attentionNote: null,
-          });
-        }
-      }
-      return;
-    }
-    if (run.state === 'needs_attention' && run.attentionCode === 'WORKSPACE_ERROR') {
-      if (run.resumeState !== null) {
-        store.resume(run.id);
-      } else if (pieces.length > 0) {
+    if (run.state === 'needs_attention' &&
+        (run.attentionCode === 'LOCAL_SESSION_TRANSFERRED' || run.attentionCode === 'WORKSPACE_ERROR')) {
+      const transferredPieces = run.attentionCode === 'LOCAL_SESSION_TRANSFERRED' &&
+        (run.resumeState === 'working' || run.resumeState === 'waiting_for_merge' || run.resumeState === 'ready_for_review');
+      if (pieces.length > 0 && (run.resumeState === null || transferredPieces)) {
         const derived = deriveWorkingState(pieces);
         store.transition(run.id, ['needs_attention'], derived, {
           attentionCode: derived === 'needs_attention' ? 'PIECES_BLOCKED' : null,
           attentionNote: null,
         });
+      } else if (run.resumeState !== null) {
+        store.resume(run.id);
       }
-      store.addActivity(run.id, 'state', 'Workspace recheck requested');
+      if (run.attentionCode === 'WORKSPACE_ERROR') {
+        store.addActivity(run.id, 'state', 'Workspace recheck requested');
+      }
       return;
     }
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
@@ -453,7 +412,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
         }
         if (input.decision === 'approve') store.createPieces(runId, latest.plan);
         deactivatePlanner(runId);
-        store.transition(runId, ['awaiting_approval'], input.decision === 'approve' ? approved() : 'rejected');
+        store.transition(runId, ['awaiting_approval'], input.decision === 'approve' ? 'working' : 'rejected');
         if (input.decision === 'reject') {
           const ws = store.workspace(runId);
           if (ws && ws.state !== 'cleaned') {

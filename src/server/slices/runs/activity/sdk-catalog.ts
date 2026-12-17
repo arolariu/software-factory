@@ -9,7 +9,7 @@ import {
   SHELL_OUTPUT_FLUSH_MS,
   SHELL_OUTPUT_MAX_HOLD_MS,
 } from './constants.js';
-import { redactAndTruncate, redactSecrets } from './redact.js';
+import { redactAndTruncate, redactSecrets } from '../../../core/security/activity-redact.js';
 import type { ActivityCategory, ActivityEventInput, ActivityLevel, ActivityStatus } from './types.js';
 
 /** Raw untrusted Copilot SDK `SessionEvent` envelope passed into the normalizer. */

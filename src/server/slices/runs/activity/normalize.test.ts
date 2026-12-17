@@ -6,7 +6,7 @@ import {
   createSdkEventNormalizer,
   type RawSdkEvent,
 } from './normalize.js';
-import { MAX_ACTIVITY_PAYLOAD_JSON_CHARS, maxConsoleInlineChars } from './redact.js';
+import { MAX_ACTIVITY_PAYLOAD_JSON_CHARS, MAX_CONSOLE_INLINE_CHARS } from '../../../core/security/activity-redact.js';
 import { ACTIVITY_CATEGORIES, type ActivityCategory } from './types.js';
 
 function readAllSdkEventTypes(): string[] {
@@ -802,7 +802,7 @@ describe('disallowed field stripping and secret redaction', () => {
 
     const summary = evt!.payload['argumentsSummary'];
     expect(typeof summary).toBe('string');
-    expect((summary as string).length).toBeLessThanOrEqual(maxConsoleInlineChars);
+    expect((summary as string).length).toBeLessThanOrEqual(MAX_CONSOLE_INLINE_CHARS);
     expect(summary as string).toContain('src/large.ts');
     expect(summary as string).toContain('[REDACTED]');
     expect(summary as string).toMatch(/… \[truncated\]$/);

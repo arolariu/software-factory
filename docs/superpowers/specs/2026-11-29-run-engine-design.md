@@ -20,9 +20,10 @@ command interface and an `abandoned` effect state. Those are not current wire va
 | `completed`, `rejected`, `stopped`, `failed` | Terminal. Post-run observations may still finish; they do not restart execution. |
 
 `filing` and `waiting_for_merge` remain representable for compatibility. Today's
-approved, single-PR issue runs enter `working` directly. GitHub-managed continuation
-can read supported [older approved plans](../../../src/server/slices/runs/runtimes/github-managed/pieces.ts);
-this is not permission to emit an old schema for new plans.
+approved, single-PR issue runs enter `working` directly without filing sub-issues.
+The [shared piece context](../../../src/server/slices/runs/piece-context.ts)
+can read supported older approved plans on all three runtimes. New plans must
+use the current schema.
 
 ## Plan and review documents
 
