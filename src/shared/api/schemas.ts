@@ -2,7 +2,6 @@ import Type, { type Static } from 'typebox';
 import {
   analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages, modelProviders,
 } from '../analytics.js';
-import { ATTACHMENT_MAX_COUNT } from '../slices/artifacts/constants.js';
 import {
   ArtifactBranchDriftQuery,
   ArtifactBranchDriftResponse,
@@ -16,7 +15,6 @@ import {
   BuildSchema,
   ByIdParams,
   ByKeyParams,
-  cursorSchema as cursor,
   EmptySchema,
   HealthSchema,
   id,
@@ -24,10 +22,8 @@ import {
   nullable,
   page,
   pagination,
-  paginationLimitSchema as limit,
   PagingQuery,
   reasonCodeSchema as reasonCode,
-  snapshot,
   strictObject,
   urlSchema as url,
 } from '../core/schemas.js';
@@ -56,10 +52,27 @@ import {
   CopilotDefaultRequest,
   CsrfResponse,
   GitHubHostsResponse,
-  IdentityPersonSchema,
   MeResponse,
   ProviderPathParams,
 } from '../slices/identity/schemas.js';
+import {
+  CloseIssueRequest,
+  CreateIssueRequest,
+  DraftedIssueFieldResponse,
+  DraftedIssueResponse,
+  DraftIssueFieldRequest,
+  DraftIssueRequest,
+  IssueClosedResponse,
+  IssueCreatedResponse,
+  IssueCreateOptionsQuery,
+  IssueCreateOptionsResponse,
+  IssueDetailQuery,
+  IssueDetailResponse,
+  IssueQuery,
+  IssuesSnapshotResponse,
+  IssueUpdatedResponse,
+  UpdateIssueRequest,
+} from '../slices/issues/schemas.js';
 import {
   PullRequestsQuery,
   PullRequestsResponse,
@@ -78,6 +91,7 @@ export * from '../core/schemas.js';
 export * from '../core/telemetry-schemas.js';
 export * from '../slices/identity/schemas.js';
 export { ArtifactBranchStatus, NullableArtifactBranchStatus } from '../slices/artifacts/schemas.js';
+export * from '../slices/issues/schemas.js';
 export * from '../slices/pull-requests/schemas.js';
 export * from '../slices/repositories/schemas.js';
 export * from './job-schemas.js';
@@ -92,41 +106,6 @@ const runtime = names('github_cloud', 'ado_worktree');
 const runningStates = ['queued', 'starting', 'running', 'waiting_input', 'publishing', 'stopping', 'needs_auth', 'needs_recovery'] as const;
 const sessionState = names(...runningStates, 'unverified');
 const taskState = names(...runningStates, 'completed', 'stopped', 'failed');
-const person = IdentityPersonSchema;
-// The nonterminal run an issue belongs to, as its parent issue or as one of its pieces' sub-issues.
-const issueRun = object({ runId: id, relation: names('parent', 'piece') });
-const issueRow = object({
-  key: id, title: text, url, state: names('open', 'closed'),
-  closeReason: Type.Optional(nullable(names('completed', 'not_planned', 'reopened'))),
-  author: nullable(person), createdAt: at,
-  assignees: Type.Array(person), revision: nullable(id), taskId: nullable(id),
-  linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
-  createdInFactory: Type.Optional(Type.Boolean()),
-});
-const bodyText = object({ format: names('text', 'markdown', 'html'), content: text });
-const editableField = Type.Union([
-  object({
-    name: Type.Literal('title'), required: Type.Boolean(), generation: names('available', 'unavailable'),
-    value: Type.String({ maxLength: 256 }),
-  }),
-  object({
-    name: Type.Literal('description'), required: Type.Boolean(), generation: names('available', 'unavailable'),
-    value: bodyText,
-  }),
-  object({
-    name: Type.Literal('labels'), required: Type.Boolean(), generation: names('available', 'unavailable'),
-    value: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
-    options: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 2000 }),
-  }),
-  object({
-    name: Type.Literal('assignees'), required: Type.Boolean(), generation: names('available', 'unavailable'),
-    value: Type.Array(person, { maxItems: 100 }), options: Type.Array(person, { maxItems: 2000 }),
-  }),
-]);
-const issueEdit = Type.Union([
-  object({ available: Type.Literal(true), revision: id, fields: Type.Array(editableField, { minItems: 1, maxItems: 4 }) }),
-  object({ available: Type.Literal(false), reasonCode }),
-]);
 const taskFields = { taskId: id, repoId: id, workItemKey: id, title: nullable(text), issueUrl: nullable(url) };
 const task = object({ ...taskFields, state: taskState });
 const usage = object({ measured: nullable(credits), unmeasuredTasks: count });
@@ -501,9 +480,9 @@ export const ApiSchemas = {
   byRunQuestion: object({ id, questionId: id }),
   providerPath: ProviderPathParams,
   paging: PagingQuery,
-  issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
-  issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
-  issueCreateOptionsQuery: object({ page: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{0,5}$' })) }),
+  issueQuery: IssueQuery,
+  issueDetailQuery: IssueDetailQuery,
+  issueCreateOptionsQuery: IssueCreateOptionsQuery,
   prQuery: PullRequestsQuery,
   taskQuery: object({ state: Type.Literal('active'), ...pagination }),
   optionsQuery: object({ copilotAccountId: Type.Optional(id), includeModels: Type.Optional(Type.Literal('1')) }),
@@ -521,12 +500,8 @@ export const ApiSchemas = {
   artifactBranchStatus,
   connections: ConnectionsResponse,
   accessCheck: AccessCheckRequest,
-  issues: snapshot(issueRow),
-  issue: object({
-    issue: issueRow, description: bodyText, edit: issueEdit, fields: Type.Array(object({ label: text, value: text })),
-    related: Type.Array(object({ label: text, url })),
-    comments: page(object({ id, author: nullable(person), createdAt: at, body: bodyText })),
-  }),
+  issues: IssuesSnapshotResponse,
+  issue: IssueDetailResponse,
   pullRequests: PullRequestsResponse,
   operation: OperationResponse,
   tasks: page(task),
@@ -586,64 +561,19 @@ export const ApiSchemas = {
     object({ requestId: id, kind: Type.Literal('answer'), questionId: id, text: nonempty }),
   ]),
   confirmed: ConfirmedRequest,
-  closeIssue: object({ confirmed: Type.Literal(true), expectedRevision: Type.Optional(id) }),
-  createIssue: object({
-    title: Type.String({ minLength: 1, maxLength: 256 }),
-    body: Type.Optional(Type.String({ maxLength: 65536 })),
-    labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
-    attachmentBatchId: Type.Optional(id),
-    attachmentReceiptIds: Type.Optional(Type.Array(id, { maxItems: ATTACHMENT_MAX_COUNT })),
-  }),
-  issueCreateOptions: object({
-    labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
-    hasMore: Type.Boolean(),
-  }),
-  updateIssue: object({
-    requestId: id,
-    expectedRevision: id,
-    changes: Type.Object({
-      title: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
-      body: Type.Optional(Type.String({ maxLength: 65536 })),
-      labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 })),
-      assignees: Type.Optional(Type.Array(id, { maxItems: 100 })),
-    }, { additionalProperties: false, minProperties: 1 }),
-  }),
-  draftIssue: object({
-    prompt: Type.Optional(Type.String({ maxLength: 4000 })),
-    title: Type.Optional(Type.String({ maxLength: 256 })),
-    body: Type.Optional(Type.String({ maxLength: 20_000 })),
-    labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 })),
-    mode: Type.Optional(names('generate', 'enhance')),
-  }),
-  draftIssueField: object({
-    field: names('title', 'description', 'labels', 'assignees'),
-    issueKey: Type.Optional(id),
-    labelPage: Type.Optional(Type.Integer({ minimum: 1, maximum: 999999 })),
-    prompt: Type.Optional(Type.String({ maxLength: 4000 })),
-    title: Type.Optional(Type.String({ maxLength: 256 })),
-    body: Type.Optional(Type.String({ maxLength: 20_000 })),
-    labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 })),
-    assignees: Type.Optional(Type.Array(id, { maxItems: 100 })),
-  }),
-  draftedIssue: object({
-    title: Type.String({ minLength: 1, maxLength: 256 }),
-    body: Type.String({ minLength: 1, maxLength: 20_000 }),
-    labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 10 }),
-  }),
-  draftedIssueField: Type.Union([
-    object({ field: Type.Literal('title'), value: Type.String({ minLength: 1, maxLength: 256 }) }),
-    object({ field: Type.Literal('description'), value: Type.String({ minLength: 1, maxLength: 20_000 }) }),
-    object({
-      field: Type.Literal('labels'),
-      value: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),
-    }),
-    object({ field: Type.Literal('assignees'), value: Type.Array(id, { maxItems: 100 }) }),
-  ]),
-  issueCreated: object({ issue: issueRow, description: bodyText }),
-  issueUpdated: object({ issue: issueRow }),
+  closeIssue: CloseIssueRequest,
+  createIssue: CreateIssueRequest,
+  issueCreateOptions: IssueCreateOptionsResponse,
+  updateIssue: UpdateIssueRequest,
+  draftIssue: DraftIssueRequest,
+  draftIssueField: DraftIssueFieldRequest,
+  draftedIssue: DraftedIssueResponse,
+  draftedIssueField: DraftedIssueFieldResponse,
+  issueCreated: IssueCreatedResponse,
+  issueUpdated: IssueUpdatedResponse,
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
   operationAccepted: OperationAcceptedResponse,
-  issueClosed: object({ issue: object({ ...issueRow.properties, state: Type.Literal('closed') }) }),
+  issueClosed: IssueClosedResponse,
   runOptionsQuery: object({ copilotAccountId: Type.Optional(id) }),
   runOptions: object({
     copilotAccountId: nullable(id), start: availability,

@@ -11,7 +11,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { costBuckets } from '../../shared/analytics.js';
 import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
 import { buildApp } from '../build-app.js';
-import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
+import { DraftExecutionError, DraftResponseError } from '../slices/issues/module.js';
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunStore } from '../persistence/run-store.js';

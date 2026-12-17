@@ -26,7 +26,7 @@ import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
   type WorkItemDrafter, type WorkItemFieldDrafter,
-} from './work-item-draft.js';
+} from '../slices/issues/module.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));

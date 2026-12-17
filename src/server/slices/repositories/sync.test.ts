@@ -10,7 +10,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
-import { createIssueUpdates } from '../../repositories/issue-updates.js';
+import { createIssueUpdates } from '../issues/module.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, parseRepositoryAutoSyncPolicy,
   type RepositoryAutoSyncPolicy,

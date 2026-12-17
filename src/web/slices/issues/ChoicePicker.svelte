@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { DEFAULT_CHOICE_PICKER_MAX } from './constants.js';
+
   interface Props {
     label: string;
     options: readonly string[];
@@ -6,7 +8,7 @@
     disabled?: boolean;
     max?: number;
   }
-  let { label, options, value = $bindable(), disabled = false, max = 20 }: Props = $props();
+  let { label, options, value = $bindable(), disabled = false, max = DEFAULT_CHOICE_PICKER_MAX }: Props = $props();
 </script>
 
 <fieldset {disabled}>

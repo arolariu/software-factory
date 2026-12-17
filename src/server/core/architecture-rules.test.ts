@@ -371,17 +371,50 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/scope-sync.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/WorkbenchPage.svelte'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/sync.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/access-checks.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/adapters.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/github.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/azure-devops.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/github-documentation.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/documentation-selection.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/repositories/issue-updates.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/draft.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/draft.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/schemas.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/types.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/updates-store.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/options.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/mutations.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/drafting/drafter.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/drafting/drafter.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/drafting/coordinator.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/issues/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/types.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/model.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssuesPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/components/IssueComposerPanel.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/components/AttachmentStrip.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/components/IssuesQueueList.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/components/IssueDetailPane.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssueEditDialog.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/AiAssistance.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/ChoicePicker.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/WorkPages.test.ts'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/web/slices/issues/IssuesPage.svelte'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(500);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/repositories/issue-updates.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/identity/work-item-draft.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/work-item-draft.test.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/Workbench.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/work/PullRequestsPage.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/work/scope-sync.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/IssuesPage.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/IssueEditDialog.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/AiAssistance.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/ChoicePicker.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/WorkPages.test.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/CustomRunDialog.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-attachments.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-branch-store.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-effects.ts'))).toBe(false);
@@ -452,6 +485,9 @@ describe('scanArchitectureViolations', () => {
         'src/server/slices/pull-requests',
         'src/web/slices/pull-requests',
         'src/web/slices/workbench',
+        'src/shared/slices/issues',
+        'src/server/slices/issues',
+        'src/web/slices/issues',
       ],
     })).toEqual([]);
   });

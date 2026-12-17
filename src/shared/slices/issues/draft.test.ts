@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  classifyDraftFailure, draftFailureMessage, shouldRetryDraftFailure, type DraftFailureCategory,
-} from './work-item-draft.js';
+  classifyDraftFailure,
+  draftFailureMessage,
+  shouldRetryDraftFailure,
+  type DraftFailureCategory,
+} from './draft.js';
 
 describe('draft failure classification', () => {
   it.each([
@@ -38,14 +41,30 @@ describe('draft failure classification', () => {
 
   it('retries malformed output and transient network/provider failures only', () => {
     const categories: DraftFailureCategory[] = [
-      'invalid_response', 'timeout', 'network', 'auth', 'rate_limit', 'quota', 'cancelled', 'invalid_input', 'unknown',
+      'invalid_response',
+      'timeout',
+      'network',
+      'auth',
+      'rate_limit',
+      'quota',
+      'cancelled',
+      'invalid_input',
+      'unknown',
     ];
     expect(categories.filter(shouldRetryDraftFailure)).toEqual(['invalid_response', 'network']);
   });
 });
 
 it.each([
-  'invalid_response', 'timeout', 'network', 'auth', 'rate_limit', 'quota', 'cancelled', 'invalid_input', 'unknown',
+  'invalid_response',
+  'timeout',
+  'network',
+  'auth',
+  'rate_limit',
+  'quota',
+  'cancelled',
+  'invalid_input',
+  'unknown',
 ] as const)('maps %s to distinct trimmed actionable text preserving the draft', (category) => {
   for (const mode of ['generate', 'enhance'] as const) {
     const message = draftFailureMessage(category, mode);
@@ -58,7 +77,17 @@ it.each([
 
 it('uses a distinct message for each failure category', () => {
   const categories: DraftFailureCategory[] = [
-    'invalid_response', 'timeout', 'network', 'auth', 'rate_limit', 'quota', 'cancelled', 'invalid_input', 'unknown',
+    'invalid_response',
+    'timeout',
+    'network',
+    'auth',
+    'rate_limit',
+    'quota',
+    'cancelled',
+    'invalid_input',
+    'unknown',
   ];
-  expect(new Set(categories.map((category) => draftFailureMessage(category, 'enhance'))).size).toBe(categories.length);
+  expect(new Set(categories.map((category) => draftFailureMessage(category, 'enhance'))).size).toBe(
+    categories.length,
+  );
 });

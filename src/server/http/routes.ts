@@ -3,14 +3,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 
 import type { TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
-import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
-import { classifyDraftFailure, type DraftFailureCategory } from '../../shared/work-item-draft.js';
 import { createSessionGuards } from '../core/http/guards.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../core/http/sse-registry.js';
 import { registerJobRoutes } from './job-routes.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
-import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import {
   levelToNumber,
   numberToLevel,
@@ -19,9 +16,11 @@ import {
 } from '../runs/activity/types.js';
 import { registerArtifactRoutes } from '../slices/artifacts/routes.js';
 import { registerIdentityRoutes } from '../slices/identity/routes.js';
+import { logDraftFailure, registerIssueRoutes } from '../slices/issues/routes.js';
 import { registerPullRequestRoutes } from '../slices/pull-requests/routes.js';
 import { registerRepositoryRoutes } from '../slices/repositories/routes.js';
-import { logEvent } from '../telemetry/logger.js';
+
+export { logDraftFailure };
 
 const cookieName = 'factory_session';
 const cookieOptionsFor = (secure: boolean) => ({ httpOnly: true, secure, sameSite: 'lax', path: '/' }) as const;
@@ -55,31 +54,6 @@ function acceptedRun(reply: FastifyReply, runId: string, body: ApiDto<'runAccept
 }
 
 const operation = (result: unknown) => validated<ApiDto<'operationAccepted'>>(s.operationAccepted, result);
-
-const draftProblemCodes: Record<DraftFailureCategory, ApiFailure['code']> = {
-  invalid_response: 'DRAFT_INVALID_RESPONSE',
-  timeout: 'DRAFT_TIMEOUT',
-  network: 'DRAFT_NETWORK',
-  auth: 'DRAFT_AUTH',
-  rate_limit: 'DRAFT_RATE_LIMIT',
-  quota: 'DRAFT_QUOTA',
-  cancelled: 'DRAFT_CANCELLED',
-  invalid_input: 'DRAFT_INVALID_INPUT',
-  unknown: 'DRAFT_UNKNOWN',
-};
-
-export function logDraftFailure(error: unknown): DraftFailureCategory {
-  const category = classifyDraftFailure(error);
-  const diagnostics = error instanceof DraftExecutionError || error instanceof DraftResponseError
-    ? error.diagnostics
-    : undefined;
-  const phase = diagnostics?.phase && ['auth', 'start', 'send', 'validate'].includes(diagnostics.phase)
-    ? diagnostics.phase : 'service';
-  const attempts = Number.isSafeInteger(diagnostics?.attempts) && (diagnostics?.attempts ?? -1) >= 0 && (diagnostics?.attempts ?? 0) <= 3
-    ? diagnostics!.attempts! : 0;
-  logEvent('warn', 'WORK_ITEM_DRAFT_FAILED', { category, phase, attempts });
-  return category;
-}
 
 export function sessionId(request: FastifyRequest): string | undefined {
   const cookie = request.cookies[cookieName];
@@ -158,6 +132,56 @@ export function registerPortalRoutes(
       : undefined,
     guards,
   });
+  registerIssueRoutes(app, {
+    issues: options
+      ? {
+          issues: (principal, connectionId, query) =>
+            options.modules.repositories.issues(principal, connectionId, query),
+          issue: (principal, connectionId, key, query) =>
+            options.modules.repositories.issue(principal, connectionId, key, query),
+          get issueCreateOptions() {
+            return options.modules.repositories.issueCreateOptions;
+          },
+          get createIssue() {
+            return options.modules.repositories.createIssue;
+          },
+          get updateIssue() {
+            return options.modules.repositories.updateIssue;
+          },
+          authorizeClose: (principal, connectionId, workItemKey) =>
+            options.modules.operations.authorizeEffect(principal, {
+              kind: 'close',
+              connectionId,
+              workItemKey,
+            }),
+          closeIssue: (principal, connectionId, workItemKey, body) =>
+            options.modules.repositories.closeIssue(principal, connectionId, workItemKey, body),
+          get draftIssue() {
+            return options.modules.repositories.draftIssue;
+          },
+          get draftIssueField() {
+            return options.modules.repositories.draftIssueField;
+          },
+          get uploadAttachment() {
+            return options.modules.repositories.uploadAttachment;
+          },
+          get recheckAttachment() {
+            return options.modules.repositories.recheckAttachment;
+          },
+          get cancelAttachment() {
+            return options.modules.repositories.cancelAttachment;
+          },
+          get abandonAttachmentBatch() {
+            return options.modules.repositories.abandonAttachmentBatch;
+          },
+          get previewAttachment() {
+            return options.modules.repositories.previewAttachment;
+          },
+        }
+      : undefined,
+    guards,
+    publicOrigin: options?.publicOrigin,
+  });
   function modules(): PortalModules {
     if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
     return options.modules;
@@ -226,14 +250,6 @@ export function registerPortalRoutes(
     });
   }
 
-  read('/api/connections/:id/issues', { params: 'byId', querystring: 'issueQuery' }, 'issues',
-    (m, p, r) => m.repositories.issues(p, r.params.id, r.query));
-  read('/api/connections/:id/issue-create-options', { params: 'byId', querystring: 'issueCreateOptionsQuery' }, 'issueCreateOptions', (m, p, r) => {
-    if (!m.repositories.issueCreateOptions) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return m.repositories.issueCreateOptions(p, r.params.id, r.query);
-  });
-  read('/api/connections/:id/issues/:key', { params: 'byKey', querystring: 'issueDetailQuery' }, 'issue',
-    (m, p, r) => m.repositories.issue(p, r.params.id, r.params.key, r.query));
   read('/api/connections/:id/tasks', { params: 'byId', querystring: 'taskQuery' }, 'tasks',
     (m, p, r) => m.tasks.tasks(p, r.params.id, r.query));
   read('/api/active-sessions', {}, 'activeSessions', (m, p) => m.tasks.activeSessions(p));
@@ -550,30 +566,6 @@ export function registerPortalRoutes(
     return { principal, ports };
   }
 
-  app.route<{ Params: ApiDto<'byKey'> }>({
-    method: 'GET', url: '/api/connections/:id/attachments/:key/preview', exposeHeadRoute: false,
-    schema: { params: s.byKey, querystring: s.empty },
-    onRequest: async (_request, reply) => {
-      noStore(reply).header('X-Content-Type-Options', 'nosniff');
-    },
-    errorHandler: sendProblem,
-    async handler(request, reply) {
-      const origin = request.headers.origin;
-      const fetchSite = request.headers['sec-fetch-site'];
-      if (origin !== undefined && (!options || origin !== options.publicOrigin) ||
-        fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') {
-        throw new ApiFailure('ACCESS_DENIED');
-      }
-      const principal = await requester(request);
-      const preview = modules().repositories.previewAttachment;
-      if (!preview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const result = await preview(principal, request.params.id, request.params.key);
-      if (!Buffer.isBuffer(result.bytes) || result.bytes.length < 1 || result.bytes.length > ATTACHMENT_MAX_BYTES ||
-        !attachmentMimeTypes.includes(result.mimeType)) throw new ApiFailure('INTERNAL_ERROR');
-      return reply.type(result.mimeType).send(result.bytes);
-    },
-  });
-
   route('POST', '/api/connections/:id/tasks', { params: 'byId', body: 'startTask' }, async (request, reply) => {
     const connectionId = request.params.id;
     const { principal, ports } = await command(request, { kind: 'start', connectionId, input: request.body });
@@ -593,115 +585,6 @@ export function registerPortalRoutes(
     const { principal, ports } = await command(request);
     if (!ports.tasks.recordCloudOutcome) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return json(reply, s.recordedCloudOutcome, await ports.tasks.recordCloudOutcome(principal, request.params.id, request.body));
-  });
-  app.route<{ Params: ApiDto<'byId'>; Body: AttachmentUploadRequest }>({
-    method: 'POST', url: '/api/connections/:id/attachments',
-    bodyLimit: Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4 + 8192,
-    schema: { params: s.byId, querystring: s.empty, body: AttachmentUploadRequest },
-    errorHandler: sendProblem,
-    async onRequest(request, reply) {
-      noStore(reply);
-      await command(request);
-    },
-    async handler(request, reply) {
-      noStore(reply);
-      const { principal, ports } = await command(request);
-      if (!ports.repositories.uploadAttachment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      return reply.code(201).send(validated(AttachmentUploadResponse,
-        await ports.repositories.uploadAttachment(principal, request.params.id, request.body)));
-    },
-  });
-  route('POST', '/api/connections/:id/attachments/:key/recheck', { params: 'byKey', body: 'empty' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    if (!ports.repositories.recheckAttachment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, AttachmentUploadResponse,
-      await ports.repositories.recheckAttachment(principal, request.params.id, request.params.key));
-  });
-  route('POST', '/api/connections/:id/attachments/:key/cancel', { params: 'byKey', body: 'empty' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    if (!ports.repositories.cancelAttachment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    await ports.repositories.cancelAttachment(principal, request.params.id, request.params.key);
-    return reply.code(204).send();
-  });
-  route('POST', '/api/connections/:id/attachments/batches/:key/abandon', { params: 'byKey', body: 'empty' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    if (!ports.repositories.abandonAttachmentBatch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    await ports.repositories.abandonAttachmentBatch(principal, request.params.id, request.params.key);
-    return reply.code(204).send();
-  });
-  route('POST', '/api/connections/:id/issues', { params: 'byId', body: 'createIssue' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const create = ports.repositories.createIssue;
-    if (!create) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return reply.code(201).send(validated(s.issueCreated, await create(principal, request.params.id, request.body)));
-  });
-  route('PATCH', '/api/connections/:id/issues/:key', { params: 'byKey', body: 'updateIssue' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const update = ports.repositories.updateIssue;
-    if (!update) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.issueUpdated, await update(principal, request.params.id, request.params.key, request.body));
-  });
-  route('POST', '/api/connections/:id/issues/draft', { params: 'byId', body: 'draftIssue' }, async (request, reply) => {
-    const controller = new AbortController();
-    const aborted = () => controller.abort();
-    const closed = () => { if (!reply.raw.writableEnded) controller.abort(); };
-    request.raw.once('aborted', aborted);
-    reply.raw.once('close', closed);
-    if (request.raw.aborted || reply.raw.destroyed) controller.abort();
-    try {
-      const { principal, ports } = await command(request);
-      controller.signal.throwIfAborted();
-      const draft = ports.repositories.draftIssue;
-      if (!draft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      let result: ApiDto<'draftedIssue'>;
-      try {
-        result = await draft(principal, request.params.id, request.body, controller.signal);
-      } catch (error) {
-        const category = classifyDraftFailure(error);
-        if (error instanceof ApiFailure && category === 'unknown'
-          && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
-        logDraftFailure(error);
-        throw new ApiFailure(draftProblemCodes[category]);
-      }
-      return json(reply, s.draftedIssue, result);
-    } finally {
-      request.raw.off('aborted', aborted);
-      reply.raw.off('close', closed);
-    }
-  });
-  route('POST', '/api/connections/:id/issues/draft-field',
-    { params: 'byId', body: 'draftIssueField' }, async (request, reply) => {
-      const controller = new AbortController();
-      const aborted = () => controller.abort();
-      const closed = () => { if (!reply.raw.writableEnded) controller.abort(); };
-      request.raw.once('aborted', aborted);
-      reply.raw.once('close', closed);
-      if (request.raw.aborted || reply.raw.destroyed) controller.abort();
-      try {
-        const { principal, ports } = await command(request);
-        controller.signal.throwIfAborted();
-        const draft = ports.repositories.draftIssueField;
-        if (!draft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-        let result: ApiDto<'draftedIssueField'>;
-        try {
-          result = await draft(principal, request.params.id, request.body, controller.signal);
-        } catch (error) {
-          const category = classifyDraftFailure(error);
-          if (error instanceof ApiFailure && category === 'unknown'
-            && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
-          logDraftFailure(error);
-          throw new ApiFailure(draftProblemCodes[category]);
-        }
-        return json(reply, s.draftedIssueField, result);
-      } finally {
-        request.raw.off('aborted', aborted);
-        reply.raw.off('close', closed);
-      }
-    });
-  route('POST', '/api/connections/:id/issues/:key/close', { params: 'byKey', body: 'closeIssue' }, async (request, reply) => {
-    const { id: connectionId, key: workItemKey } = request.params;
-    const { principal, ports } = await command(request, { kind: 'close', connectionId, workItemKey });
-    return json(reply, s.issueClosed, await ports.repositories.closeIssue(principal, connectionId, workItemKey, request.body));
   });
   route('POST', '/api/connections/:id/runs', { params: 'byId', body: 'startRun' }, async (request, reply) => {
     const { principal, ports } = await command(request);

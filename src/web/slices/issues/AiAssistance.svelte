@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { trackAction } from '../shell/telemetry/actions.js';
+  import { trackAction } from '../../shell/telemetry/actions.js';
+  import { AI_ASSIST_PROGRESS, AI_ASSIST_STAGES, COMPOSER_PROMPT_MAX_LENGTH } from './constants.js';
 
   interface Props {
     mode: 'whole' | 'field';
@@ -26,8 +27,6 @@
     stage = 0, error = '', note = '', canUndo = false, onGenerate, onResult, onUndo, onBusyChange,
   }: Props = $props();
   const uid = $props.id();
-  const stages = ['Extracting repository context…', 'Ranking relevant guidance…', 'Building your draft…'];
-  const progress = [20, 55, 85];
   let localBusy = $state(false);
   let localError = $state('');
   let controller: AbortController | undefined;
@@ -100,7 +99,7 @@
     <label for={`${uid}-prompt`}>
       Idea or enhancement prompt <span class="muted">(optional — used by Copilot to generate or refine the work item)</span>
     </label>
-    <textarea id={`${uid}-prompt`} rows="2" maxlength="4000" bind:value={prompt}
+    <textarea id={`${uid}-prompt`} rows="2" maxlength={COMPOSER_PROMPT_MAX_LENGTH} bind:value={prompt}
       placeholder="e.g. Add webhook retry backoff with dead-letter visibility and clear acceptance checks…"
       disabled={busy || disabled}></textarea>
     <div class="ai-assist-bar">
@@ -116,8 +115,8 @@
     </div>
   </div>
   <div class="draft-progress">
-    <span role="status" aria-live="polite">{busy ? `Estimated progress: ${stages[stage]}` : ''}</span>
-    {#if busy}<progress aria-label="Estimated AI draft progress" value={progress[stage]} max="100"></progress>{/if}
+    <span role="status" aria-live="polite">{busy ? `Estimated progress: ${AI_ASSIST_STAGES[stage]}` : ''}</span>
+    {#if busy}<progress aria-label="Estimated AI draft progress" value={AI_ASSIST_PROGRESS[stage]} max="100"></progress>{/if}
   </div>
 {:else}
   <div class="field-assist">

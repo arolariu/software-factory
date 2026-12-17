@@ -1,13 +1,22 @@
 <script lang="ts">
   import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
-  import type { ApiDto } from '../../shared/api/schemas.js';
-  import { safeMarkdown } from '../shell/ui/markdown.js';
-  import { PortalReadError, problemCode, readPortal } from '../shell/http/client.js';
-  import { useShell } from '../shell/context.js';
-  import { trackAction } from '../shell/telemetry/actions.js';
+  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import { useShell } from '../../shell/context.js';
+  import { PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
+  import { trackAction } from '../../shell/telemetry/actions.js';
+  import { safeMarkdown } from '../../shell/ui/markdown.js';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
+  import {
+    AI_PROGRESS_DELAYS_MS,
+    COMPOSER_BODY_MAX_LENGTH,
+    COMPOSER_DRAFT_BODY_MAX_LENGTH,
+    COMPOSER_PROMPT_MAX_LENGTH,
+    COMPOSER_TITLE_MAX_LENGTH,
+    COMPOSER_WHOLE_DRAFT_MAX_LABELS,
+    EDIT_DIALOG_LABELS_MAX,
+  } from './constants.js';
 
   let { connectionId, issueKey, lifetime, onClose, onSaved }: {
     connectionId: string; issueKey: string; lifetime: AbortSignal;
@@ -43,7 +52,7 @@
   const labelField = $derived(fields.find((f) => f.name === 'labels'));
   const descriptionField = $derived(fields.find((f) => f.name === 'description'));
   const fieldContext = $derived({
-    issueKey, title: values.title.slice(0, 256), body: values.description.slice(0, 20_000),
+    issueKey, title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH), body: values.description.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH),
     labels: [...values.labels], assignees: [...values.assignees],
   });
   function fieldChanged(field: Field) {
@@ -55,10 +64,10 @@
   const changed = $derived(fields.some((f) => fieldChanged(f.name)));
   const anyBusy = $derived(Object.values(busy).some(Boolean));
   const invalid = $derived(fields.some((f) => {
-    if (f.name === 'title') return (f.required && !values.title.trim()) || values.title.length > 256;
-    if (f.name === 'description') return (f.required && !values.description.trim()) || values.description.length > 65_536;
-    if (f.name === 'labels') return fieldChanged('labels') && ((f.required && !values.labels.length) || values.labels.length > 100 || values.labels.some((v) => !f.options.includes(v)));
-    return fieldChanged('assignees') && ((f.required && !values.assignees.length) || values.assignees.length > 100 || values.assignees.some((v) => !f.options.some((p) => p.id === v)));
+    if (f.name === 'title') return (f.required && !values.title.trim()) || values.title.length > COMPOSER_TITLE_MAX_LENGTH;
+    if (f.name === 'description') return (f.required && !values.description.trim()) || values.description.length > COMPOSER_BODY_MAX_LENGTH;
+    if (f.name === 'labels') return fieldChanged('labels') && ((f.required && !values.labels.length) || values.labels.length > EDIT_DIALOG_LABELS_MAX || values.labels.some((v) => !f.options.includes(v)));
+    return fieldChanged('assignees') && ((f.required && !values.assignees.length) || values.assignees.length > EDIT_DIALOG_LABELS_MAX || values.assignees.some((v) => !f.options.some((p) => p.id === v)));
   }));
   const copy = (v: Values): Values => ({ ...v, labels: [...v.labels], assignees: [...v.assignees] });
   const generatedDescription = (text: string) => descriptionField?.name === 'description' && descriptionField.value.format === 'html' ? safeMarkdown(text) : text;
@@ -152,17 +161,17 @@
   async function generateWhole(requestSignal?: AbortSignal): Promise<ApiDto<'draftedIssue'> | undefined> {
     const combined = AbortSignal.any([signal, requestSignal!]);
     aiBusy = true; aiError = ''; aiStage = 0;
-    const timers = [2_000, 5_000].map((delay, i) => setTimeout(() => { aiStage = i + 1; }, delay));
+    const timers = AI_PROGRESS_DELAYS_MS.map((delay, i) => setTimeout(() => { aiStage = i + 1; }, delay));
     try {
       const result = await trackAction('ui.action.draft.generate', {
         'ui.component': 'IssueEditDialog',
         'connection.id': connectionId,
         'operation.name': 'enhance',
       }, () => post<ApiDto<'draftedIssue'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft`, {
-        mode: 'enhance', ...(prompt.trim() && { prompt: prompt.trim() }), title: values.title.slice(0, 256),
-        body: values.description.slice(0, 20_000), labels: values.labels.slice(0, 10),
+        mode: 'enhance', ...(prompt.trim() && { prompt: prompt.trim() }), title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH),
+        body: values.description.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH), labels: values.labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS),
       }, combined));
-      if (!result.title?.trim() || result.title.length > 256 || !result.body?.trim() || result.body.length > 20_000 ||
+      if (!result.title?.trim() || result.title.length > COMPOSER_TITLE_MAX_LENGTH || !result.body?.trim() || result.body.length > COMPOSER_DRAFT_BODY_MAX_LENGTH ||
           !Array.isArray(result.labels) || (labelField?.name === 'labels' && result.labels.some((label) => !labelField.options.includes(label)))) {
         throw new Error('Invalid draft');
       }
@@ -177,7 +186,7 @@
     wholeUndo = copy(values);
     if (fields.some((f) => f.name === 'title')) values.title = next.title;
     if (fields.some((f) => f.name === 'description')) values.description = generatedDescription(next.body);
-    if (labelField?.name === 'labels') values.labels = [...new Set([...next.labels, ...values.labels.slice(10)])];
+    if (labelField?.name === 'labels') values.labels = [...new Set([...next.labels, ...values.labels.slice(COMPOSER_WHOLE_DRAFT_MAX_LABELS)])];
     candidate = null; fieldUndo = {};
   }
   async function generateField(field: Field, requestSignal?: AbortSignal) {
@@ -186,11 +195,11 @@
       'connection.id': connectionId,
       'operation.name': field,
     }, () => post<ApiDto<'draftedIssueField'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
-      { field, prompt: prompt.slice(0, 4000), ...fieldContext }, AbortSignal.any([signal, requestSignal!])));
+      { field, prompt: prompt.slice(0, COMPOSER_PROMPT_MAX_LENGTH), ...fieldContext }, AbortSignal.any([signal, requestSignal!])));
     if (result.field !== field) throw new Error('Invalid field');
     if (field === 'title' || field === 'description') {
-      if (typeof result.value !== 'string' || !result.value.trim() || result.value.length > (field === 'title' ? 256 : 20_000)) throw new Error('Invalid value');
-    } else if (!Array.isArray(result.value) || result.value.length > 100) throw new Error('Invalid choices');
+      if (typeof result.value !== 'string' || !result.value.trim() || result.value.length > (field === 'title' ? COMPOSER_TITLE_MAX_LENGTH : COMPOSER_DRAFT_BODY_MAX_LENGTH)) throw new Error('Invalid value');
+    } else if (!Array.isArray(result.value) || result.value.length > EDIT_DIALOG_LABELS_MAX) throw new Error('Invalid choices');
     return result.value;
   }
   function applyField(field: Field, result: unknown) {
@@ -221,7 +230,7 @@
       {:else}
         <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
           disabled={saving || anyBusy || uncertain} stage={aiStage} error={aiError} canUndo={wholeUndo !== null}
-          note={values.labels.length > 10 ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
+          note={values.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
           onGenerate={generateWhole} onResult={(result) => { candidate = result as ApiDto<'draftedIssue'>; }}
           onUndo={() => { values = copy(wholeUndo!); wholeUndo = null; }} />
         {#if candidate}
@@ -238,14 +247,14 @@
           <div class="field">
             {#if field.name === 'title'}
               <label for={`${uid}-title`}>Title</label>
-              <input id={`${uid}-title`} bind:value={values.title} maxlength="256" disabled={saving || aiBusy || busy.title || uncertain} />
+              <input id={`${uid}-title`} bind:value={values.title} maxlength={COMPOSER_TITLE_MAX_LENGTH} disabled={saving || aiBusy || busy.title || uncertain} />
               {#if field.required && !values.title.trim()}<p role="alert">Title is required.</p>{/if}
             {:else if field.name === 'description'}
               <label for={`${uid}-description`}>{`Description (${field.value.format})`}</label>
-              <textarea id={`${uid}-description`} bind:value={values.description} maxlength="65536" rows="8" disabled={saving || aiBusy || busy.description || uncertain}></textarea>
+              <textarea id={`${uid}-description`} bind:value={values.description} maxlength={COMPOSER_BODY_MAX_LENGTH} rows="8" disabled={saving || aiBusy || busy.description || uncertain}></textarea>
               {#if field.required && !values.description.trim()}<p role="alert">Description is required.</p>{/if}
             {:else if field.name === 'labels'}
-              <ChoicePicker label="Labels" options={field.options} bind:value={values.labels} max={100} disabled={saving || aiBusy || busy.labels || uncertain} />
+              <ChoicePicker label="Labels" options={field.options} bind:value={values.labels} max={EDIT_DIALOG_LABELS_MAX} disabled={saving || aiBusy || busy.labels || uncertain} />
               {#if field.required && !values.labels.length}<p role="alert">Select at least one label.</p>{/if}
             {:else}
               <fieldset disabled={saving || aiBusy || busy.assignees || uncertain}><legend>Assignees</legend>

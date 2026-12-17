@@ -1,12 +1,24 @@
 import { expect, it, vi } from 'vitest';
-import { ApiFailure } from '../http/problems.js';
-import { neutralizeGitHubText } from '../runs/instructions.js';
+import { withCopilotRuntime } from '../../../core/copilot/runtime.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import {
-  buildDraftPrompt, buildFieldDraftPrompt, createSdkWorkItemDrafter, createSdkWorkItemFieldDrafter, createWorkItemDrafter,
-  createWorkItemFieldDrafter, draftWorkItemFieldWithClient, draftWorkItemWithClient, parseDraftResponse, parseFieldDraftResponse,
-  type DraftContext, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter, type WorkItemFieldDrafter,
-} from './work-item-draft.js';
-import { withCopilotRuntime } from '../core/copilot/runtime.js';
+  buildDraftPrompt,
+  buildFieldDraftPrompt,
+  createSdkWorkItemDrafter,
+  createSdkWorkItemFieldDrafter,
+  createWorkItemDrafter,
+  createWorkItemFieldDrafter,
+  draftWorkItemFieldWithClient,
+  draftWorkItemWithClient,
+  parseDraftResponse,
+  parseFieldDraftResponse,
+  type DraftContext,
+  type OfflineDraftClient,
+  type OfflineDraftSession,
+  type WorkItemDrafter,
+  type WorkItemFieldDrafter,
+} from './drafter.js';
 
 const requester = { id: 'owner-1' };
 
@@ -147,7 +159,6 @@ it('parses fenced JSON containing code blocks, preserves exact allowed labels, f
   expect(parsed.draft.body).toContain('```ts\nconst theme = "dark";\n```');
   expect(parsed.draft.labels).toEqual(['enhancement', 'frontend', '@ops']);
 
-  // Neutralizing again (repeated Enhance or draft-to-publish) is idempotent.
   expect(neutralizeGitHubText(parsed.draft.title)).toBe(parsed.draft.title);
   expect(neutralizeGitHubText(parsed.draft.body)).toBe(parsed.draft.body);
   expect(neutralizeGitHubText('&#64;alice &commat;bob')).toBe('&\u200b#64;alice &\u200bcommat;bob');
@@ -364,13 +375,11 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
   expect(sendAndWait.mock.calls.map((call) => call[1])).toEqual([40_000, 20_000]);
   expect(disconnect).toHaveBeenCalledTimes(1);
 
-  // Keeps the final invalid-response reason while retaining the existing problem code.
   sendAndWait.mockResolvedValue({ data: { content: 'still invalid' } });
   await expect(draftWorkItemWithClient(client, baseContext)).rejects.toMatchObject({
     code: 'PROVIDER_ERROR', category: 'invalid_response', problem: 'INVALID_JSON',
   });
 
-  // Throws COPILOT_REAUTH_REQUIRED when auth status is invalid
   const prompt = buildDraftPrompt({
     ...baseContext,
     visualEvidenceEnabled: false,
@@ -671,7 +680,7 @@ it('force-stops a runtime when startup fails and preserves the classified cause'
 
 it('validates input, picks a connected GitHub.com account when default is unset, maps runtime errors, and enforces 3-session cap', async () => {
   const readCopilotToken = vi.fn(async (id: string) => `tok-${id}`);
-  let releaseAll: (() => void)[] = [];
+  const releaseAll: (() => void)[] = [];
   const draft = vi.fn(async (_token: string, ctx: DraftContext) => {
     await new Promise<void>((resolve) => { releaseAll.push(resolve); });
     return { title: `Enhanced: ${ctx.input.prompt ?? ctx.input.title}`, body: validFrontendBody, labels: ['enhancement'] };
@@ -689,10 +698,8 @@ it('validates input, picks a connected GitHub.com account when default is unset,
     draft,
   });
 
-  // Rejects empty prompt/title/body
   await expect(drafter(requester, { ...baseContext, input: { prompt: '   ' } })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
 
-  // Without a default, skips disconnected and non-github.com accounts to pick a connected github.com account
   const fallbackRead = vi.fn(async (id: string) => `tok-${id}`);
   const fallbackDraft = vi.fn(async () => ({ title: 'T', body: validFrontendBody, labels: [] }));
   const fallbackDrafter = createWorkItemDrafter({
@@ -710,13 +717,11 @@ it('validates input, picks a connected GitHub.com account when default is unset,
   await expect(fallbackDrafter(requester, baseContext)).resolves.toEqual({ title: 'T', body: validFrontendBody, labels: [] });
   expect(fallbackRead).toHaveBeenCalledWith('acc-ok', requester);
 
-  // Maps non-ApiFailure runtime errors to PROVIDER_ERROR while preserving ApiFailure
   fallbackDraft.mockRejectedValueOnce(new Error('Copilot runtime timed out'));
   await expect(fallbackDrafter(requester, baseContext)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
   fallbackDraft.mockRejectedValueOnce(new ApiFailure('COPILOT_REAUTH_REQUIRED'));
   await expect(fallbackDrafter(requester, baseContext)).rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
 
-  // Rejects when no usable Copilot account is connected
   const noAccount = createWorkItemDrafter({
     copilotAccounts: () => ({ items: [], defaultAccountId: null }),
     readCopilotToken,
@@ -736,7 +741,6 @@ it('validates input, picks a connected GitHub.com account when default is unset,
     title: 'T', body: '## Summary\nNo visual section', labels: ['frontend'],
   });
 
-  // Allows up to 3 concurrent drafts and rate-limits the 4th
   const p1 = drafter(requester, baseContext);
   const p2 = drafter(requester, baseContext);
   const p3 = drafter(requester, baseContext);
@@ -754,7 +758,6 @@ it('handles unrestricted labels, Unicode length expansion, exhausted deadlines, 
     ok: true, draft: { title: 'Ten labels', body: 'Body', labels: tenLabels },
   });
 
-  // Unicode case-folding maps 50-char label to a 51-char canonical entry, caught by final schema validation.
   const expanded = `${'a'.repeat(49)}i\u0307`;
   expect(parseDraftResponse(
     JSON.stringify({ title: 'Title', body: 'Body', labels: [`${'a'.repeat(49)}\u0130`] }),
@@ -773,11 +776,9 @@ it('handles unrestricted labels, Unicode length expansion, exhausted deadlines, 
     createSession: async () => ({ sendAndWait, disconnect }),
   };
 
-  // Already-expired deadline rejects before auth call.
   await expect(draftWorkItemWithClient(client, baseContext, { deadlineAt: 100, now: () => 100 }))
     .rejects.toMatchObject({ category: 'timeout' });
 
-  // Undefined availableLabels, empty reply content, non-retryable error after response, and disconnect failure.
   const noAvailableLabels: DraftContext = {
     repoName: 'arolariu/software-factory',
     recentIssues: [],
@@ -788,7 +789,6 @@ it('handles unrestricted labels, Unicode length expansion, exhausted deadlines, 
   });
   expect(disconnect).toHaveBeenCalledOnce();
 
-  // Transient retry when remaining budget leaves no room for backoff fails with timeout.
   let clock = 0;
   const tightSend = vi.fn<OfflineDraftSession['sendAndWait']>(async () => {
     clock = 99;
@@ -801,7 +801,6 @@ it('handles unrestricted labels, Unicode length expansion, exhausted deadlines, 
   await expect(draftWorkItemWithClient(tightClient, baseContext, { deadlineAt: 100, now: () => clock }))
     .rejects.toMatchObject({ category: 'timeout' });
 
-  // Default setTimeout backoff recovers without custom sleep, and createSdkWorkItemDrafter works with default limits.
   vi.useFakeTimers();
   try {
     const valid = { data: { content: JSON.stringify({ title: 'Recovered', body: validFrontendBody, labels: [] }) } };
@@ -847,7 +846,6 @@ it('swallows late session disconnect or creation failures and preserves response
     category: 'unknown', diagnostics: { phase: 'start', attempts: 0 },
   });
 
-  // Attempt 1 records an invalid response, attempt 2 hits a transient error, and backoff throws unexpectedly.
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
     .mockResolvedValueOnce({ data: { content: 'not valid json' } })
     .mockRejectedValueOnce({ code: 'PROVIDER_ERROR' });
@@ -866,12 +864,10 @@ it('swallows late session disconnect or creation failures and preserves response
 it('validates all field draft shapes, choices, SDK wrapper timeouts, and service preconditions', async () => {
   const baseField = { repoName: 'org/repo', title: 'Old', body: 'Body', labels: [], assignees: [] };
 
-  // Prompt building with missing choices for labels and assignees.
   expect(buildFieldDraftPrompt({ ...baseField, field: 'labels' })).toContain('"labels": []');
   expect(buildFieldDraftPrompt({ ...baseField, field: 'assignees' })).toContain('"assignees": []');
   expect(buildFieldDraftPrompt({ ...baseField, field: 'assignees', choices: { assignees: [{ id: '1', displayName: 'Ada' }] } })).toContain('Ada');
 
-  // parseFieldDraftResponse error branches for title, description, labels, and assignees.
   expect(parseFieldDraftResponse('[]', { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'INVALID_TYPE' });
   expect(parseFieldDraftResponse('{"field":"title","value":"Ok","extra":1}', { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'MISSING_FIELD' });
   expect(parseFieldDraftResponse('{"field":"title","value":123}', { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'INVALID_TYPE' });
@@ -885,7 +881,6 @@ it('validates all field draft shapes, choices, SDK wrapper timeouts, and service
   expect(parseFieldDraftResponse('{"field":"labels","value":[]}', { ...baseField, field: 'labels' })).toEqual({ ok: true, draft: { field: 'labels', value: [] } });
   expect(parseFieldDraftResponse('{"field":"assignees","value":[]}', { ...baseField, field: 'assignees' })).toEqual({ ok: true, draft: { field: 'assignees', value: [] } });
 
-  // draftWorkItemFieldWithClient unauthenticated + empty reply + session failure + SDK wrapper timeout/error.
   const baseClient: OfflineDraftClient = {
     start: async () => undefined,
     forceStop: vi.fn(async () => undefined),
@@ -922,7 +917,6 @@ it('validates all field draft shapes, choices, SDK wrapper timeouts, and service
   }));
   await expect(sdkFieldOk('tok', { ...baseField, field: 'title' })).resolves.toEqual({ field: 'title', value: 'Good title' });
 
-  // Late session resolution after createSession timeout/rejection disconnects cleanly, and unexpected send errors wrap as DraftExecutionError.
   const lateFieldSession = Promise.withResolvers<OfflineDraftSession>();
   const lateFieldDisconnect = vi.fn(async () => undefined);
   await expect(draftWorkItemFieldWithClient({
@@ -940,7 +934,6 @@ it('validates all field draft shapes, choices, SDK wrapper timeouts, and service
     }),
   }, { ...baseField, field: 'title' })).rejects.toMatchObject({ category: 'unknown' });
 
-  // createWorkItemFieldDrafter preconditions: empty input, missing account, fallback github.com account, concurrency limit.
   const noAccount = createWorkItemFieldDrafter({
     copilotAccounts: () => ({ items: [], defaultAccountId: null }),
     readCopilotToken: async () => 'tok',

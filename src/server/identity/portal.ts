@@ -11,31 +11,29 @@ import { ApiFailure } from '../http/problems.js';
 import {
   createArtifactsModule,
   createArtifactVisualUploader,
-  validateIssueAttachments,
-  type ArtifactEffect,
-  type WorkItemMetadataRecord,
 } from '../slices/artifacts/module.js';
 import { createFactoryInstanceStore } from '../slices/settings/instance.js';
 import { openCredentialVault, type CredentialVault } from '../slices/identity/credentials.js';
 import { parseIdentityConfig } from '../slices/identity/github-hosts.js';
 import { createIdentity } from '../slices/identity/module.js';
 import { createOAuthTransport } from '../slices/identity/oauth.js';
+import {
+  createIssuesModule,
+  createIssueUpdates,
+  untilAborted,
+  type WorkItemDrafter,
+  type WorkItemFieldDrafter,
+} from '../slices/issues/module.js';
 import { createPullRequestsModule } from '../slices/pull-requests/module.js';
 import {
   createRepositoriesModule,
   defaultRepositoryAutoSyncPolicy,
-  selectRepositoryDocumentation,
   type RepositoryAccess,
   type RepositoryAutoSyncPolicy,
 } from '../slices/repositories/module.js';
-import { createIssueUpdates } from '../repositories/issue-updates.js';
 import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import { appendVisualEvidenceBonus } from './visual-evidence-policy.js';
-import {
-  createWorkItemDrafter, createWorkItemFieldDrafter, type FieldDraftContext,
-  type WorkItemDrafter, type WorkItemFieldDrafter,
-} from './work-item-draft.js';
 import { createSupervisedLaunch, type LaunchRuntime } from '../tasks/supervised-launch.js';
 import { createGitHubCloudAdmission, type TrialTarget } from '../tasks/github-cloud-admission.js';
 import { probeCloudTaskWithSdk } from '../tasks/cloud-launch.js';
@@ -47,26 +45,12 @@ import type { RunRecord } from '../runs/types.js';
 import { createJobsModule } from '../jobs/module.js';
 import { createGitHubPort } from '../runs/github/github-port.js';
 import { createGitHubRest } from '../runs/github/rest.js';
-import { neutralizeGitHubText } from '../runs/instructions.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 
 export { createArtifactVisualUploader };
 
 export interface IdentityFiles { configFile: string; keyFile: string }
-
-async function untilAborted<T>(signal: AbortSignal | undefined, operation: () => Promise<T>): Promise<T> {
-  signal?.throwIfAborted();
-  if (!signal) return operation();
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
-    signal.addEventListener('abort', abort, { once: true });
-    Promise.resolve().then(() => { signal.throwIfAborted(); return operation(); }).then(
-      (value) => { signal.removeEventListener('abort', abort); resolve(value); },
-      (error: unknown) => { signal.removeEventListener('abort', abort); reject(error); },
-    );
-  });
-}
 type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: typeof probeCloudTaskWithSdk };
 type IssueRow = ApiDto<'issue'>['issue'];
 
@@ -193,6 +177,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     metadataSync,
   } = artifactsModule;
 
+  const issueUpdates = createIssueUpdates(db);
   const repositoriesModule = createRepositoriesModule({
     db,
     cursorKey,
@@ -233,7 +218,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       },
     },
     metadata: metadataStore,
-    issueUpdates: createIssueUpdates(db),
+    issueUpdates,
   });
   const {
     service: repositories,
@@ -249,16 +234,6 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   const taskUsage = trialTarget && createTaskUsage(db, identity.readGrant);
   const taskOutcomes = createTaskOutcomes(db);
   const catalog = inspectCopilot && createCopilotCatalog(identity.readCopilotToken, inspectCopilot);
-  const workItemDrafter = createWorkItemDrafter({
-    copilotAccounts: identity.copilotAccounts,
-    readCopilotToken: identity.readCopilotToken,
-    ...(draftWorkItem && { draft: draftWorkItem }),
-  });
-  const workItemFieldDrafter = createWorkItemFieldDrafter({
-    copilotAccounts: identity.copilotAccounts,
-    readCopilotToken: identity.readCopilotToken,
-    ...(draftWorkItemField && { draft: draftWorkItemField }),
-  });
   async function verifyOwnershipBeforeWrite(run: RunRecord, signal?: AbortSignal): Promise<'owned' | 'stepped_down' | 'unverified'> {
     signal?.throwIfAborted();
     const requester: Requester = { id: run.requesterId };
@@ -499,363 +474,39 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const tasks = taskReads.statistics(requester);
     return teamRuns ? { ...tasks, runs: teamRuns.statistics(requester) } : tasks;
   }
-  function sameConnection(first: RepositoryAccess, current: RepositoryAccess): boolean {
-    return first.id === current.id && first.repoId === current.repoId && first.repositoryId === current.repositoryId
-      && first.generation === current.generation && first.grantId === current.grantId && first.provider === current.provider
-      && first.target.host === current.target.host && first.target.scope === current.target.scope
-      && first.target.name === current.target.name && first.target.project === current.target.project;
-  }
 
-  const batchPublishLocks = new Map<string, Promise<void>>();
-  async function withBatchPublishLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
-    const previous = batchPublishLocks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => { release = resolve; });
-    batchPublishLocks.set(key, next);
-    await previous;
-    try {
-      return await operation();
-    } finally {
-      release();
-      if (batchPublishLocks.get(key) === next) batchPublishLocks.delete(key);
-    }
-  }
+  const issuesModule = createIssuesModule({
+    db,
+    fetcher: request,
+    identity,
+    repositories: {
+      issues: repositories.issues,
+      issue: repositories.issue,
+      updateIssue: repositories.updateIssue,
+      sync: (requester, connectionId, syncOptions) =>
+        repositoriesModule.sync(requester, connectionId, syncOptions),
+    },
+    documentation,
+    artifactEffects,
+    metadataSync,
+    attachments: artifactAttachments,
+    issueUpdates,
+    isVisualEvidenceEnabled: () => runs?.settings().visualEvidenceEnabled === true,
+    appendVisualEvidenceBonus,
+    draftWorkItem,
+    draftWorkItemField,
+    decorateIssueRow: (requester, connectionId, row) => withRuns(requester, connectionId)(row),
+    decorateIssueDetailRow: (requester, connectionId, key, row) =>
+      withTask(requester, connectionId, key, row),
+    closeIssue: disabled,
+  });
+  const {
+    createIssue,
+    issueCreateOptions,
+    draftIssue,
+    draftIssueField,
+  } = issuesModule;
 
-  async function createIssue(requester: Requester, connectionId: string, input: ApiDto<'createIssue'>): Promise<ApiDto<'issueCreated'>> {
-    const run = async (): Promise<ApiDto<'issueCreated'>> => {
-      const connection = identity.repositoryContext(connectionId, requester);
-      if (!connection) throw new ApiFailure('NOT_FOUND');
-      if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const access = identity.readGrant(connectionId, requester);
-      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-      const capturedConnection: RepositoryAccess = { ...connection, target: { ...connection.target } };
-      const rawTitle = input.title.trim();
-      const neutralizedBody = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
-      const withBonus = runs?.settings().visualEvidenceEnabled === true
-        ? appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] })
-        : neutralizedBody;
-      const title = neutralizeGitHubText(rawTitle);
-      const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
-      const batchId = input.attachmentBatchId;
-      const existingBatch = batchId !== undefined
-        ? artifactEffects.getAttachmentBatch(requester.id, connectionId, batchId)
-        : undefined;
-      if (batchId !== undefined && (!existingBatch || existingBatch.state === 'published' || existingBatch.state === 'abandoned')) {
-        throw new ApiFailure('INVALID_REQUEST');
-      }
-      if (batchId === undefined || existingBatch?.state === 'active') {
-        validateIssueAttachments({ store: artifactEffects, requester, connectionId, target: capturedConnection.target, body: neutralizedBody,
-          batchId, receiptIds: input.attachmentReceiptIds });
-      }
-      const { accessToken } = await identity.readTokens(capturedConnection.grantId, requester);
-      const origin = capturedConnection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${capturedConnection.target.host}`;
-      const owner = encodeURIComponent(capturedConnection.target.scope);
-      const repo = encodeURIComponent(capturedConnection.target.name);
-      let dispatchGuardError: ApiFailure | undefined;
-      const guardedFetcher: typeof fetch = async (url, init) => {
-        if (init?.method && init.method !== 'GET') {
-          const latest = identity.repositoryContext(connectionId, requester);
-          if (!latest || !sameConnection(capturedConnection, latest)) {
-            dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
-            throw dispatchGuardError;
-          }
-          const latestAccess = identity.readGrant(connectionId, requester);
-          if (latestAccess === 'denied') {
-            dispatchGuardError = new ApiFailure('ACCESS_DENIED');
-            throw dispatchGuardError;
-          }
-          if (latestAccess !== 'valid') {
-            dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
-            throw dispatchGuardError;
-          }
-          try {
-            const latestTokens = await identity.readTokens(capturedConnection.grantId, requester);
-            if (latestTokens.accessToken !== accessToken) {
-              dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
-              throw dispatchGuardError;
-            }
-          } catch (error) {
-            dispatchGuardError = error instanceof ApiFailure ? error : new ApiFailure('ACCESS_UNVERIFIED');
-            throw dispatchGuardError;
-          }
-        }
-        return request(url, init);
-      };
-      const rest = createGitHubRest({ token: accessToken, fetcher: guardedFetcher, origin });
-      const { data: repository } = await rest.request<{ id?: number | string }>('GET', `/repos/${owner}/${repo}`);
-      if (!repository || String(repository.id) !== capturedConnection.repositoryId) throw new ApiFailure('NOT_FOUND');
-
-      type RawIssue = {
-        number?: number; title?: string; body?: string | null; html_url?: string; created_at?: string; updated_at?: string;
-        pull_request?: unknown;
-        user?: { id?: number | string; login?: string } | null;
-        assignees?: { id?: number | string; login?: string }[];
-      };
-
-      const toIssueResult = (raw: RawIssue): ApiDto<'issueCreated'> => {
-        if (!raw || typeof raw.number !== 'number' || typeof raw.title !== 'string' || typeof raw.created_at !== 'string') {
-          throw new ApiFailure('PROVIDER_ERROR');
-        }
-        const key = String(raw.number);
-        const issueUrl = `https://${capturedConnection.target.host}/${owner}/${repo}/issues/${key}`;
-        let confirmedAttachments: WorkItemMetadataRecord['attachments'] = [];
-        if (batchId !== undefined) {
-          artifactEffects.completeAttachmentBatchPublish(requester.id, connectionId, batchId, issueUrl);
-          confirmedAttachments = (input.attachmentReceiptIds ?? [])
-            .map((receiptId) => artifactEffects.get(receiptId))
-            .filter((effect): effect is ArtifactEffect =>
-              effect !== undefined
-              && effect.userId === requester.id
-              && effect.connectionId === connectionId
-              && effect.scopeId === batchId
-              && effect.namespace === 'attachments'
-              && effect.state === 'confirmed'
-              && effect.commitSha !== null,
-            )
-            .map((effect) => ({
-              repositoryPath: effect.repositoryPath,
-              commitSha: effect.commitSha!,
-              mimeType: effect.mimeType,
-              displayName: effect.displayName,
-            }));
-        }
-        const createdAtMs = Number.isFinite(Date.parse(raw.created_at)) ? Date.parse(raw.created_at) : Date.now();
-        try {
-          metadataSync.recordCreatedWorkItem(requester, capturedConnection, {
-            workItemKey: key,
-            issueUrl,
-            title: raw.title,
-            origin: 'composer',
-            createdAt: createdAtMs,
-            ...(confirmedAttachments.length > 0 && { attachments: confirmedAttachments }),
-          });
-        } catch {
-          recordSafeFailure('WORK_ITEM_PROVENANCE_CAPTURE_FAILED');
-        }
-        const issue: IssueRow = withRuns(requester, connectionId)({
-          key,
-          title: raw.title,
-          url: issueUrl,
-          state: 'open',
-          author: raw.user && raw.user.id !== undefined && raw.user.login
-            ? { id: String(raw.user.id), displayName: raw.user.login } : null,
-          createdAt: raw.created_at,
-          assignees: (raw.assignees ?? [])
-            .filter((a) => a.id !== undefined && typeof a.login === 'string')
-            .map((a) => ({ id: String(a.id), displayName: a.login as string })),
-          revision: typeof raw.updated_at === 'string' ? raw.updated_at : raw.created_at,
-          taskId: null,
-          linkedPr: null,
-          launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
-          createdInFactory: true,
-        });
-        // Kick off a read-only background sync so the local snapshot picks up the newly created work item immediately.
-        void Promise.resolve().then(() => repositories.sync(requester, connectionId, { provisionArtifactBranch: false })).catch(() => {});
-        const description = raw.body === undefined ? body ?? '' : raw.body ?? '';
-        return { issue, description: { format: 'markdown', content: description } };
-      };
-
-      // Reconcile an uncertain prior publication before permitting another POST.
-      if (batchId !== undefined && existingBatch?.state === 'publishing') {
-        const expectedBody = body ?? '';
-        let recent: RawIssue[];
-        try {
-          const listed = await rest.request<RawIssue[]>('GET', `/repos/${owner}/${repo}/issues`, {
-            query: { state: 'all', sort: 'created', direction: 'desc', per_page: 20 },
-          });
-          if (!Array.isArray(listed.data)) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
-          recent = listed.data;
-        } catch (error) {
-          if (error instanceof ApiFailure && ['AUTH_REQUIRED', 'ACCESS_DENIED', 'RATE_LIMITED'].includes(error.code)) {
-            throw error;
-          }
-          throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
-        }
-        const existing = recent.find((item) =>
-          item && !('pull_request' in item && item.pull_request !== undefined)
-          && item.title === title && (item.body ?? '') === expectedBody);
-        if (existing) {
-          return toIssueResult(existing);
-        }
-        if (recent.length >= 20) {
-          throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
-        }
-        artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
-        validateIssueAttachments({ store: artifactEffects, requester, connectionId, target: capturedConnection.target, body: neutralizedBody,
-          batchId, receiptIds: input.attachmentReceiptIds });
-      }
-
-      if (batchId !== undefined && !artifactEffects.beginAttachmentBatchPublish(requester.id, connectionId, batchId)) {
-        throw new ApiFailure('INVALID_REQUEST');
-      }
-      let raw: RawIssue;
-      try {
-        ({ data: raw } = await rest.request<RawIssue>('POST', `/repos/${owner}/${repo}/issues`, {
-          body: {
-            title,
-            ...(body !== undefined && { body }),
-            ...(input.labels && input.labels.length > 0 && { labels: input.labels }),
-          },
-        }));
-      } catch (error) {
-        const failure = dispatchGuardError ?? error;
-        if (batchId !== undefined) {
-          const definitive = dispatchGuardError !== undefined
-            || (failure instanceof ApiFailure
-              && ['INVALID_REQUEST', 'AUTH_REQUIRED', 'ACCESS_DENIED', 'ACCESS_UNVERIFIED', 'NOT_FOUND', 'RATE_LIMITED']
-                .includes(failure.code));
-          if (definitive) artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
-        }
-        throw failure;
-      }
-      return toIssueResult(raw);
-    };
-
-    return input.attachmentBatchId !== undefined
-      ? withBatchPublishLock(`${requester.id}\0${connectionId}\0${input.attachmentBatchId}`, run)
-      : run();
-  }
-  async function draftIssue(requester: Requester, connectionId: string, input: ApiDto<'draftIssue'>,
-    signal?: AbortSignal): Promise<ApiDto<'draftedIssue'>> {
-    signal?.throwIfAborted();
-    const connection = identity.repositoryContext(connectionId, requester);
-    if (!connection) throw new ApiFailure('NOT_FOUND');
-    const access = identity.readGrant(connectionId, requester);
-    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-    let recentIssues: string[] = [];
-    try {
-      const snapshot = repositories.issues(requester, connectionId, { state: 'open', limit: '8' });
-      recentIssues = (snapshot.items ?? []).map((item) => item.title).slice(0, 8);
-    } catch {
-      recentIssues = [];
-    }
-    let availableLabels: string[] = [];
-    let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
-    if (connection.provider === 'github' && access === 'valid') {
-      try {
-        const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
-        signal?.throwIfAborted();
-        try {
-          const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
-          const owner = encodeURIComponent(connection.target.scope);
-          const repo = encodeURIComponent(connection.target.name);
-          const fetcher: typeof fetch = (url, options) => {
-            const combined = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal;
-            return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
-          };
-          const rest = createGitHubRest({ token: accessToken, fetcher, origin });
-          const { data } = await untilAborted(signal,
-            () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100`));
-          if (Array.isArray(data)) {
-            availableLabels = data
-              .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
-              .filter((name) => name.length > 0 && name.length <= 50)
-              .slice(0, 100);
-          }
-        } catch { /* Labels are optional. */ }
-        signal?.throwIfAborted();
-        const started = performance.now();
-        let cache: 'hit' | 'miss' | 'unavailable' = 'unavailable';
-        try {
-          const index = await untilAborted(signal, () => documentation.index({
-            connectionId, repositoryId: connection.repositoryId, host: connection.target.host,
-          }, accessToken, signal));
-          signal?.throwIfAborted();
-          cache = index.cache;
-          repositoryDocuments = selectRepositoryDocumentation(index.entries,
-            [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
-        } catch { /* Documentation is optional. */ }
-        if (!signal?.aborted) logEvent('info', 'REPOSITORY_DOCUMENTATION_RETRIEVED', {
-          cache,
-          characters: repositoryDocuments.reduce((sum, { excerpt }) => sum + excerpt.length, 0),
-          durationMs: Math.max(0, performance.now() - started),
-        });
-      } catch { /* The original idea-only prompt remains available. */ }
-    }
-    signal?.throwIfAborted();
-    const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(requester, {
-      repoName, recentIssues, availableLabels, repositoryDocuments,
-      visualEvidenceEnabled: runs?.settings().visualEvidenceEnabled === true,
-      input,
-    }, signal);
-  }
-  async function issueCreateOptions(requester: Requester, connectionId: string,
-    query: ApiDto<'issueCreateOptionsQuery'> = {}, signal?: AbortSignal): Promise<ApiDto<'issueCreateOptions'>> {
-    const connection = identity.repositoryContext(connectionId, requester);
-    if (!connection) throw new ApiFailure('NOT_FOUND');
-    if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    const access = identity.readGrant(connectionId, requester);
-    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-    if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-    const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
-    const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
-    const owner = encodeURIComponent(connection.target.scope);
-    const repo = encodeURIComponent(connection.target.name);
-    const fetcher: typeof fetch = (url, options) => {
-      const combined = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options?.signal;
-      return request(url, { ...options, ...(combined === undefined ? {} : { signal: combined }) });
-    };
-    const rest = createGitHubRest({ token: accessToken, fetcher, origin });
-    const page = Number(query.page ?? '1');
-    const { data, link } = await untilAborted(signal,
-      () => rest.request<{ name?: string }[]>('GET', `/repos/${owner}/${repo}/labels?per_page=100${page > 1 ? `&page=${page}` : ''}`));
-    if (!Array.isArray(data)) throw new ApiFailure('PROVIDER_ERROR');
-    return { labels: [...new Set(data.map((entry) => typeof entry?.name === 'string' ? entry.name : '')
-      .filter((name) => name.trim().length > 0 && name.length <= 50))].slice(0, 100),
-      hasMore: page < 999999 && /;\s*rel="next"/.test(link ?? '') };
-  }
-  async function draftIssueField(requester: Requester, connectionId: string, input: ApiDto<'draftIssueField'>,
-    signal?: AbortSignal): Promise<ApiDto<'draftedIssueField'>> {
-    signal?.throwIfAborted();
-    const connection = identity.repositoryContext(connectionId, requester);
-    if (!connection) throw new ApiFailure('NOT_FOUND');
-    const access = identity.readGrant(connectionId, requester);
-    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-    let choices: FieldDraftContext['choices'] = {};
-    let title = input.title ?? '';
-    let body = input.body ?? '';
-    let labels = input.labels ?? [];
-    let assignees = input.assignees ?? [];
-    if (input.issueKey) {
-      const detail = await untilAborted(signal, () =>
-        repositories.issue(requester, connectionId, input.issueKey as string, { limit: '1' }));
-      signal?.throwIfAborted();
-      if (!detail.edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const requested = detail.edit.fields.find((field) =>
-        field.name === (input.field === 'description' ? 'description' : input.field));
-      if (!requested || requested.generation !== 'available') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      title = input.title ?? detail.issue.title;
-      body = input.body ?? detail.description.content;
-      const labelField = detail.edit.fields.find((field) => field.name === 'labels');
-      if (labelField?.name === 'labels') {
-        labels = input.labels ?? labelField.value;
-        choices = { ...choices, labels: labelField.options };
-      }
-      const assigneeField = detail.edit.fields.find((field) => field.name === 'assignees');
-      if (assigneeField?.name === 'assignees') {
-        assignees = input.assignees ?? assigneeField.value.map(({ id }) => id);
-        choices = { ...choices, assignees: assigneeField.options };
-      }
-    } else {
-      if (input.field === 'assignees' || (input.field === 'labels' && connection.provider !== 'github')) {
-        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      }
-      if (input.field === 'labels' && access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-      if (connection.provider === 'github' && input.field === 'labels') {
-        const options = await issueCreateOptions(requester, connectionId,
-          input.labelPage === undefined ? {} : { page: String(input.labelPage) }, signal);
-        choices = { labels: options.labels };
-      }
-    }
-    signal?.throwIfAborted();
-    return workItemFieldDrafter(requester, {
-      repoName: `${connection.target.scope}/${connection.target.name}`,
-      field: input.field, ...(input.prompt !== undefined && { prompt: input.prompt }),
-      title, body, labels, assignees, ...(Object.keys(choices).length > 0 && { choices }),
-    }, signal);
-  }
   function resolveOwnerRequester(): Requester | null {
     if (!db.open) return null;
     const managed = db.prepare<[], { provider: string; host: string; subject: string; registration_id: string }>(
@@ -993,14 +644,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       repositories: {
         connections: connectionsWithArtifacts,
         checkAccess,
-        issues(requester, id, query) {
-          const snapshot = repositories.issues(requester, id, query);
-          return snapshot.items === null ? snapshot : { ...snapshot, items: snapshot.items.map(withRuns(requester, id)) };
-        },
-        async issue(requester, id, key, query) {
-          const result = await repositories.issue(requester, id, key, query);
-          return { ...result, issue: withRuns(requester, id)(withTask(requester, id, key, result.issue)) };
-        },
+        issues: issuesModule.issues,
+        issue: issuesModule.issue,
         createIssue,
         issueCreateOptions,
         updateIssue: repositories.updateIssue,
@@ -1017,7 +662,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         recheckArtifactBranch: artifactsModule.recheckBranch,
         acknowledgeArtifactBranchDrift: artifactsModule.acknowledgeDrift,
         initializeArtifactBranch,
-        pullRequests: pullRequestsModule.pullRequests, closeIssue: disabled,
+        pullRequests: pullRequestsModule.pullRequests, closeIssue: issuesModule.closeIssue,
       },
       tasks: {
         ...taskReads, unlinkedSessions: unavailable, activeSessions, statistics,
