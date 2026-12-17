@@ -25,7 +25,7 @@ import {
   type JobContractDocument,
   type JobRunYamlDocument,
   type JobYamlDocument,
-} from '../../../../shared/jobs-schema.js';
+} from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { migrate } from '../../../core/persistence/migrations.js';
 import { createArtifactBranchStore } from '../branch-store.js';

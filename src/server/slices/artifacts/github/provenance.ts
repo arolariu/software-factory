@@ -4,7 +4,7 @@ import {
   JOB_YAML_MAX_BYTES,
   parseAndValidateJobArtifactFile,
   type JobYamlDocument,
-} from '../../../../shared/jobs-schema.js';
+} from '../../../../shared/slices/jobs/yaml-schema.js';
 import type { Requester } from '../../../../shared/core/types.js';
 import {
   compileBranchMetadataSchemaArtifact,

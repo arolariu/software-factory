@@ -5,7 +5,7 @@
   import type { McpServerPage } from '../../shared/slices/mcp-servers/schemas.js';
   import type { PluginPage } from '../../shared/slices/plugins/schemas.js';
   import type { SkillPage } from '../../shared/slices/skills/schemas.js';
-  import ActiveSessions from '../ActiveSessions.svelte';
+  import ActiveSessionsPage from '../slices/tasks/ActiveSessionsPage.svelte';
   import OverviewPage from '../slices/overview/OverviewPage.svelte';
   import { formatCreditsCompact, type RunsOverview } from '../runs/control-room-client.js';
   import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
@@ -107,7 +107,7 @@
   let PullRequestsPage = $state<typeof import('../slices/pull-requests/PullRequestsPage.svelte').default | null>(null);
   let InsightsPage = $state<typeof import('../insights/InsightsPage.svelte').default | null>(null);
   let InformationPage = $state<typeof import('../slices/information/InformationPage.svelte').default | null>(null);
-  let JobsPage = $state<typeof import('../jobs/JobsPage.svelte').default | null>(null);
+  let JobsPage = $state<typeof import('../slices/jobs/JobsPage.svelte').default | null>(null);
   let PluginsPage = $state<typeof import('../slices/plugins/PluginsPage.svelte').default | null>(null);
   let SettingsPage = $state<typeof import('../slices/settings/SettingsPage.svelte').default | null>(null);
   let AgentsPage = $state<typeof import('../slices/agents/AgentsPage.svelte').default | null>(null);
@@ -529,7 +529,7 @@
     if (route.page === 'pull-requests' && !PullRequestsPage) void import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
     if (route.page === 'insights' && !InsightsPage) void import('../insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
     if (route.page === 'information' && !InformationPage) void import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
-    if (route.page === 'jobs' && !JobsPage) void import('../jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
+    if (route.page === 'jobs' && !JobsPage) void import('../slices/jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
     if (route.page === 'plugins' && !PluginsPage) void import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
     if (route.page === 'settings' && !SettingsPage) void import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
     if (route.page === 'agents' && !AgentsPage) void import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
@@ -672,7 +672,7 @@
       {:else if route.page === 'workbench'}
         <WorkbenchPage />
       {:else if route.page === 'active-sessions'}
-        <ActiveSessions />
+        <ActiveSessionsPage />
       {:else if route.page === 'information'}
         {#if InformationPage}<InformationPage />{/if}
       {:else if route.page === 'jobs'}

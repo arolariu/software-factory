@@ -402,6 +402,74 @@ describe('scanArchitectureViolations', () => {
     expect(
       readFileSync(resolve(repoRoot, 'src/web/slices/issues/IssuesPage.svelte'), 'utf8').split(/\r?\n/).length,
     ).toBeLessThan(500);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/jobs/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/jobs/cron.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/jobs/yaml-schema.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/jobs/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/types.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/crud.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/sync.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/draft-publisher.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/runtimes/factory-managed.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/runtimes/github-managed.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/store/jobs-queries.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/store/executions-effects-queries.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/store/store.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/scheduler/slot-claims.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/scheduler/execution-runner.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/scheduler/recovery.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/scheduler/scheduler.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/jobs/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/model.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/JobsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/components/JobsRailPane.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/components/JobInstructionStudio.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/components/JobContractPane.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/components/JobOutputDrawer.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/components/BranchDriftDialog.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/jobs/components/JobRunEvidence.svelte'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/web/slices/jobs/JobsPage.svelte'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(500);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/tasks/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/tasks/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/reads.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/start.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/usage.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/outcomes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/supervised-launch.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-launch.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-session-link.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-task-status.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/github-cloud-admission.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/launch-preferences.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/trials/copilot-cloud-trial.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/trials/copilot-portal-trial.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/report-read.svelte.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/ActiveSessionsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/IssueTaskLaunch.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/jobs'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/http/job-routes.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/tasks'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/persistence/task-reads.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/persistence/task-start.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/persistence/task-usage.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/persistence/task-outcomes.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/jobs-cron.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/jobs-schema.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/api/job-schemas.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/jobs'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/ActiveSessions.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/IssueTaskLaunch.svelte'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/report-read.svelte.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/issue-updates.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/work-item-draft.ts'))).toBe(false);
@@ -488,6 +556,12 @@ describe('scanArchitectureViolations', () => {
         'src/shared/slices/issues',
         'src/server/slices/issues',
         'src/web/slices/issues',
+        'src/shared/slices/jobs',
+        'src/server/slices/jobs',
+        'src/web/slices/jobs',
+        'src/shared/slices/tasks',
+        'src/server/slices/tasks',
+        'src/web/slices/tasks',
       ],
     })).toEqual([]);
   });

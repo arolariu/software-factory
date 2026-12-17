@@ -214,8 +214,8 @@ mkdir -p -- "$stage"
 cp -R -- "$repo/dist" "$stage/"
 rm -f -- \
   "$stage/dist/server/slices/identity/copilot-access.js" \
-  "$stage/dist/server/tasks/copilot-cloud-trial.js" \
-  "$stage/dist/server/tasks/copilot-portal-trial.js" \
+  "$stage/dist/server/slices/tasks/trials/copilot-cloud-trial.js" \
+  "$stage/dist/server/slices/tasks/trials/copilot-portal-trial.js" \
   "$stage/dist/server/runs/proofs/prove-team-runs.js" \
   "$stage/dist/server/runs/proofs/proof-steps.js"
 cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"

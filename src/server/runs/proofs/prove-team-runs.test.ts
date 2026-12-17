@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inspectCatalogWithSdk } from '../../slices/identity/copilot-catalog.js';
-import type { CloudEvent } from '../../tasks/cloud-launch.js';
+import type { CloudEvent } from '../../slices/tasks/module.js';
 import { createGitHubRest } from '../github/rest.js';
 import type { ProofReceipt, TaskArtifact } from './proof-steps.js';
 import { agentTaskReader, runProofCli, sdkSessionTools, terminalIo } from './prove-team-runs.js';

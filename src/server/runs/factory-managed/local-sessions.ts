@@ -17,7 +17,7 @@ import {
 import { logEvent, type LogLevel } from '../../telemetry/logger.js';
 import { sanitizeAttributes } from '../../telemetry/sanitize.js';
 import type { RunStore } from '../../persistence/run-store.js';
-import { readCopilotUsage } from '../../persistence/task-usage.js';
+import { readCopilotUsage } from '../../slices/tasks/module.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import type {
   ActivityKind,

@@ -1,4 +1,4 @@
-import { JOB_RUN_YAML_MAX_BYTES } from '../../../../shared/jobs-schema.js';
+import { JOB_RUN_YAML_MAX_BYTES } from '../../../../shared/slices/jobs/yaml-schema.js';
 import {
   MAX_DRIFT_DIFF_FILES as SHARED_MAX_DRIFT_DIFF_FILES,
   MAX_DRIFT_PATCH_CHARS,

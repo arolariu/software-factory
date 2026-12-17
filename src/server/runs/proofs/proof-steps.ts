@@ -1,5 +1,5 @@
 import { ApiFailure } from '../../http/problems.js';
-import type { CloudEvent } from '../../tasks/cloud-launch.js';
+import type { CloudEvent } from '../../slices/tasks/module.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from '../checks.js';
 import { isCopilotLogin, linkEvidence } from '../evidence.js';
 import { followUp, implementerInstructions, marker, pieceIssueBody, plannerPrompt, reviewerPrompt } from '../instructions.js';

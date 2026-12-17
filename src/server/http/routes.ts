@@ -5,7 +5,6 @@ import Value from 'typebox/value';
 import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
 import { createSessionGuards } from '../core/http/guards.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../core/http/sse-registry.js';
-import { registerJobRoutes } from './job-routes.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import {
@@ -17,8 +16,10 @@ import {
 import { registerArtifactRoutes } from '../slices/artifacts/routes.js';
 import { registerIdentityRoutes } from '../slices/identity/routes.js';
 import { logDraftFailure, registerIssueRoutes } from '../slices/issues/routes.js';
+import { registerJobRoutes } from '../slices/jobs/routes.js';
 import { registerPullRequestRoutes } from '../slices/pull-requests/routes.js';
 import { registerRepositoryRoutes } from '../slices/repositories/routes.js';
+import { registerTaskRoutes } from '../slices/tasks/routes.js';
 
 export { logDraftFailure };
 
@@ -39,13 +40,6 @@ function validated<T>(schema: TSchema, output: unknown): T {
 
 function json(reply: FastifyReply, schema: TSchema, output: unknown) {
   return reply.send(validated(schema, output));
-}
-
-function accepted(reply: FastifyReply, kind: 'tasks' | 'operations', result: unknown) {
-  const body = validated<ApiDto<'taskAccepted'> | ApiDto<'operationAccepted'>>(
-    kind === 'tasks' ? s.taskAccepted : s.operationAccepted, result);
-  const id = 'taskId' in body ? body.taskId : body.operationId;
-  return reply.header('Location', `/api/${kind}/${encodeURIComponent(id)}`).code(202).send(body);
 }
 
 // A run command is accepted at the run it changes.
@@ -182,6 +176,50 @@ export function registerPortalRoutes(
     guards,
     publicOrigin: options?.publicOrigin,
   });
+  registerTaskRoutes(app, {
+    tasks: options
+      ? {
+          tasks: (principal, connectionId, query) =>
+            options.modules.tasks.tasks(principal, connectionId, query),
+          activeSessions: (principal) => options.modules.tasks.activeSessions(principal),
+          unlinkedSessions: (principal, query) =>
+            options.modules.tasks.unlinkedSessions(principal, query),
+          task: (principal, taskId) => options.modules.tasks.task(principal, taskId),
+          activity: (principal, taskId, query) =>
+            options.modules.tasks.activity(principal, taskId, query),
+          options: (principal, connectionId, query) =>
+            options.modules.tasks.options(principal, connectionId, query),
+          statistics: (principal) => options.modules.tasks.statistics(principal),
+          start: (principal, connectionId, body) =>
+            options.modules.tasks.start(principal, connectionId, body),
+          get cloudStatus() {
+            return options.modules.tasks.cloudStatus;
+          },
+          get recordCloudOutcome() {
+            return options.modules.tasks.recordCloudOutcome;
+          },
+          authorizeStart: (principal, connectionId, input) =>
+            options.modules.operations.authorizeEffect(principal, {
+              kind: 'start',
+              connectionId,
+              input,
+            }),
+          authorizeInput: (principal, taskId) =>
+            options.modules.operations.authorizeEffect(principal, {
+              kind: 'input',
+              taskId,
+            }),
+          input: (principal, taskId, body) => options.modules.operations.input(principal, taskId, body),
+          authorizeArchive: (principal, taskId) =>
+            options.modules.operations.authorizeEffect(principal, {
+              kind: 'archive',
+              taskId,
+            }),
+          archive: (principal, taskId) => options.modules.operations.archive(principal, taskId),
+        }
+      : undefined,
+    guards,
+  });
   function modules(): PortalModules {
     if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
     return options.modules;
@@ -250,20 +288,6 @@ export function registerPortalRoutes(
     });
   }
 
-  read('/api/connections/:id/tasks', { params: 'byId', querystring: 'taskQuery' }, 'tasks',
-    (m, p, r) => m.tasks.tasks(p, r.params.id, r.query));
-  read('/api/active-sessions', {}, 'activeSessions', (m, p) => m.tasks.activeSessions(p));
-  read('/api/unlinked-sessions', { querystring: 'paging' }, 'unlinkedSessions', (m, p, r) => m.tasks.unlinkedSessions(p, r.query));
-  read('/api/tasks/:id', { params: 'byId' }, 'task', (m, p, r) => m.tasks.task(p, r.params.id));
-  read('/api/tasks/:id/activity', { params: 'byId', querystring: 'paging' }, 'activity',
-    (m, p, r) => m.tasks.activity(p, r.params.id, r.query));
-  read('/api/tasks/:id/cloud-status', { params: 'byId' }, 'cloudTaskStatus', (m, p, r) => {
-    if (!m.tasks.cloudStatus) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return m.tasks.cloudStatus(p, r.params.id);
-  });
-  read('/api/connections/:id/task-options', { params: 'byId', querystring: 'optionsQuery' }, 'taskOptions',
-    (m, p, r) => m.tasks.options(p, r.params.id, r.query));
-  read('/api/statistics', {}, 'statistics', (m, p) => m.tasks.statistics(p));
   read('/api/connections/:id/run-options', { params: 'byId', querystring: 'runOptionsQuery' }, 'runOptions',
     (m, p, r) => runs(m).options(p, r.params.id, r.query));
   read('/api/connections/:id/runs', { params: 'byId', querystring: 'runQuery' }, 'runs',
@@ -566,26 +590,6 @@ export function registerPortalRoutes(
     return { principal, ports };
   }
 
-  route('POST', '/api/connections/:id/tasks', { params: 'byId', body: 'startTask' }, async (request, reply) => {
-    const connectionId = request.params.id;
-    const { principal, ports } = await command(request, { kind: 'start', connectionId, input: request.body });
-    return accepted(reply, 'tasks', await ports.tasks.start(principal, connectionId, request.body));
-  });
-  route('POST', '/api/tasks/:id/inputs', { params: 'byId', body: 'taskInput' }, async (request, reply) => {
-    const taskId = request.params.id;
-    const { principal, ports } = await command(request, { kind: 'input', taskId });
-    return accepted(reply, 'operations', await ports.operations.input(principal, taskId, request.body));
-  });
-  route('POST', '/api/tasks/:id/archive', { params: 'byId', body: 'confirmed' }, async (request, reply) => {
-    const taskId = request.params.id;
-    const { principal, ports } = await command(request, { kind: 'archive', taskId });
-    return accepted(reply, 'operations', await ports.operations.archive(principal, taskId));
-  });
-  route('POST', '/api/tasks/:id/record-cloud-outcome', { params: 'byId', body: 'recordCloudOutcome' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    if (!ports.tasks.recordCloudOutcome) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.recordedCloudOutcome, await ports.tasks.recordCloudOutcome(principal, request.params.id, request.body));
-  });
   route('POST', '/api/connections/:id/runs', { params: 'byId', body: 'startRun' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     const result = await runs(ports).start(principal, request.params.id, request.body);
@@ -637,12 +641,8 @@ export function registerPortalRoutes(
     return json(reply, s.runDefaults, await runs(ports).saveDefaults(principal, request.body));
   });
 
-  registerJobRoutes(app, () => modules().jobs, {
-    read: requester,
-    async write(request) {
-      const principal = await requester(request);
-      await verifyUnsafe(request);
-      return principal;
-    },
+  registerJobRoutes(app, {
+    jobs: () => modules().jobs,
+    guards,
   });
 }

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
-import type { CloudEvent } from '../../tasks/cloud-launch.js';
+import type { CloudEvent } from '../../slices/tasks/module.js';
 import { classifyChecks } from '../checks.js';
 import { createFakePorts, type FakePull, type FakeSession, type FakeState } from '../fake-ports.js';
 import type { AgentTask, SessionUsage } from '../types.js';

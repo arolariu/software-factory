@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { ApiDto } from '../../../shared/api/schemas.js';
-  import IssueTaskLaunch, { type StartAttempt } from '../../IssueTaskLaunch.svelte';
+  import IssueTaskLaunch, { type StartAttempt } from '../tasks/IssueTaskLaunch.svelte';
   import ActiveRuns from '../../runs/ActiveRuns.svelte';
   import { reasonText } from '../../runs/labels.js';
   import RunLaunch from '../../runs/RunLaunch.svelte';

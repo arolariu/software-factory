@@ -3,7 +3,7 @@ import type { Requester } from '../../../../shared/core/types.js';
 import {
   JOB_RUN_YAML_MAX_BYTES,
   validateJobArtifactFile,
-} from '../../../../shared/jobs-schema.js';
+} from '../../../../shared/slices/jobs/yaml-schema.js';
 import {
   MAX_DRIFT_PATH_LENGTH,
   MAX_DRIFT_VALIDATION_ERROR_LENGTH,

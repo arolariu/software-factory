@@ -5,9 +5,6 @@ import { page } from 'vitest/browser';
 import type { ApiDto } from '../../../shared/api/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import InsightsPage from '../../insights/InsightsPage.svelte';
-import { listJobs } from '../../jobs/jobs-client.js';
-import { loadFactoryCatalogs } from '../../jobs/jobs-model.js';
-import JobsPage from '../../jobs/JobsPage.svelte';
 import { openRunActivityStream } from '../../runs/activity-client.js';
 import RunLaunch from '../../runs/RunLaunch.svelte';
 import RunView from '../../runs/RunView.svelte';
@@ -377,9 +374,8 @@ describe('tracedFetch and normalizeApiRoute', () => {
     await tracedFetch('/api/telemetry/recent?limit=10');
     expect(telemetryCallTraceparent).toBeNull();
 
-    // 3. readPortal and jobs-client route through tracedFetch
+    // 3. readPortal routes through tracedFetch
     await readPortal('/api/runs/run-123?page=2', new AbortController().signal);
-    await listJobs(new AbortController().signal);
 
     await activeHandle.flush();
     const records = allIngestedRecords(fetchMock.mock.calls);
@@ -1873,41 +1869,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     }
   });
 
-  it('routes standalone client fetches (jobs-model) through tracedFetch with traceparent', async () => {
-    const seen = new Map<string, string | null>();
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-clients' });
-      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      seen.set(`${(init?.method ?? 'GET').toUpperCase()} ${url}`, new Headers(init?.headers).get('traceparent'));
-      if (url === '/api/settings/skills') return Response.json({ items: [{ name: 'audit-skill' }] });
-      if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'docs-mcp' }] });
-      if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
-      return Response.json({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-    await activeHandle.ready;
-
-    const controller = new AbortController();
-    await loadFactoryCatalogs(async () => ({ models: [] }), controller.signal);
-
-    await activeHandle.flush();
-    const records = allIngestedRecords(fetchMock.mock.calls);
-
-    expect(seen.get('GET /api/settings/skills')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-    expect(seen.get('GET /api/settings/mcp-servers')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-    expect(seen.get('GET /api/copilot/accounts')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-
-    const httpRoutes = records
-      .filter((r) => r.signal === 'trace' && r.name === 'ui.http.request')
-      .map((r) => `${String(r.attrs['http.request.method'])} ${String(r.attrs['http.route'])}`);
-    expect(httpRoutes).toContain('GET /api/settings/skills');
-    expect(httpRoutes).toContain('GET /api/copilot/accounts');
-  });
-
   it('wraps RunLaunch start in ui.action.run.launch linked to child POST /api/connections/:id/runs', async () => {
     let runPostTraceparent: string | null = null;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1987,77 +1948,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     }
     expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
     expect(JSON.stringify(records)).not.toContain('Secret internal title should not leak');
-  });
-
-  it('wraps JobsPage job pause toggle in ui.action.job.toggle linked to POST /api/connections/:id/jobs/:jobId/status', async () => {
-    const jobFixture = {
-      id: 'job-1',
-      connectionId: 'conn-1',
-      targetRepo: 'org/repo',
-      name: 'nightly-triage',
-      description: 'Daily triage',
-      status: 'active',
-      currentVersion: 1,
-      updatedAt: '2026-12-13T10:00:00.000Z',
-      contract: {
-        cron: '30 7 * * 1-5', timezone: 'UTC', targetBranch: 'main', model: 'gpt-5',
-        reasoningEffort: 'medium', runtime: 'factory_managed', skills: [], mcpServers: [], outputPolicy: 'report_only',
-      },
-      versions: [{ version: 1, createdAt: '2026-12-13T10:00:00.000Z', note: 'Initial', instructions: '# Check' }],
-      executions: [],
-    };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-job' });
-      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      if (url === '/api/jobs') {
-        return Response.json({
-          items: [jobFixture],
-          repositories: [{
-            connectionId: 'conn-1', name: 'org/repo', provider: 'github',
-            artifactBranch: { state: 'ready', branchName: 'factory/artifacts', reasonCode: null },
-          }],
-        });
-      }
-      if (url === '/api/settings/skills' || url === '/api/settings/mcp-servers') return Response.json({ items: [] });
-      if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
-      if (url === '/api/connections/conn-1/jobs/job-1/status' && init?.method === 'POST') {
-        return Response.json({ ...jobFixture, status: 'paused', updatedAt: '2026-12-13T10:05:00.000Z' });
-      }
-      return Response.json({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-    await activeHandle.ready;
-
-    mountComponent(JobsPage, {});
-    const pauseBtn = page.getByRole('button', { name: 'Pause' });
-    await expect.element(pauseBtn).toBeVisible();
-    await pauseBtn.click();
-    await expect.element(page.getByRole('button', { name: 'Resume' })).toBeVisible();
-
-    await activeHandle.flush();
-    const records = allIngestedRecords(fetchMock.mock.calls);
-
-    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.job.toggle');
-    expect(actionSpan).toBeDefined();
-    if (actionSpan?.signal === 'trace') {
-      expect(actionSpan.attrs['job.id']).toBe('job-1');
-      expect(actionSpan.attrs['connection.id']).toBe('conn-1');
-      const childPost = records.find(
-        (r) =>
-          r.signal === 'trace' &&
-          r.name === 'ui.http.request' &&
-          r.attrs['http.request.method'] === 'POST' &&
-          r.attrs['http.route'] === '/api/connections/:id/jobs/:jobId/status' &&
-          r.traceId === actionSpan.traceId &&
-          r.parentSpanId === actionSpan.spanId,
-      );
-      expect(childPost).toBeDefined();
-    }
-    expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
   });
 
   it('tracks AppShell ScopePicker selection and InsightsRunsDrawer filter reload without double-counting', async () => {

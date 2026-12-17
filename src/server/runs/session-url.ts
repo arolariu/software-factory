@@ -1,4 +1,4 @@
-import { verifiedCloudSessionUrl } from '../tasks/cloud-session-link.js';
+import { verifiedCloudSessionUrl } from '../slices/tasks/module.js';
 import type { RunRecord, SessionRecord } from './types.js';
 
 const githubRoot = 'https://github.com/';

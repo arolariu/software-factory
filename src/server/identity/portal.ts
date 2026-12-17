@@ -31,18 +31,17 @@ import {
   type RepositoryAccess,
   type RepositoryAutoSyncPolicy,
 } from '../slices/repositories/module.js';
-import { createTaskReads } from '../persistence/task-reads.js';
 import { createCopilotCatalog, type CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import { appendVisualEvidenceBonus } from './visual-evidence-policy.js';
-import { createSupervisedLaunch, type LaunchRuntime } from '../tasks/supervised-launch.js';
-import { createGitHubCloudAdmission, type TrialTarget } from '../tasks/github-cloud-admission.js';
-import { probeCloudTaskWithSdk } from '../tasks/cloud-launch.js';
-import { createTaskUsage } from '../persistence/task-usage.js';
-import { readCloudTaskEvidence } from '../tasks/cloud-task-status.js';
-import { createTaskOutcomes } from '../persistence/task-outcomes.js';
+import {
+  createTasksModule,
+  probeCloudTaskWithSdk,
+  type LaunchRuntime,
+  type TrialTarget,
+} from '../slices/tasks/module.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
 import type { RunRecord } from '../runs/types.js';
-import { createJobsModule } from '../jobs/module.js';
+import { createJobsModule } from '../slices/jobs/module.js';
 import { createGitHubPort } from '../runs/github/github-port.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { logEvent } from '../telemetry/logger.js';
@@ -229,10 +228,6 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   const pullRequestsModule = createPullRequestsModule({
     readPullRequests: repositories.pullRequests,
   });
-  const taskReads = createTaskReads(db, cursorKey, identity.readGrant);
-  const trialTarget = launch && 'approvedTarget' in launch ? launch.approvedTarget : undefined;
-  const taskUsage = trialTarget && createTaskUsage(db, identity.readGrant);
-  const taskOutcomes = createTaskOutcomes(db);
   const catalog = inspectCopilot && createCopilotCatalog(identity.readCopilotToken, inspectCopilot);
   async function verifyOwnershipBeforeWrite(run: RunRecord, signal?: AbortSignal): Promise<'owned' | 'stepped_down' | 'unverified'> {
     signal?.throwIfAborted();
@@ -309,27 +304,42 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     ...(runs.workspacesRoot && { workspacesRoot: runs.workspacesRoot }),
     visualUploader: artifactsModule.visualUploader,
   });
-  const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
-    resolveConnection: identity.repositoryContext,
-    resolveAccount: identity.copilotLaunchAccount,
-    async verify(connection, account, requester) {
-      const registration = setup.registry.registration('github.com', 'copilot');
-      const token = await identity.readCopilotToken(account.id, requester);
-      const [copilot] = await Promise.all([
-        transport.verifyIdentity(registration, { accessToken: token, refreshToken: null, expiresAt: null }, connection.target),
-        verifyConnection(connection, requester),
-      ]);
-      const { host, scope, name } = connection.target;
-      const matchingUrl = `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
-      if (copilot.subject !== account.subject || copilot.repo?.id !== connection.repositoryId ||
-        copilot.repo.scope !== connection.scope || copilot.repo.url !== matchingUrl) throw new ApiFailure('ACCESS_UNVERIFIED');
-      return { token, login: scope };
-    },
-    async issue(id, key, requester) { return (await repositories.issue(requester, id, key, { limit: '1' })).issue; },
-    probe: launch.probe ?? probeCloudTaskWithSdk,
-    ...(catalog && { async models(requester: Requester, accountId: string) { return (await catalog(requester, accountId)).models; } }),
-  }) : launch;
-  const launcher = launchRuntime && createSupervisedLaunch(db, launchRuntime, identity.readGrant);
+  const tasksModule = createTasksModule({
+    db,
+    cursorKey,
+    identity,
+    fetcher: request,
+    resolveRuns: () => teamRuns,
+    ...(launch && {
+      launch: 'approvedTarget' in launch
+        ? {
+            approvedTarget: launch.approvedTarget,
+            ...(launch.probe && { probe: launch.probe }),
+            async verify(connection, account, requester) {
+              const registration = setup.registry.registration('github.com', 'copilot');
+              const token = await identity.readCopilotToken(account.id, requester);
+              const [copilot] = await Promise.all([
+                transport.verifyIdentity(registration, { accessToken: token, refreshToken: null, expiresAt: null }, connection.target),
+                verifyConnection(connection, requester),
+              ]);
+              const { host, scope, name } = connection.target;
+              const matchingUrl = `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
+              if (copilot.subject !== account.subject || copilot.repo?.id !== connection.repositoryId ||
+                copilot.repo.scope !== connection.scope || copilot.repo.url !== matchingUrl) throw new ApiFailure('ACCESS_UNVERIFIED');
+              return { token, login: scope };
+            },
+            async issue(id, key, requester) {
+              return (await repositories.issue(requester, id, key, { limit: '1' })).issue;
+            },
+            ...(catalog && {
+              async models(requester: Requester, accountId: string) {
+                return (await catalog(requester, accountId)).models;
+              },
+            }),
+          }
+        : launch,
+    }),
+  });
   let timer: ReturnType<typeof setInterval> | undefined;
   let jobsTimer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> | undefined;
@@ -393,86 +403,10 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     pendingArtifactInits.add(task);
     void task.finally(() => { pendingArtifactInits.delete(task); });
   }
-  const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };
   const disabled = () => { throw new ApiFailure('CAPABILITY_UNAVAILABLE'); };
-  function cloudContext(requester: Requester, taskId: string) {
-    const { sessionUrl } = taskReads.task(requester, taskId);
-    const binding = taskUsage?.target(requester, taskId);
-    if (!sessionUrl || !binding || !trialTarget) return undefined;
-    const connection = identity.repositoryContext(binding.connectionId, requester);
-    const account = identity.copilotLaunchAccount(requester, binding.copilotAccountId);
-    if (!connection || connection.repositoryId !== trialTarget.repoId || connection.scope !== trialTarget.ownerId ||
-      account?.identityId !== connection.identityId || account.subject !== trialTarget.ownerId) return undefined;
-    return { binding, credentialVersion: account.credentialVersion, target: {
-      sessionId: binding.sessionId, sessionUrl, owner: connection.target.scope, repository: connection.target.name,
-      repositoryId: trialTarget.repoId, ownerId: trialTarget.ownerId,
-    } };
-  }
-  async function cloudEvidence(requester: Requester, taskId: string) {
-    const scoped = cloudContext(requester, taskId);
-    if (!scoped) return undefined;
-    const grantId = scoped.binding.copilotAccountId;
-    const token = await identity.readCopilotToken(grantId, requester).catch(() => undefined);
-    if (!token) return undefined;
-    const evidence = await readCloudTaskEvidence(scoped.target, token, request);
-    if (JSON.stringify(cloudContext(requester, taskId)) !== JSON.stringify(scoped)) return undefined;
-    return { ...evidence, scoped };
-  }
-  async function cloudStatus(requester: Requester, taskId: string): Promise<ApiDto<'cloudTaskStatus'>> {
-    const evidence = await cloudEvidence(requester, taskId);
-    if (!evidence) return { state: null };
-    return { ...evidence.status, ...(evidence.outcome && { recordableOutcome: evidence.outcome.state }) };
-  }
-  async function recordCloudOutcome(requester: Requester, taskId: string, input: ApiDto<'recordCloudOutcome'>): Promise<ApiDto<'recordedCloudOutcome'>> {
-    const evidence = await cloudEvidence(requester, taskId);
-    if (!evidence?.outcome || evidence.outcome.state !== input.expectedState) throw new ApiFailure('TASK_OUTCOME_UNVERIFIED');
-    const { outcome } = evidence;
-    return db.transaction(() => {
-      if (JSON.stringify(cloudContext(requester, taskId)) !== JSON.stringify(evidence.scoped)) {
-        throw new ApiFailure('TASK_OUTCOME_UNVERIFIED');
-      }
-      return taskOutcomes(taskId, outcome, Date.now());
-    }).immediate();
-  }
-  function taskOptions(requester: Requester, id: string, query: ApiDto<'optionsQuery'>) {
-    const describe = launchRuntime?.describe;
-    if (!describe) return unavailable();
-    const connection = identity.repositoryContext(id, requester);
-    if (!connection) throw new ApiFailure('NOT_FOUND');
-    if (connection.provider !== 'github' || connection.target.host !== 'github.com') return disabled();
-    const access = identity.readGrant(id, requester);
-    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-    if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-    return describe(requester, id, query);
-  }
   // Names each issue's nonterminal run wherever team runs are served, and keeps Start run from an issue that has one.
   function withRuns(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {
     return teamRuns?.issueRows(requester, connectionId) ?? ((row) => row);
-  }
-  // An open GitHub issue offers the trial's task launch, and names its task, wherever the trial launches tasks.
-  function withTask(requester: Requester, connectionId: string, key: string, issue: IssueRow): IssueRow {
-    if (!launchRuntime?.describe || issue.state !== 'open') return issue;
-    const connection = identity.repositoryContext(connectionId, requester);
-    if (connection?.provider !== 'github' || connection.target.host !== 'github.com') return issue;
-    const association = taskReads.issueTask(requester, connectionId, key);
-    const launch = association.busy ? { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' }
-      : taskOptions(requester, connectionId, {}).launch;
-    return { ...issue, taskId: association.taskId, launch };
-  }
-  // Run sessions join the task sessions, and name any repository the task summary leaves out.
-  function activeSessions(requester: Requester): ApiDto<'activeSessions'> {
-    const summary = taskReads.activeSessions(requester);
-    if (!teamRuns) return summary;
-    const sessions = teamRuns.activeSessions(requester);
-    const known = new Set(summary.repositories.map(({ id }) => id));
-    const missing = identity.connections(requester).items
-      .filter(({ repoId }) => !known.has(repoId) && sessions.some((session) => session.repoId === repoId))
-      .map(({ repoId: id, name, provider }) => ({ id, name, provider }));
-    return { ...summary, repositories: [...summary.repositories, ...missing], sessions: [...summary.sessions, ...sessions] };
-  }
-  function statistics(requester: Requester): ApiDto<'statistics'> {
-    const tasks = taskReads.statistics(requester);
-    return teamRuns ? { ...tasks, runs: teamRuns.statistics(requester) } : tasks;
   }
 
   const issuesModule = createIssuesModule({
@@ -497,7 +431,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     draftWorkItemField,
     decorateIssueRow: (requester, connectionId, row) => withRuns(requester, connectionId)(row),
     decorateIssueDetailRow: (requester, connectionId, key, row) =>
-      withTask(requester, connectionId, key, row),
+      tasksModule.decorateIssueDetailRow(requester, connectionId, key, row),
     closeIssue: disabled,
   });
   const {
@@ -664,21 +598,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         initializeArtifactBranch,
         pullRequests: pullRequestsModule.pullRequests, closeIssue: issuesModule.closeIssue,
       },
-      tasks: {
-        ...taskReads, unlinkedSessions: unavailable, activeSessions, statistics,
-        task(requester, id) {
-          const task = taskReads.task(requester, id);
-          return trialTarget && task.sessionUrl ? { ...task, cloudStatusAvailable: true as const } : task;
-        },
-        ...(trialTarget && { cloudStatus, recordCloudOutcome }),
-        activity: unavailable,
-        options(requester, id, query) {
-          const base = taskOptions(requester, id, query);
-          return query.includeModels === '1' && launchRuntime?.modelOptions
-            ? launchRuntime.modelOptions(requester, id, query) : base;
-        },
-        start: launcher?.reserve ?? disabled,
-      },
+      tasks: tasksModule.port,
       operations: {
         // A run command's operation is the runs module's; every other operation is a repository's.
         read: (requester, id) => teamRuns?.operation(requester, id) ?? repositoriesModule.read(requester, id),
@@ -689,7 +609,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           if (!('connectionId' in effect) || !identity.connections(requester).items.some(({ id }) => id === effect.connectionId)) {
             throw new ApiFailure('NOT_FOUND');
           }
-          if (effect.kind === 'start' && launcher) return;
+          if (effect.kind === 'start' && tasksModule.hasLauncher) return;
           disabled();
         },
       },
@@ -708,7 +628,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       if (timer || worker.signal.aborted) return;
       factoryInstance.get();
       repositories.recoverInterrupted();
-      launcher?.recoverInterrupted();
+      tasksModule.recoverInterrupted();
       teamRuns?.recoverInterrupted();
       try {
         metadataSync.enqueueWorkItemBackfill();
@@ -743,8 +663,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         }).unref();
       }
       timer = setInterval(() => {
-        if (launcher && !launching) {
-          launching = workerSignal.run(worker.signal, () => launcher.runNext(worker.signal))
+        if (tasksModule.hasLauncher && !launching) {
+          launching = workerSignal.run(worker.signal, () => tasksModule.runNext(worker.signal)!)
             .catch(() => { recordSafeFailure('SUPERVISED_TASK_WORKER_FAILED'); })
             .finally(() => { launching = undefined; });
         }

@@ -9,7 +9,7 @@ import { buildApp } from '../build-app.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { createArtifactVisualUploader, createConfiguredPortal, openIdentityPortal } from './portal.js';
-import type { StartClaim } from '../persistence/task-start.js';
+import { cloudTrialOrigin, type StartClaim } from '../slices/tasks/module.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { openCredentialVault } from '../slices/identity/credentials.js';
 import { createRegistry } from '../slices/identity/github-hosts.js';
@@ -21,7 +21,6 @@ import { createArtifactEffectStore } from '../slices/artifacts/module.js';
 import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
 import { getBranchMetadataSchemaArtifacts } from '../../shared/branch-metadata.js';
 import type { Plan } from '../runs/types.js';
-import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,

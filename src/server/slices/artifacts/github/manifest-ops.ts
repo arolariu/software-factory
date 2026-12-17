@@ -5,7 +5,7 @@ import {
   parseAndValidateJobArtifactFile,
   validateJobTreeIntegrity,
   type JobArtifactDocument,
-} from '../../../../shared/jobs-schema.js';
+} from '../../../../shared/slices/jobs/yaml-schema.js';
 import {
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,

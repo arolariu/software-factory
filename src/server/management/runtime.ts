@@ -35,7 +35,7 @@ import {
   OwnerAppError,
 } from '../slices/settings/module.js';
 import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
-import type { TrialTarget } from '../tasks/github-cloud-admission.js';
+import type { TrialTarget } from '../slices/tasks/module.js';
 import {
   defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
 } from '../slices/repositories/sync.js';

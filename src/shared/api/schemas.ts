@@ -11,7 +11,6 @@ import {
   ApiProblemSchema,
   at,
   availability,
-  availablePage,
   BuildSchema,
   ByIdParams,
   ByKeyParams,
@@ -42,7 +41,25 @@ import {
   SetJobStatusRequest,
   TriggerJobRunRequest,
   UpdateJobContractRequest,
-} from './job-schemas.js';
+} from '../slices/jobs/schemas.js';
+import {
+  ActiveSessionsResponse,
+  CloudTaskStatusResponse,
+  RecordCloudOutcomeRequest,
+  RecordedCloudOutcomeResponse,
+  StartTaskRequest,
+  StatisticsResponse,
+  TaskAcceptedResponse,
+  TaskActivityResponse,
+  TaskDetailResponse,
+  TaskInputRequest,
+  TaskOptionsQuery,
+  TaskOptionsResponse,
+  TaskQuery,
+  TasksResponse,
+  UnlinkedSessionsResponse,
+  WithheldRepositorySchema,
+} from '../slices/tasks/schemas.js';
 import {
   AuthorizationIntentSchema,
   AuthorizationStartedResponse,
@@ -94,7 +111,8 @@ export { ArtifactBranchStatus, NullableArtifactBranchStatus } from '../slices/ar
 export * from '../slices/issues/schemas.js';
 export * from '../slices/pull-requests/schemas.js';
 export * from '../slices/repositories/schemas.js';
-export * from './job-schemas.js';
+export * from '../slices/jobs/schemas.js';
+export * from '../slices/tasks/schemas.js';
 
 const object = strictObject;
 const text = Type.String();
@@ -102,15 +120,6 @@ const nonempty = Type.String({ minLength: 1 });
 const count = Type.Integer({ minimum: 0 });
 const credits = Type.Number({ minimum: 0 });
 const provider = names('github', 'azure_devops');
-const runtime = names('github_cloud', 'ado_worktree');
-const runningStates = ['queued', 'starting', 'running', 'waiting_input', 'publishing', 'stopping', 'needs_auth', 'needs_recovery'] as const;
-const sessionState = names(...runningStates, 'unverified');
-const taskState = names(...runningStates, 'completed', 'stopped', 'failed');
-const taskFields = { taskId: id, repoId: id, workItemKey: id, title: nullable(text), issueUrl: nullable(url) };
-const task = object({ ...taskFields, state: taskState });
-const usage = object({ measured: nullable(credits), unmeasuredTasks: count });
-const outcomes = { activeTasks: count, completed: count, stopped: count, failed: count, draftPrs: count, credits: usage };
-const terminalTaskState = names('completed', 'stopped', 'failed');
 const workMode = names('github_managed', 'factory_managed', 'byoc');
 const uuid = Type.String({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
 const byocRunnerOption = object({
@@ -226,10 +235,6 @@ const controlRoomRun = object({
   ownership: Type.Optional(runOwnership),
 });
 const sessionRole = names('planner', 'implementer', 'reviewer', 'resolver');
-const sessionOwner = Type.Union([
-  object({ kind: Type.Literal('task'), taskId: id }),
-  object({ kind: Type.Literal('run'), runId: id, pieceId: nullable(id), role: sessionRole }),
-]);
 const runDefaultsBody = object({
   workMode: nullable(workMode), plannerModel: nullable(modelName), implementerModel: nullable(modelName), reviewerModel: nullable(modelName),
   mergerModel: Type.Optional(nullable(modelName)),
@@ -355,7 +360,7 @@ const insightsRun = object({
   stageCredits: Type.Optional(Type.Array(insightsStageCredit)),
 });
 // A repository a cross-repository read leaves out because its access is unchecked.
-const withheld = object({ id, connectionId: id, name: nonempty, provider });
+const withheld = WithheldRepositorySchema;
 const gitSha = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
 const pullFileDigest = Type.String({ pattern: '^[0-9a-f]{64}$' });
 const pullFileContent = Type.Union([
@@ -484,8 +489,8 @@ export const ApiSchemas = {
   issueDetailQuery: IssueDetailQuery,
   issueCreateOptionsQuery: IssueCreateOptionsQuery,
   prQuery: PullRequestsQuery,
-  taskQuery: object({ state: Type.Literal('active'), ...pagination }),
-  optionsQuery: object({ copilotAccountId: Type.Optional(id), includeModels: Type.Optional(Type.Literal('1')) }),
+  taskQuery: TaskQuery,
+  optionsQuery: TaskOptionsQuery,
   callbackQuery: CallbackQuery,
   health: HealthSchema,
   build: BuildSchema,
@@ -504,62 +509,18 @@ export const ApiSchemas = {
   issue: IssueDetailResponse,
   pullRequests: PullRequestsResponse,
   operation: OperationResponse,
-  tasks: page(task),
-  activeSessions: object({
-    repositories: Type.Array(object({ id, name: nonempty, provider })),
-    unchecked: Type.Array(withheld),
-    // A run session names its piece's sub-issue, or the parent issue for the planner. A run's row also names its connection,
-    // where the portal shows the run.
-    sessions: Type.Array(object({
-      sessionId: id, owner: sessionOwner, repoId: id, workItemKey: id, title: nullable(text), issueUrl: nullable(url), state: sessionState,
-      blocker: nullable(names('repo_auth', 'copilot_auth', 'recovery', 'plan_approval', 'checks_approval', 'deployment_approval',
-        'agent_waiting')),
-      connectionId: Type.Optional(id),
-    })),
-  }),
-  unlinkedSessions: availablePage(object({ id, runtimeKind: runtime, title: nullable(text), url: nullable(url) })),
-  task: object({
-    task, sessionState: nullable(sessionState), observedAt: nullable(at),
-    sessionUrl: Type.Optional(url),
-    cloudStatusAvailable: Type.Optional(Type.Literal(true)),
-    sdkUsage: Type.Optional(object({ observedAt: at, nanoAiu: nullable(count), premiumRequests: nullable(credits) })),
-    pendingQuestion: nullable(object({ id, text })),
-    actions: object({ context: availability, answer: availability, archive: availability }),
-    draftPrUrl: nullable(url),
-  }),
-  cloudTaskStatus: object({
-    state: nullable(names('queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled')),
-    usage: Type.Optional(object({ unit: names('ai_credits', 'premium_requests'), amount: credits })),
-    recordableOutcome: Type.Optional(terminalTaskState),
-  }),
-  recordCloudOutcome: object({ expectedState: terminalTaskState }),
-  recordedCloudOutcome: object({ state: terminalTaskState }),
-  activity: availablePage(object({ id, at, kind: id, summary: text })),
-  taskOptions: object({
-    copilotAccountId: nullable(id), launch: availability, featureBranch: availability,
-    modelPicker: Type.Optional(Type.Literal(true)),
-    models: object({
-      availability, items: Type.Array(object({ id, name: text, supportedEfforts: Type.Array(nonempty) })),
-    }),
-  }),
-  statistics: object({
-    ...outcomes, repositories: Type.Array(object({ repoId: id, name: nonempty, ...outcomes })), unchecked: Type.Array(withheld),
-    weekly: Type.Array(object({
-      weekStart: Type.String({ format: 'date' }), completed: nullable(count), credits: nullable(credits),
-    })),
-    runs: Type.Optional(object({ active: count, completed: count, deliveredPrs: count, usage: runUsage })),
-  }),
-  startTask: object({
-    startRequestId: id, workItemKey: id, copilotAccountId: id,
-    overrides: Type.Optional(object({
-      model: Type.Optional(nonempty), reasoningEffort: Type.Optional(nonempty),
-      featureBranch: Type.Optional(nonempty), extraInstructions: Type.Optional(text),
-    })),
-  }),
-  taskInput: Type.Union([
-    object({ requestId: id, kind: Type.Literal('context'), text: nonempty }),
-    object({ requestId: id, kind: Type.Literal('answer'), questionId: id, text: nonempty }),
-  ]),
+  tasks: TasksResponse,
+  activeSessions: ActiveSessionsResponse,
+  unlinkedSessions: UnlinkedSessionsResponse,
+  task: TaskDetailResponse,
+  cloudTaskStatus: CloudTaskStatusResponse,
+  recordCloudOutcome: RecordCloudOutcomeRequest,
+  recordedCloudOutcome: RecordedCloudOutcomeResponse,
+  activity: TaskActivityResponse,
+  taskOptions: TaskOptionsResponse,
+  statistics: StatisticsResponse,
+  startTask: StartTaskRequest,
+  taskInput: TaskInputRequest,
   confirmed: ConfirmedRequest,
   closeIssue: CloseIssueRequest,
   createIssue: CreateIssueRequest,
@@ -571,7 +532,7 @@ export const ApiSchemas = {
   draftedIssueField: DraftedIssueFieldResponse,
   issueCreated: IssueCreatedResponse,
   issueUpdated: IssueUpdatedResponse,
-  taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
+  taskAccepted: TaskAcceptedResponse,
   operationAccepted: OperationAcceptedResponse,
   issueClosed: IssueClosedResponse,
   runOptionsQuery: object({ copilotAccountId: Type.Optional(id) }),
@@ -864,5 +825,3 @@ export const ApiSchemas = {
 } as const;
 
 export type ApiDto<K extends keyof typeof ApiSchemas> = Static<(typeof ApiSchemas)[K]>;
-export type ActiveSessionSummary = ApiDto<'activeSessions'>;
-export type StartTask = ApiDto<'startTask'>;

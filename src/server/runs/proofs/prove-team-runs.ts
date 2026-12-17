@@ -9,7 +9,7 @@ import { authorizeCopilotCheck } from '../../slices/identity/copilot-access.js';
 import { inspectCatalogWithSdk } from '../../slices/identity/copilot-catalog.js';
 import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../../core/copilot/runtime.js';
 import { createGitHubDeviceFlow, githubDeviceApproval } from '../../slices/identity/device-flow.js';
-import type { CloudEvent } from '../../tasks/cloud-launch.js';
+import type { CloudEvent } from '../../slices/tasks/module.js';
 import { createAgentTasks } from '../github/agent-tasks.js';
 import { createGitHubPort } from '../github/github-port.js';
 import { createGitHubRest, payload, type GitHubRest } from '../github/rest.js';

@@ -43,7 +43,7 @@ import {
   rebindManagedOwner,
 } from './slices/settings/module.js';
 import { parseRepositoryAutoSyncPolicy } from './slices/repositories/sync.js';
-import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
+import { cloudTrialOrigin, type TrialTarget } from './slices/tasks/module.js';
 
 await backendTelemetryReady;
 
