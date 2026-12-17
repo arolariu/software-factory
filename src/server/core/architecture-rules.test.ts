@@ -448,7 +448,10 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssueEditDialog.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/AiAssistance.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/ChoicePicker.svelte'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/WorkPages.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssuesComposer.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssuesQueue.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssuesSyncAndLaunch.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/PullRequestsQueue.test.ts'))).toBe(true);
     expect(
       readFileSync(resolve(repoRoot, 'src/web/slices/issues/IssuesPage.svelte'), 'utf8').split(/\r?\n/).length,
     ).toBeLessThan(500);

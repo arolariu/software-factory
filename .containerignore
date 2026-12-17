@@ -168,6 +168,10 @@ src/server/core/telemetry/exporters/**
 src/server/slices/**
 !src/server/slices/agents/
 src/server/slices/agents/**
+!src/server/slices/agents/agent-merge-scripts-a.test.ts
+!src/server/slices/agents/agent-merge-scripts-b.test.ts
+!src/server/slices/agents/agent-scope-scripts.test.ts
+!src/server/slices/agents/agent-scripts.test-helper.ts
 !src/server/slices/agents/agent-scripts.test.ts
 !src/server/slices/agents/builtins.test.ts
 !src/server/slices/agents/builtins.ts
@@ -974,11 +978,14 @@ src/web/slices/issues/**
 !src/web/slices/issues/constants.ts
 !src/web/slices/issues/IssueEditDialog.svelte
 !src/web/slices/issues/IssueEditDialog.test.ts
+!src/web/slices/issues/IssuesComposer.test.ts
 !src/web/slices/issues/IssuesPage.svelte
+!src/web/slices/issues/IssuesQueue.test.ts
+!src/web/slices/issues/IssuesSyncAndLaunch.test.ts
 !src/web/slices/issues/model.test.ts
 !src/web/slices/issues/model.ts
 !src/web/slices/issues/types.ts
-!src/web/slices/issues/WorkPages.test.ts
+!src/web/slices/issues/work-pages.test-helper.ts
 !src/web/slices/issues/components/
 src/web/slices/issues/components/**
 !src/web/slices/issues/components/AttachmentStrip.svelte
@@ -1040,6 +1047,7 @@ src/web/slices/plugins/**
 src/web/slices/pull-requests/**
 !src/web/slices/pull-requests/constants.ts
 !src/web/slices/pull-requests/PullRequestsPage.svelte
+!src/web/slices/pull-requests/PullRequestsQueue.test.ts
 !src/web/slices/runners/
 src/web/slices/runners/**
 !src/web/slices/runners/api.test.ts
