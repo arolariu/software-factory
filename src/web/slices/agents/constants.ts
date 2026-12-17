@@ -4,7 +4,7 @@ import type { AgentPhase } from '../../../shared/slices/agents/format.js';
 export const AGENTS_API_PATH = '/api/settings/agents';
 
 /** API endpoint for tool-less AI `.agent.md` proposal generation. */
-export const AGENTS_GENERATE_API_PATH = '/api/settings/agents/generate';
+export const AGENTS_GENERATE_API_PATH = `${AGENTS_API_PATH}/generate`;
 
 /** Maximum character length accepted for an AI-generated `.agent.md` response body (`256 KiB`). */
 export const MAX_GENERATED_AGENT_MD_CHARS = 262_144;

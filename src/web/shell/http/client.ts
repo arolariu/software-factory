@@ -44,6 +44,34 @@ export async function readPortal<T>(
   return await response.json() as T;
 }
 
+/** Reads a customization store, preserving the initiating UI action's trace context. */
+export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
+  return readPortal<T>(url, signal, undefined, traceContext);
+}
+
+/** Sends a store mutation and its CSRF read under the same trace and cancellation signal. */
+export async function sendStore<T>(
+  url: string,
+  method: 'POST' | 'PUT' | 'DELETE',
+  body: object | undefined,
+  signal: AbortSignal,
+  traceContext: Context = context.active(),
+): Promise<T | undefined> {
+  const { csrfToken } = await readStore<CsrfDto>('/api/auth/csrf', signal, traceContext);
+  const response = await tracedFetch(
+    url,
+    {
+      method,
+      signal,
+      headers: { 'X-CSRF-Token': csrfToken, ...(body && { 'Content-Type': 'application/json' }) },
+      ...(body && { body: JSON.stringify(body) }),
+    },
+    traceContext,
+  );
+  if (!response.ok) throw await PortalReadError.from(response);
+  return response.status === 204 ? undefined : (await response.json()) as T;
+}
+
 const ownerId = new RegExp(OPAQUE_ID_PATTERN);
 
 /**

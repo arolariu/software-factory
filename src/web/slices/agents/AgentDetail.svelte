@@ -5,12 +5,13 @@
   import { agentNameRegex, type AgentPhase } from '../../../shared/slices/agents/format.js';
   import type { AgentDetail, AgentSaved, AgentVersionContent } from '../../../shared/slices/agents/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { PortalReadError, problemCode, problemFields } from '../../shell/http/client.js';
+  import { PortalReadError, problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { hiddenCharactersLabel } from '../../shell/ui/units.js';
   import AgentEditor, { AgentBuffer } from './AgentEditor.svelte';
   import AgentSource from './AgentSource.svelte';
-  import { downloadTextFile, fieldMessage, hiddenCharactersLabel, readStore, sendStore } from './api.js';
-  import { AGENT_PHASE_CHIP_LABELS } from './constants.js';
+  import { downloadTextFile, fieldMessage } from './api.js';
+  import { AGENT_PHASE_CHIP_LABELS, AGENTS_API_PATH } from './constants.js';
 
   const {
     id,
@@ -44,7 +45,7 @@
   const drafts = useShell().drafts;
   const draftKey = $derived(JSON.stringify(['agent', id]));
   const uid = $props.id();
-  const path = $derived(`/api/settings/agents/${encodeURIComponent(id)}`);
+  const path = $derived(`${AGENTS_API_PATH}/${encodeURIComponent(id)}`);
   let detail = $state<AgentDetail>();
   let shown = $state<AgentVersionContent>();
   let comparison = $state<{ before: AgentVersionContent; after: AgentVersionContent }>();

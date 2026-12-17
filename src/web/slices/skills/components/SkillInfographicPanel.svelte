@@ -7,7 +7,7 @@
     SkillVersionSummary,
   } from '../../../../shared/slices/skills/schemas.js';
   import { sanitizeHtml } from '../../../shell/ui/markdown.js';
-  import { hiddenCharactersLabel } from '../api.js';
+  import { hiddenCharactersLabel } from '../../../shell/ui/units.js';
   import { SKILL_INSPECTION_CHECKS } from '../constants.js';
   import {
     formatBytes,

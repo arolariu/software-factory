@@ -10,12 +10,12 @@
     McpServerSaved,
   } from '../../../shared/slices/mcp-servers/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
-  import { fieldMessage, readStore, sendStore } from './api.js';
+  import { fieldMessage } from './api.js';
   import {
     DEFAULT_SERVER_REGISTER_WIDTH_PX,
     MAX_SERVER_REGISTER_WIDTH_PX,

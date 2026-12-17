@@ -37,6 +37,10 @@ shared schema does not by itself make a capability available.
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
   GitHub token. Authentication, authorization and provider calls happen on the server.
+- The [portal HTTP client](../../src/web/shell/http/client.ts) handles traced
+  reads and writes for agents, skills, plugins, MCP servers and role loadouts.
+  A mutation and its CSRF read share the action's trace and cancellation signal.
+  The slices own their endpoints, validation and error messages.
 - [Server startup](../../src/server/main.ts) locks the data directory, backs up an existing
   older database before migrating it, checks the schema, opens the managed portal and
   starts workers after binding the listener. On shutdown it drains requests and workers

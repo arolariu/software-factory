@@ -4,10 +4,10 @@
   import type { SkillDetail, SkillFile, SkillSaved, SkillVersionFiles } from '../../../shared/slices/skills/schemas.js';
   import { skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
   import { useShell } from '../../shell/context.js';
-  import { PortalReadError, problemCode, problemFields } from '../../shell/http/client.js';
+  import { PortalReadError, problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { tabKeys } from '../../shell/ui/keys.js';
-  import { fieldMessage, readStore, sendStore } from './api.js';
+  import { fieldMessage } from './api.js';
   import SkillFileBrowser from './components/SkillFileBrowser.svelte';
   import SkillInfographicPanel from './components/SkillInfographicPanel.svelte';
   import SkillVersionDiff from './components/SkillVersionDiff.svelte';

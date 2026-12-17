@@ -2,10 +2,7 @@
 export const PLUGINS_API_PATH = '/api/settings/plugins';
 
 /** API endpoint for previewing or installing a `.zip` plugin archive. */
-export const PLUGINS_IMPORT_ZIP_API_PATH = '/api/settings/plugins/import-zip';
-
-/** Base API endpoint for managing plugin-owned MCP server secrets and tool listings. */
-export const MCP_SERVERS_API_PATH = '/api/settings/mcp-servers';
+export const PLUGINS_IMPORT_ZIP_API_PATH = `${PLUGINS_API_PATH}/import-zip`;
 
 /** Chunk size in bytes used when converting `Uint8Array` buffers into base64 strings. */
 export const BASE64_ENCODE_CHUNK_BYTES = 0x8000;

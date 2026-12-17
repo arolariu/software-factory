@@ -17,7 +17,7 @@ import type { PluginRow } from '../../../shared/slices/plugins/schemas.js';
 import type { SkillRow } from '../../../shared/slices/skills/schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import { fieldMessage, hiddenCharactersLabel } from './api.js';
+import { fieldMessage } from './api.js';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];
@@ -1038,7 +1038,7 @@ const loadoutCodes = [
   'TOOL_UNKNOWN', 'TOOL_ROLE_MISMATCH', 'SERVER_INCOMPLETE', 'TOOL_REVIEW_PENDING', 'LISTING_NEEDED',
 ];
 
-it('formats all loadout field problem codes, fallback positions, required tools, and hidden-character labels', () => {
+it('formats all loadout field problem codes, fallback positions and required tools', () => {
   const sentLoadouts = {
     roles: {
       implementer: {
@@ -1064,6 +1064,4 @@ it('formats all loadout field problem codes, fallback positions, required tools,
   expect(fieldMessage({ field: 'other', code: 'SOMETHING_NEW' })).toBe('SOMETHING_NEW');
   expect(fieldMessage({ field: 'roles.planner.tools', code: 'SUBMIT_PLAN' }))
     .toBe('submit_plan is required for planner.');
-  expect(hiddenCharactersLabel(1)).toBe('1 hidden character');
-  expect(hiddenCharactersLabel(4)).toBe('4 hidden characters');
 });

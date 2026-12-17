@@ -2,7 +2,7 @@
 export const SKILLS_API_PATH = '/api/settings/skills';
 
 /** API endpoint for tool-less AI `SKILL.md` proposal generation. */
-export const SKILLS_GENERATE_API_PATH = '/api/settings/skills/generate';
+export const SKILLS_GENERATE_API_PATH = `${SKILLS_API_PATH}/generate`;
 
 /** Maximum character length accepted for an AI-generated `SKILL.md` response (`256 KiB`). */
 export const MAX_GENERATED_SKILL_MD_CHARS = 262_144;

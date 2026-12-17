@@ -9,6 +9,7 @@
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from '../labels.js';
   import { decidePlan, readRun, runAction, stopRun } from '../api.js';
+  import { MAX_PIECE_REVIEW_ROUNDS, RUN_VIEW_POLL_MS, TERMINAL_RUN_STATE_SET } from '../constants.js';
 
   type Detail = RunDetailDto;
   type Availability = Detail['actions']['stop'];
@@ -19,9 +20,6 @@
 
   let { runId, lifetime, onAccessLost }: { runId: string; lifetime: AbortSignal; onAccessLost: (error: unknown) => boolean } = $props();
 
-  const pollMs = 5_000;
-  const maxReviewRounds = 2;
-  const terminal = new Set(['completed', 'rejected', 'stopped', 'failed']);
   const checkTexts = new Map(Object.entries({
     awaiting_approval: 'Checks awaiting approval', none: 'No checks', pending: 'Checks pending', passed: 'Checks passed',
     failed: 'Checks failed',
@@ -57,10 +55,10 @@
   onMount(() => {
     void refresh();
     const poll = setInterval(() => {
-      if (document.visibilityState !== 'visible' || terminal.has(detail?.run.state ?? '')) return;
+      if (document.visibilityState !== 'visible' || TERMINAL_RUN_STATE_SET.has(detail?.run.state ?? '')) return;
       now = Date.now();
       if (!reading) void refresh();
-    }, pollMs);
+    }, RUN_VIEW_POLL_MS);
     return () => {
       clearInterval(poll);
       reads.next();
@@ -397,7 +395,7 @@
                 {#if piece.previousPrs.length}
                   <span>Replaces {#each piece.previousPrs as previous, index (previous.number)}{index ? ', ' : ''}<a href={previous.url} target="_blank" rel="noreferrer">{`PR #${previous.number}`}</a>{/each} (closed)</span>
                 {/if}
-                {#if piece.round}<span>{`round ${piece.round} of ${maxReviewRounds}`}</span>{/if}
+                {#if piece.round}<span>{`round ${piece.round} of ${MAX_PIECE_REVIEW_ROUNDS}`}</span>{/if}
                 {#if review}<span>{review}</span>{/if}
                 {#if checks && checks !== status.label}<span>{checks}</span>{/if}
                 {#if piece.openFindings}<span>{`${piece.openFindings} open ${piece.openFindings === 1 ? 'finding' : 'findings'}`}</span>{/if}
