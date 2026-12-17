@@ -1,19 +1,28 @@
 # Code of conduct
 
-Everyone participating in issues, pull requests, reviews or other project spaces
-should be able to ask questions, disagree and contribute without harassment.
+Everyone should be able to report a bug, ask a question, disagree in review
+or contribute a change without harassment. This applies to issues, pull
+requests, reviews and other project spaces.
 
-- Critique the change, not the person. Explain the impact, share evidence and
-  give the author a practical way to address feedback.
-- Be patient with new contributors. Respect differences in experience, language,
-  identity and accessibility needs.
-- Do not threaten, harass, discriminate, post sexual content, share someone
-  else's private information or repeatedly disrupt a discussion.
-- Take responsibility for anything you submit, including AI-generated text,
-  code and reviews. Verify it and remove private information before posting.
+## Working together
 
-For a conduct concern, contact the maintainer privately using the contact method
-on their [GitHub profile](https://github.com/arolariu). Share only the context
-needed to review the incident. You can also use GitHub's reporting tools.
-Maintainers may moderate content, limit participation or block accounts to keep
-project spaces safe. For software vulnerabilities, use [SECURITY.md](SECURITY.md).
+- Critique the change, not the person. Explain what you observed, why it
+  matters and how someone can reproduce or address it.
+- Make room for different experience levels, languages, identities and
+  accessibility needs. Assume good faith and correct mistakes promptly.
+- Respect privacy. Only share material you have permission to publish.
+  You are responsible for everything you submit, including AI-assisted work.
+- Do not threaten, harass, discriminate, post sexual content, publish
+  personal information without consent or repeatedly disrupt discussions.
+
+## Report a concern
+
+Use the private contact listed on the
+[maintainer's GitHub profile](https://github.com/arolariu) or
+[GitHub's reporting tools](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam).
+Share only what is necessary to identify the incident, such as a link and
+the relevant context. Do not repost the harmful material publicly.
+
+Maintainers may ask for a correction, remove content, limit participation
+or block accounts to protect contributors. For a software vulnerability
+or exposure of credentials, use the [security policy](SECURITY.md).

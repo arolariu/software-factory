@@ -27,8 +27,21 @@ the model. A live turn can run commands on this host.
 
 Use an interactive development terminal and set `FACTORY_GITHUB_CLIENT_ID` to
 the public client ID of a GitHub App with device flow enabled. Build first.
-For model discovery without a prompt, use the [access check](../README.md#check-copilot-access).
-For the following checks, install the app on the disposable repository and
+
+### Check Copilot access
+
+Use the [portal catalog](../README.md#check-copilot-access) for a linked
+account. For an independent SDK check from a development build, run:
+
+```bash
+bash scripts/check-copilot-access.sh
+```
+
+This [CLI check](../src/server/slices/identity/copilot-access.ts) uses a fresh
+device approval and reports authentication and model counts, not a subscription
+name. It sends no prompt. The production container omits this CLI.
+
+For the following trials, install the app on the disposable repository and
 replace the example owner, name and immutable numeric IDs.
 
 ### Single-session trials
