@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ControlRoomRun } from '../../runs/control-room-client.js';
+import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { logIssuesSnapshotFailures } from './api.js';
 import {

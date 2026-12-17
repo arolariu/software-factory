@@ -20,7 +20,7 @@
     PluginDetail, PluginFile, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
   } from '../../../shared/slices/plugins/schemas.js';
   import { skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
-  import { workModeLabel } from '../../runs/labels.js';
+  import { workModeLabel } from '../runs/labels.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';

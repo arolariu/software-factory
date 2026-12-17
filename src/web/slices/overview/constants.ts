@@ -1,4 +1,4 @@
-import type { TimeRange } from '../../runs/control-room-client.js';
+import type { TimeRange } from '../runs/control-room-client.js';
 
 /** Default rolling window selected when opening the Overview page. */
 export const DEFAULT_OVERVIEW_RANGE: TimeRange = '7d';

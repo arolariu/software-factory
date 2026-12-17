@@ -1,6 +1,17 @@
+import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
-import { RunBranchSnapshot } from '../../../shared/slices/artifacts/branch-metadata.js';
+import {
+  RUN_SNAPSHOT_MAX_ACTIVITY,
+  RunBranchSnapshot,
+  type WorkItemBranchMetadata,
+} from '../../../shared/slices/artifacts/branch-metadata.js';
+import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../core/http/problems.js';
+import type { MetadataSyncService } from '../artifacts/module.js';
+import type { FactoryInstanceStore } from '../settings/instance.js';
+import type { RunConnection } from './capabilities.js';
+import { serializeRunSnapshot } from './snapshot-codec.js';
+import type { RunEffects } from './store/run-effects.js';
 import type {
   HydratedActivity,
   HydratedEffect,
@@ -711,3 +722,181 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
   }
   return outcome;
 }
+
+/** Dependencies required to construct {@link createRunBranchSync}. */
+export interface RunBranchSyncDeps {
+  readonly db: SQLite.Database;
+  readonly store: RunStore;
+  readonly effects: RunEffects;
+  readonly factoryInstance: FactoryInstanceStore;
+  readonly activityIngest: ActivityIngestPort;
+  readonly metadataSync?:
+    | Pick<MetadataSyncService, 'enqueueRunSnapshot'>
+    | undefined;
+  cancelInFlightRun(runId: string): void;
+  now(): number;
+}
+
+/**
+ * Builds artifact-branch run snapshot serialization, startup backfill, takeover target listing,
+ * work-item run index lookup, and remote snapshot hydration helpers.
+ */
+export function createRunBranchSync(deps: RunBranchSyncDeps) {
+  const { db, store, effects, factoryInstance, activityIngest, metadataSync, now } = deps;
+
+  const parentWorkItemRunsStmt = db.prepare<
+    [string, string],
+    { id: string; state: RunState; created_at: number }
+  >(
+    'SELECT id, state, created_at FROM runs WHERE connection_id = ? AND work_item_key = ? ORDER BY created_at DESC, id ASC LIMIT 200',
+  );
+  const pieceWorkItemRunsStmt = db.prepare<
+    [string, number, string],
+    { id: string; state: RunState; created_at: number }
+  >(`
+    SELECT DISTINCT r.id, r.state, r.created_at
+    FROM run_pieces p
+    JOIN runs r ON r.id = p.run_id
+    WHERE r.connection_id = ? AND p.issue_number = ? AND r.work_item_key <> ?
+    ORDER BY r.created_at DESC, r.id ASC
+    LIMIT 200
+  `);
+
+  function serializeRunForBranch(runId: string): {
+    repositoryPath: string;
+    snapshot: RunBranchSnapshot;
+    bytes: Buffer;
+    snapshotVersion: number;
+  } | null {
+    const run = store.run(runId);
+    if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
+    const pieces = store.pieces(runId);
+    const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
+    const { snapshot, bytes } = serializeRunSnapshot({
+      run,
+      revisions: store.revisions(runId),
+      pieces,
+      closedPrs: store.closedPrs(runId),
+      sessions: store.sessions(runId),
+      rounds,
+      costCheckpoints: store.costCheckpoints(runId),
+      conflictStage: store.conflictStage(runId) ?? null,
+      conflictAttempts: store.conflictAttempts(runId),
+      effects: effects.all(runId),
+      activity: store.activity(runId, RUN_SNAPSHOT_MAX_ACTIVITY),
+      instance: factoryInstance.get(),
+      now: now(),
+    });
+    return {
+      repositoryPath: runSnapshotPath(run.id),
+      snapshot,
+      bytes,
+      snapshotVersion: snapshot.snapshotVersion,
+    };
+  }
+
+  function enqueueStartupBackfill(): number {
+    if (!metadataSync) return 0;
+    const pending = store.listRunsPendingBackfill();
+    for (const row of pending) {
+      metadataSync.enqueueRunSnapshot(row.connectionId, row.requesterId, row.id, row.snapshotVersion, {
+        urgent: false,
+      });
+    }
+    return pending.length;
+  }
+
+  function pendingTakeoverConnections(): Array<{ requesterId: string; connectionId: string }> {
+    const seen = new Set<string>();
+    const targets: Array<{ requesterId: string; connectionId: string }> = [];
+    for (const intent of store.listTakeoverIntents()) {
+      const run = store.run(intent.runId);
+      if (!run) continue;
+      const key = `${intent.requesterId}\0${run.connectionId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ requesterId: intent.requesterId, connectionId: run.connectionId });
+    }
+    return targets;
+  }
+
+  function listWorkItemRuns(connectionId: string, workItemKey: string): WorkItemBranchMetadata['runs'] {
+    const byId = new Map<string, { runId: string; relation: 'parent' | 'piece'; state: RunState; createdAt: number }>();
+    for (const row of parentWorkItemRunsStmt.all(connectionId, workItemKey)) {
+      byId.set(row.id, { runId: row.id, relation: 'parent', state: row.state, createdAt: row.created_at });
+    }
+    if (/^[1-9][0-9]*$/.test(workItemKey)) {
+      const issueNumber = Number(workItemKey);
+      if (Number.isSafeInteger(issueNumber)) {
+        for (const row of pieceWorkItemRunsStmt.all(connectionId, issueNumber, workItemKey)) {
+          if (!byId.has(row.id)) {
+            byId.set(row.id, { runId: row.id, relation: 'piece', state: row.state, createdAt: row.created_at });
+          }
+        }
+      }
+    }
+    return [...byId.values()]
+      .sort((a, b) => b.createdAt - a.createdAt || a.runId.localeCompare(b.runId))
+      .slice(0, 200)
+      .map(({ runId, relation, state, createdAt }) => ({
+        runId,
+        relation,
+        state,
+        startedAt: new Date(createdAt).toISOString(),
+      }));
+  }
+
+  function wouldStepDownOwnedRun(input: {
+    snapshot: RunBranchSnapshot;
+    connection: RunConnection;
+    requesterId: string;
+  }): boolean {
+    const local = store.run(input.snapshot.runId);
+    if (!local || local.syncMode !== 'owned') return false;
+    if (
+      local.repoId !== input.connection.repoId ||
+      local.requesterId !== input.requesterId ||
+      local.providerRepoId !== input.connection.repositoryId
+    ) {
+      return false;
+    }
+    const localInstanceId = factoryInstance.get().instanceId;
+    return (
+      input.snapshot.ownership.epoch > local.ownershipEpoch &&
+      input.snapshot.ownership.deviceId !== localInstanceId
+    );
+  }
+
+  function hydrateRemoteRunSnapshot(input: {
+    snapshot: RunBranchSnapshot;
+    blobSha: string;
+    connection: RunConnection;
+    requesterId: string;
+    onSteppedDown?: (runId: string) => void;
+  }): HydrateRunBlobResult {
+    return hydrateRunSnapshot({
+      snapshot: input.snapshot,
+      blobSha: input.blobSha,
+      connection: input.connection,
+      requesterId: input.requesterId,
+      localInstanceId: factoryInstance.get().instanceId,
+      store,
+      activityIngest,
+      onSteppedDown: (runId) => {
+        deps.cancelInFlightRun(runId);
+        input.onSteppedDown?.(runId);
+      },
+      now,
+    });
+  }
+
+  return {
+    serializeRunForBranch,
+    enqueueStartupBackfill,
+    pendingTakeoverConnections,
+    listWorkItemRuns,
+    wouldStepDownOwnedRun,
+    hydrateRemoteRunSnapshot,
+  };
+}
+

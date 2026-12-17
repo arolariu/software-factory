@@ -10,7 +10,7 @@ import { migrate } from '../../../core/persistence/migrations.js';
 import { createRunEffects, type RunEffects } from '../store/run-effects.js';
 import { createRunStore, type RunStore } from '../store/store.js';
 import type { RunCapabilities } from '../capabilities.js';
-import { createRunCommands } from '../../../runs/commands.js';
+import { createRunCommands } from '../commands/commands.js';
 import { reconcileDelayMs } from '../effects-runner.js';
 import { createRunEngine, LOCAL_WORKSPACE_MAX_RETRIES, pollMs } from './engine.js';
 import { GitExecError } from '../runtimes/factory-managed/git-exec.js';

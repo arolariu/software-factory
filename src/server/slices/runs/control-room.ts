@@ -1,6 +1,6 @@
 import {
   analyticsTimeWindowSpecs, type AnalyticsTimeRange,
-} from '../../../shared/analytics.js';
+} from '../../../shared/slices/insights/analytics.js';
 import type {
   RunsOverviewDto,
   RunsOverviewQueryDto,

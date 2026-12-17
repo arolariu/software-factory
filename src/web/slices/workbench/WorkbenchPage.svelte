@@ -4,10 +4,10 @@
   import { SvelteMap } from 'svelte/reactivity';
   import type { ApiDto } from '../../../shared/api/schemas.js';
   import IssueTaskLaunch, { type StartAttempt } from '../tasks/IssueTaskLaunch.svelte';
-  import ActiveRuns from '../../runs/ActiveRuns.svelte';
-  import { reasonText } from '../../runs/labels.js';
-  import RunLaunch from '../../runs/RunLaunch.svelte';
-  import { readRuns } from '../../runs/run-api.js';
+  import ActiveRuns from '../runs/components/ActiveRuns.svelte';
+  import { reasonText } from '../runs/labels.js';
+  import RunLaunch from '../runs/components/RunLaunch.svelte';
+  import { readRuns } from '../runs/api.js';
   import { LAST_WORKBENCH_STORAGE_KEY } from '../../shell/constants.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';

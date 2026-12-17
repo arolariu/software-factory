@@ -13,7 +13,7 @@ import {
 import {
   isRunTerminal,
   type ControlRoomRun,
-} from '../../runs/control-room-client.js';
+} from '../runs/control-room-client.js';
 import {
   splitScopeConnections,
   type Connection,

@@ -32,6 +32,7 @@ import {
   type RepositoryAutoSyncPolicy,
 } from '../slices/repositories/module.js';
 import { createCopilotCatalog, type CatalogInspection } from '../slices/identity/copilot-catalog.js';
+import { createInsightsModule } from '../slices/insights/module.js';
 import { appendVisualEvidenceBonus } from '../slices/runs/instructions/visual-evidence-policy.js';
 import {
   createTasksModule,
@@ -39,7 +40,7 @@ import {
   type LaunchRuntime,
   type TrialTarget,
 } from '../slices/tasks/module.js';
-import { createRuns, type RunsOptions } from '../runs/module.js';
+import { createRuns, type RunsOptions } from '../slices/runs/module.js';
 import type { RunRecord } from '../slices/runs/types.js';
 import { createJobsModule } from '../slices/jobs/module.js';
 import { createGitHubPort } from '../slices/runs/github/github-port.js';
@@ -304,6 +305,14 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     ...(runs.workspacesRoot && { workspacesRoot: runs.workspacesRoot }),
     visualUploader: artifactsModule.visualUploader,
   });
+  const insightsModule = teamRuns?.insightsSource
+    ? createInsightsModule({
+        source: teamRuns.insightsSource,
+        cursorKey,
+        access: identity.readGrant,
+        connections: identity.connections,
+      })
+    : undefined;
   const tasksModule = createTasksModule({
     db,
     cursorKey,
@@ -614,6 +623,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         },
       },
       ...(teamRuns && { runs: teamRuns.port }),
+      ...(insightsModule && { insights: insightsModule.port }),
       jobs: jobsModule.port,
     },
   } satisfies PortalOptions;

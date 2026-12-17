@@ -3,10 +3,10 @@
   import { onMount } from 'svelte';
   import type { ApiDto } from '../../../../shared/api/schemas.js';
   import { classifyDraftFailure, draftFailureMessage } from '../../../../shared/slices/issues/draft.js';
-  import type { RunLaunch as RunLaunchInput } from '../../../runs/run-api.js';
+  import type { RunLaunch as RunLaunchInput } from '../../runs/api.js';
   import { problemCode } from '../../../shell/http/client.js';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
-  import CustomRunDialog from '../../../work/CustomRunDialog.svelte';
+  import CustomRunDialog from '../../runs/components/CustomRunDialog.svelte';
   import type { Connection } from '../../workbench/scope-sync.js';
   import AiAssistance from '../AiAssistance.svelte';
   import {

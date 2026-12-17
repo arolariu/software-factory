@@ -1,19 +1,9 @@
 import type { ApiDto, ApiSchemas, AuthorizationIntent } from '../../shared/api/schemas.js';
 import type { AttachmentMimeType, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
-import type { ActivityStreamMessage } from '../slices/runs/activity/bus.js';
+import type { InsightsRoutesPort } from '../slices/insights/routes.js';
+import type { RunActivityStreamHandle } from '../slices/runs/activity-stream-route.js';
 
-export interface RunActivityStreamHandle {
-  initial: ApiDto<'runActivityEvent'>[];
-  replayMore?: () => Iterable<ApiDto<'runActivityEvent'>[]>;
-  countsSnapshot?: () => { seq: number; levelCounts: ApiDto<'runActivity'>['levelCounts'] };
-  live: boolean;
-  finalized: boolean;
-  terminalState: string | null;
-  isAuthorized?: () => boolean;
-  subscribe(listener: (msg: ActivityStreamMessage) => void): () => void;
-  trackStream(close: () => void): () => void;
-  dispose?: () => void;
-}
+export type { InsightsRoutesPort, RunActivityStreamHandle };
 
 export interface Requester { id: string }
 type Result<T> = T | Promise<T>;
@@ -124,6 +114,7 @@ export interface PortalModules {
     defaults: Read<'runDefaults'>;
     saveDefaults: Read<'runDefaults', [ApiDto<'runDefaults'>]>;
   };
+  insights?: InsightsRoutesPort;
   jobs?: JobsPort;
 }
 

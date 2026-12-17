@@ -1,7 +1,7 @@
 <script lang="ts">
   import { TOOL_WARNING_THRESHOLD } from '../../../../shared/slices/loadouts/constants.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
-  import { workModeLabel } from '../../../runs/labels.js';
+  import { workModeLabel } from '../../runs/labels.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
   import DefaultLoadouts, { type LoadoutRole, type LoadoutsSummary } from '../../loadouts/DefaultLoadouts.svelte';

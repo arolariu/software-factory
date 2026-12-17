@@ -1,7 +1,4 @@
-import Type, { type Static } from 'typebox';
-import {
-  analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages, modelProviders,
-} from '../analytics.js';
+import { type Static } from 'typebox';
 import {
   ArtifactBranchDriftQuery,
   ArtifactBranchDriftResponse,
@@ -9,21 +6,19 @@ import {
 } from '../slices/artifacts/schemas.js';
 import {
   ApiProblemSchema,
-  at,
   BuildSchema,
   ByIdParams,
   ByKeyParams,
   EmptySchema,
   HealthSchema,
-  id,
-  names,
-  nullable,
-  page,
-  pagination,
   PagingQuery,
-  strictObject,
-  urlSchema as url,
 } from '../core/schemas.js';
+import {
+  InsightsQuery,
+  InsightsResponse,
+  InsightsRunsQuery,
+  InsightsRunsResponse,
+} from '../slices/insights/schemas.js';
 import {
   CreateJobRequest,
   DeleteJobRequest,
@@ -56,7 +51,6 @@ import {
   TaskQuery,
   TasksResponse,
   UnlinkedSessionsResponse,
-  WithheldRepositorySchema,
 } from '../slices/tasks/schemas.js';
 import {
   AuthorizationIntentSchema,
@@ -100,7 +94,6 @@ import {
   OperationResponse,
   SyncRequestSchema,
 } from '../slices/repositories/schemas.js';
-import { RUN_STATES, RUN_WORK_MODES } from '../slices/runs/constants.js';
 import {
   AnswerRunQuestionRequest,
   ByocQuestionSchema,
@@ -143,137 +136,7 @@ export * from '../slices/repositories/schemas.js';
 export * from '../slices/jobs/schemas.js';
 export * from '../slices/tasks/schemas.js';
 export * from '../slices/runs/schemas.js';
-
-const object = strictObject;
-const text = Type.String();
-const nonempty = Type.String({ minLength: 1 });
-const count = Type.Integer({ minimum: 0 });
-const credits = Type.Number({ minimum: 0 });
-const provider = names('github', 'azure_devops');
-const workMode = names(...RUN_WORK_MODES);
-const runState = names(...RUN_STATES);
-const insightsTimeRange = names(...analyticsTimeWindowIds);
-const insightsStage = names(...insightsStages);
-const insightsCostBucket = names(...costBucketIds);
-const insightsAggregate = object({
-  runs: count,
-  measuredRuns: count,
-  sessions: count,
-  credits: nullable(credits),
-  averageCreditsPerRun: nullable(credits),
-  premiumRequests: nullable(credits),
-  unmeasuredRuns: count,
-  unmeasuredSessions: count,
-});
-const insightsStageAggregate = object({ stage: insightsStage, ...insightsAggregate.properties });
-const insightsCostBucketShapes = Type.Tuple([
-  object({
-    id: Type.Literal(costBuckets[0].id),
-    label: Type.Literal(costBuckets[0].label),
-    minimumCredits: Type.Literal(costBuckets[0].minimumCredits),
-    maximumCreditsExclusive: Type.Literal(costBuckets[0].maximumCreditsExclusive),
-    runs: count,
-    credits,
-  }),
-  object({
-    id: Type.Literal(costBuckets[1].id),
-    label: Type.Literal(costBuckets[1].label),
-    minimumCredits: Type.Literal(costBuckets[1].minimumCredits),
-    maximumCreditsExclusive: Type.Literal(costBuckets[1].maximumCreditsExclusive),
-    runs: count,
-    credits,
-  }),
-  object({
-    id: Type.Literal(costBuckets[2].id),
-    label: Type.Literal(costBuckets[2].label),
-    minimumCredits: Type.Literal(costBuckets[2].minimumCredits),
-    maximumCreditsExclusive: Type.Literal(costBuckets[2].maximumCreditsExclusive),
-    runs: count,
-    credits,
-  }),
-  object({
-    id: Type.Literal(costBuckets[3].id),
-    label: Type.Literal(costBuckets[3].label),
-    minimumCredits: Type.Literal(costBuckets[3].minimumCredits),
-    maximumCreditsExclusive: Type.Null(),
-    runs: count,
-    credits,
-  }),
-]);
-const insightsStageCredit = object({
-  stage: insightsStage,
-  credits: nullable(credits),
-  sessions: count,
-  unmeasuredSessions: count,
-});
-const insightsTimelineBucket = object({
-  id: nonempty,
-  label: nonempty,
-  shortLabel: nonempty,
-  startAt: at,
-  endAt: at,
-  partial: Type.Boolean(),
-  runs: count,
-  measuredRuns: count,
-  sessions: count,
-  credits: nullable(credits),
-  unmeasuredSessions: count,
-  byStage: Type.Array(object({
-    stage: insightsStage, credits: nullable(credits), sessions: count, runs: count, unmeasuredSessions: count,
-  })),
-  byModel: Type.Array(object({
-    model: nonempty, credits: nullable(credits), sessions: count, runs: count, unmeasuredSessions: count,
-  })),
-  byRuntime: Type.Array(object({
-    workMode, credits: nullable(credits), sessions: count, runs: count, unmeasuredSessions: count,
-  })),
-});
-const insightsRunPoint = object({
-  runId: id,
-  workItemKey: id,
-  title: text,
-  repoId: id,
-  repoName: nonempty,
-  state: runState,
-  workMode,
-  credits,
-  sessions: count,
-  unmeasuredSessions: count,
-  bucketId: insightsCostBucket,
-  updatedAt: at,
-});
-const insightsTopRun = object({
-  runId: id,
-  repoId: id,
-  repoName: nonempty,
-  workItemKey: id,
-  title: text,
-  issueUrl: url,
-  state: runState,
-  workMode,
-  credits: nullable(credits),
-  sessions: count,
-  unmeasuredSessions: count,
-  updatedAt: at,
-  stageCredits: Type.Array(insightsStageCredit),
-});
-const contribution = { credits: nullable(credits), sessions: count, unmeasuredSessions: count };
-const insightsRun = object({
-  selection: object({
-    ...contribution,
-    byModelStage: Type.Array(object({ model: nonempty, stage: insightsStage, ...contribution })),
-  }),
-  wholeRun: object(contribution),
-  runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
-  state: runState, credits: nullable(credits), premiumRequests: nullable(credits),
-  unmeasuredSessions: count, models: Type.Array(nonempty), stages: Type.Array(insightsStage),
-  updatedAt: at,
-  workMode: Type.Optional(workMode),
-  sessions: Type.Optional(count),
-  stageCredits: Type.Optional(Type.Array(insightsStageCredit)),
-});
-// A repository a cross-repository read leaves out because its access is unchecked.
-const withheld = WithheldRepositorySchema;
+export * from '../slices/insights/schemas.js';
 
 export const ApiSchemas = {
   empty: EmptySchema,
@@ -342,57 +205,10 @@ export const ApiSchemas = {
   runsOverviewQuery: RunsOverviewQuery,
   runs: RunsResponse,
   runsOverview: RunsOverviewResponse,
-  insightsQuery: object({ range: insightsTimeRange, repoId: Type.Optional(id) }),
-  insights: object({
-    range: insightsTimeRange,
-    repositories: Type.Array(object({ id, connectionId: id, name: nonempty, provider })),
-    unchecked: Type.Array(withheld),
-    totals: insightsAggregate,
-    models: Type.Array(object({ model: nonempty, ...insightsAggregate.properties })),
-    stages: Type.Array(insightsStageAggregate),
-    attributedStages: Type.Optional(Type.Array(insightsStageAggregate)),
-    modelStages: Type.Array(object({
-      model: nonempty, stage: insightsStage, ...insightsAggregate.properties,
-    })),
-    costBuckets: insightsCostBucketShapes,
-    timeline: Type.Optional(Type.Array(insightsTimelineBucket)),
-    priorTotals: Type.Optional(object({
-      ...insightsAggregate.properties,
-      timelineCredits: Type.Array(nullable(credits)),
-    })),
-    distribution: Type.Optional(object({
-      medianCredits: nullable(credits),
-      p90Credits: nullable(credits),
-      runPoints: Type.Array(insightsRunPoint),
-    })),
-    topRuns: Type.Optional(Type.Array(insightsTopRun)),
-    repoBreakdown: Type.Optional(Type.Array(object({
-      repoId: id, repoName: nonempty, runs: count, measuredRuns: count, sessions: count,
-      credits: nullable(credits), unmeasuredSessions: count,
-    }))),
-    runtimes: Type.Optional(Type.Array(object({
-      workMode, runs: count, measuredRuns: count, sessions: count,
-      credits: nullable(credits), unmeasuredSessions: count,
-    }))),
-    outcomes: Type.Optional(Type.Array(object({
-      state: runState, runs: count, credits: nullable(credits), unmeasuredSessions: count,
-    }))),
-  }),
-  insightsRunsQuery: object({
-    range: insightsTimeRange,
-    provider: Type.Optional(names(...modelProviders)),
-    repoId: Type.Optional(id),
-    model: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-    stage: Type.Optional(insightsStage),
-    bucket: Type.Optional(insightsCostBucket),
-    from: Type.Optional(at),
-    to: Type.Optional(at),
-    workMode: Type.Optional(workMode),
-    state: Type.Optional(runState),
-    excludeUnknown: Type.Optional(Type.Literal('1')),
-    ...pagination,
-  }),
-  insightsRuns: page(insightsRun),
+  insightsQuery: InsightsQuery,
+  insights: InsightsResponse,
+  insightsRunsQuery: InsightsRunsQuery,
+  insightsRuns: InsightsRunsResponse,
   runDetail: RunDetailResponse,
   planDecision: PlanDecisionRequest,
   runAction: RunActionRequest,

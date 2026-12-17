@@ -102,3 +102,97 @@ export const COST_HYDRATION_SOURCE_TIMEOUT_MS = 5_000;
 
 /** Canonical fake base `main` commit SHA used by deterministic run tests. */
 export const FAKE_BASE_MAIN_SHA = 'ba5e000000000000000000000000000000000000';
+
+/** HTTP route path for connection run options (`GET /api/connections/:id/run-options`). */
+export const CONNECTION_RUN_OPTIONS_ROUTE_PATH = '/api/connections/:id/run-options';
+
+/** HTTP route path for connection active runs list and start (`GET|POST /api/connections/:id/runs`). */
+export const CONNECTION_RUNS_ROUTE_PATH = '/api/connections/:id/runs';
+
+/** HTTP route path for cross-repository runs overview (`GET /api/runs`). */
+export const RUNS_OVERVIEW_ROUTE_PATH = '/api/runs';
+
+/** HTTP route path for run detail (`GET /api/runs/:id`). */
+export const RUN_DETAIL_ROUTE_PATH = '/api/runs/:id';
+
+/** HTTP route path for paginated run activity (`GET /api/runs/:id/activity`). */
+export const RUN_ACTIVITY_ROUTE_PATH = '/api/runs/:id/activity';
+
+/** HTTP route path for SSE run activity stream (`GET /api/runs/:id/activity/stream`). */
+export const RUN_ACTIVITY_STREAM_ROUTE_PATH = '/api/runs/:id/activity/stream';
+
+/** HTTP route path for live pull-request inspection (`GET /api/runs/:id/pull`). */
+export const RUN_PULL_ROUTE_PATH = '/api/runs/:id/pull';
+
+/** HTTP route path for live pull-request file source/diff preview (`GET /api/runs/:id/pull/file`). */
+export const RUN_PULL_FILE_ROUTE_PATH = '/api/runs/:id/pull/file';
+
+/** HTTP route path for cross-device takeover preview (`GET /api/runs/:id/takeover-preview`). */
+export const RUN_TAKEOVER_PREVIEW_ROUTE_PATH = '/api/runs/:id/takeover-preview';
+
+/** HTTP route path for cross-device takeover claim (`POST /api/runs/:id/takeover`). */
+export const RUN_TAKEOVER_ROUTE_PATH = '/api/runs/:id/takeover';
+
+/** HTTP route path for owner-confirmed PR merge (`POST /api/runs/:id/merge`). */
+export const RUN_MERGE_ROUTE_PATH = '/api/runs/:id/merge';
+
+/** HTTP route path for answering a BYOC runner question (`POST /api/runs/:id/questions/:questionId/answer`). */
+export const RUN_QUESTION_ANSWER_ROUTE_PATH = '/api/runs/:id/questions/:questionId/answer';
+
+/** HTTP route path for plan revision decisions (`POST /api/runs/:id/plan-decisions`). */
+export const RUN_PLAN_DECISIONS_ROUTE_PATH = '/api/runs/:id/plan-decisions';
+
+/** HTTP route path for run and piece recovery actions (`POST /api/runs/:id/actions`). */
+export const RUN_ACTIONS_ROUTE_PATH = '/api/runs/:id/actions';
+
+/** HTTP route path for stopping an active run (`POST /api/runs/:id/stop`). */
+export const RUN_STOP_ROUTE_PATH = '/api/runs/:id/stop';
+
+/** HTTP route path for refreshing live GitHub/branch run state (`POST /api/runs/:id/refresh`). */
+export const RUN_REFRESH_ROUTE_PATH = '/api/runs/:id/refresh';
+
+/** HTTP route path for reading and updating default Copilot run models (`GET|PUT /api/copilot/run-defaults`). */
+export const RUN_DEFAULTS_ROUTE_PATH = '/api/copilot/run-defaults';
+
+/** Keepalive comment interval (`15` seconds) on open `/api/runs/:id/activity/stream` SSE connections. */
+export const SSE_KEEPALIVE_INTERVAL_MS = 15_000;
+
+/** OpenTelemetry tracer name for `/api/runs/:id/activity/stream` spans. */
+export const SSE_TRACER_NAME = 'software-factory.sse';
+
+/** Numeric `Last-Event-ID` header validation pattern (`0`..`15` digits, no leading zeros). */
+export const LAST_EVENT_ID_PATTERN = /^(?:0|[1-9][0-9]{0,14})$/;
+
+/** Domain-separation string for HMAC-derived run command request idempotency keys. */
+export const RUN_REQUEST_KEY_DOMAIN = 'software-factory/run-requests/v1';
+
+/** Domain-separation prefix for HMAC-signed pull-file proof digests. */
+export const RUN_PULL_FILE_PROOF_PREFIX = 'run-pull-file.';
+
+/** Maximum character length (`64 KiB`) for live `plan.md` / `adr.md` previews read from GitHub. */
+export const MAX_LIVE_DOC_CHARS = 65_536;
+
+/** Maximum entries retained per in-memory LRU cache (`filesBySha`, `docsBySha`, `livePullCache`). */
+export const MAX_PULL_CACHE_ENTRIES = 64;
+
+/** TTL (`15` seconds) for cached live pull-request status snapshots. */
+export const LIVE_PULL_CACHE_TTL_MS = 15_000;
+
+/** Maximum active BYOC SDK event normalizer instances retained in memory. */
+export const MAX_BYOC_NORMALIZERS = 256;
+
+/**Replay page size (`500` events) when streaming SQLite activity events over SSE. */
+export const ACTIVITY_REPLAY_PAGE_SIZE = 500;
+
+/** Default page limit (`50`) for `GET /api/connections/:id/runs`. */
+export const DEFAULT_RUNS_LIST_LIMIT = 50;
+
+/** Maximum legacy lifecycle activity entries (`30`) included on `GET /api/runs/:id`. */
+export const DETAIL_ACTIVITY_LIMIT = 30;
+
+/** Default page limit (`200`) for `GET /api/runs/:id/activity`. */
+export const DEFAULT_ACTIVITY_PAGE_LIMIT = 200;
+
+/** Maximum page limit (`500`) for `GET /api/runs/:id/activity`. */
+export const MAX_ACTIVITY_PAGE_LIMIT = 500;
+

@@ -1,53 +1,23 @@
-import { trace } from '@opentelemetry/api';
-import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 'fastify';
-import type { TSchema } from 'typebox';
-import Value from 'typebox/value';
-import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createSessionGuards } from '../core/http/guards.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../core/http/sse-registry.js';
-import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
-import { ApiFailure, sendProblem } from './problems.js';
-import {
-  levelToNumber,
-  numberToLevel,
-  type ActivityCategory,
-  type ActivityLevelName,
-} from '../slices/runs/activity/types.js';
 import { registerArtifactRoutes } from '../slices/artifacts/routes.js';
 import { registerIdentityRoutes } from '../slices/identity/routes.js';
+import { registerInsightsRoutes } from '../slices/insights/routes.js';
 import { logDraftFailure, registerIssueRoutes } from '../slices/issues/routes.js';
 import { registerJobRoutes } from '../slices/jobs/routes.js';
 import { registerPullRequestRoutes } from '../slices/pull-requests/routes.js';
 import { registerRepositoryRoutes } from '../slices/repositories/routes.js';
+import { registerRunRoutes } from '../slices/runs/routes.js';
 import { registerTaskRoutes } from '../slices/tasks/routes.js';
+import type { PortalModules, PortalOptions } from './portal-modules.js';
+import { ApiFailure } from './problems.js';
 
 export { logDraftFailure };
 
 const cookieName = 'factory_session';
 const cookieOptionsFor = (secure: boolean) => ({ httpOnly: true, secure, sameSite: 'lax', path: '/' }) as const;
 const sessionIdPattern = /^[A-Za-z0-9_-]{1,256}$/;
-const noStore = (reply: FastifyReply) => reply.header('Cache-Control', 'no-store');
-
-type Request<P, Q, B> = FastifyRequest<{ Params: P; Querystring: Q; Body: B }>;
-type Part = keyof typeof s;
-type Parsed<K> = K extends Part ? ApiDto<K> : unknown;
-type Parts<P, Q, B> = { params?: P; querystring?: Q; body?: B };
-
-function validated<T>(schema: TSchema, output: unknown): T {
-  if (!Value.Check(schema, output)) throw new ApiFailure('INTERNAL_ERROR');
-  return output as T;
-}
-
-function json(reply: FastifyReply, schema: TSchema, output: unknown) {
-  return reply.send(validated(schema, output));
-}
-
-// A run command is accepted at the run it changes.
-function acceptedRun(reply: FastifyReply, runId: string, body: ApiDto<'runAccepted'> | ApiDto<'operationAccepted'>) {
-  return reply.header('Location', `/api/runs/${encodeURIComponent(runId)}`).code(202).send(body);
-}
-
-const operation = (result: unknown) => validated<ApiDto<'operationAccepted'>>(s.operationAccepted, result);
 
 export function sessionId(request: FastifyRequest): string | undefined {
   const cookie = request.cookies[cookieName];
@@ -77,6 +47,12 @@ export function registerPortalRoutes(
       ? (sid, token) => options.modules.identity.verifyCsrf(sid, token)
       : () => false,
   });
+
+  function modules(): PortalModules {
+    if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+    return options.modules;
+  }
+
   registerIdentityRoutes(app, {
     identity: options?.modules.identity,
     guards,
@@ -220,427 +196,25 @@ export function registerPortalRoutes(
       : undefined,
     guards,
   });
-  function modules(): PortalModules {
-    if (!options) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
-    return options.modules;
-  }
-
-  // Team runs exist only where the portal serves them.
-  function runs(ports: PortalModules): NonNullable<PortalModules['runs']> {
-    if (!ports.runs) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return ports.runs;
-  }
-
-  async function optionalRequester(request: FastifyRequest): Promise<Requester | null> {
-    const session = sessionId(request);
-    return session && options ? options.modules.identity.resolveRequester(session) : null;
-  }
-
-  async function requester(request: FastifyRequest): Promise<Requester> {
-    const principal = await optionalRequester(request);
-    if (!principal) throw new ApiFailure('AUTH_REQUIRED');
-    return principal;
-  }
-
-  async function verifyUnsafe(request: FastifyRequest): Promise<string> {
-    const session = sessionId(request);
-    const token = request.headers['x-csrf-token'];
-    if (!options || request.headers.origin !== options.publicOrigin || !session ||
-        typeof token !== 'string' || !token || !await options.modules.identity.verifyCsrf(session, token)) {
-      throw new ApiFailure('CSRF_INVALID');
-    }
-    return session;
-  }
-
-  function route<P extends Part, Q extends Part, B extends Part>(
-    method: HTTPMethods, url: string, parts: Parts<P, Q, B>,
-    handler: (request: Request<Parsed<P>, Parsed<Q>, Parsed<B>>, reply: FastifyReply) => Promise<unknown>,
-  ): void {
-    app.route<{ Params: Parsed<P>; Querystring: Parsed<Q>; Body: Parsed<B> }>({
-      method, url,
-      ...(method === 'GET' && { exposeHeadRoute: false }),
-      schema: {
-        querystring: s[parts.querystring ?? 'empty'],
-        ...(parts.params && { params: s[parts.params] }),
-        ...(parts.body && { body: s[parts.body] }),
-      },
-      ...((parts.body === 'empty' || parts.body === 'syncRequest') && {
-        preValidation: (request, _reply, done) => {
-          if (request.body === undefined) Object.assign(request, { body: {} });
-          done();
-        },
-      }),
-      errorHandler: sendProblem,
-      async handler(request, reply) {
-        noStore(reply);
-        return handler(request, reply);
-      },
-    });
-  }
-
-  function read<P extends Part, Q extends Part, O extends Part>(
-    path: string, parts: Parts<P, Q, never>, output: O,
-    select: (ports: PortalModules, principal: Requester, request: Request<Parsed<P>, Parsed<Q>, unknown>) => ApiDto<O> | Promise<ApiDto<O>>,
-  ) {
-    route('GET', path, parts, async (request, reply) => {
-      const principal = await requester(request);
-      return json(reply, s[output], await select(modules(), principal, request));
-    });
-  }
-
-  read('/api/connections/:id/run-options', { params: 'byId', querystring: 'runOptionsQuery' }, 'runOptions',
-    (m, p, r) => runs(m).options(p, r.params.id, r.query));
-  read('/api/connections/:id/runs', { params: 'byId', querystring: 'runQuery' }, 'runs',
-    (m, p, r) => runs(m).list(p, r.params.id, r.query));
-  read('/api/runs', { querystring: 'runsOverviewQuery' }, 'runsOverview', (m, p, r) => {
-    const readOverview = runs(m).overview;
-    if (!readOverview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readOverview(p, r.query);
+  registerRunRoutes(app, {
+    runs: () => modules().runs,
+    guards,
+    sseRegistry,
   });
-  read('/api/insights', { querystring: 'insightsQuery' }, 'insights', (m, p, r) => {
-    const readInsights = runs(m).insights;
-    if (!readInsights) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readInsights(p, r.query);
-  });
-  read('/api/insights/runs', { querystring: 'insightsRunsQuery' }, 'insightsRuns', (m, p, r) => {
-    const readInsightsRuns = runs(m).insightsRuns;
-    if (!readInsightsRuns) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readInsightsRuns(p, r.query);
-  });
-  read('/api/runs/:id', { params: 'byId' }, 'runDetail', (m, p, r) => runs(m).detail(p, r.params.id));
-  read('/api/runs/:id/activity', { params: 'byId', querystring: 'runActivityQuery' }, 'runActivity', (m, p, r) => {
-    const readActivity = runs(m).activity;
-    if (!readActivity) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readActivity(p, r.params.id, r.query);
-  });
-  route('GET', '/api/runs/:id/activity/stream', { params: 'byId', querystring: 'runActivityQuery' }, async (request, reply) => {
-    const principal = await requester(request);
-    const streamSessionId = sessionId(request);
-    const openActivityStream = runs(modules()).activityStream;
-    if (!openActivityStream) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    const rawLastEventId = request.headers['last-event-id'];
-    const lastEventHeader = Array.isArray(rawLastEventId) ? rawLastEventId[0] : rawLastEventId;
-    const resumedAfterSeq =
-      typeof lastEventHeader === 'string' && /^(?:0|[1-9][0-9]{0,14})$/.test(lastEventHeader.trim())
-        ? lastEventHeader.trim()
-        : undefined;
-    const query: ApiDto<'runActivityQuery'> = {
-      ...request.query,
-      ...(resumedAfterSeq !== undefined ? { afterSeq: resumedAfterSeq } : {}),
-    };
-    const minLevelNum = levelToNumber((query.minLevel ?? 'info') as ActivityLevelName);
-    const categorySet = query.categories !== undefined
-      ? new Set(query.categories.split(',') as ActivityCategory[])
-      : null;
-    const stream = await openActivityStream(principal, request.params.id, query);
-
-    reply.hijack();
-    const raw = reply.raw;
-    const sseSpan = trace.getTracer('software-factory.sse').startSpan('sse.activity.stream', {
-      attributes: {
-        'run.id': request.params.id,
-        'sse.state': 'connecting',
-      },
-    });
-    let closed = false;
-    let lastSentSeq = Number(query.afterSeq ?? 0);
-    let replayedCount = 0;
-    let unsubscribe = () => {};
-    let untrack = () => {};
-    let untrackSession = () => {};
-    let keepalive: ReturnType<typeof setInterval> | undefined;
-    const drainWaiters = new Set<() => void>();
-
-    const closeStream = (): void => {
-      if (closed) return;
-      closed = true;
-      untrackSession();
-      request.raw.off('close', closeStream);
-      raw.off('close', closeStream);
-      raw.off('error', closeStream);
-      clearInterval(keepalive);
-      unsubscribe();
-      stream.dispose?.();
-      untrack();
-      for (const wake of [...drainWaiters]) wake();
-      drainWaiters.clear();
-      if (!raw.writableEnded) raw.end();
-      sseSpan.setAttribute('sse.state', 'closed');
-      sseSpan.setAttribute('sse.replayed_count', replayedCount);
-      sseSpan.addEvent('sse.closed', { 'run.id': request.params.id, 'sse.replayed_count': replayedCount });
-      sseSpan.end();
-    };
-
-    const writeChunk = async (chunk: string): Promise<boolean> => {
-      if (closed || raw.writableEnded || raw.destroyed) return false;
-      if (raw.write(chunk)) return true;
-      return await new Promise<boolean>((resolveDrain) => {
-        const cleanup = (): void => {
-          raw.off('drain', onDrain);
-          raw.off('close', onStop);
-          raw.off('error', onStop);
-          request.raw.off('close', onStop);
-          drainWaiters.delete(onStop);
+  registerInsightsRoutes(app, {
+    insights: () => {
+      const ports = modules();
+      if (ports.insights) return ports.insights;
+      if (ports.runs?.insights && ports.runs?.insightsRuns) {
+        return {
+          insights: ports.runs.insights,
+          insightsRuns: ports.runs.insightsRuns,
         };
-        const onDrain = (): void => {
-          cleanup();
-          resolveDrain(!closed);
-        };
-        const onStop = (): void => {
-          cleanup();
-          resolveDrain(false);
-        };
-        drainWaiters.add(onStop);
-        raw.once('drain', onDrain);
-        raw.once('close', onStop);
-        raw.once('error', onStop);
-        request.raw.once('close', onStop);
-      });
-    };
-
-    const stillAuthorized = async (): Promise<boolean> => {
-      if (closed) return false;
-      try {
-        const current = await requester(request);
-        if (current.id !== principal.id) return false;
-      } catch {
-        return false;
       }
-      if (stream.isAuthorized && !stream.isAuthorized()) return false;
-      return true;
-    };
-
-    if (request.raw.destroyed || raw.destroyed) {
-      closeStream();
-      return;
-    }
-
-    raw.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-store, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    raw.flushHeaders();
-
-    let lastCountedSeq = lastSentSeq;
-
-    const writeEvent = async (event: ApiDto<'runActivityEvent'>, countReplay = false): Promise<boolean> => {
-      if (closed || event.seq <= lastSentSeq) return !closed;
-      if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return !closed;
-      if (query.pieceId !== undefined && event.pieceId !== query.pieceId) return !closed;
-      if (levelToNumber(event.level) > minLevelNum) return !closed;
-      if (categorySet !== null && !categorySet.has(event.category)) return !closed;
-      lastSentSeq = event.seq;
-      if (event.seq > lastCountedSeq) lastCountedSeq = event.seq;
-      const wrote = await writeChunk(`id: ${event.seq}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`);
-      if (wrote && countReplay) replayedCount += 1;
-      return wrote;
-    };
-
-    const writeCountUpdate = async (seq: number, level: ApiDto<'runActivityLevel'>): Promise<boolean> => {
-      if (closed || seq <= lastCountedSeq) return !closed;
-      lastCountedSeq = seq;
-      return await writeChunk(`event: count\ndata: ${JSON.stringify({ seq, level })}\n\n`);
-    };
-
-    const writeDone = async (state: string): Promise<void> => {
-      if (closed) return;
-      await writeChunk(`event: done\ndata: ${JSON.stringify({ runId: request.params.id, state, finalized: true })}\n\n`);
-      closeStream();
-    };
-
-    untrackSession = sseRegistry.track(streamSessionId, closeStream);
-    request.raw.on('close', closeStream);
-    raw.on('close', closeStream);
-    raw.on('error', closeStream);
-    untrack = stream.trackStream(closeStream);
-    sseSpan.setAttribute('sse.state', 'connected');
-    sseSpan.addEvent('sse.connected', { 'run.id': request.params.id });
-
-    // Flush ALL persisted SQLite replay pages (honoring socket backpressure) BEFORE attaching the live subscriber.
-    for (const event of stream.initial) {
-      if (!(await writeEvent(event, true))) {
-        closeStream();
-        return;
-      }
-    }
-    if (stream.replayMore) {
-      for (const page of stream.replayMore()) {
-        if (closed) return;
-        for (const event of page) {
-          if (!(await writeEvent(event, true))) {
-            closeStream();
-            return;
-          }
-        }
-      }
-    }
-
-    if (closed) return;
-    sseSpan.setAttribute('sse.replayed_count', replayedCount);
-    sseSpan.addEvent('sse.replayed', { 'sse.replayed_count': replayedCount });
-
-    // Reconcile scoped level counts at the replay boundary so excluded events committed during a disconnect stay accurate.
-    if (stream.countsSnapshot) {
-      const snapshot = stream.countsSnapshot();
-      if (snapshot.seq > lastCountedSeq) {
-        lastCountedSeq = snapshot.seq;
-      }
-      if (!(await writeChunk(`event: counts\ndata: ${JSON.stringify(snapshot)}\n\n`))) {
-        closeStream();
-        return;
-      }
-    }
-
-    if (closed) return;
-
-    if (!stream.live) {
-      if (stream.finalized && stream.terminalState !== null) {
-        await writeDone(stream.terminalState);
-      } else {
-        closeStream();
-      }
-      return;
-    }
-
-    let deliveryChain = Promise.resolve();
-    const enqueueAuthorized = (deliver: () => Promise<void>): void => {
-      deliveryChain = deliveryChain.then(async () => {
-        if (closed) return;
-        if (!(await stillAuthorized())) {
-          closeStream();
-          return;
-        }
-        await deliver();
-      });
-    };
-
-    const nextUnsubscribe = stream.subscribe((msg) => {
-      enqueueAuthorized(async () => {
-        if (msg.type === 'done') {
-          if (msg.finalized) {
-            await writeDone(msg.state);
-          }
-          return;
-        }
-        const ev = msg.event;
-        if (query.sessionId !== undefined && ev.sessionRowId !== query.sessionId) return;
-        if (query.pieceId !== undefined && ev.pieceId !== query.pieceId) return;
-        const levelName = numberToLevel(ev.level);
-        if (ev.level > minLevelNum || (categorySet !== null && !categorySet.has(ev.category))) {
-          await writeCountUpdate(ev.seq, levelName);
-          return;
-        }
-        await writeEvent({
-          seq: ev.seq,
-          eventId: ev.eventId,
-          parentEventId: ev.parentEventId,
-          pieceId: ev.pieceId,
-          sessionRowId: ev.sessionRowId,
-          runtimeSource: ev.runtimeSource,
-          sdkType: ev.sdkType,
-          category: ev.category,
-          level: levelName,
-          status: ev.status,
-          title: ev.title,
-          occurredAt: new Date(ev.occurredAt).toISOString(),
-          payload: ev.payload,
-        });
-      });
-    });
-
-    if (closed) {
-      nextUnsubscribe();
-      return;
-    }
-    unsubscribe = nextUnsubscribe;
-
-    keepalive = setInterval(() => {
-      enqueueAuthorized(async () => {
-        if (!closed && !raw.writableEnded) {
-          await writeChunk(': keepalive\n\n');
-        }
-      });
-    }, 15_000);
-    keepalive.unref();
+      return undefined;
+    },
+    guards,
   });
-  read('/api/runs/:id/pull', { params: 'byId' }, 'runPull', (m, p, r) => {
-    const readPull = runs(m).pull;
-    if (!readPull) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readPull(p, r.params.id);
-  });
-  read('/api/runs/:id/pull/file', { params: 'byId', querystring: 'runPullFileQuery' }, 'runPullFile', (m, p, r) => {
-    const readFile = runs(m).pullFile;
-    if (!readFile) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readFile(p, r.params.id, r.query);
-  });
-  read('/api/runs/:id/takeover-preview', { params: 'byId' }, 'takeoverPreview', (m, p, r) => {
-    const readPreview = runs(m).takeoverPreview;
-    if (!readPreview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return readPreview(p, r.params.id);
-  });
-  read('/api/copilot/run-defaults', {}, 'runDefaults', (m, p) => runs(m).defaults(p));
-
-  async function command(request: FastifyRequest, effect?: GatedEffect) {
-    const principal = await requester(request);
-    await verifyUnsafe(request);
-    const ports = modules();
-    if (effect) await ports.operations.authorizeEffect(principal, effect);
-    return { principal, ports };
-  }
-
-  route('POST', '/api/connections/:id/runs', { params: 'byId', body: 'startRun' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const result = await runs(ports).start(principal, request.params.id, request.body);
-    const receipt = validated<ApiDto<'runAccepted'>>(s.runAccepted, result);
-    return acceptedRun(reply, receipt.runId, receipt);
-  });
-  route('POST', '/api/runs/:id/plan-decisions', { params: 'byId', body: 'planDecision' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const runId = request.params.id;
-    return acceptedRun(reply, runId, operation(await runs(ports).decide(principal, runId, request.body)));
-  });
-  route('POST', '/api/runs/:id/actions', { params: 'byId', body: 'runAction' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const runId = request.params.id;
-    return acceptedRun(reply, runId, operation(await runs(ports).act(principal, runId, request.body)));
-  });
-  route('POST', '/api/runs/:id/stop', { params: 'byId', body: 'confirmed' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const runId = request.params.id;
-    return acceptedRun(reply, runId, operation(await runs(ports).stop(principal, runId)));
-  });
-  route('POST', '/api/runs/:id/refresh', { params: 'byId' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const refresh = runs(ports).refresh;
-    if (!refresh) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.runDetail, await refresh(principal, request.params.id));
-  });
-  route('POST', '/api/runs/:id/takeover', { params: 'byId', body: 'takeoverRun' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const takeover = runs(ports).takeover;
-    if (!takeover) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.runDetail, await takeover(principal, request.params.id, request.body));
-  });
-  route('POST', '/api/runs/:id/merge', { params: 'byId', body: 'mergeRun' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const merge = runs(ports).merge;
-    if (!merge) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    const result = await merge(principal, request.params.id, request.body);
-    return reply.header('Cache-Control', 'no-store').code(result.statusCode).send(validated(s.runDetail, result.detail));
-  });
-  route('POST', '/api/runs/:id/questions/:questionId/answer', { params: 'byRunQuestion', body: 'answerRunQuestion' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    const answerQuestion = runs(ports).answerQuestion;
-    if (!answerQuestion) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.byocQuestion, await answerQuestion(principal, request.params.id, request.params.questionId, request.body));
-  });
-  route('PUT', '/api/copilot/run-defaults', { body: 'runDefaults' }, async (request, reply) => {
-    const { principal, ports } = await command(request);
-    return json(reply, s.runDefaults, await runs(ports).saveDefaults(principal, request.body));
-  });
-
   registerJobRoutes(app, {
     jobs: () => modules().jobs,
     guards,

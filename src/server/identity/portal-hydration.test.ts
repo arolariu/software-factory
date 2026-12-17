@@ -17,7 +17,7 @@ const fake = vi.hoisted(() => ({
   fetcher: undefined as typeof fetch | undefined,
   catalog: undefined as unknown,
 }));
-vi.mock('../runs/module.js', () => ({
+vi.mock('../slices/runs/module.js', () => ({
   createRuns: (opts: { fetcher: typeof fetch; catalog?: unknown }) => {
     fake.fetcher = opts.fetcher;
     fake.catalog = opts.catalog;

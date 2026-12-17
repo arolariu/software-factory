@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ApiDto } from '../../../../shared/api/schemas.js';
-  import { mirroredDeviceLabel } from '../../../runs/control-room-client.js';
+  import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { listKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';

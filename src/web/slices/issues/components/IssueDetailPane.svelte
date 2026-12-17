@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ApiDto } from '../../../../shared/api/schemas.js';
-  import { reasonText } from '../../../runs/labels.js';
-  import RunLaunch from '../../../runs/RunLaunch.svelte';
+  import { reasonText } from '../../runs/labels.js';
+  import RunLaunch from '../../runs/components/RunLaunch.svelte';
   import { useShell } from '../../../shell/context.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { sanitizeHtml } from '../../../shell/ui/markdown.js';

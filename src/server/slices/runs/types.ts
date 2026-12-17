@@ -648,3 +648,47 @@ export interface RunAccess {
   openRepository?(run: RunRecord, signal?: AbortSignal): Promise<GitHubPort>;
   openLocal?(run: RunRecord, signal?: AbortSignal): Promise<LocalRunAccessPorts>;
 }
+
+/** Deterministic keyset cursor position for paginated Insights run scans. */
+export interface InsightsPosition {
+  connectionId: string;
+  repoId: string;
+  id: string;
+}
+
+/** Scoped window and keyset cursor parameters for {@link InsightsSourcePort.insightsMaterials}. */
+export interface InsightsScope {
+  requesterId: string;
+  connectionIds: readonly string[];
+  repoId?: string;
+  start: number;
+  end: number;
+  after?: InsightsPosition;
+}
+
+/** Materialized run, session, and cost-checkpoint bundle projected into Insights analytics. */
+export interface InsightsMaterial {
+  run: Pick<
+    RunRecord,
+    | 'id'
+    | 'repoId'
+    | 'connectionId'
+    | 'repoOwner'
+    | 'repoName'
+    | 'workItemKey'
+    | 'title'
+    | 'issueUrl'
+    | 'workMode'
+    | 'state'
+    | 'updatedAt'
+  >;
+  sessions: SessionRecord[];
+  costs: RunCostCheckpoint[];
+}
+
+/** Read-only source port exposed by `runs` so the `insights` projection slice never imports `runs/store/*` internals. */
+export interface InsightsSourcePort {
+  insightsMaterials(scope: InsightsScope): Iterable<InsightsMaterial>;
+  insightsRevision(): string;
+}
+

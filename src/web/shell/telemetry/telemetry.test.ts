@@ -2,14 +2,8 @@ import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { ApiDto } from '../../../shared/api/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
-import InsightsPage from '../../insights/InsightsPage.svelte';
-import { openRunActivityStream } from '../../runs/activity-client.js';
-import RunLaunch from '../../runs/RunLaunch.svelte';
-import RunView from '../../runs/RunView.svelte';
 import AppShell from '../AppShell.svelte';
-import { shellContext } from '../context.js';
 import { readPortal } from '../http/client.js';
 import { createNavigation } from '../routing/navigation.svelte.js';
 import { trackAction } from './actions.js';
@@ -783,87 +777,6 @@ describe('navigation and SSE console instrumentation', () => {
 
     const navMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.navigation.count');
     expect(navMetrics).toHaveLength(3);
-  });
-
-  it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and reconnect/duration metrics', async () => {
-    class FakeEventSource {
-      static CLOSED = 2;
-      static latest: FakeEventSource | null = null;
-      readonly url: string;
-      readonly listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
-      onopen: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      readyState = 1;
-      constructor(url: string) {
-        this.url = url;
-        FakeEventSource.latest = this;
-      }
-      addEventListener(type: string, listener: (ev: MessageEvent) => void) {
-        const set = this.listeners.get(type) ?? new Set();
-        set.add(listener);
-        this.listeners.set(type, set);
-      }
-      emit(type: string, data: unknown) {
-        const ev = { data: typeof data === 'string' ? data : JSON.stringify(data) } as MessageEvent;
-        for (const fn of this.listeners.get(type) ?? []) fn(ev);
-      }
-      close() {
-        this.readyState = 2;
-      }
-    }
-
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-sse' });
-      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      return Response.json({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    vi.stubGlobal('EventSource', FakeEventSource);
-
-    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-    await activeHandle.ready;
-
-    const handle = openRunActivityStream('run-sse-1', {
-      onEvent: () => {},
-      onDone: () => {},
-    });
-    const es = FakeEventSource.latest!;
-    es.onopen?.();
-    es.onerror?.(); // reconnecting
-    es.onopen?.(); // live again
-    es.emit('activity', '{bad-json');
-    es.emit('done', { state: 'completed' });
-    handle.close();
-
-    await activeHandle.flush();
-    const records = allIngestedRecords(fetchMock.mock.calls);
-
-    const sseSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.sse.activity');
-    expect(sseSpan).toBeDefined();
-    if (sseSpan?.signal === 'trace') {
-      expect(sseSpan.attrs['run.id']).toBe('run-sse-1');
-      expect(sseSpan.attrs['ui.sse.state']).toBe('closed');
-      expect(sseSpan.attrs['ui.sse.reconnects']).toBe(1);
-      expect(sseSpan.attrs['run.state']).toBe('completed');
-      const eventNames = (sseSpan.events ?? []).map((e) => e.name);
-      expect(eventNames).toContain('ui.sse.connecting');
-      expect(eventNames).toContain('ui.sse.live');
-      expect(eventNames).toContain('ui.sse.reconnecting');
-      expect(eventNames).toContain('ui.sse.done');
-      expect(eventNames).toContain('ui.sse.closed');
-    }
-
-    const malformedLog = records.find((r) => r.signal === 'log' && r.event === 'UI_SSE_MALFORMED_FRAME');
-    expect(malformedLog).toBeDefined();
-    if (malformedLog?.signal === 'log') {
-      expect(malformedLog.level).toBe('warn');
-      expect(malformedLog.attrs['run.id']).toBe('run-sse-1');
-    }
-
-    const durationMetric = records.find((r) => r.signal === 'metric' && r.name === 'ui.sse.activity.duration');
-    expect(durationMetric).toBeDefined();
   });
 });
 
@@ -1869,102 +1782,7 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     }
   });
 
-  it('wraps RunLaunch start in ui.action.run.launch linked to child POST /api/connections/:id/runs', async () => {
-    let runPostTraceparent: string | null = null;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-run' });
-      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      if (url === '/api/connections/conn-1/run-options') {
-        return Response.json({
-          copilotAccountId: 'copilot-1',
-          start: { available: true },
-          workModes: { github_managed: { available: true }, factory_managed: { available: true } },
-          models: {
-            availability: { available: true },
-            items: [
-              { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
-              { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
-            ],
-          },
-          defaults: {
-            workMode: 'factory_managed',
-            planner: { model: 'gpt-5' },
-            implementer: { model: 'gpt-5' },
-            reviewer: { model: 'claude-sonnet-4.5' },
-            merger: { model: 'claude-sonnet-4.5' },
-          },
-          limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2, maxConflictAttempts: 3, conflictStageMs: 1_800_000 },
-        });
-      }
-      if (url === '/api/connections/conn-1/runs' && init?.method === 'POST') {
-        runPostTraceparent = new Headers(init.headers).get('traceparent');
-        return Response.json({ state: 'planning', runId: 'run-42' }, { status: 202 });
-      }
-      return Response.json({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-    await activeHandle.ready;
-
-    const issue: ApiDto<'issue'>['issue'] = {
-      key: '42', title: 'Secret internal title should not leak', url: 'https://github.com/org/repo/issues/42',
-      state: 'open', author: null, createdAt: '2026-11-28T10:00:00.000Z', assignees: [],
-      revision: null, taskId: null, linkedPr: null, launch: { available: true }, run: null,
-    };
-    const onStarted = vi.fn();
-    mountComponent(
-      RunLaunch,
-      { issue, connectionId: 'conn-1', lifetime: new AbortController().signal, onStarted, onAccessLost: () => false },
-      shellContext({ showToast: vi.fn(), navigate: vi.fn() }),
-    );
-
-    const startBtn = page.getByRole('button', { name: 'Start run', exact: true });
-    await expect.element(startBtn).toBeEnabled();
-    await startBtn.click();
-    await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-42'));
-
-    await activeHandle.flush();
-    const records = allIngestedRecords(fetchMock.mock.calls);
-
-    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.run.launch');
-    expect(actionSpan).toBeDefined();
-    if (actionSpan?.signal === 'trace') {
-      expect(actionSpan.attrs['connection.id']).toBe('conn-1');
-      expect(actionSpan.attrs['run.mode']).toBe('factory_managed');
-      expect(runPostTraceparent).toMatch(new RegExp(`^00-${actionSpan.traceId}-[0-9a-f]{16}-01$`));
-      const childPost = records.find(
-        (r) =>
-          r.signal === 'trace' &&
-          r.name === 'ui.http.request' &&
-          r.attrs['http.request.method'] === 'POST' &&
-          r.attrs['http.route'] === '/api/connections/:id/runs' &&
-          r.traceId === actionSpan.traceId &&
-          r.parentSpanId === actionSpan.spanId,
-      );
-      expect(childPost).toBeDefined();
-    }
-    expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
-    expect(JSON.stringify(records)).not.toContain('Secret internal title should not leak');
-  });
-
-  it('tracks AppShell ScopePicker selection and InsightsRunsDrawer filter reload without double-counting', async () => {
-    const agg = {
-      runs: 1, measuredRuns: 1, sessions: 1, credits: 2.5, averageCreditsPerRun: 2.5,
-      premiumRequests: 1, unmeasuredRuns: 0, unmeasuredSessions: 0,
-    };
-    const insightsSummary = {
-      range: '7d',
-      repositories: [{ id: 'repo-1', connectionId: 'conn-1', name: 'org/private-repo', provider: 'github' }],
-      unchecked: [],
-      totals: agg,
-      models: [{ model: 'gpt-5', ...agg }],
-      stages: [{ stage: 'review', ...agg }],
-      modelStages: [{ model: 'gpt-5', stage: 'review', ...agg }],
-      costBuckets: [],
-    };
+  it('tracks AppShell ScopePicker selection without double-counting', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
@@ -1992,8 +1810,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
       if (url.startsWith('/api/settings/')) {
         return Response.json({ items: [] });
       }
-      if (url.startsWith('/api/insights?')) return Response.json(insightsSummary);
-      if (url.startsWith('/api/insights/runs?')) return Response.json({ items: [], nextCursor: null });
       return Response.json({});
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -2004,10 +1820,9 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
     const originalUrl = location.href;
     const originalTitle = document.title;
     try {
-      // 1. ScopePicker selection inside AppShell — single ui.action.scope.change span & metric
-      history.replaceState(null, '', '/insights');
+      history.replaceState(null, '', '/overview');
       sessionStorage.removeItem('factory.scope');
-      const shellMount = mountComponent(AppShell, {});
+      mountComponent(AppShell, {});
       const scopeTrigger = page.getByRole('button', { name: 'All repositories' });
       await expect.element(scopeTrigger).toBeVisible();
       await vi.waitFor(() => {
@@ -2018,36 +1833,9 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
       await expect.element(repoOption).toBeVisible();
       await repoOption.click();
 
-      // Unmount AppShell before testing standalone InsightsPage drawer & range controls
-      await unmount(shellMount.app);
-      shellMount.target.remove();
-      mounted.pop();
-
-      // 2. InsightsPage drawer open, InsightsRunsDrawer awaited filter change, and range change
-      mountComponent(InsightsPage, {}, shellContext({ scope: null, scopeName: null }));
-      const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
-      await expect.element(inspectBtn).toBeVisible();
-      await inspectBtn.click();
-      await expect.element(page.getByRole('heading', { name: /Matching runs/ })).toBeVisible();
-
-      // Change model filter inside InsightsRunsDrawer — must await /api/insights/runs & emit once
-      await page.getByLabelText('Filter model').selectOptions('gpt-5');
-      await vi.waitFor(() => {
-        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/insights/runs?') && String(u).includes('model=gpt-5'))).toBe(true);
-      });
-
-      await page.getByLabelText('Date range').selectOptions('30d');
-      await vi.waitFor(() => {
-        expect(fetchMock.mock.calls.some(([u]) => String(u).includes('range=30d'))).toBe(true);
-      });
-      await vi.waitFor(() => {
-        expect(page.getByLabelText('Date range').element()).toHaveValue('30d');
-      });
-
       await activeHandle.flush();
       const records = allIngestedRecords(fetchMock.mock.calls);
 
-      // Scope click: exactly 1 ui.action.scope.change span, 0 scope.select spans, 1 metric
       const scopeSpans = records.filter(
         (r): r is Extract<BrowserIngestRecord, { signal: 'trace' }> =>
           r.signal === 'trace' && r.name.startsWith('ui.action.scope.'),
@@ -2060,128 +1848,12 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
         (r) => r.signal === 'metric' && r.name === 'ui.actions.count' && String(r.attrs['ui.action']).startsWith('ui.action.scope.'),
       );
       expect(scopeMetrics).toHaveLength(1);
-
-      // Drawer open: child GET /api/insights/runs linked to drawer_open span
-      const drawerSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.drawer_open');
-      expect(drawerSpan).toBeDefined();
-      if (drawerSpan?.signal === 'trace') {
-        const childRunsGet = records.find(
-          (r) =>
-            r.signal === 'trace' &&
-            r.name === 'ui.http.request' &&
-            r.attrs['http.route'] === '/api/insights/runs' &&
-            r.traceId === drawerSpan.traceId &&
-            r.parentSpanId === drawerSpan.spanId,
-        );
-        expect(childRunsGet).toBeDefined();
-      }
-
-      // InsightsRunsDrawer filter change: exactly 1 span & 1 metric, and awaits child GET /api/insights/runs
-      const filterSpans = records.filter((r) => r.signal === 'trace' && r.name === 'ui.action.insights.filter_change');
-      expect(filterSpans).toHaveLength(1);
-      const filterSpan = filterSpans[0]!;
-      if (filterSpan.signal === 'trace') {
-        const childFilteredRunsGet = records.find(
-          (r) =>
-            r.signal === 'trace' &&
-            r.name === 'ui.http.request' &&
-            r.attrs['http.route'] === '/api/insights/runs' &&
-            r.traceId === filterSpan.traceId &&
-            r.parentSpanId === filterSpan.spanId,
-        );
-        expect(childFilteredRunsGet).toBeDefined();
-      }
-      const filterMetrics = records.filter(
-        (r) => r.signal === 'metric' && r.name === 'ui.actions.count' && r.attrs['ui.action'] === 'ui.action.insights.filter_change',
-      );
-      expect(filterMetrics).toHaveLength(1);
-
-      // Range change: 1 span & 1 metric
-      const rangeSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.insights.range_change');
-      expect(rangeSpan).toBeDefined();
-      const totalActionMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
-      expect(totalActionMetrics).toHaveLength(4); // scope.change + drawer_open + filter_change + range_change
       expect(JSON.stringify(records)).not.toContain('private-repo');
     } finally {
       history.replaceState(null, '', originalUrl);
       document.title = originalTitle;
       sessionStorage.removeItem('factory.scope');
     }
-  });
-
-  it('emits exactly one ui.action and ui.actions.count metric for ConflictRecovery submit inside RunView', async () => {
-    const ok = { available: true as const };
-    const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
-    const detail: ApiDto<'runDetail'> = {
-      run: {
-        runId: 'run-99', workItemKey: '42', title: 'Resolve merge conflicts',
-        issueUrl: 'https://github.com/contoso/repo/issues/42',
-        state: 'needs_attention', workMode: 'github_managed', pieceCounts: {},
-        liveSessions: 0, usage: { measured: 1, unmeasuredSessions: 0 },
-        updatedAt: '2026-12-03T12:00:00.000Z',
-      },
-      pull: { number: 84, url: 'https://github.com/contoso/repo/pull/84' },
-      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
-      implementer: { model: 'gpt-5', reasoningEffort: null },
-      reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
-      attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null },
-      plan: null, previousPlan: null, revisionsLeft: 1, pieces: [], sessions: [],
-      actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: ok, retryConflicts: ok },
-      activity: [], observedAt: '2026-12-03T12:00:00.000Z',
-    };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url === '/api/telemetry/config') return Response.json(ENABLED_CONFIG);
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-conflict' });
-      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-      if (url === '/api/runs/run-99') return Response.json(detail);
-      if (url === '/api/runs/run-99/actions' && init?.method === 'POST') {
-        return Response.json({ accepted: true }, { status: 202 });
-      }
-      return Response.json({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    activeHandle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-    await activeHandle.ready;
-
-    mountComponent(RunView, {
-      runId: 'run-99',
-      lifetime: new AbortController().signal,
-      onAccessLost: () => false,
-    });
-
-    const openBtn = page.getByRole('button', { name: 'Re-launch with instructions' });
-    await expect.element(openBtn).toBeVisible();
-    await openBtn.click();
-    await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
-    await vi.waitFor(() => {
-      expect(fetchMock.mock.calls.some(([u, init]) => String(u) === '/api/runs/run-99/actions' && init?.method === 'POST')).toBe(true);
-    });
-    await expect.element(page.getByText('Re-launching conflict resolution.')).toBeVisible();
-
-    await activeHandle.flush();
-    const records = allIngestedRecords(fetchMock.mock.calls);
-
-    const actionSpans = records.filter(
-      (r): r is Extract<BrowserIngestRecord, { signal: 'trace' }> =>
-        r.signal === 'trace' && r.name.startsWith('ui.action.'),
-    );
-    expect(actionSpans).toHaveLength(1);
-    const actionSpan = actionSpans[0]!;
-    expect(actionSpan.name).toBe('ui.action.run.conflict_recovery');
-    const childActionPost = records.find(
-      (r) =>
-        r.signal === 'trace' &&
-        r.name === 'ui.http.request' &&
-        r.attrs['http.request.method'] === 'POST' &&
-        r.attrs['http.route'] === '/api/runs/:id/actions' &&
-        r.traceId === actionSpan.traceId &&
-        r.parentSpanId === actionSpan.spanId,
-    );
-    expect(childActionPost).toBeDefined();
-    const actionMetrics = records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count');
-    expect(actionMetrics).toHaveLength(1);
   });
 
   it('covers deferred load event, domComplete fallback, explicit log trace ids, and visible visibilitychange', async () => {

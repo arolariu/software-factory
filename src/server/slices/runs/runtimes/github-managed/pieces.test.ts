@@ -6,7 +6,7 @@ import { migrate } from '../../../../core/persistence/migrations.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import type { RunCapabilities } from '../../capabilities.js';
-import { createRunCommands } from '../../../../runs/commands.js';
+import { createRunCommands } from '../../commands/commands.js';
 import { copilotReviewWaitMs, createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { decisionComment, marker } from '../../instructions/shared-instructions.js';

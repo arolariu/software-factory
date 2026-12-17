@@ -1,5 +1,5 @@
 import Type, { type Static } from 'typebox';
-import { analyticsTimeWindowIds } from '../../analytics.js';
+import { ANALYTICS_TIME_WINDOW_IDS } from '../insights/constants.js';
 import {
   at,
   availability,
@@ -73,7 +73,7 @@ const modelChoice = object({
   reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: RUN_REASONING_EFFORT_MAX_LENGTH })),
 });
 const revisionNumber = Type.Integer({ minimum: 1, maximum: RUN_LIMITS.maxPlanRevisions });
-const insightsTimeRange = names(...analyticsTimeWindowIds);
+const insightsTimeRange = names(...ANALYTICS_TIME_WINDOW_IDS);
 const gitSha = Type.String({ pattern: GIT_SHA_PATTERN });
 const pullFileDigest = Type.String({ pattern: PULL_FILE_DIGEST_PATTERN });
 const localFailureCategory = names(...LOCAL_FAILURE_CATEGORIES);

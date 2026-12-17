@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { RunStage, TimeRange } from '../../runs/control-room-client.js';
+  import type { RunStage, TimeRange } from '../runs/control-room-client.js';
   import { defineQueue } from '../../shell/context.js';
 
   const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null }>();
@@ -10,12 +10,12 @@
   import {
     activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
     stageLabel, stageOccupancy, timeRangeLabel, timeRanges, type ControlRoomRun, type RunDetail, type RunsOverview,
-  } from '../../runs/control-room-client.js';
-  import { createPageLoader } from '../../runs/page-loader.svelte.js';
-  import { readRun } from '../../runs/run-api.js';
-  import { workModeText } from '../../runs/labels.js';
+  } from '../runs/control-room-client.js';
+  import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import { readRun } from '../runs/api.js';
+  import { workModeText } from '../runs/labels.js';
   import { listKeys } from '../../shell/ui/keys.js';
-  import PiecesBar from '../../runs/PiecesBar.svelte';
+  import PiecesBar from '../runs/components/PiecesBar.svelte';
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { useShell } from '../../shell/context.js';

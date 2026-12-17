@@ -5,14 +5,14 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildArtifactManifest } from '../../shared/artifacts.js';
-import { costBuckets } from '../../shared/analytics.js';
+import { costBuckets } from '../../shared/slices/insights/analytics.js';
 import { buildApp } from '../../server/core/app.js';
 import { createConfiguredPortal } from '../../server/identity/portal.js';
 import { openCredentialVault } from '../../server/slices/identity/credentials.js';
 import { createRegistry } from '../../server/slices/identity/github-hosts.js';
 import { migrate } from '../../server/core/persistence/migrations.js';
 import { openDatabase } from '../../server/core/persistence/open.js';
-import type { RunDetail, RunsOverview } from '../runs/control-room-client.js';
+import type { RunDetail, RunsOverview } from '../slices/runs/control-room-client.js';
 
 const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
 

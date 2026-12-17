@@ -1,4 +1,4 @@
-import { modelProvider } from '../../../shared/analytics.js';
+import { modelProvider } from '../../../shared/slices/insights/analytics.js';
 
 /** Normalizes a Copilot `modelId` into its provider/model family identifier. */
 export function modelFamily(modelId: string): string {

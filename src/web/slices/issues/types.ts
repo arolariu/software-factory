@@ -1,7 +1,7 @@
 import type { ApiDto } from '../../../shared/api/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
-import type { ControlRoomRun } from '../../runs/control-room-client.js';
-import type { RunLaunch as RunLaunchInput } from '../../runs/run-api.js';
+import type { ControlRoomRun } from '../runs/control-room-client.js';
+import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
   Connection,
   SnapshotFailure,

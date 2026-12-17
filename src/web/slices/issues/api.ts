@@ -9,7 +9,7 @@ import {
   stopRemoteRun,
   stopRun,
   type RunLaunch as RunLaunchInput,
-} from '../../runs/run-api.js';
+} from '../runs/api.js';
 import { readPortal } from '../../shell/http/client.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';

@@ -516,17 +516,77 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/engine/engine.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/proofs/proof-steps.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/proofs/prove-team-runs.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/reads.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/commands/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/commands/start.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/commands/decisions-and-actions.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/commands/merge-and-takeover.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/commands/commands.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/byoc-bridge.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/pull-reads.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/activity-stream-route.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/routes.ts'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/server/slices/runs/module.ts'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(500);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/types.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/api.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/activity-client.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/activity-model.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/control-room-client.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/labels.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/model.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/detail-actions.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/page-loader.svelte.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/RunsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/RunDetailPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunHeader.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunPendingStack.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunMergeDialog.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunOverviewCards.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunPlanTab.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunPiecesTab.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunSessionsTab.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunCostTab.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/RunActivityTab.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/ActivityFilterBar.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/ActivityEventTree.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/ActivityPayloadInspector.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/runs/components/CustomRunDialog.svelte'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/web/slices/runs/RunDetailPage.svelte'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(500);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/web/slices/runs/components/RunActivityTab.svelte'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(550);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/insights/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/insights/analytics.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/insights/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/insights/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/insights/attribution.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/insights/reads.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/insights/module.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/insights/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/model.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/InsightsPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/components/InsightsSummaryCards.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/components/InsightsAnalytics.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/components/InsightsDistribution.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/components/InsightsRunsDrawer.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/components/InsightsSankey.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/insights/components/InsightsTimeline.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/instructions'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/identity/visual-evidence-policy.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/persistence/run-store.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/persistence/run-effects.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/runs/engine.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/runs/activity'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/runs/github'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/runs/github-managed'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/runs/factory-managed'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/runs/byoc'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/server/runs/proofs'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/runs'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/insights'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/web/work'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/analytics.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/jobs'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/http/job-routes.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/tasks'))).toBe(false);
@@ -553,7 +613,7 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/work/AiAssistance.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/work/ChoicePicker.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/work/WorkPages.test.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/web/work/CustomRunDialog.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/work/CustomRunDialog.svelte'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-attachments.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-branch-store.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/repositories/artifact-effects.ts'))).toBe(false);
@@ -635,6 +695,10 @@ describe('scanArchitectureViolations', () => {
         'src/web/slices/tasks',
         'src/shared/slices/runs',
         'src/server/slices/runs',
+        'src/web/slices/runs',
+        'src/shared/slices/insights',
+        'src/server/slices/insights',
+        'src/web/slices/insights',
       ],
     })).toEqual([]);
   });

@@ -6,7 +6,7 @@ import { migrate } from '../../core/persistence/migrations.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
-import { createRunReads } from '../../runs/reads.js';
+import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';
 import {
   buildControlRoomRun, resolveTimeRange, runPendingItems, runPullStatus, runStage, summarizeControlRoom,

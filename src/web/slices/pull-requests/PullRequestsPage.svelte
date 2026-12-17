@@ -12,8 +12,8 @@
 <script lang="ts">
   import {
     formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
-  } from '../../runs/control-room-client.js';
-  import { createPageLoader } from '../../runs/page-loader.svelte.js';
+  } from '../runs/control-room-client.js';
+  import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { useShell } from '../../shell/context.js';
   import { readPortal, requestVersion } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';

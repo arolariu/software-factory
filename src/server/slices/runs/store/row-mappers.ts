@@ -12,6 +12,9 @@ import type {
   ConflictStageOutcome,
   ConflictStageRecord,
   EffectRecord,
+  InsightsMaterial,
+  InsightsPosition,
+  InsightsScope,
   LocalFailureCategory,
   LocalPassKind,
   LocalSessionEventKind,
@@ -137,19 +140,7 @@ export type NewLocalSessionEvent = {
   runId: string; sessionRowId: string; kind: LocalSessionEventKind; payload: Record<string, unknown>; occurredAt?: number;
 };
 export type RunDefaults = RunDefaultsDto;
-export type InsightsPosition = { connectionId: string; repoId: string; id: string };
-export type InsightsScope = {
-  requesterId: string; connectionIds: readonly string[]; repoId?: string; start: number; end: number; after?: InsightsPosition;
-};
-export type InsightsMaterial = {
-  run: Pick<
-    RunRecord,
-    'id' | 'repoId' | 'connectionId' | 'repoOwner' | 'repoName' | 'workItemKey' | 'title' | 'issueUrl' | 'workMode' | 'state' | 'updatedAt'
-  >;
-  sessions: SessionRecord[];
-  costs: RunCostCheckpoint[];
-};
-export type { NewRunCostCheckpoint };
+export type { InsightsMaterial, InsightsPosition, InsightsScope, NewRunCostCheckpoint };
 
 export type RunRow = {
   id: string; requester_id: string; connection_id: string; repo_id: string; identity_id: string; connection_generation: number;
