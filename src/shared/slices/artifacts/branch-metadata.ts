@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
+import CompileType from 'typebox/compile';
 import { Check as CheckSchema, Compile, Meta } from 'typebox/schema';
-import Value from 'typebox/value';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   ARTIFACT_PROVIDERS,
@@ -459,7 +459,7 @@ function assertSupportedJsonSchema(value: unknown, depth = 0): asserts value is 
   if (!keys.some((key) => key === 'type' || key === 'anyOf' || key === 'const' || key === 'enum')) {
     throw new TypeError('Branch metadata schema node has no type or value definition.');
   }
-  if (!CheckSchema(jsonSchemaMeta, schema)) {
+  if (depth === 0 && !CheckSchema(jsonSchemaMeta, schema)) {
     throw new TypeError('Schema does not match the JSON Schema draft 2020-12 meta-schema.');
   }
 
@@ -519,6 +519,17 @@ function jsonSchemaValuesEqual(left: unknown, right: unknown): boolean {
       && jsonSchemaValuesEqual(leftRecord[key], rightRecord[key]));
 }
 
+const canonicalSchemasByPath = new Map<string, unknown>();
+
+function canonicalSchemaForDefinition(definition: BranchMetadataSchemaDefinition): unknown {
+  let cached = canonicalSchemasByPath.get(definition.repositoryPath);
+  if (cached === undefined) {
+    cached = JSON.parse(serializeSchema(definition.schema));
+    canonicalSchemasByPath.set(definition.repositoryPath, cached);
+  }
+  return cached;
+}
+
 /** Parses and structurally verifies a committed JSON Schema artifact for `repositoryPath`. */
 export function parseBranchMetadataSchemaArtifact(
   repositoryPath: string,
@@ -546,7 +557,7 @@ export function parseBranchMetadataSchemaArtifact(
   } catch {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" is not a valid JSON Schema.`);
   }
-  if (!jsonSchemaValuesEqual(parsed, JSON.parse(serializeSchema(definition.schema)))) {
+  if (!jsonSchemaValuesEqual(parsed, canonicalSchemaForDefinition(definition))) {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" does not match ${definition.source}.`);
   }
   return parsed as TSchema;
@@ -567,9 +578,11 @@ export function compileBranchMetadataSchemaArtifact(
   };
 }
 
+let cachedSchemaArtifacts: BranchMetadataSchemaArtifact[] | undefined;
+
 /** Materializes deterministic UTF-8 JSON Schema byte artifacts for `work-items` and `runs` namespaces. */
 export function getBranchMetadataSchemaArtifacts(): BranchMetadataSchemaArtifact[] {
-  return branchMetadataSchemaDefinitions.map((definition) => {
+  cachedSchemaArtifacts ??= branchMetadataSchemaDefinitions.map((definition) => {
     const bytes = utf8Encoder.encode(serializeSchema(definition.schema));
     parseBranchMetadataSchemaArtifact(definition.repositoryPath, bytes);
     return {
@@ -582,7 +595,14 @@ export function getBranchMetadataSchemaArtifacts(): BranchMetadataSchemaArtifact
       bytes,
     };
   });
+  return cachedSchemaArtifacts.map((entry) => ({
+    ...entry,
+    bytes: entry.bytes.slice(),
+  }));
 }
+
+let compiledWorkItemValidator: ReturnType<typeof CompileType<typeof WorkItemBranchMetadata>> | undefined;
+let compiledRunSnapshotValidator: ReturnType<typeof CompileType<typeof RunBranchSnapshot>> | undefined;
 
 /** Parses and validates `rawText` as an expected `WorkItemBranchMetadata` document, returning `null` on mismatch. */
 export function parseWorkItemBranchMetadata(
@@ -596,7 +616,7 @@ export function parseWorkItemBranchMetadata(
   } catch {
     return null;
   }
-  if (!Value.Check(WorkItemBranchMetadata, parsed)) return null;
+  if (!(compiledWorkItemValidator ??= CompileType(WorkItemBranchMetadata)).Check(parsed)) return null;
   if (
     parsed.provider !== expected.provider ||
     parsed.repositoryId !== expected.repositoryId ||
@@ -626,7 +646,7 @@ export function parseRunBranchSnapshot(
   } catch {
     return null;
   }
-  if (!Value.Check(RunBranchSnapshot, parsed)) return null;
+  if (!(compiledRunSnapshotValidator ??= CompileType(RunBranchSnapshot)).Check(parsed)) return null;
   if (
     parsed.provider !== expected.provider ||
     parsed.repository.repositoryId !== expected.repositoryId ||

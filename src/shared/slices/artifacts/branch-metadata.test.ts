@@ -556,4 +556,33 @@ describe('branch metadata schemas and parsers', () => {
     const oversized = JSON.stringify(valid) + ' '.repeat(RUN_SNAPSHOT_MAX_BYTES + 1);
     expect(parseRunBranchSnapshot(oversized, expected)).toBeNull();
   });
+
+  it('memoizes getBranchMetadataSchemaArtifacts in O(N) with defensive byte copies and still rejects nested invalid Draft 2020-12 types', () => {
+    const first = getBranchMetadataSchemaArtifacts();
+    const originalByte0 = first[0]!.bytes[0]!;
+    first[0]!.bytes[0] = originalByte0 ^ 0xff;
+
+    const second = getBranchMetadataSchemaArtifacts();
+    expect(second[0]!.bytes[0]).toBe(originalByte0);
+
+    const t0 = performance.now();
+    for (let i = 0; i < 50; i += 1) {
+      getBranchMetadataSchemaArtifacts();
+    }
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    expect(() =>
+      parseBranchMetadataSchemaArtifact(
+        WORK_ITEM_METADATA_SCHEMA_PATH,
+        new TextEncoder().encode(
+          JSON.stringify({
+            type: 'object',
+            properties: {
+              nested: { type: 'string', minLength: -5 },
+            },
+          }),
+        ),
+      ),
+    ).toThrow('not a valid JSON Schema');
+  });
 });

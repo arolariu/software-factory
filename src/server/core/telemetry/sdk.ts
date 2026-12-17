@@ -1,4 +1,5 @@
-import { FastifyOtelInstrumentation } from '@fastify/otel';
+import { createRequire } from 'node:module';
+import type { FastifyOtelInstrumentation } from '@fastify/otel';
 import {
   createTraceState,
   metrics,
@@ -11,17 +12,17 @@ import {
   type TextMapGetter,
   type TextMapPropagator,
 } from '@opentelemetry/api';
-import { OTLPLogExporter as GrpcLogExporter } from '@opentelemetry/exporter-logs-otlp-grpc';
-import { OTLPLogExporter as JsonLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
-import { OTLPLogExporter as ProtoLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
-import { OTLPMetricExporter as GrpcMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
-import { OTLPMetricExporter as JsonMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
-import { OTLPMetricExporter as ProtoMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
-import { OTLPTraceExporter as GrpcTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
-import { OTLPTraceExporter as JsonTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
-import { OTLPTraceExporter as ProtoTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
-import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
-import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
+import type { OTLPLogExporter as GrpcLogExporter } from '@opentelemetry/exporter-logs-otlp-grpc';
+import type { OTLPLogExporter as JsonLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
+import type { OTLPLogExporter as ProtoLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
+import type { OTLPMetricExporter as GrpcMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
+import type { OTLPMetricExporter as JsonMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
+import type { OTLPMetricExporter as ProtoMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
+import type { OTLPTraceExporter as GrpcTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
+import type { OTLPTraceExporter as JsonTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import type { OTLPTraceExporter as ProtoTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
+import type { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
+import type { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
   BatchLogRecordProcessor,
@@ -40,7 +41,7 @@ import {
   type ResourceMetrics,
   type ViewOptions,
 } from '@opentelemetry/sdk-metrics';
-import { NodeSDK } from '@opentelemetry/sdk-node';
+import type { NodeSDK } from '@opentelemetry/sdk-node';
 import {
   AlwaysOffSampler,
   AlwaysOnSampler,
@@ -446,6 +447,11 @@ function exporterUrl(
   }
 }
 
+function requireOtelEsm<T>(lazyRequire: NodeRequire, specifier: string): T {
+  const resolved = lazyRequire.resolve(specifier);
+  return lazyRequire(resolved.replace(/\.cjs$/, '.mjs')) as T;
+}
+
 /** Starts the backend OpenTelemetry NodeSDK with privacy processors, NDJSON sink, and optional OTLP fan-out. */
 export function startBackendTelemetry(
   env: NodeJS.ProcessEnv = process.env,
@@ -471,6 +477,7 @@ export function startBackendTelemetry(
     };
   }
 
+  const lazyRequire = createRequire(import.meta.url);
   const sink = overrides.sink ?? createTelemetrySink();
   const exportTimeoutMillis = Math.min(MAX_METRIC_EXPORT_TIMEOUT_MS, config.metricExportIntervalMs);
 
@@ -498,11 +505,13 @@ export function startBackendTelemetry(
       } else {
         const traceUrl = exporterUrl(env, 'TRACES', config.traceEndpoint, config.traceProtocol);
         if (traceUrl) {
-          otlpTraceExporter = new {
-            grpc: GrpcTraceExporter,
-            'http/json': JsonTraceExporter,
-            'http/protobuf': ProtoTraceExporter,
-          }[config.traceProtocol]({ url: traceUrl });
+          const TraceExporter =
+            config.traceProtocol === 'grpc'
+              ? requireOtelEsm<{ OTLPTraceExporter: typeof GrpcTraceExporter }>(lazyRequire, '@opentelemetry/exporter-trace-otlp-grpc').OTLPTraceExporter
+              : config.traceProtocol === 'http/json'
+                ? requireOtelEsm<{ OTLPTraceExporter: typeof JsonTraceExporter }>(lazyRequire, '@opentelemetry/exporter-trace-otlp-http').OTLPTraceExporter
+                : requireOtelEsm<{ OTLPTraceExporter: typeof ProtoTraceExporter }>(lazyRequire, '@opentelemetry/exporter-trace-otlp-proto').OTLPTraceExporter;
+          otlpTraceExporter = new TraceExporter({ url: traceUrl });
         }
       }
       if (otlpTraceExporter) {
@@ -530,11 +539,13 @@ export function startBackendTelemetry(
       } else {
         const metricUrl = exporterUrl(env, 'METRICS', config.metricEndpoint, config.metricProtocol);
         if (metricUrl) {
-          otlpMetricExporter = new {
-            grpc: GrpcMetricExporter,
-            'http/json': JsonMetricExporter,
-            'http/protobuf': ProtoMetricExporter,
-          }[config.metricProtocol]({ url: metricUrl });
+          const MetricExporter =
+            config.metricProtocol === 'grpc'
+              ? requireOtelEsm<{ OTLPMetricExporter: typeof GrpcMetricExporter }>(lazyRequire, '@opentelemetry/exporter-metrics-otlp-grpc').OTLPMetricExporter
+              : config.metricProtocol === 'http/json'
+                ? requireOtelEsm<{ OTLPMetricExporter: typeof JsonMetricExporter }>(lazyRequire, '@opentelemetry/exporter-metrics-otlp-http').OTLPMetricExporter
+                : requireOtelEsm<{ OTLPMetricExporter: typeof ProtoMetricExporter }>(lazyRequire, '@opentelemetry/exporter-metrics-otlp-proto').OTLPMetricExporter;
+          otlpMetricExporter = new MetricExporter({ url: metricUrl });
         }
       }
       if (otlpMetricExporter) {
@@ -565,11 +576,13 @@ export function startBackendTelemetry(
       } else {
         const logUrl = exporterUrl(env, 'LOGS', config.logEndpoint, config.logProtocol);
         if (logUrl) {
-          otlpLogExporter = new {
-            grpc: GrpcLogExporter,
-            'http/json': JsonLogExporter,
-            'http/protobuf': ProtoLogExporter,
-          }[config.logProtocol]({ url: logUrl });
+          const LogExporter =
+            config.logProtocol === 'grpc'
+              ? requireOtelEsm<{ OTLPLogExporter: typeof GrpcLogExporter }>(lazyRequire, '@opentelemetry/exporter-logs-otlp-grpc').OTLPLogExporter
+              : config.logProtocol === 'http/json'
+                ? requireOtelEsm<{ OTLPLogExporter: typeof JsonLogExporter }>(lazyRequire, '@opentelemetry/exporter-logs-otlp-http').OTLPLogExporter
+                : requireOtelEsm<{ OTLPLogExporter: typeof ProtoLogExporter }>(lazyRequire, '@opentelemetry/exporter-logs-otlp-proto').OTLPLogExporter;
+          otlpLogExporter = new LogExporter({ url: logUrl });
         }
       }
       if (otlpLogExporter) {
@@ -579,33 +592,44 @@ export function startBackendTelemetry(
     }
   }
 
-  const instrumentations = overrides.instrumentations ?? [
-    new HttpInstrumentation({
-      disableIncomingRequestInstrumentation: true,
-      ignoreOutgoingRequestHook: (request) => isTelemetryExcludedPath(request.path),
-      requestHook: removeUrlQuery,
-      headersToSpanAttributes: {
-        client: { requestHeaders: [], responseHeaders: [] },
-        server: { requestHeaders: [], responseHeaders: [] },
-      },
-    }),
-    new UndiciInstrumentation({
-      ignoreRequestHook: (request) => isTelemetryExcludedPath(request.path),
-      requestHook: removeUrlQuery,
-      headersToSpanAttributes: { requestHeaders: [], responseHeaders: [] },
-    }),
-    new FastifyOtelInstrumentation({
-      registerOnInitialization: true,
-      ignorePaths: ({ url }) => isTelemetryExcludedPath(url),
-      requestHook: (span, request) => {
-        removeUrlQuery(span);
-        const route = request.routeOptions.url ?? 'unmatched';
-        span.setAttribute('http.route', route);
-        span.setAttribute('url.path', route);
-        span.updateName(`${request.method} ${route}`);
-      },
-    }),
-  ];
+  const instrumentations = overrides.instrumentations ?? (() => {
+    const { HttpInstrumentation: HttpInst } = requireOtelEsm<{
+      HttpInstrumentation: typeof HttpInstrumentation;
+    }>(lazyRequire, '@opentelemetry/instrumentation-http');
+    const { UndiciInstrumentation: UndiciInst } = requireOtelEsm<{
+      UndiciInstrumentation: typeof UndiciInstrumentation;
+    }>(lazyRequire, '@opentelemetry/instrumentation-undici');
+    const { FastifyOtelInstrumentation: FastifyInst } = lazyRequire('@fastify/otel') as {
+      FastifyOtelInstrumentation: typeof FastifyOtelInstrumentation;
+    };
+    return [
+      new HttpInst({
+        disableIncomingRequestInstrumentation: true,
+        ignoreOutgoingRequestHook: (request) => isTelemetryExcludedPath(request.path),
+        requestHook: removeUrlQuery,
+        headersToSpanAttributes: {
+          client: { requestHeaders: [], responseHeaders: [] },
+          server: { requestHeaders: [], responseHeaders: [] },
+        },
+      }),
+      new UndiciInst({
+        ignoreRequestHook: (request) => isTelemetryExcludedPath(request.path),
+        requestHook: removeUrlQuery,
+        headersToSpanAttributes: { requestHeaders: [], responseHeaders: [] },
+      }),
+      new FastifyInst({
+        registerOnInitialization: true,
+        ignorePaths: ({ url }) => isTelemetryExcludedPath(url),
+        requestHook: (span, request) => {
+          removeUrlQuery(span);
+          const route = request.routeOptions.url ?? 'unmatched';
+          span.setAttribute('http.route', route);
+          span.setAttribute('url.path', route);
+          span.updateName(`${request.method} ${route}`);
+        },
+      }),
+    ];
+  })();
 
   const views: ViewOptions[] = [
     ...['@opentelemetry/instrumentation-http', '@opentelemetry/instrumentation-undici'].map(
@@ -626,7 +650,10 @@ export function startBackendTelemetry(
   ];
 
   const wrappedSpanProcessors = spanProcessors.map(privacyProcessor);
-  const sdk = new NodeSDK({
+  const { NodeSDK: NodeSdkCtor } = requireOtelEsm<{
+    NodeSDK: typeof NodeSDK;
+  }>(lazyRequire, '@opentelemetry/sdk-node');
+  const sdk = new NodeSdkCtor({
     resource: resourceFromAttributes({
       ...config.resourceAttributes,
       'service.name': config.serviceName,
