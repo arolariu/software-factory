@@ -1084,6 +1084,8 @@ src/web/slices/runs/**
 !src/web/slices/runs/control-room-client.test.ts
 !src/web/slices/runs/control-room-client.ts
 !src/web/slices/runs/detail-actions.ts
+!src/web/slices/runs/diff-lines.test.ts
+!src/web/slices/runs/diff-lines.ts
 !src/web/slices/runs/labels.test.ts
 !src/web/slices/runs/labels.ts
 !src/web/slices/runs/model.test.ts

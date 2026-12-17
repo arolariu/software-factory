@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
+import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { openRunActivityStream } from './activity-client.js';
 import RunView from './components/RunView.svelte';
@@ -12,6 +13,7 @@ import RunDetailPage from './RunDetailPage.svelte';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
+const originalUrl = location.href;
 
 beforeEach(() => {
   target = document.createElement('div');
@@ -22,6 +24,9 @@ afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  history.replaceState(null, '', originalUrl);
+  preferences.setRunFiles({ diff: true, numbers: true, wrap: false, flat: false });
   target.remove();
 });
 
@@ -908,6 +913,8 @@ it('shows signed-out and unavailable states cleanly', async () => {
 });
 
 it('pages a long source locally, reports failed and mismatched reads, and forgets a removed selection', async () => {
+  history.replaceState(null, '', '/runs/run-43');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   const headSha = 'a'.repeat(40);
   const files = ['src/long.ts', 'logo.png', 'archive', 'notes.md'].map((path, i) => ({
     path, previousPath: null, fileId: String(i + 1).repeat(64), fileProof: String(i + 5).repeat(64),
@@ -951,6 +958,18 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   expect(target.textContent).not.toContain('Wrong file');
   await check.click();
   const preview = explorer.getByRole('region', { name: 'Read-only file preview' });
+  await expect.element(preview.getByText('+addition')).toBeVisible();
+  expect(location.hash).toBe('#files');
+  await explorer.getByRole('button', { name: 'Copy patch' }).click();
+  expect(write).toHaveBeenCalledWith('+addition\n-old');
+  await explorer.getByRole('button', { name: 'Copy path' }).click();
+  expect(write).toHaveBeenCalledWith('src/long.ts');
+  const filter = explorer.getByRole('searchbox', { name: 'Filter changed files' });
+  await filter.fill('logo');
+  await expect.element(explorer.getByRole('button', { name: 'src/long.ts' })).not.toBeInTheDocument();
+  await filter.fill('');
+  expect(JSON.stringify([location.href, history.state, localStorage, sessionStorage])).not.toContain('src/long.ts');
+  await explorer.getByRole('button', { name: 'Source', exact: true }).click();
   await expect.element(preview.getByText('Record 500', { exact: true })).toBeVisible();
   await expect.element(preview.getByText('Record 501')).not.toBeInTheDocument();
   await explorer.getByRole('button', { name: 'Next lines' }).click();
@@ -959,8 +978,11 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await explorer.getByRole('button', { name: 'Diff', exact: true }).click();
   await expect.element(preview.getByText('+addition')).toBeVisible();
   expect(attempts).toBe(4);
-  await explorer.getByRole('button', { name: 'logo.png' }).click();
+  await userEvent.keyboard(']');
   await expect.element(explorer.getByText('Empty patch.')).toBeVisible();
+  await userEvent.keyboard('[[');
+  await expect.element(preview.getByText('+addition')).toBeVisible();
+  await explorer.getByRole('button', { name: 'logo.png' }).click();
   await explorer.getByRole('button', { name: 'Source', exact: true }).click();
   await expect.element(explorer.getByText(/Binary or non-UTF/)).toBeVisible();
   await explorer.getByRole('button', { name: 'archive' }).click();

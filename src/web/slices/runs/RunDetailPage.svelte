@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, requestVersion } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
@@ -26,6 +26,7 @@
     buildStations,
     revisionsOf,
     runDestination,
+    runTabUrl,
     runTabs,
     sortSessionsForRun,
     type LivePull,
@@ -40,7 +41,10 @@
   const uid = $props.id();
 
   let activeTab = $state<TabId>(runDestination(new URL(location.href)));
-  let selectedPath = $state<string | null>(null);
+  const selectionKey = untrack(() => `run-view:${runId}`);
+  const queues = shell.drafts.queues;
+  const savedPath = queues.read(`${selectionKey}:path`, (value): value is string => typeof value === 'string');
+  let selectedPath = $state<string | null>(savedPath ?? null);
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
   let expandedSessionId = $state<string | null>(
@@ -49,7 +53,11 @@
   let activitySessionId = $state<string | null>(null);
   let livePull = $state<LivePull | null>(null);
   let pullError = $state('');
-  let activeDoc = $state<'plan' | 'adr'>('plan');
+  let activeDoc = $state<'plan' | 'adr'>(queues.read(`${selectionKey}:doc`, (value): value is 'adr' => value === 'adr') ?? 'plan');
+  $effect(() => {
+    if (selectedPath) queues.put(`${selectionKey}:path`, selectedPath);
+    queues.put(`${selectionKey}:doc`, activeDoc);
+  });
   let mergeMethod = $state<MergeMethod>('squash');
 
   let busy = $state(false);
@@ -197,6 +205,8 @@
 
   function selectTab(tab: TabId) {
     activeTab = tab;
+    history.replaceState(history.state, '', runTabUrl(new URL(location.href), tab));
+    shell.locationChanged();
   }
 
   function inspectSessionActivity(sessionRowId: string) {
@@ -215,12 +225,14 @@
   });
 
   onMount(() => {
+    const follow = () => { activeTab = runDestination(new URL(location.href)); };
+    window.addEventListener('hashchange', follow);
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible' && loader.data && !TERMINAL_RUN_STATE_SET.has(loader.data.run.state)) {
         void loader.load();
       }
     }, RUN_DETAIL_POLL_MS);
-    return () => clearInterval(timer);
+    return () => { clearInterval(timer); window.removeEventListener('hashchange', follow); };
   });
 </script>
 

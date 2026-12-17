@@ -1,0 +1,19 @@
+import { expect, it } from 'vitest';
+import { parseDiffLines } from './diff-lines.js';
+
+it('interprets change markers only in context and keeps both source line numbers', () => {
+  const lines = parseDiffLines('--- a/foo.ts\n+++ b/foo.ts\n@@ -10,2 +10,3 @@ function check()\n x\n----\n+---divider\n+++ b/file\n\\ No newline at end of file');
+  expect(lines.map(({ kind, oldLine, newLine }) => [kind, oldLine, newLine])).toEqual([
+    ['meta', null, null], ['meta', null, null], ['hunk', null, null],
+    ['ctx', 10, 10], ['del', 11, null], ['add', null, 11], ['add', null, 12], ['meta', null, null],
+  ]);
+  expect(lines[2]?.hunkContext).toBe('function check()');
+});
+
+it('never shows line zero and restarts the gutters for every hunk', () => {
+  const lines = parseDiffLines('@@ -0,0 +1,2 @@\n+first\n+second\n@@ -7 +0,0 @@\n-removed');
+  expect(lines[1]).toMatchObject({ oldLine: null, newLine: 1 });
+  expect(lines[2]).toMatchObject({ oldLine: null, newLine: 2 });
+  expect(lines[4]).toMatchObject({ oldLine: 7, newLine: null });
+  expect(parseDiffLines('@@ invalid\n+partial')[1]).toMatchObject({ kind: 'add', newLine: null });
+});

@@ -22,6 +22,14 @@ export type { GroupedCheck, LivePull, Piece, Revision, Station, StationState, Ta
 /** Ordered tab list for `RunDetailPage`. */
 export const runTabs = RUN_DETAIL_TABS;
 
+/** Replace a legacy destination without leaking a selected file or document. */
+export function runTabUrl(url: URL, tab: TabId): string {
+  const next = new URL(url);
+  next.searchParams.delete('tab');
+  next.hash = tab === 'overview' ? '' : tab;
+  return `${next.pathname}${next.search}${next.hash}`;
+}
+
 /** Resolves the initial `RunDetailPage` tab from `url` query/hash fragments. */
 export function runDestination(url: URL): TabId {
   if (/^#piece-\d+$/.test(url.hash)) return 'pieces';
