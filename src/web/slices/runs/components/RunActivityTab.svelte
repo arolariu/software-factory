@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import ActivitySearch from './ActivitySearch.svelte';
+  import ErrorBoundary from '../../../shell/ui/ErrorBoundary.svelte';
   import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import {
@@ -78,6 +80,9 @@
   let streamState = $state<ActivityConnectionState>('closed');
 
   let autoScroll = $state(true);
+  let search = $state('');
+  let unreadCount = $state(0);
+  let lastLiveSeq = 0;
   let logEl = $state<HTMLDivElement | null>(null);
   let loadGeneration = 0;
   let earlierController: AbortController | null = null;
@@ -85,8 +90,12 @@
   const activeSessionFilter = $derived(selectedSessionId ?? localSessionFilter);
   const isTerminalRun = $derived(TERMINAL_RUN_STATE_SET.has(runState));
   const isMirrored = $derived(mirrored || serverMirrored);
-  const timelineRoots = $derived(buildActivityTimeline(events));
-  const chronologicalEvents = $derived(sortActivityEventsChronologically(events));
+  const query = $derived(search.trim().toLowerCase());
+  const matches = (event: ActivityEvent) => !query || event.title.toLowerCase().includes(query) ||
+    Object.keys(event.payload).some((key) => key.toLowerCase().includes(query));
+  const filtered = $derived(query ? events.filter(matches) : events);
+  const timelineRoots = $derived(buildActivityTimeline(filtered));
+  const chronologicalEvents = $derived(sortActivityEventsChronologically(filtered));
 
   const totalCount = $derived(
     levelCounts.error + levelCounts.warn + levelCounts.info + levelCounts.debug + levelCounts.trace,
@@ -106,6 +115,7 @@
   }
 
   function resetFilters(): void {
+    search = '';
     ({ minLevel, selectedCategories, pieceFilter } = activityDefaults());
     selectSession('');
   }
@@ -118,6 +128,8 @@
 
   function appendEvent(incoming: ActivityEvent): void {
     incrementLevelCount(incoming.seq, incoming.level);
+    if (incoming.seq > lastLiveSeq && (browsingHistory || !autoScroll) && matches(incoming)) unreadCount++;
+    lastLiveSeq = Math.max(lastLiveSeq, incoming.seq);
     if (browsingHistory) return;
     if (events.some((e) => e.seq === incoming.seq)) return;
     const next = [...events, incoming];
@@ -143,9 +155,11 @@
     if (!logEl) return;
     const distance = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight;
     autoScroll = distance <= 32;
+    if (autoScroll && !browsingHistory) unreadCount = 0;
   }
 
   function jumpToLatest(): void {
+    unreadCount = 0;
     autoScroll = true;
     if (browsingHistory) {
       browsingHistory = false;
@@ -234,6 +248,7 @@
     loadError = '';
     earlierError = '';
     events = [];
+    unreadCount = 0;
     trimmedCount = 0;
     hasEarlier = false;
 
@@ -265,6 +280,7 @@
         events = collected;
         countedLiveSeqs.clear();
         countsWatermarkSeq = snapshot.nextSeq ?? 0;
+        lastLiveSeq = countsWatermarkSeq;
         for (const ev of collected) countedLiveSeqs.add(ev.seq);
         levelCounts = { ...snapshot.levelCounts };
         streamError = '';
@@ -359,6 +375,7 @@
     </div>
   {:else}
     <div class="activity-body-wrap">
+      <ActivitySearch bind:search events={chronologicalEvents} loaded={events.length} onSearch={() => { unreadCount = 0; }} />
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div
         class="activity-log"
@@ -411,9 +428,11 @@
           <div class="empty-state" aria-busy="true">
             <p class="muted">Loading run activity…</p>
           </div>
-        {:else if events.length === 0}
+        {:else if filtered.length === 0}
           <div class="empty-state">
-            {#if hasActiveFilters || totalCount > 0}
+            {#if query}
+              <p class="muted">No loaded events match your search.</p>
+            {:else if hasActiveFilters || totalCount > 0}
               <p class="muted">No activity events match the active filters.</p>
             {:else if isLiveRun && !isTerminalRun}
               <p class="muted">Waiting for run activity…</p>
@@ -422,19 +441,15 @@
             {/if}
           </div>
         {:else}
-          <ActivityEventTree
-            {viewMode}
-            {timelineRoots}
-            {chronologicalEvents}
-            {sessions}
-            {activeSessionFilter}
-          />
+          <ErrorBoundary label="Activity">
+            <ActivityEventTree {query} {viewMode} {timelineRoots} {chronologicalEvents} {sessions} {activeSessionFilter} />
+          </ErrorBoundary>
         {/if}
       </div>
 
       {#if (!autoScroll || browsingHistory) && events.length > 0}
         <button type="button" class="jump-latest" onclick={jumpToLatest}>
-          Jump to latest ↓
+          {unreadCount ? `↓ ${unreadCount} new ${unreadCount === 1 ? 'event' : 'events'} · ` : ''}Jump to latest
         </button>
       {/if}
     </div>
@@ -469,7 +484,7 @@
     gap: var(--space-2);
     font-size: var(--text-label);
   }
-  .activity-body-wrap { position: relative; }
+  .activity-body-wrap { position: relative; min-inline-size: 0; }
   .activity-log {
     max-block-size: 560px;
     min-block-size: 260px;

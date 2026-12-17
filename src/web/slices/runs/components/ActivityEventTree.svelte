@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
   import When from '../../../shell/ui/When.svelte';
+  import HighlightText from '../../../shell/ui/HighlightText.svelte';
   import { formatActivityNodeMeta } from '../activity-model.js';
   import { ACTIVITY_CATEGORY_TAGS, ACTIVITY_LEVEL_TAGS } from '../constants.js';
   import type { RunDetail } from '../control-room-client.js';
@@ -16,12 +17,14 @@
     chronologicalEvents,
     sessions,
     activeSessionFilter,
+    query,
   }: {
     viewMode: 'timeline' | 'raw';
     timelineRoots: readonly FoldedActivityNode[];
     chronologicalEvents: readonly ActivityEvent[];
     sessions: RunDetail['sessions'];
     activeSessionFilter: string | null;
+    query: string;
   } = $props();
 
   let expandedDetails = $state<Record<string, boolean>>({});
@@ -65,7 +68,7 @@
       {#if !activeSessionFilter && node.sessionRowId && sessions.length > 1}
         <span class="row-session">{sessionLabel(node.sessionRowId)}</span>
       {/if}
-      <span class="row-title">{node.title}</span>
+      <span class="row-title"><HighlightText text={node.title} {query} /></span>
       {#if node.orphanParentId !== null}
         <span class="orphan-badge">{`Parent: ${node.orphanParentId}`}</span>
       {/if}
@@ -73,7 +76,7 @@
         <span class="row-meta mono" data-status={node.status} data-numeric>{meta}</span>
       {/if}
     </div>
-    <ActivityPayloadInspector
+    <ActivityPayloadInspector {query}
       payload={node.payload}
       title={node.title}
       detailKey={`node:${node.key}`}
@@ -100,9 +103,9 @@
         <span class="row-time raw-time mono" data-numeric><When at={ev.occurredAt} /></span>
         <span class="level-tag" data-level={ev.level}>{ACTIVITY_LEVEL_TAGS[ev.level]}</span>
         <span class="sdk-badge mono">{ev.sdkType}</span>
-        <span class="row-title">{ev.title}</span>
+        <span class="row-title"><HighlightText text={ev.title} {query} /></span>
       </div>
-      <ActivityPayloadInspector
+      <ActivityPayloadInspector {query}
         payload={ev.payload}
         title={ev.title}
         detailKey={`raw:${ev.seq}`}

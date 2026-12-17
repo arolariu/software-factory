@@ -46,6 +46,25 @@ export function paletteShortcutLabel(apple = isApplePlatform()) {
   return apple ? '⌘K' : 'Ctrl K';
 }
 
+/** A shortcut is scoped to the editor, never the first primary action on a page. */
+export const submitKeyLabel = isApplePlatform() ? '⌘Enter' : 'Ctrl Enter';
+
+/** Execute only one deliberate modified Enter, respecting IME composition. */
+export function submitKey(event: KeyboardEvent, submit: () => void) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.key !== 'Enter' ||
+    !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  submit();
+}
+
+/** Submit the enabled action belonging to this textarea, with normal form validation. */
+export function feedbackKey(event: KeyboardEvent) {
+  const field = event.target;
+  if (!(field instanceof HTMLTextAreaElement) || !field.form) return;
+  const button = field.form.querySelector<HTMLButtonElement>('button[type=submit]');
+  if (button && !button.disabled) submitKey(event, () => button.click());
+}
+
 /** Label one key according to the active shortcut policy. */
 export function singleKeyLabel(key: string, mode: ShortcutMode): string {
   return mode === 'modifier' ? `${isApplePlatform() ? '⌥' : 'Alt '}${key}` : key;

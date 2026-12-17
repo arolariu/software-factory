@@ -53,6 +53,7 @@ afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   target.remove();
 });
 
@@ -168,6 +169,31 @@ function makeActivityResponse(
     ...overrides,
   };
 }
+
+it('searches loaded titles and keys, copies one payload and exports just matching events', async () => {
+  const events = [
+    makeEvent({ seq: 1, eventId: 'a', title: 'Preparing files', payload: { fileCount: 2 } }),
+    makeEvent({ seq: 2, eventId: 'b', title: 'Final check' }),
+  ];
+  vi.stubGlobal('fetch', async () => Response.json(makeActivityResponse({ events })));
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const makeBlob = vi.spyOn(URL, 'createObjectURL');
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await expect.element(page.getByText('Final check')).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Search loaded activity' });
+  await search.fill('fileCount');
+  expect(target.querySelector('mark')?.textContent).toBe('fileCount');
+  expect(target.textContent).not.toContain('Final check');
+  await page.getByRole('button', { name: 'Copy payload' }).click();
+  expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ fileCount: 2 });
+  await page.getByRole('button', { name: 'Export .jsonl' }).click();
+  const blob = makeBlob.mock.calls[0]![0];
+  expect(blob instanceof Blob && JSON.parse(await blob.text())).toMatchObject({ seq: 1 });
+  await search.fill('Final');
+  expect(target.querySelector('mark')?.textContent).toBe('Final');
+  expect(FakeEventSource.instances).toHaveLength(1);
+});
 
 it('renders 5-tier Log Level selector with levelCounts badges, 13 category chips, session/piece selects, and re-queries on filter changes', async () => {
   const requestedUrls: string[] = [];
@@ -584,6 +610,8 @@ it('handles loading, empty-run, empty-filter, error+retry, Load earlier, trimmed
   await vi.waitFor(() => expect(FakeEventSource.instances.length).toBeGreaterThanOrEqual(1));
   const es = FakeEventSource.instances.at(-1)!;
   es.emit('activity', makeEvent({ seq: 5, eventId: 'sdk:5', title: 'Held live event' }));
+  es.emit('activity', makeEvent({ seq: 6, eventId: 'sdk:6', title: 'Another held event' }));
+  await expect.element(page.getByRole('button', { name: /2 new events.*Jump to latest/ })).toBeVisible();
   await expect.element(page.getByText('Held live event')).not.toBeInTheDocument();
 
   await page.getByRole('button', { name: /Jump to latest/ }).click();

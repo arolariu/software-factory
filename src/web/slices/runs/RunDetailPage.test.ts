@@ -27,6 +27,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   history.replaceState(null, '', originalUrl);
   preferences.setRunFiles({ diff: true, numbers: true, wrap: false, flat: false });
+  preferences.setMergeMethod('r1', 'squash');
   target.remove();
 });
 
@@ -439,6 +440,25 @@ it('honors an explicit session destination without overwriting the selected tab 
   }
 });
 
+it('restores only unsent feedback for the same connection and plan revision', async () => {
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
+  let unsafe: () => boolean | string = () => false;
+  const context = shellContext({ guardLeave(check) { unsafe = check; return () => { unsafe = () => false; }; } });
+  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = show();
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  const feedback = page.getByLabelText('What should the planner change?');
+  await feedback.fill('Revisit ');
+  await page.getByRole('button', { name: 'Insert piece 1' }).click();
+  expect(unsafe()).toBe('unsent run feedback or question answer');
+  await unmount(instance);
+  instance = show();
+  await expect.element(feedback).toHaveValue('Revisit Piece #1: Stable retry scheduling');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(unsafe()).toBe(false);
+  expect(JSON.stringify([history.state, localStorage, sessionStorage])).not.toContain('Revisit');
+});
+
 it('opens on Overview without overwriting a deliberate tab and preserves review and piece actions', async () => {
   class StubEventSource {
     addEventListener() {}
@@ -525,12 +545,19 @@ it('opens on Overview without overwriting a deliberate tab and preserves review 
   // Switch across the evidence views
   await page.getByRole('tab', { name: /Plan/ }).click();
   await expect.element(page.getByText(/Changes from v1:/)).toBeVisible();
+  await page.getByRole('button', { name: 'Show detailed diff from v1' }).click();
+  await expect.element(page.getByText(/- Initial plan\./)).toBeVisible();
+  await expect.element(page.getByText(/\+ handles backoff/)).toBeVisible();
   await page.getByRole('tab', { name: /Sessions/ }).click();
   await expect.element(page.getByText('Open task')).toBeVisible();
   await page.getByRole('tab', { name: /Activity/ }).click();
   await expect.element(page.getByText('Plan v2 ready')).toBeVisible();
   await page.getByRole('tab', { name: 'Cost', exact: true }).click();
   await expect.element(page.getByText("GitHub's report")).toBeVisible();
+  await expect.element(page.getByText('Piece #1 · Stable retry scheduling')).toBeVisible();
+  await expect.element(page.getByText(/1 unmeasured session/)).toBeVisible();
+  await page.getByRole('button', { name: 'Estimated USD' }).click();
+  expect(target.querySelector('.data-table')?.textContent).toContain('$');
 
   // Approve plan
   await page.getByRole('button', { name: 'Approve plan' }).click();
@@ -551,7 +578,7 @@ it('opens on Overview without overwriting a deliberate tab and preserves review 
   await page.getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('button', { name: 'Request changes…' }).click();
   await page.getByLabelText('What should the planner change?').fill('Add benchmarks');
-  await page.getByRole('button', { name: 'Send revision request' }).click();
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/plan-decisions' && (p.body as { decision: string }).decision === 'request_changes')).toBe(true));
 
   // Reject plan confirmation: cancel then confirm
@@ -1220,7 +1247,10 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
 
   // Merge card supports Cancel, handles stale head error, then merges cleanly with selected method
   await page.getByLabelText('Merge method').selectOptions('rebase');
+  expect(preferences.getMergeMethod('r1')).toBe('rebase');
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Copy reviewed head' })).toBeVisible();
+  await expect.element(page.getByText(/Mark the draft ready/)).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();

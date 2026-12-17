@@ -1,9 +1,30 @@
+<script module lang="ts">
+  class RunDraft {
+    readonly feedback: string;
+    readonly answers: Record<string, string>;
+    readonly pieces: Record<string, string>;
+    readonly reviews: Record<string, string>;
+    readonly planning: string;
+    readonly visual: string;
+    constructor(feedback: string, answers: Record<string, string>, pieces: Record<string, string>,
+      reviews: Record<string, string>, planning: string, visual: string) {
+      this.feedback = feedback;
+      this.answers = answers;
+      this.pieces = pieces;
+      this.reviews = reviews;
+      this.planning = planning;
+      this.visual = visual;
+    }
+  }
+</script>
+
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, requestVersion } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { tabKeys } from '../../shell/ui/keys.js';
+  import { preferences } from '../../shell/ui/preferences.svelte.js';
   import { activityDefaults } from './activity-model.js';
   import { readRun, readRunPull } from './api.js';
   import ConflictRecovery from './components/ConflictRecovery.svelte';
@@ -132,6 +153,35 @@
     'This run could not be loaded. It may have been removed or access may have changed.',
   );
 
+  const draft = $derived(new RunDraft(feedback, questionAnswers, retryGuidanceByPiece, retryReviewGuidanceByPiece,
+    retryPlanningGuidance, retryVisualGuidance));
+  const dirty = $derived([draft.feedback, draft.planning, draft.visual, ...Object.values(draft.answers),
+    ...Object.values(draft.pieces), ...Object.values(draft.reviews)].some(Boolean));
+  const connectionId = $derived(loader.data?.meta?.connectionId);
+  const repoId = $derived(loader.data?.meta?.repoId);
+  const revision = $derived(loader.data?.plan?.revision);
+  const draftKey = $derived(`run-draft:${runId}:${revision ?? 'none'}`);
+  const store = $derived(connectionId ? shell.drafts.forConnection(connectionId) : null);
+  $effect.pre(() => {
+    mergeMethod = preferences.getMergeMethod(repoId ?? null);
+  });
+  $effect.pre(() => {
+    const saved = store?.read(draftKey, (value): value is RunDraft => value instanceof RunDraft);
+    requestingChanges = !!saved?.feedback;
+    feedback = saved?.feedback ?? '';
+    questionAnswers = saved?.answers ?? {};
+    retryGuidanceByPiece = saved?.pieces ?? {};
+    retryReviewGuidanceByPiece = saved?.reviews ?? {};
+    retryPlanningGuidance = saved?.planning ?? '';
+    retryVisualGuidance = saved?.visual ?? '';
+  });
+  $effect(() => {
+    if (!store) return;
+    if (dirty) store.put(draftKey, draft);
+    else store.drop(draftKey);
+  });
+  onMount(() => shell.guardLeave?.(() => dirty && 'unsent run feedback or question answer'));
+
   async function send<T>(
     work: () => Promise<T>,
     okMessage: string | ((result: T) => string),
@@ -143,8 +193,6 @@
     try {
       const result = await work();
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
-      requestingChanges = false;
-      feedback = '';
       confirmingSkipPieceId = null;
       confirming = null;
       confirmMergeSha = '';
@@ -175,6 +223,7 @@
     get signal() { return loader.signal; },
     getCurrentDetail: () => loader.data,
     getFeedback: () => feedback,
+    clearFeedback: () => { requestingChanges = false; feedback = ''; },
     getRetryPlanningGuidance: () => retryPlanningGuidance,
     clearRetryPlanningGuidance: () => { retryPlanningGuidance = ''; },
     getRetryVisualGuidance: () => retryVisualGuidance,

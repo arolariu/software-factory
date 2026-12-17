@@ -928,6 +928,7 @@ src/web/shell/ui/**
 !src/web/shell/ui/icons.ts
 !src/web/shell/ui/keys.test.ts
 !src/web/shell/ui/keys.ts
+!src/web/shell/ui/LineChanges.svelte
 !src/web/shell/ui/markdown.test.ts
 !src/web/shell/ui/markdown.ts
 !src/web/shell/ui/MarkdownPreview.svelte
@@ -1104,11 +1105,13 @@ src/web/slices/runs/components/**
 !src/web/slices/runs/components/ActivityEventTree.svelte
 !src/web/slices/runs/components/ActivityFilterBar.svelte
 !src/web/slices/runs/components/ActivityPayloadInspector.svelte
+!src/web/slices/runs/components/ActivitySearch.svelte
 !src/web/slices/runs/components/ConflictRecovery.svelte
 !src/web/slices/runs/components/ConflictRecovery.test.ts
 !src/web/slices/runs/components/CustomRunDialog.svelte
 !src/web/slices/runs/components/CustomRunDialog.test.ts
 !src/web/slices/runs/components/PiecesBar.svelte
+!src/web/slices/runs/components/PlanRevisionDiff.svelte
 !src/web/slices/runs/components/RunActivityTab.svelte
 !src/web/slices/runs/components/RunActivityTab.test.ts
 !src/web/slices/runs/components/RunCostTab.svelte
