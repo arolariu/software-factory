@@ -9,6 +9,10 @@ amended_by: []
 
 # Each platform has one connector behind one port, and Azure DevOps work is written with the owner's Entra grant
 
+> **Proposal.** [Managed setup](../../src/server/core/composition/management-runtime.ts)
+> registers GitHub.com only. The [Azure DevOps provider](../../src/server/slices/repositories/azure-devops.ts)
+> does not enable managed connections, publication or runs on that platform.
+
 The factory reaches GitHub and Azure DevOps only through connectors: one per platform, each behind the same connector port. Every write goes through the effect ledger and carries a marker, so a restart finds the write instead of repeating it. Azure DevOps work runs on factory-managed or BYOC, never on GitHub-managed. The owner connects each Azure DevOps organization once with Microsoft Entra sign-in through the device flow; BYOC runners get a fresh, short-lived Entra token for each push, and the factory opens the pull requests.
 
 ## Context

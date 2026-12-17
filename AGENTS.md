@@ -1,9 +1,7 @@
 # Working on Software Factory
 
-Software Factory is a self-hosted portal for one owner. The owner signs in with
-GitHub, connects repositories, drafts and triages issues, supervises Copilot runs
-across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Own-Compute
-/ BYOC), reviews evidence and decides whether to merge.
+Software Factory is a self-hosted portal for one owner to turn GitHub issues
+into reviewed pull requests with Copilot. Start with the [documentation map](docs/README.md).
 
 ## Read first
 
@@ -14,7 +12,8 @@ across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Ow
 3. For runs, read the [capability matrix](docs/architecture/runtime-capability-matrix.md),
    [runtime contract](docs/superpowers/specs/2026-11-29-runtime-contract-design.md) and
    [run engine design](docs/superpowers/specs/2026-11-29-run-engine-design.md).
-   Confirm wire values, states and limits against [runs/types.ts](src/server/slices/runs/types.ts).
+   Confirm wire values, states and limits against the [shared constants](src/shared/slices/runs/constants.ts),
+   [schemas](src/shared/slices/runs/schemas.ts) and [server types](src/server/slices/runs/types.ts).
 4. Before changing storage, read the [data model](docs/architecture/data-model.md).
    Before moving credentials, agent text or any data across a boundary, read the
    [threat model](docs/architecture/threat-model.md).
@@ -23,6 +22,9 @@ across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Ow
 
 - One owner per instance. No sharing, tenants, new feature flags or preview gates.
   Check actual preconditions and give an actionable reason for unavailable operations.
+- Keep features in the matching `src/{shared,server,web}/slices/` directories.
+  Follow the [import boundaries](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)
+  and [architecture checks](src/server/core/architecture-rules.test.ts).
 - Use capabilities, not new runtime-name branches outside adapters (`src/server/slices/runs/runtimes/github-managed/`,
   `src/server/slices/runs/runtimes/factory-managed/`, `src/server/slices/runs/runtimes/byoc/`). Never silently change
   runtime. All three runtimes (`github_managed`, `factory_managed`, `byoc`) can start
@@ -41,7 +43,7 @@ across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Ow
   personal data into logs, events, fixtures, snapshots or test output.
 - Keep credentials in the vault. Fence untrusted agent input and neutralize platform
   text. Use the owning module's operations to change its tables.
-- Never edit a merged migration (current schema is `v45`). Append timestamped SQL,
+- Never edit a merged migration. Append timestamped SQL,
   register the version and update upgrade tests and `.containerignore` as described in
   [Migrations](docs/architecture/data-model.md#migrations).
 - Keep exact dependency and protocol pins. A new framework, database, service or
@@ -49,20 +51,10 @@ across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Ow
 
 ## Commands
 
-Use the Node and npm versions in [package.json](package.json). Install with
-`npm ci --ignore-scripts --strict-peer-deps`. Install Chromium once for browser work
-with `npm exec -- playwright install chromium`.
-
-| Purpose | Command |
-|---|---|
-| Build, then run locally | `npm run build` then `npm start` |
-| TypeScript and Svelte diagnostics | `npm run check` |
-| Server and shared Vitest | `npm test` |
-| Portal Vitest in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
-| Both coverage gates | `npm run coverage` |
-| Playwright end-to-end | `npm run test:browser` |
-| Linux image smoke test | [scripts/container-smoke.sh](scripts/container-smoke.sh) |
-| BYOC format, lint and tests | `bash scripts/test-byoc.sh` |
+Use the Node and npm versions in [package.json](package.json). Follow
+[local setup](CONTRIBUTING.md#work-locally) and [the check matrix](CONTRIBUTING.md#choose-the-checks).
+Use synthetic data. [Live proofs](docs/live-proofs.md) are separate and can
+trigger external writes; never run them as routine checks.
 
 ## Before submitting
 

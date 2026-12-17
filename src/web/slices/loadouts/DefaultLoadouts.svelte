@@ -35,15 +35,13 @@
   import type { PluginRow } from '../../../shared/slices/plugins/schemas.js';
   import type { SkillRow } from '../../../shared/slices/skills/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { logUiEvent } from '../../shell/telemetry/logger.js';
+  import { hiddenCharactersLabel } from '../../shell/ui/units.js';
   import {
     fieldMessage,
     formatLoadoutProblem,
-    hiddenCharactersLabel,
-    readStore,
-    sendStore,
     type LoadoutNames,
     type LoadoutProblemSubject,
   } from './api.js';

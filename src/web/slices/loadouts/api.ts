@@ -1,8 +1,4 @@
-import { context, type Context } from '@opentelemetry/api';
-import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { RolePreview } from '../../../shared/slices/loadouts/schemas.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
-import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { LOADOUT_FIELD_MESSAGES, LOADOUT_PROBLEM_TEMPLATES } from './constants.js';
 
 /** Display names of the skills, plugins, and tools sent per role in a `PUT /api/copilot/default-loadouts` request. */
@@ -19,35 +15,6 @@ export type LoadoutNames = Readonly<
 
 /** Subject category referenced by a resolved loadout preview problem code. */
 export type LoadoutProblemSubject = 'skill' | 'plugin' | 'server' | 'tool' | 'secret';
-
-/** Performs a traced JSON GET against a loadouts or catalog endpoint. */
-export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
-  return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
-}
-
-/** Performs a CSRF-protected JSON mutation against a loadouts endpoint, returning `undefined` on `204`. */
-export async function sendStore<T>(
-  url: string,
-  method: 'POST' | 'PUT' | 'DELETE',
-  body: object | undefined,
-  signal: AbortSignal,
-  traceContext?: Context,
-): Promise<T | undefined> {
-  const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
-  const response = await tracedFetch(
-    url,
-    {
-      method,
-      signal,
-      headers: { 'X-CSRF-Token': csrfToken, ...(body && { 'Content-Type': 'application/json' }) },
-      ...(body && { body: JSON.stringify(body) }),
-    },
-    parentCtx,
-  );
-  if (!response.ok) throw await PortalReadError.from(response);
-  return response.status === 204 ? undefined : ((await response.json()) as T);
-}
 
 function entrySubject(
   role: string,
@@ -91,9 +58,4 @@ export function formatLoadoutProblem(
     about: template.about,
     sentence: `${template.prefix}${problem.subject}${template.suffix}`,
   };
-}
-
-/** Formats a singular/plural hidden Unicode character count badge label. */
-export function hiddenCharactersLabel(count: number): string {
-  return count === 1 ? '1 hidden character' : `${count} hidden characters`;
 }

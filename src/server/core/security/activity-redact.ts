@@ -22,8 +22,6 @@ import {
 import { sha256Hex } from './digest.js';
 
 export { MAX_ACTIVITY_PAYLOAD_JSON_CHARS, MAX_ACTIVITY_TITLE_CHARS, MAX_CONSOLE_INLINE_CHARS };
-/** Backward-compatible alias for {@link MAX_CONSOLE_INLINE_CHARS}. */
-export const maxConsoleInlineChars = MAX_CONSOLE_INLINE_CHARS;
 
 /** Source metadata identifying an engine lifecycle activity entry for deterministic deduplication. */
 export interface LifecycleActivitySource {

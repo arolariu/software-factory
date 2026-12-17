@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import { LOADOUT_ROLES } from '../../../shared/slices/loadouts/constants.js';
 import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
 import type { PluginFileMode, PluginPartKind } from '../../../shared/slices/plugins/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -16,7 +17,6 @@ import {
   BYOC_BUILT_IN_PLANNER_SKILL_MD,
   BYOC_BUILT_IN_REVIEWER_SKILL_MD,
   GENERATED_LOADOUT_PLUGIN_VERSION,
-  LOADOUT_ROLES,
   MAX_DELIVERED_PATH_LENGTH,
   MAX_DELIVERED_TOOL_NAME_LENGTH,
   MAX_LOADOUT_BLOB_CHUNK_BYTES,

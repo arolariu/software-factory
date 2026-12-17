@@ -115,6 +115,6 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 
 ## References
 
-- [Vertical Slice Architecture design spec](../superpowers/specs/2026-12-16-vertical-slice-architecture-design.md)
+- [Architecture rules](../../src/server/core/architecture-rules.ts) · [Enforcement tests](../../src/server/core/architecture-rules.test.ts)
 - [Architecture overview](../architecture/README.md) · [Data model](../architecture/data-model.md) · [C3a server components](../architecture/diagrams/c3a-factory-server-components.md) · [X1 portal sitemap](../architecture/diagrams/x1-portal-sitemap.md)
 - Amended records: [ADR 0002](0002-frontend-svelte-static-app-on-the-factory-origin.md), [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md), [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)

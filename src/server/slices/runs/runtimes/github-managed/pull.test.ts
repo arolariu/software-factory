@@ -5,7 +5,7 @@ import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type RunPatch } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import type { Plan, PullInfo, RunState } from '../../types.js';
 import { autoModel, reserve } from './mentions.js';
 import { githubConflicts } from './conflicts.js';
@@ -18,8 +18,6 @@ const plan: Plan = {
   summary: 'Stream rows, then page them.',
   pieces: [{ id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] }],
 };
-const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
-const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 
 // A GitHub-managed run with the plan's pieces, still planning.
 function fixture() {
@@ -36,7 +34,7 @@ function fixture() {
   store.createPieces(run.id, plan);
   const runner = createEffectsRunner({ effects: createRunEffects(db, now), store, now });
   const ctx = (): PhaseContext =>
-    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+    ({ run: store.run(run.id)!, ports, store, effects: runner, now, newId: () => 'unused', signal: undefined });
   // Copilot opens its draft pull request #43 for the planner, and the run records it. The developer acts on what this returns.
   function open() {
     ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-42/plan.md': '# Plan' } });

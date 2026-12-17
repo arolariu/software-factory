@@ -1,54 +1,61 @@
 # Software Factory documentation
 
-Start with the [quick start](../README.md#quick-start) to run a factory. For terminology, use
-the [glossary](../GLOSSARY.md). The [product brief](../PRODUCT.md) and
-[design system](../DESIGN.md) describe who the portal is for and how it should feel.
+**Running a factory?** Start with [local setup](../README.md#quick-start) or the
+[operations guide](operations.md). **Changing the code?** Start with
+[contributing](../CONTRIBUTING.md) and the [architecture map](architecture/README.md).
+The [glossary](../GLOSSARY.md) distinguishes a run, a session, a pass and a job.
 
-## Run, diagnose and contribute
+## Operate an instance
 
-- [Operations](operations.md): deploy a container, build the desktop app, configure
-  GitHub access, pair a runner and recover an instance.
-- [Troubleshooting](../SUPPORT.md) · [Telemetry](telemetry.md) · [Security and private reporting](../SECURITY.md)
-- [Contributing and tests](../CONTRIBUTING.md) · [Agent instructions](../AGENTS.md) ·
-  [Development proofs](live-proofs.md)
+| I want to… | Read |
+|---|---|
+| Deploy or upgrade | [Linux container](operations.md#linux-container) · [Desktop](operations.md#desktop) · [Backups and recovery](operations.md#recovery-and-backups) |
+| Connect GitHub and choose where code runs | [Repository access and Sync](operations.md#repository-sync) · [Runtime requirements](architecture/runtime-capability-matrix.md) |
+| Use my own compute | [Pair a runner](operations.md#pair-a-runner) · [Customizations](operations.md#customizations) · [Loadout preview](architecture/runtime-capability-matrix.md#what-a-loadout-preview-means) |
+| Supervise work | [Run settings and evidence](operations.md#run-settings-and-evidence) · [Jobs](architecture/README.md#schedule-a-job) · [Run takeover](architecture/diagrams/s14-run-takeover.md) |
+| Diagnose a problem | [Troubleshooting](../SUPPORT.md) · [Telemetry](telemetry.md) · [Report a security concern privately](../SECURITY.md) |
 
 ## Understand the implementation
 
-| Question | Start here |
+These guides describe the current code. Follow their source links for exact
+wire values, limits and schema definitions.
+
+| Area | Reference |
 |---|---|
-| What runs where, and which module owns it? | [Architecture and source map](architecture/README.md) · [Diagrams](architecture/diagrams/README.md) |
-| Which mode can I start, and what access does it need? | [Runtime capability matrix](architecture/runtime-capability-matrix.md) |
-| What happens after I start a run? | [GitHub-managed](architecture/diagrams/s5-github-managed-run.md) · [Factory-managed](architecture/diagrams/s6-factory-managed-run.md) · [BYOC](architecture/diagrams/s8-byoc-run.md) · [Run engine](superpowers/specs/2026-11-29-run-engine-design.md) |
-| What is stored locally or published to a repository? | [Data model, backups and migrations](architecture/data-model.md) · [Trust boundaries](architecture/diagrams/t1-trust-boundaries-and-data-flows.md) |
-| Why was it designed this way? | [Architecture decision records](adr/README.md) · [Decisions from completed issue runs](adr/issue-decisions.md) |
+| Processes and code ownership | [Architecture](architecture/README.md) · [Slice map](architecture/README.md#building-blocks) · [Mermaid diagrams](architecture/diagrams/README.md) |
+| Issue runs | [Runtime contract](superpowers/specs/2026-11-29-runtime-contract-design.md) · [Run engine, documents and recovery](superpowers/specs/2026-11-29-run-engine-design.md) · [Live activity](architecture/diagrams/s3-poll-event-log-live-update.md) |
+| Execution | [GitHub-managed](architecture/diagrams/s5-github-managed-run.md) · [Factory-managed](architecture/diagrams/s6-factory-managed-run.md) · [BYOC](architecture/diagrams/s8-byoc-run.md) · [Runner link](superpowers/specs/2026-11-29-byoc-runner-design.md) |
+| Persistence and trust | [Data model and migrations](architecture/data-model.md) · [Artifact branch](architecture/data-model.md#artifact-branch) · [Current trust boundaries](architecture/diagrams/t1-trust-boundaries-and-data-flows.md) |
+| Portal and runner UI | [Product brief](../PRODUCT.md) · [Design system](../DESIGN.md) · [Portal surfaces](../.impeccable/surfaces/portal.md) · [Runner UI](../.impeccable/surfaces/src-byoc-runner-src-ui-assets-index-html.md) |
+| Development | [Local checks](../CONTRIBUTING.md#work-locally) · [Agent instructions](../AGENTS.md) · [Integration proofs and their side effects](live-proofs.md) |
 
-## Design references
+## Decisions and open work
 
-The dated documents capture intent and alternatives, **not a feature list or setup
-instructions**. A design can have owner approval without its corresponding ADR being
-accepted. Check today's behavior in the implementation references above.
+The [ADR register](adr/README.md) separates accepted policy, proposals and
+superseded numbers. [Issue decisions](adr/issue-decisions.md) record rationale
+from completed runs, not new policy. Implementation does not confer ADR acceptance.
 
-| Area | Detailed designs |
-|---|---|
-| Runs | [Runtime contract](superpowers/specs/2026-11-29-runtime-contract-design.md) · [Instruction and document schemas](superpowers/specs/2026-12-07-github-managed-instruction-schemas-design.md) · [Local orchestration](superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [BYOC runtime integration](superpowers/specs/2026-12-13-byoc-runtime-integration-design.md) · [Bundled packages](superpowers/specs/2026-12-13-factory-default-agent-runtime-wiring-design.md) |
-| Observation | [Run activity](superpowers/specs/2026-12-13-unified-run-activity-design.md) · [Insights](superpowers/specs/2026-12-12-insights-infographic-overhaul-design.md) |
-| Repository-backed storage | [Metadata sync and ownership](superpowers/specs/2026-12-10-branch-metadata-sync-design.md) · [Scheduled jobs](superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md) |
-| Runner and stores | [Runner distribution](superpowers/specs/2026-12-10-byoc-runner-distribution-and-ui-design.md) · [Pairing and gateway](superpowers/specs/2026-12-10-factory-byoc-pairing-and-gateway-design.md) · [Plugins portal](superpowers/specs/2026-12-13-plugins-portal-and-store-design.md) · [Factory MCP gateway](superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) |
+The following are **proposals**, not setup instructions or a release schedule:
 
-### Open design work
-
-- [Threat model](architecture/threat-model.md), [identity and grants](superpowers/specs/2026-11-29-identity-and-tokens-design.md),
-  [connectors and Azure DevOps](superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md),
+- [Consolidated grants](superpowers/specs/2026-11-29-identity-and-tokens-design.md),
+  [Azure DevOps connectors](superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md),
   [persistent drafting](superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md)
   and [factory-wide events](superpowers/specs/2026-11-29-events-and-live-updates-design.md).
-- Beyond v1 single-PR BYOC runs (live): [multi-PR BYOC swarm and session parking](superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md),
-  [runner architecture extensions](superpowers/specs/2026-11-29-byoc-runner-design.md),
-  [loadout refinements](superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) and
-  local stdio MCP sandboxing (`SANDBOX_UNAVAILABLE` until ADR 0023 proof passes).
-- Raising coverage to 99%: [proposal](superpowers/specs/2026-12-12-coverage-to-99-design.md)
-  and [unfinished plan](superpowers/plans/2026-12-12-coverage-to-99.md). The current
-  [server](../vitest.config.ts) and [portal](../vitest.ui.config.ts) gates are 95%.
+- [BYOC swarm and parking](superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md),
+  [plugin updates](superpowers/specs/2026-11-29-plugins-and-loadouts-design.md),
+  [bundled runner agents](superpowers/specs/2026-12-13-factory-default-agent-runtime-wiring-design.md)
+  and [local MCP isolation](superpowers/specs/2026-11-29-factory-mcp-gateway-design.md).
+- [Threat model and review checklist](architecture/threat-model.md) and the
+  [unfinished coverage plan](superpowers/plans/2026-12-12-coverage-to-99.md).
 
-Background research: [provider authentication](superpowers/research/2026-11-27-interactive-management-plane.md)
-and [operations UI patterns](superpowers/research/2026-11-28-agent-factory-ui-benchmark.md).
-Use Git history for earlier iterations, completed checklists and generated review files.
+## Maintaining this collection
+
+Keep current instructions in the guides above, rationale in [ADRs](adr/README.md)
+and open designs and plans in the dated `superpowers/` directories. When a plan
+ships, move its lasting constraints and source links into the relevant guide.
+Retire the checklist, not the decision number. Keep executable agent packages
+in [agents/](../agents/); they are build inputs, not project documentation.
+
+For the original deployment research, UI studies, completed plans and detailed
+designs, browse the [earlier design tree](https://github.com/arolariu/software-factory/tree/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers)
+or use `git log -- docs/superpowers/` in a full clone.

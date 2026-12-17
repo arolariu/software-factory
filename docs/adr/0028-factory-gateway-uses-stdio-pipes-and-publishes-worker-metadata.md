@@ -45,7 +45,7 @@ The factory server supervises `factory-gateway` as a child process over private 
 
 ## References
 
-- [BYOC pairing, gateway, and runner management design](../superpowers/specs/2026-12-10-factory-byoc-pairing-and-gateway-design.md)
+- [Pairing instructions](../operations.md#pair-a-runner) · [Gateway supervisor](../../src/server/slices/runners/gateway-supervisor.ts) · [Worker snapshots](../../src/server/slices/runners/worker-artifacts.ts)
 - [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md)
 - [issue 91 decision](issue-decisions.md#artifact-storage)
 - [S7 Pair a runner](../architecture/diagrams/s7-pair-a-runner.md) · [C3a Factory server components](../architecture/diagrams/c3a-factory-server-components.md)

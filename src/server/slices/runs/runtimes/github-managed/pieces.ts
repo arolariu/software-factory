@@ -1,33 +1,23 @@
 import { createHash } from 'node:crypto';
-import Value from 'typebox/value';
-import { classifyFrontendWorkItem } from '../../instructions/visual-evidence-policy.js';
-import { legacyPlanV1Schema, planDocumentV2Schema } from '../../instructions/plan-v2.js';
+import { currentPiece, holdIncompatiblePlan, pieceInstructionContext, pieceNotes } from '../../piece-context.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
 import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../../effects-runner.js';
 import { decisionComment } from '../../instructions/shared-instructions.js';
 import type { Phase, PhaseContext } from '../../phase.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
-import { nextReviewStep } from '../../review-policy.js';
+import { nextReviewStep, normalizeFailingChecks } from '../../review-policy.js';
 import {
   runLimits, type CopilotReviewFeedback, type PieceBlocker, type PieceRecord, type PullInfo, type PullRef, type RevisionRecord,
   type RoundRecord, type RunRecord, type SessionRecord, type Verdict,
 } from '../../types.js';
 import { progressOf, type Progress } from './copilot-sessions.js';
-import { classifyChanges, readVerdict, reviewPath } from './documents.js';
+import { classifyChanges, previousReviewPath, readVerdict, reviewPath } from './documents.js';
 import { renderGitHubInstruction } from './instructions.js';
 import { mention, postComment, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
 import { ApiFailure } from '../../../../core/http/problems.js';
 import { enterConflictStage } from './conflicts.js';
-
-/** The notes a piece gets, besides those of the requests that fail. */
-export const pieceNotes = {
-  planChanged: 'The plan documents changed after approval.',
-  reviewChangedCode: 'The last review also changed code.',
-  noChanges: 'Copilot made no changes',
-  instructionTooLarge: 'Piece instructions exceed the comment limit.',
-} as const;
 
 type Reviewed = RoundRecord & { verdict: Verdict };
 
@@ -36,14 +26,7 @@ type Reviewed = RoundRecord & { verdict: Verdict };
 const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
 const cleared = { attentionCode: null, attentionNote: null } as const;
 const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
-const incompatiblePlanCode = 'PLAN_INCOMPATIBLE';
-const incompatiblePlanNote =
-  'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.';
-const priorReviewStates = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
-const maxCheckNameChars = 300;
-const maxCheckUrlChars = 2_000;
 const maxFeedbackPathChars = 300;
-const unnamedCheck = 'Unnamed check';
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
 /** Builds the `@copilot` comment subject for remediating native Copilot PR review findings. */
 export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
@@ -53,112 +36,6 @@ export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber
 /** Returns `true` when `subject` matches a native Copilot PR review remediation turn. */
 export const isApiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number, subject: string | null) =>
   subject === apiFixSubject(piece, round, pullNumber) || subject === fixSubject(piece, round);
-
-function holdIncompatiblePlan(ctx: PhaseContext): void {
-  const { run, store } = ctx;
-  store.atomic(() => {
-    for (const session of store.sessions(run.id).filter(({ active }) => active)) retire(ctx, session);
-    if (store.transition(run.id, ['working', 'needs_attention'], 'needs_attention', {
-      attentionCode: incompatiblePlanCode,
-      attentionNote: incompatiblePlanNote,
-    })) {
-      store.addActivity(run.id, 'note', incompatiblePlanNote);
-    }
-  });
-}
-
-function pieceInstructionContext(ctx: PhaseContext, piece: PieceRecord) {
-  const { run, store } = ctx;
-  const approvedPlan = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
-  const ordered = pieceOrder(store.pieces(run.id));
-  const index = ordered.findIndex(({ pieceId }) => pieceId === piece.pieceId) + 1;
-  const pieceProgress = ordered.map((item) => ({
-    id: item.pieceId,
-    title: item.title,
-    status: item.pieceId === piece.pieceId
-      ? 'current' as const
-      : item.state === 'ready'
-        ? 'completed' as const
-        : item.state === 'skipped'
-          ? 'skipped' as const
-          : 'upcoming' as const,
-    dependsOn: item.dependsOn,
-  }));
-
-  if (Value.Check(planDocumentV2Schema, approvedPlan)) {
-    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
-    if (!approvedPiece) return null;
-    return {
-      piece: {
-        id: approvedPiece.id,
-        title: approvedPiece.title,
-        scope: approvedPiece.scope,
-        targetPaths: approvedPiece.targetPaths,
-        acceptanceChecks: approvedPiece.acceptanceChecks,
-        verification: approvedPiece.verification,
-        dependsOn: approvedPiece.dependsOn,
-        visualEvidenceRequired: approvedPiece.visualEvidenceRequired,
-      },
-      planContext: {
-        summary: approvedPlan.summary,
-        goal: approvedPlan.goal,
-        nonGoals: approvedPlan.nonGoals,
-        constraints: approvedPlan.constraints,
-      },
-      piecePosition: { index, total: ordered.length },
-      pieceProgress,
-    };
-  }
-
-  if (Value.Check(legacyPlanV1Schema, approvedPlan)) {
-    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
-    if (!approvedPiece) return null;
-    return {
-      piece: {
-        id: approvedPiece.id,
-        title: approvedPiece.title,
-        scope: approvedPiece.scope,
-        acceptanceChecks: approvedPiece.acceptanceChecks,
-        dependsOn: approvedPiece.dependsOn,
-        visualEvidenceRequired: classifyFrontendWorkItem({
-          labels: [],
-          title: approvedPiece.title,
-          body: approvedPiece.scope,
-        }).isFrontendRelated,
-      },
-      planContext: {
-        summary: approvedPlan.summary,
-      },
-      piecePosition: { index, total: ordered.length },
-      pieceProgress,
-    };
-  }
-
-  return null;
-}
-
-function previousReviewPath(issueNumber: number, pieceId: string, rounds: readonly RoundRecord[]): string | null {
-  const prior = rounds.findLast(({ state }) => priorReviewStates.has(state));
-  return prior === undefined ? null : reviewPath(issueNumber, pieceId, prior.attempt);
-}
-
-function clipCodePoints(text: string, maxChars: number): string {
-  const codePoints = Array.from(text);
-  return codePoints.length <= maxChars
-    ? text
-    : `${codePoints.slice(0, maxChars - 1).join('')}…`;
-}
-
-function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
-  return checks.map(({ name, url }) => {
-    const trimmedName = name.trim();
-    const trimmedUrl = url?.trim() ?? '';
-    return {
-      name: trimmedName.length > 0 ? clipCodePoints(trimmedName, maxCheckNameChars) : unnamedCheck,
-      url: trimmedUrl.length > 0 && Array.from(trimmedUrl).length <= maxCheckUrlChars ? trimmedUrl : null,
-    };
-  });
-}
 
 function normalizeReviewFeedback(feedback: readonly CopilotReviewFeedback[]): CopilotReviewFeedback[] {
   return feedback.map(({ source, body, path, line }) => {
@@ -178,25 +55,6 @@ function normalizeReviewFeedback(feedback: readonly CopilotReviewFeedback[]): Co
     };
   });
 }
-
-/**
- * A stable dependency order: the next piece is the one of lowest ordinal among those whose dependencies all come earlier. An
- * approved plan has no cycle, so there always is one; were there none, the lowest ordinal would come next.
- */
-export function pieceOrder(pieces: readonly PieceRecord[]): PieceRecord[] {
-  const remaining = [...pieces].sort((a, b) => a.ordinal - b.ordinal);
-  const ordered: PieceRecord[] = [];
-  while (remaining.length > 0) {
-    const placed = new Set(ordered.map(({ pieceId }) => pieceId));
-    const next = remaining.findIndex(({ dependsOn }) => dependsOn.every((id) => placed.has(id)));
-    ordered.push(...remaining.splice(Math.max(next, 0), 1));
-  }
-  return ordered;
-}
-
-// Pieces run one at a time, so the next piece starts only once every earlier piece is ready or skipped.
-const currentPiece = ({ run, store }: PhaseContext) =>
-  pieceOrder(store.pieces(run.id)).find(({ state }) => state !== 'ready' && state !== 'skipped');
 
 // Ends a request without its work. The piece waits for the requester's retry, which is offered once the request's row is
 // retired, and the round the request belonged to fails.
@@ -227,7 +85,7 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
   const { run, store } = ctx;
   const attempts = piece.attempts + 1;
   const context = pieceInstructionContext(ctx, piece);
-  if (context === null) return holdIncompatiblePlan(ctx);
+  if (context === null) return holdIncompatiblePlan(ctx, retire);
   const rendered = renderGitHubInstruction({
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
@@ -320,7 +178,7 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
   const reviewHeadSha = attempted && activeRow?.pendingTurnId === subject && activeRow.headSha !== null
     ? activeRow.headSha : pull.headSha;
   const context = pieceInstructionContext(ctx, piece);
-  if (context === null) return holdIncompatiblePlan(ctx);
+  if (context === null) return holdIncompatiblePlan(ctx, retire);
   const rendered = renderGitHubInstruction({
     pass: 'review_piece',
     issueNumber: run.parentIssueNumber,
@@ -417,7 +275,7 @@ async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed
   const { findings } = round.verdict;
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
   const context = pieceInstructionContext(ctx, piece);
-  if (context === null) return holdIncompatiblePlan(ctx);
+  if (context === null) return holdIncompatiblePlan(ctx, retire);
   const rendered = renderGitHubInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
@@ -528,7 +386,7 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
   const attempted = effects.attempted(ctx, 'post_comment', subject);
   const failingChecks = attempted ? [] : (await readChecks(ctx, piece, pull)).failing;
   const context = pieceInstructionContext(ctx, piece);
-  if (context === null) return holdIncompatiblePlan(ctx);
+  if (context === null) return holdIncompatiblePlan(ctx, retire);
   const rendered = renderGitHubInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,

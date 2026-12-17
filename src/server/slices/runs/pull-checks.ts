@@ -1,6 +1,7 @@
 import { ApiFailure } from '../../core/http/problems.js';
 import { classifyFrontendRelated, classifyFrontendWorkItem, validateVisualEvidence } from './instructions/visual-evidence-policy.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from './checks.js';
+import { VISUAL_EVIDENCE_ATTENTION_CODE } from './constants.js';
 import { proceed } from './effects-runner.js';
 import type { PhaseContext } from './phase.js';
 import type { GitHubPort, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
@@ -29,18 +30,17 @@ export const gateNotes: Record<Gate, string> = {
 /** Set of piece blockers representing external GitHub workflow or deployment approval gates. */
 export const gates: ReadonlySet<PieceBlocker | null> = new Set<PieceBlocker | null>(['workflow_approval', 'deployment_approval']);
 
-/** Attention code (`VISUAL_EVIDENCE_INVALID`) used when visual evidence validation fails. */
-export const visualEvidenceAttention = 'VISUAL_EVIDENCE_INVALID';
+export { VISUAL_EVIDENCE_ATTENTION_CODE as visualEvidenceAttention };
 
 /** Transitions a run into `needs_attention` (`VISUAL_EVIDENCE_INVALID`) with `note`. */
 export function holdVisualEvidence(ctx: PhaseContext, note: string): void {
   const current = ctx.store.run(ctx.run.id);
-  if (!current || (current.state === 'needs_attention' && current.attentionCode === visualEvidenceAttention &&
+  if (!current || (current.state === 'needs_attention' && current.attentionCode === VISUAL_EVIDENCE_ATTENTION_CODE &&
     current.attentionNote === note)) return;
   ctx.store.atomic(() => {
     if (ctx.store.transition(ctx.run.id, ['planning', 'awaiting_approval', 'working', 'waiting_for_merge', 'ready_for_review',
       'resolving_conflicts', 'needs_attention'],
-      'needs_attention', { attentionCode: visualEvidenceAttention, attentionNote: note })) {
+      'needs_attention', { attentionCode: VISUAL_EVIDENCE_ATTENTION_CODE, attentionNote: note })) {
       ctx.store.addActivity(ctx.run.id, 'note', note);
     }
   });

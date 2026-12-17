@@ -3,6 +3,12 @@ import type { RunEffects } from './store/run-effects.js';
 import type { RunStore } from './store/store.js';
 import { domainOperation, domainSyncOperation, recordEffectOutcome } from '../../core/telemetry/domain.js';
 import { isHeldRun } from './checks.js';
+import {
+  COPILOT_REVIEW_WAIT_MS,
+  MARKER_LOOKBACK_WINDOW_MS,
+  MAX_UNCERTAIN_ATTEMPTS,
+  RECONCILE_DELAY_MS,
+} from './constants.js';
 import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions/shared-instructions.js';
 import type { PhaseContext } from './phase.js';
@@ -36,15 +42,9 @@ export class RunStopping extends Error {
   }
 }
 
-/** An unresolved effect waits this long after its last update before reconciliation looks it up. */
-export const reconcileDelayMs = 10_000;
-/** An effect proven absent after this many attempts whose outcome went uncertain fails instead of being retried. */
-export const maxUncertainAttempts = 3;
-/** Maximum wait (`30` minutes) before abandoning a pending native Copilot code review. */
-export const copilotReviewWaitMs = 1_800_000;
+export { COPILOT_REVIEW_WAIT_MS as copilotReviewWaitMs, RECONCILE_DELAY_MS as reconcileDelayMs };
+
 const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
-// A marker search reaches this far back before the effect's reservation, for clock skew between the factory and GitHub.
-const markerWindowMs = 300_000;
 const refusals = new Set<string>(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE']);
 const rejectedGrants = new Set<string>(['AUTH_REQUIRED', 'COPILOT_REAUTH_REQUIRED']);
 // A read refused like this means the run's grants no longer act for its requester.
@@ -128,7 +128,7 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await sessions.readTurn({ sessionId: sessionId(), turnId: second }, ctx.signal)).status === 'missing' ? null : second;
     }
     case 'create_issue': {
-      const found = await github.findIssueByMarker(tag(), effect.reservedAt - markerWindowMs, run.requesterLogin);
+      const found = await github.findIssueByMarker(tag(), effect.reservedAt - MARKER_LOOKBACK_WINDOW_MS, run.requesterLogin);
       return found && `${found.id}#${found.number}`;
     }
     case 'link_sub_issue': {
@@ -142,7 +142,7 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
     case 'post_comment': {
       // A GitHub-managed run posts every comment on its pull request.
       const target = run.pull?.number ?? (prefix === 'comment' ? run.parentIssueNumber : known(piece(first).prNumber));
-      return (await github.findCommentByMarker(target, tag(), effect.reservedAt - markerWindowMs))?.id ?? null;
+      return (await github.findCommentByMarker(target, tag(), effect.reservedAt - MARKER_LOOKBACK_WINDOW_MS))?.id ?? null;
     }
     case 'assign_copilot':
       return await copilotAssigned(github, run.parentIssueNumber) ? 'copilot' : null;
@@ -282,7 +282,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
   // an abandoned effect does, and its phase takes the refused path.
   async function reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'> {
     if (isSteppedDown(ctx)) throw new RunStopping();
-    if (effect.kind === 'request_copilot_review' && now() - effect.reservedAt >= copilotReviewWaitMs) {
+    if (effect.kind === 'request_copilot_review' && now() - effect.reservedAt >= COPILOT_REVIEW_WAIT_MS) {
       store.atomic(() => {
         if (isSteppedDown(ctx)) throw new RunStopping();
         effects.abandon(effect.id, 'PROVIDER_ERROR');
@@ -303,7 +303,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
         if (effect.kind !== 'request_copilot_review') throw error;
         const remaining = Math.max(0, Math.ceil(
-          (effect.reservedAt + copilotReviewWaitMs - now()) / 1_000,
+          (effect.reservedAt + COPILOT_REVIEW_WAIT_MS - now()) / 1_000,
         ));
         throw new ApiFailure('RATE_LIMITED', Math.min(retryAfterSeconds(error), remaining));
       }
@@ -313,7 +313,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     store.atomic(() => {
       if (isSteppedDown(ctx)) throw new RunStopping();
       if (ref !== null) confirmed(ctx, effect, ref);
-      else if (effect.attempts >= maxUncertainAttempts) {
+      else if (effect.attempts >= MAX_UNCERTAIN_ATTEMPTS) {
         effects.abandon(effect.id, 'PROVIDER_ERROR');
         abandoned = true;
       } else effects.release(effect.id);
@@ -370,7 +370,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       const unknown: EffectRecord[] = [];
       for (const effect of effects.unsettled(ctx.run.id)) {
         if (isSteppedDown(ctx)) throw new RunStopping();
-        if (effect.state === 'failed' || now() - effect.updatedAt < reconcileDelayMs) continue;
+        if (effect.state === 'failed' || now() - effect.updatedAt < RECONCILE_DELAY_MS) continue;
         if (await reconcile(ctx, effect) === 'unknown') {
           recordEffectOutcome(effect.kind, 'needs_recovery');
           unknown.push(effect);

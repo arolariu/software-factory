@@ -11,11 +11,12 @@ sequenceDiagram
   Owner->>B: Preview takeover
   B->>GH: Inspect current run and ownership
   B-->>Owner: Present state and provenance
-  Owner->>B: Confirm with request ID and expected epoch
+  Owner->>B: Confirm with request ID, epoch and reviewed blob for resume
   B->>GH: Re-read run
   alt Stale or terminal
     B-->>Owner: Refuse takeover and refresh
   else Eligible
+    B->>B: Persist takeover intent
     B->>GH: Conditional commit with next ownership epoch
     GH-->>B: Confirmed head
     B->>B: Bind local access and reconcile work
@@ -26,6 +27,6 @@ sequenceDiagram
 ```
 
 The two installations belong to one owner. A conditional write can itself race or
-return an unknown result. The [command handler](../../../src/server/slices/runs/commands/commands.ts)
+return an unknown result. The [command handler](../../../src/server/slices/runs/commands/merge-and-takeover.ts)
 keeps takeover intent for reconciliation rather than treating a timeout as success.
-See the [sync design](../../superpowers/specs/2026-12-10-branch-metadata-sync-design.md).
+See [sync and ownership](../data-model.md#sync-and-ownership).

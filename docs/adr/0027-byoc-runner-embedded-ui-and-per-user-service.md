@@ -9,6 +9,9 @@ amended_by: []
 
 # The BYOC runner ships as a single CLI binary with an embedded loopback UI and per-user OS service
 
+> **Implementation scope.** The [packaging workflow](../../.github/workflows/byoc-runner-ci.yml)
+> runs on pushes to `main`. The tag-triggered release path in rule 7 is proposed.
+
 The BYOC runner (`factory-runner`) ships as one self-contained, zero-GUI Rust binary per target (`x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`), accompanied on Windows only by a tiny silent launcher (`factory-runnerw.exe`). It serves both headless servers and desktop owners from the same binary by embedding a hardened `127.0.0.1` web UI (`factory-runner ui`), a loopback local control channel, and per-user OS background service management (`factory-runner service`). While macOS archives remain unsigned, the runner stores its Ed25519 key in a `0600` key file rather than macOS Keychain.
 
 ## Context
@@ -51,7 +54,6 @@ The BYOC runner (`factory-runner`) ships as one self-contained, zero-GUI Rust bi
 - **Cost:** Desktop owners open the UI in their default browser rather than a dedicated window with a native OS tray icon; Windows and macOS owners see OS unsigned-binary prompts until code signing is added.
 - **Follow-ups:**
   - Accept this ADR alongside [ADR 0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md).
-  - Follow-on factory slice implements `factory-gateway`, pairing routes, and `Settings > Runners` portal UI in `src/server/` and `src/web/`.
   - Enable code signing, notarization, and macOS Keychain migration once signing credentials are provisioned in GitHub Actions.
 
 ## Amendments
@@ -61,6 +63,6 @@ The BYOC runner (`factory-runner`) ships as one self-contained, zero-GUI Rust bi
 ## References
 
 - [ADR 0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md)
-- [BYOC runner distribution, OS service, and embedded local UI spec](../superpowers/specs/2026-12-10-byoc-runner-distribution-and-ui-design.md)
+- [Runner checks](../live-proofs.md#runner-checks) · [CLI](../../src-byoc/runner/src/cli.rs) · [Packager](../../scripts/package-byoc-runner.sh)
 - [C3b · Runner components](../architecture/diagrams/c3b-runner-components.md)
 - [Threat model](../architecture/threat-model.md) · [GLOSSARY.md](../../GLOSSARY.md)

@@ -1,7 +1,8 @@
 # Runtime capability matrix
 
-**Which runtime can I start?** The [run options endpoint](../../src/server/slices/runs/routes.ts)
-offers three modes for an open GitHub.com issue in [the current contract](../../src/server/slices/runs/types.ts):
+**Which runtime can I start?** [Run options](../../src/server/slices/runs/routes.ts)
+(`GET /api/connections/:id/run-options`) report availability for a connection.
+The [shared contract](../../src/shared/slices/runs/constants.ts) defines three modes:
 GitHub-managed (`github_managed`), factory-managed (`factory_managed`) and
 Bring-Your-Own-Compute (`byoc`) ([ADR 0010](../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)).
 
@@ -15,8 +16,8 @@ Bring-Your-Own-Compute (`byoc`) ([ADR 0010](../adr/0010-agent-work-runs-on-three
 | Implementation | `@copilot` passes on the same PR | Sequential local turns in dependency order; the factory validates changes, commits and pushes | Sequential pieces on the run branch (parallel runs across issues up to runner capacity and `account_session_limit`); runner clones with `gitoxide`, commits in container and pushes via `push.git` with `push_branch` effect reservation |
 | Review | Mention review followed by a bounded native Copilot review request on a clean head; actionable findings return to a fix pass | Local reviewer turns produce verdict files; implementer turns address findings | Reviewer container writes scoped `docs/plans/issue-<N>/reviews/piece-<id>-round-<r>.md`; factory re-verifies modified paths via GitHub compare API, validates verdict and checks, and runs up to 2 fix rounds per piece |
 | Model choice | Planner selection; GitHub controls mention execution. The merger selection is initial attribution, not a guarantee. | Planner, implementer, reviewer and merger models with supported reasoning efforts | Planner, implementer, reviewer and merger models with supported reasoning efforts |
-| Execution boundary | GitHub's agent environment and repository configuration | File and shell tools on the host, **not a container sandbox**. Use trusted repositories. | Hardened container per session (`2 CPUs`, `3 GiB`) on the runner host; `/workspace` (rw) + `/loadout` (ro). Zero local `git` or repo code on the factory host; MCP secrets stay in the factory vault. |
-| Factory customizations | No injected packages or owner loadouts | One [bundled role package](../../agents/) per turn, not the owner's saved skills, plugins or MCP servers | Pinned owner skills and [ADR 0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) plugins (`/loadout/plugin`, hooks/LSPs stripped) plus remote HTTPS MCP tools (`<server>__<tool>`) via SDK MCP shim and [mcp-gateway](../../src/server/slices/mcp-gateway/); local stdio MCP returns `SANDBOX_UNAVAILABLE`. Built-in tools: `get_run_context`, `report_progress`, `report_finding`, `ask_owner`. |
+| Execution boundary | GitHub's agent environment and repository configuration | File and shell tools on the host, **not a container sandbox**. Use trusted repositories. | Container per session on the runner (defaults: 2 CPUs, 3 GiB). The runner hosts the checkout and Git pushes; the factory verifies changes through GitHub. |
+| Factory customizations | No injected packages or owner loadouts | One [bundled role package](../../agents/) per turn, not the owner's saved skills, plugins or MCP servers | [Pinned skills, plugins and remote HTTPS MCP tools](#what-a-loadout-preview-means). Built-in tools include `get_run_context`, `report_progress`, `report_finding` and `ask_owner`. |
 | Visual evidence | Supported when enabled | Supported when enabled | Deferred in v1 (`visualEvidenceEnabled` forced `false`; session image has no browser layer) |
 | Merge | Owner on GitHub or explicit confirmation in the portal | Same | Same |
 | Source and sequence | [GitHub phases](../../src/server/slices/runs/runtimes/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/slices/runs/runtimes/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) | [BYOC phases](../../src/server/slices/runs/runtimes/byoc/) · [S8](diagrams/s8-byoc-run.md) · [S9](diagrams/s9-mcp-tool-call.md) |
@@ -28,23 +29,32 @@ BYOC swarm remains deferred per the [ADR 0019](../adr/0019-byoc-runs-dispatch-se
 
 ## Admission and defaults
 
-[Run capabilities](../../src/server/slices/runs/capabilities.ts) checks the connection, access,
-Copilot account, installation permissions, push access, model choices and runtime-specific
-preconditions. A saved available mode is preferred, then GitHub-managed if available,
-then factory-managed, then BYOC. At start the server validates the **requested** mode
-(and selected `runnerId` for BYOC), re-reads the issue and verifies the immutable
-repository ID. An unavailable option is not a fallback authorization.
+[Admission](../../src/server/slices/runs/capabilities.ts) checks repository access,
+the Copilot account, installation permissions, push access, model choices and
+runtime-specific preconditions. Options prefer an available saved mode, then
+GitHub-managed, factory-managed and BYOC, in that order. Starting a run checks
+the **requested** mode, re-reads the issue to ensure it is open and verifies the
+immutable repository ID. For BYOC, a supplied `runnerId` must be eligible. If
+omitted, the server picks the eligible default runner or the first eligible
+runner. An unavailable explicit selection is never silently replaced at start.
 
 | Requirement | Factory-managed | GitHub-managed | BYOC |
 |---|---|---|---|
 | GitHub App installation | Contents and Pull requests: write; Issues, Actions, Checks and Commit statuses: read | Same, but Issues and Actions: **write** | Same as factory-managed |
 | Additional check | Git 2.38 or newer on the factory host | Copilot assignable on the repository | Online paired runner with active Copilot grant (`runner_copilot_grants`), working container engine (`engineAvailable`), and valid default loadouts with no local stdio MCP tools |
-| [Team runs policy](../../src/server/slices/settings/settings.ts) | `all` (default) or `factory_managed` | `all` (`MODE_DISABLED` otherwise) | `all` (`MODE_DISABLED` otherwise) |
+| [Team runs policy](../../src/server/slices/settings/settings.ts) | `all` (default) or `factory_managed` | `all` | `all` |
 
-BYOC precondition and refusal codes: `BYOC_NO_RUNNER`, `BYOC_RUNNER_NEEDS_COPILOT`,
-`BYOC_RUNNER_OFFLINE`, `BYOC_ENGINE_UNAVAILABLE`, `BYOC_LOADOUT_INVALID`,
-`BYOC_LOCAL_MCP_UNSUPPORTED`, `MODE_DISABLED` (when Team runs is not `all`), and
-`SANDBOX_UNAVAILABLE` (returned by the gateway if a local stdio MCP server is invoked).
+`off` returns `RUNS_DISABLED` for every mode. `factory_managed` returns
+`MODE_DISABLED` for GitHub-managed and BYOC. For BYOC, check the reason in order:
+
+| Run options reason | What to check |
+|---|---|
+| `BYOC_NO_RUNNER` | [Pair a runner](../operations.md#pair-a-runner). |
+| `BYOC_RUNNER_NEEDS_COPILOT` | Authorize Copilot for the runner, independently of the portal account. |
+| `BYOC_RUNNER_OFFLINE` | Start the runner and check the gateway link and heartbeat. |
+| `BYOC_ENGINE_UNAVAILABLE` | Run `factory-runner doctor` and check the container engine on the runner. |
+| `BYOC_LOCAL_MCP_UNSUPPORTED` | Remove local stdio tools from the role defaults. |
+| `BYOC_LOADOUT_INVALID` | Resolve missing or archived items, tool changes and secret warnings in Settings. |
 
 These are the run probe's checks, not a complete permission list for every GitHub
 operation. For example, creating or editing issues requires Issues write access.
@@ -52,20 +62,21 @@ GitHub policy, entitlement and branch protection still apply.
 
 ## Limits and recovery
 
-- [Run limits](../../src/server/slices/runs/types.ts): up to six pieces, three plan revisions,
+- [Run limits](../../src/shared/slices/runs/constants.ts): up to six pieces, three plan revisions,
   two review fix rounds and three automatic conflict attempts within a 30-minute
   conflict stage. Owner-guided conflict retries stay on the same run.
 - [Local sessions](../../src/server/slices/runs/runtimes/factory-managed/sessions/supervisor.ts): one active
   turn per run, two per instance by default ([configurable from 1 to 8](../../src/shared/slices/settings/schemas.ts)).
   The default turn timeout is 30 minutes. Further turns queue.
-- [BYOC sessions](../../src/server/slices/runners/scheduler.ts): one bound runner per run; sessions
-  start oldest-ready-first up to runner capacity `min(cores / 2, (RAM - 4 GiB) / 3 GiB, disk / 10 GiB)`
-  (at least 1) and `account_session_limit` (default 3). Copilot grants refresh single-flight
-  when under 70 minutes remain (`token.rotated`). `ask_owner` questions support up to 64
-  choices (`POST /api/runs/:id/questions/:questionId/answer`) and wait up to 10 minutes.
-  Missing heartbeats mark a runner offline after 3 minutes and lapse leases; after a
-  30-minute lapse window the run moves to `needs_recovery` (`RUNNER_LOST`). Cross-restart
-  live session parking is deferred (`parkedSessions: 0`).
+- [BYOC scheduler](../../src/server/slices/runners/scheduler.ts): dispatches queued leases
+  in creation order, skipping runners without room. The [account limit](../../src/shared/slices/runners/constants.ts)
+  defaults to 3 sessions (1–64). Unless overridden, [runner capacity](../../src-byoc/runner/src/capacity.rs)
+  is the number of sessions that fit in the available cores, RAM above 4 GiB and
+  free disk at 10 GiB per session, rounded down with a minimum of 1. CPU and
+  memory per session are [configurable](../live-proofs.md#runner-checks).
+  `ask_owner` supports up to 64 choices and waits up to 10 minutes.
+  After `RUNNER_LOST`, an owner **Recheck** can select another eligible BYOC
+  runner. See [lease expiry and recovery](diagrams/m4-runner-and-lease-states.md).
 - [MCP gateway](../../src/server/slices/mcp-gateway/): remote HTTPS calls enforce 60-second
   timeout, 1 MiB response cap (768 KiB inline, spill to 60-second memory blob), 4
   concurrent calls per session, 60 calls per minute per run, and live canonical
@@ -77,8 +88,8 @@ GitHub policy, entitlement and branch protection still apply.
   can contain capture placeholders. The run checks for actual before/after images at
   completion. A missing or invalid result can require remediation rather than allowing a
   merge.
-- **Stop** ends factory work, revokes active BYOC leases and rotates the runner's Copilot
-  token; it does not delete the branch or PR. A run with an uncertain write may need
+- **Stop** ends factory work, revokes outstanding BYOC leases and requests rotation of a
+  lent runner Copilot token; it does not delete the branch or PR. An uncertain write may need
   **Recheck**. A mirrored run must be taken over before local actions are offered.
 
 ## Other uses of Copilot
@@ -99,17 +110,16 @@ versions, plugin bundles, tool definitions and secret status. It warns above
 This is advice, not the [200-entry API limit](../../src/shared/slices/loadouts/schemas.ts).
 Listing tools contacts the configured HTTPS server; saving a local command does not run it.
 
-When a **BYOC** run starts, [run-store.ts](../../src/server/slices/loadouts/run-store.ts)
-pins the resolved skills, plugins and remote HTTPS MCP tool definitions into
-`run_loadouts`, `run_loadout_items` and `run_loadout_blobs`. The runner verifies SHA-256
-hashes and materializes one read-only `/loadout/plugin` (`skills/`, `agents/`, `rules/`;
-hooks and LSPs stripped) while its SDK MCP shim forwards remote HTTPS tool calls through
-the Factory MCP Gateway. Local stdio MCP servers fail preview with `LOCAL_MCP_UNSUPPORTED`
-(`BYOC_LOCAL_MCP_UNSUPPORTED` on run options) and return `SANDBOX_UNAVAILABLE` at gateway
-runtime until the [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)
-OS-sandbox proof passes. GitHub-managed and factory-managed runs never receive owner
-customizations.
+Only **BYOC** pins [the resolved defaults](../../src/server/slices/loadouts/run-store.ts)
+at start. The planner, implementer and reviewer have separate loadouts.
+[Conflict resolution](../../src/server/slices/runs/runtimes/byoc/conflicts.ts) uses the
+merger model with the implementer's loadout. Editing defaults does not change a running session.
 
-The [plugin preview](../../src/server/slices/plugins/format.ts) lists paths,
-excluded files and tool names for the latest saved version so the owner can inspect what
-BYOC sessions will mount under `/loadout/plugin`.
+The [runner](../../src-byoc/runner/src/session.rs) reads standalone skills from
+`/loadout/skills` and the generated plugin from `/loadout/plugin`. The
+[plugin preview](../../src/server/slices/plugins/format.ts) distinguishes delivered
+skills, agents and rules from excluded files such as hooks, language servers and
+`mcp.json`. [MCP calls](diagrams/s9-mcp-tool-call.md) go through the factory, not
+through the plugin directory. Local stdio servers produce `LOCAL_MCP_UNSUPPORTED`
+in preview, `BYOC_LOCAL_MCP_UNSUPPORTED` in run options and `SANDBOX_UNAVAILABLE`
+if invoked at the gateway.

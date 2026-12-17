@@ -20,7 +20,6 @@ import type {
 } from '../../../shared/slices/issues/schemas.js';
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
 import type { Runtime } from '../../core/copilot/runtime.js';
-import type { ApiFailure } from '../../core/http/problems.js';
 import type {
   ArtifactEffectStore,
   MetadataSyncService,
@@ -213,6 +212,3 @@ export interface IssueIdentityPort {
   copilotAccounts(requester: Requester): CopilotAccountsSnapshot;
   readCopilotToken(accountId: string, requester: Requester): Promise<string>;
 }
-
-/** Helper problem code union re-exported for issue mutation handlers. */
-export type IssueProblemCode = ApiFailure['code'];

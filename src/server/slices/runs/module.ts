@@ -18,7 +18,7 @@ import { createActivityEventBus, type ActivityEventBus } from './activity/bus.js
 import { createActivityIngest } from './activity/ingest.js';
 import { createSdkEventNormalizer, type RawSdkEvent, type SdkEventNormalizer } from './activity/normalize.js';
 import { createRunsByocBridge, type RunsByocBridge, type RunsByocDeps } from './byoc-bridge.js';
-import { createRunCapabilities, type CatalogModel } from './capabilities.js';
+import { createRunCapabilities, selectOnlineRunner, type CatalogModel } from './capabilities.js';
 import {
   createArtifactTakeoverPort,
   createRunCommands,
@@ -83,7 +83,7 @@ export interface RunsOptions {
 /** Artifact-branch metadata sync hooks consumed by {@link createRuns}. */
 export type RunMetadataSync = Pick<
   MetadataSyncService,
-  'enqueueRunSnapshot' | 'recordCreatedWorkItem' | 'notifyWorkItemRunChanged'
+  'enqueueRunSnapshot' | 'notifyWorkItemRunChanged'
 > &
   Partial<Pick<MetadataSyncService, 'refreshConnection' | 'hydrateConnection'>>;
 
@@ -274,19 +274,6 @@ export function createRuns(deps: CreateRunsDeps) {
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
     onRunChanged: publishRunChange,
     ...(deps.verifyOwnershipBeforeWrite && { verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite }),
-    onPieceIssueFiled(run, issue) {
-      if (run.syncMode !== 'owned' || !metadataSync) return;
-      const requester: Requester = { id: run.requesterId };
-      const connection = identity.repositoryContext(run.connectionId, requester);
-      if (!connection) return;
-      metadataSync.recordCreatedWorkItem(requester, connection, {
-        workItemKey: issue.workItemKey,
-        issueUrl: issue.issueUrl,
-        title: issue.title,
-        origin: 'run_piece',
-        createdAt: issue.createdAt,
-      });
-    },
   });
   cancelInFlightRun = engine.cancelRun;
 
@@ -323,11 +310,7 @@ export function createRuns(deps: CreateRunsDeps) {
       },
       selectOnlineRunner: (requester, preferredRunnerId) => {
         const runners = byocDeps.byoc()?.availableRunnersForRun(requester) ?? [];
-        const eligible = runners.filter(
-          (r) => r.state === 'paired' && r.copilotGrantState === 'active' && r.online && r.engineAvailable,
-        );
-        if (preferredRunnerId && eligible.some((r) => r.id === preferredRunnerId)) return preferredRunnerId;
-        return (eligible.find((r) => r.isDefault) ?? eligible[0])?.id ?? null;
+        return selectOnlineRunner(runners, preferredRunnerId);
       },
     }),
     onRejected: (runId) => {

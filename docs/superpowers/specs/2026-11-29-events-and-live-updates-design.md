@@ -6,9 +6,11 @@ Factory-side names (modules, tables, columns, routes, event and notice kinds, co
 
 ## Intent
 
-ADR 0020 decides that the factory polls the platforms, writes every change before it announces it, and pushes server-sent events to the portal. This design fixes the two records and their catalogs, the stream protocol, replay and retention, the pollers and their rate budgets, and the portal's client, so that every page is live, a dropped connection resumes exactly, and a page with no stream at all is still correct.
-
-`main` (d690a20) has none of it: its portal re-reads with GETs, every 15 s in its sessions view, and lists change only when the owner selects **Sync**. PR #22 polls runs every 30 or 60 s, single-flight per run, and logs `run_activity` labels, which `run_events` replace.
+The portal already reads snapshots and uses separate streams for
+[per-run activity](../../architecture/diagrams/s3-poll-event-log-live-update.md)
+and [telemetry](../../telemetry.md). There is no factory-wide `/api/events`
+endpoint. ADR 0020 proposes one resumable stream per tab, shared poll budgets
+and change notices that tell a page which records to read again.
 
 **Done when** a change on GitHub or Azure DevOps reaches every open tab within one poll interval, and a change the factory makes (a run event, a draft turn, a runner going offline) within a second; a tab that loses its connection for a minute resumes without re-reading; and with streaming blocked the portal still works on 15-second reads and says so.
 
@@ -43,13 +45,13 @@ Checked 29 November 2026:
 
 ## Design
 
-### Where it lives
+### Proposed responsibilities
 
 | Module | Owns |
 |---|---|
-| `src/server/events/` | `change_notices` and its append port; the event hub; the stream behind `GET /api/events`, whose route `http` registers ([C3a](../../architecture/diagrams/c3a-factory-server-components.md)); the poll scheduler, `poll_cursors` and the rate budgets |
-| `src/server/runs/` (ADR 0018) | `run_events`, appended through `RunHost.append`, with their `run.listed` and `needs_you.changed` notices; `session.progress` compaction |
-| `src/server/connectors/` (ADR 0015) | Platform reads and conditional requests; the snapshot tables and `connection_access` |
+| Events | `change_notices` and its append port; the event hub; the stream behind `GET /api/events`; the poll scheduler, `poll_cursors` and the rate budgets |
+| Runs (ADR 0018) | `run_events`, appended through `RunHost.append`, with their `run.listed` and `needs_you.changed` notices; `session.progress` compaction |
+| Connectors (ADR 0015) | Platform reads and conditional requests; the snapshot tables and `connection_access` |
 | Every module that changes what the portal shows | Its notices, through `events`' port, inside its own transaction |
 
 Each table has one owner (ADR 0021), so `events` reads run events through `runs`' port. The scheduler runs on ADR 0003's 500 ms single-flight worker tick, beside Sync and the run engine's `advance` (C3a).
@@ -58,7 +60,9 @@ Each table has one owner (ADR 0021), so `events` reads run events through `runs`
 
 Both are written in the transaction of the change they report; listeners hear of them only after the commit; a rollback leaves none.
 
-**Run events** keep the runtime contract's envelope `{ id, runId, seq, at, kind, phase, sessionId?, source, data }`, with `seq` gapless per run. ADR 0020 adopts the contract's [catalog](2026-11-29-runtime-contract-design.md#normalized-run-events), whose table holds each kind's `data`, with ADR 0019's additions:
+**Proposed run events** use `{ id, runId, seq, at, kind, phase, sessionId?, source, data }`
+with `seq` gapless per run. Unlike this proposal, the [current activity stream](2026-11-29-runtime-contract-design.md#normalized-run-events)
+allows gaps between sequence values.
 
 | Group | Kinds |
 |---|---|
@@ -72,7 +76,8 @@ Both are written in the transaction of the change they report; listeners hear of
 | Pieces (BYOC) | `piece.filed`, `piece.state_changed` (ADR 0019) |
 | Tools | `tool.called` (ADR 0017, metadata only) |
 
-The contract's ordering rules stand, and `session.queued` comes before its session's `session.started`. The `data` of ADR 0019's kinds is the [BYOC runs and dispatch design](2026-11-29-byoc-runs-and-dispatch-design.md)'s. A new kind joins only by a change to this table.
+`session.queued` comes before its session's `session.started`. The piece-filing
+and runner movement events depend on the [BYOC extensions](2026-11-29-byoc-runs-and-dispatch-design.md).
 
 **Change notices** record every other change the portal shows. Illustrative:
 
@@ -277,7 +282,7 @@ Migrations are timestamped (ADR 0021).
 ## HTTP and protocol additions
 
 All proposed. Compare the current [run activity stream](../../architecture/diagrams/s3-poll-event-log-live-update.md)
-and [HTTP routes](../../../src/server/http/).
+and [HTTP routes](../../../src/server/slices/runs/routes.ts).
 
 | Route | Contract |
 |---|---|
@@ -354,6 +359,5 @@ The hub's code; batch sizes; debounce timings within the rules above; the epoch'
 ## References
 
 - [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), and the ADRs linked where they decide a point.
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [connectors and Azure DevOps](2026-11-29-connectors-and-azure-devops-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [run engine](2026-11-29-run-engine-design.md) · [BYOC runs and dispatch](2026-11-29-byoc-runs-and-dispatch-design.md) · [identity and tokens](2026-11-29-identity-and-tokens-design.md) · [HTTP routes](../../../src/server/http/)
+- [Persistent drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Run engine](2026-11-29-run-engine-design.md) · [Identity and tokens](2026-11-29-identity-and-tokens-design.md)
 - Diagrams: [S2](../../architecture/diagrams/s2-connect-a-repository-and-sync.md) · [S3](../../architecture/diagrams/s3-poll-event-log-live-update.md) · [X1](../../architecture/diagrams/x1-portal-sitemap.md) · [C3a](../../architecture/diagrams/c3a-factory-server-components.md) · [Data model](../../architecture/data-model.md) · [Glossary](../../../GLOSSARY.md)
-- PRs: [#20](https://github.com/arolariu/software-factory/pull/20), the portal control room; [#22](https://github.com/arolariu/software-factory/pull/22), rulings R28 and R82. `main` (d690a20): `src/server/persistence/002-identity.sql` and `003-repository-sync.sql`.

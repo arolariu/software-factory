@@ -1,20 +1,20 @@
+import { VISUAL_EVIDENCE_ATTENTION_CODE, VISUAL_EVIDENCE_PREFIX } from './constants.js';
 import {
   runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
   type RunState, type SessionRecord,
 } from './types.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
-/** Subject prefix (`mention:visual-evidence:`) for GitHub PR visual-evidence mentions. */
-export const visualEvidencePrefix = 'mention:visual-evidence:';
+export { VISUAL_EVIDENCE_PREFIX as visualEvidencePrefix };
 /** Builds the visual-evidence mention subject prefix for `pullNumber`. */
-export const visualEvidenceSubjectPrefix = (pullNumber: number) => `${visualEvidencePrefix}${pullNumber}:`;
+export const visualEvidenceSubjectPrefix = (pullNumber: number) => `${VISUAL_EVIDENCE_PREFIX}${pullNumber}:`;
 /** Returns `true` when `session` is an active visual-evidence resolver session. */
 export function isVisualEvidenceSession(
   session: Pick<SessionRecord, 'active' | 'role' | 'pieceId' | 'pendingTurnId'>,
 ): boolean {
   return session.active && session.role === 'resolver' && session.pieceId === null
     && (session.pendingTurnId === 'fix_visual_evidence'
-      || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false));
+      || (session.pendingTurnId?.startsWith(VISUAL_EVIDENCE_PREFIX) ?? false));
 }
 
 const terminal = new Set<RunState>(terminalRunStates);
@@ -72,7 +72,7 @@ export function runActions(input: {
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
   const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
-    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null) || run.attentionCode === 'VISUAL_EVIDENCE_INVALID';
+    (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null) || run.attentionCode === VISUAL_EVIDENCE_ATTENTION_CODE;
   const conflictRetry = run.attentionCode?.startsWith('CONFLICT_') === true;
   const transferredPlanning = run.state === 'needs_attention'
     && run.attentionCode === 'LOCAL_SESSION_TRANSFERRED'
@@ -100,7 +100,7 @@ export function runActions(input: {
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     retryVisualEvidence: availability(halted, mirrored, pullClosedReason(run),
       check(!resolverActive && !visualFixActive, 'SESSION_ACTIVE'),
-      check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
+      check(run.state === 'needs_attention' && run.attentionCode === VISUAL_EVIDENCE_ATTENTION_CODE, 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     recheck: availability(halted, mirrored, pullClosedReason(run), check(
       run.state === 'needs_recovery' || uncertain

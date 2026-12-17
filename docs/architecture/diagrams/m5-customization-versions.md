@@ -1,6 +1,7 @@
 # M5 · Customization versions
 
-> **Proposed session pinning.** Versioned stores exist; BYOC delivery is separate.
+> **Proposed update review.** Versioned stores and [BYOC loadout pinning](l5-plugin-install-to-session.md)
+> already exist. The pending plugin review and **Needs you** states below are proposed.
 
 **Question it answers:** how does a version of a skill, a plugin or an MCP server move from imported or edited to current, superseded and archived, and where do the plugin update review and the MCP tool-listing acceptance fit?
 

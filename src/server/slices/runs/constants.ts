@@ -85,7 +85,7 @@ export const MAX_PULL_FILE_PREVIEW_BYTES = 262_144;
 /** Maximum number of pull-request files indexed for live inline source/diff preview (`100`). */
 export const MAX_LIVE_PULL_FILES = 100;
 
-/** Maximum byte length (`32 KiB`) for a trailing v1 plan or verdict JSON code block. */
+/** Maximum byte length (`32 KiB`) for a trailing plan or verdict JSON code block. */
 export const MAX_JSON_BLOCK_BYTES = 32_768;
 
 /** Capability probe cache TTL (`60` seconds) per connection generation and Copilot account. */
@@ -99,9 +99,6 @@ export const COST_HYDRATION_PASS_TIMEOUT_MS = 30_000;
 
 /** Per-source RPC timeout (`5` seconds) during background cost hydration. */
 export const COST_HYDRATION_SOURCE_TIMEOUT_MS = 5_000;
-
-/** Canonical fake base `main` commit SHA used by deterministic run tests. */
-export const FAKE_BASE_MAIN_SHA = 'ba5e000000000000000000000000000000000000';
 
 /** HTTP route path for connection run options (`GET /api/connections/:id/run-options`). */
 export const CONNECTION_RUN_OPTIONS_ROUTE_PATH = '/api/connections/:id/run-options';

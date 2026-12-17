@@ -1,5 +1,5 @@
 import { MAX_FILE_EDITS_PER_TOOL, SUMMARY_MAX_CHARS } from './constants.js';
-import { fitActivityPayload, maxConsoleInlineChars, redactAndTruncate } from './redact.js';
+import { fitActivityPayload, MAX_CONSOLE_INLINE_CHARS, redactAndTruncate } from '../../../core/security/activity-redact.js';
 import type { SdkEventRule } from './sdk-catalog.js';
 import type { ActivityLevel, ActivityStatus } from './types.js';
 
@@ -83,13 +83,13 @@ function summarizeValue(
 ): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value === 'string') {
-    return redactBounded(value, maxConsoleInlineChars, secrets).text;
+    return redactBounded(value, MAX_CONSOLE_INLINE_CHARS, secrets).text;
   }
   const safe = fitActivityPayload({ v: value }, Number.MAX_SAFE_INTEGER, secrets);
   const serialized = JSON.stringify(safe['v']);
   return serialized === undefined
     ? undefined
-    : redactBounded(serialized, maxConsoleInlineChars, secrets).text;
+    : redactBounded(serialized, MAX_CONSOLE_INLINE_CHARS, secrets).text;
 }
 
 function pickScalars(
@@ -267,18 +267,18 @@ export function extractKnownSdkEvent(
       if (isPlainRecord(data['error'])) {
         payload['error'] = pickScalars(data['error'], ['code', 'message']);
       } else if (typeof data['error'] === 'string' && data['error'].trim().length > 0) {
-        payload['error'] = redactBounded(data['error'], maxConsoleInlineChars, secrets).text;
+        payload['error'] = redactBounded(data['error'], MAX_CONSOLE_INLINE_CHARS, secrets).text;
       }
       if (isPlainRecord(data['result'])) {
         const content =
           asString(data['result']['content']) ?? asString(data['result']['detailedContent']);
         if (content) {
           payload['resultSummary'] = summarizeText(content, SUMMARY_MAX_CHARS, secrets);
-          payload['detail'] = redactBounded(content, maxConsoleInlineChars, secrets).text;
+          payload['detail'] = redactBounded(content, MAX_CONSOLE_INLINE_CHARS, secrets).text;
         }
       } else if (typeof data['result'] === 'string' && data['result'].trim().length > 0) {
         payload['resultSummary'] = summarizeText(data['result'], SUMMARY_MAX_CHARS, secrets);
-        payload['detail'] = redactBounded(data['result'], maxConsoleInlineChars, secrets).text;
+        payload['detail'] = redactBounded(data['result'], MAX_CONSOLE_INLINE_CHARS, secrets).text;
       }
       title = `${toolName ?? 'Tool'} ${success ? 'succeeded' : 'failed'}`;
       break;
@@ -389,7 +389,7 @@ export function extractKnownSdkEvent(
       const content = asString(data['content']);
       if (content) {
         payload['summary'] = summarizeText(content, SUMMARY_MAX_CHARS, secrets);
-        payload['detail'] = redactBounded(content, maxConsoleInlineChars, secrets).text;
+        payload['detail'] = redactBounded(content, MAX_CONSOLE_INLINE_CHARS, secrets).text;
       }
       title =
         type === 'assistant.message'
@@ -402,7 +402,7 @@ export function extractKnownSdkEvent(
       const content = asString(data['content']);
       if (content) {
         payload['chars'] = content.length;
-        payload['detail'] = redactBounded(content, maxConsoleInlineChars, secrets).text;
+        payload['detail'] = redactBounded(content, MAX_CONSOLE_INLINE_CHARS, secrets).text;
       }
       title = 'Assistant reasoning';
       break;

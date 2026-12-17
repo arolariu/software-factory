@@ -7,7 +7,7 @@ import { createActivityEventBus, type ActivityStreamMessage } from '../../activi
 import { createActivityIngest } from '../../activity/ingest.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import type { AgentTask, Plan, SessionRecord, SessionRole } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
 import { mention, reserve, retire } from './mentions.js';
@@ -22,8 +22,6 @@ const plan: Plan = {
     { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
   ],
 };
-const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
-const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const taskUrl = (id: string) => `https://github.com/org/repo/copilot/tasks/${id}`;
 
 // A GitHub-managed run with the plan's pieces, still planning. Copilot's pull request will be #43.
@@ -41,7 +39,7 @@ function fixture() {
   store.createPieces(run.id, plan);
   const runner = createEffectsRunner({ effects: createRunEffects(db, now), store, now });
   const ctx = (): PhaseContext =>
-    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+    ({ run: store.run(run.id)!, ports, store, effects: runner, now, newId: () => 'unused', signal: undefined });
   const row = (id: string) => store.sessions(run.id).find((candidate) => candidate.id === id)!;
   const task = (id: string) => ports.state.tasks.find((candidate) => candidate.id === id)!;
   const pull = async () => (await ports.github.pull(43))!;

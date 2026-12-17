@@ -2,15 +2,15 @@
 
 **Proposal, not the current API.** [ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
 describes a persistent conversation. The original file-only issue runtime from this
-design has been replaced by [local orchestration](2026-12-10-factory-managed-runtime-parity-design.md).
+design has been replaced by [local orchestration](../../adr/0030-factory-managed-local-sdk-orchestrator.md).
 Drafting and running an issue are separate operations.
 
 ## Today
 
-The [composer and edit dialog](../../../src/web/work/) request a complete suggestion
+The [composer and edit dialog](../../../src/web/slices/issues/) request a complete suggestion
 or a single field from `POST /api/connections/:id/issues/draft` or `…/draft-field`.
 The server can read bounded repository documentation over GitHub REST and includes it
-as untrusted context. The [local drafting session](../../../src/server/identity/work-item-draft.ts)
+as untrusted context. The [local drafting session](../../../src/server/slices/issues/drafting/drafter.ts)
 has no tools. It still contacts Copilot. Invalid output must not replace the owner's
 edits. Publishing uses separate create or update routes. An attachment upload can
 write to the artifact branch first. See [S4](../../architecture/diagrams/s4-draft-and-publish-a-work-item.md).

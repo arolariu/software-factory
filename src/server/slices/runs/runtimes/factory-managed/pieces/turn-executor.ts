@@ -1,12 +1,16 @@
-import Value from 'typebox/value';
 import { proceed, refusal } from '../../../effects-runner.js';
-import { legacyPlanV1Schema, planDocumentV2Schema } from '../../../instructions/plan-v2.js';
-import { classifyFrontendWorkItem } from '../../../instructions/visual-evidence-policy.js';
+import {
+  holdIncompatiblePlan,
+  implementerCommitMessage,
+  pieceInstructionContext,
+  pieceNotes,
+  piecePromptSummary,
+} from '../../../piece-context.js';
 import type { Checks } from '../../../pull-checks.js';
+import { normalizeFailingChecks } from '../../../review-policy.js';
 import type { PiecePatch } from '../../../store/store.js';
 import {
   runLimits,
-  type LocalPassKind,
   type PieceRecord,
   type PullInfo,
   type RoundRecord,
@@ -15,8 +19,7 @@ import {
   type SessionRole,
   type Verdict,
 } from '../../../types.js';
-import { classifyChanges, reviewPath } from '../../github-managed/documents.js';
-import { pieceNotes, pieceOrder } from '../../github-managed/pieces.js';
+import { classifyChanges, previousReviewPath, reviewPath } from '../../github-managed/documents.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from '../agent-binding.js';
 import {
   clipNote,
@@ -51,9 +54,6 @@ export const CLEARED_ATTENTION = { attentionCode: null, attentionNote: null } as
 export const isParked = ({ state, attentionCode }: RunRecord): boolean =>
   state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
 
-const INCOMPATIBLE_PLAN_CODE = 'PLAN_INCOMPATIBLE';
-const INCOMPATIBLE_PLAN_NOTE =
-  'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.';
 const WORKSPACE_DIVERGED_NOTE =
   'The run branch diverged from the local workspace; reconcile or retry.';
 const INTERRUPTED_IMPLEMENTER_NOTE =
@@ -62,15 +62,10 @@ const INTERRUPTED_IMPLEMENTER_NOTE =
 export const INTERRUPTED_REVIEWER_NOTE = 'The local review session was interrupted before completion.';
 /** Note recorded when the expected `run_workspaces` row is absent. */
 export const MISSING_WORKSPACE_NOTE = 'The run workspace record is missing.';
-const PRIOR_REVIEW_STATES = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
-const MAX_CHECK_NAME_CHARS = 300;
-const MAX_CHECK_URL_CHARS = 2_000;
-const UNNAMED_CHECK = 'Unnamed check';
 
 /** Returns `{ signal }` when `signal` is defined, or `{}` otherwise. */
 export const signalOpt = (signal: AbortSignal | undefined): { signal?: AbortSignal } =>
   signal === undefined ? {} : { signal };
-const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** Returns `true` while the run remains in `working` or `PIECES_BLOCKED` state. */
 export const isWorking = (ctx: LocalPhaseContext): boolean => {
@@ -80,127 +75,6 @@ export const isWorking = (ctx: LocalPhaseContext): boolean => {
 
 function branchNameFor(ctx: LocalPhaseContext, run: RunRecord): string {
   return ctx.store.workspace(run.id)?.branchName ?? runBranchName(run.parentIssueNumber, run.id);
-}
-
-function holdIncompatiblePlan(ctx: LocalPhaseContext): void {
-  const { run, store } = ctx;
-  store.atomic(() => {
-    for (const session of store.sessions(run.id).filter(({ active }) => active)) {
-      retireLocalSession(ctx, session);
-    }
-    if (
-      store.transition(run.id, ['working', 'needs_attention'], 'needs_attention', {
-        attentionCode: INCOMPATIBLE_PLAN_CODE,
-        attentionNote: INCOMPATIBLE_PLAN_NOTE,
-      })
-    ) {
-      store.addActivity(run.id, 'note', INCOMPATIBLE_PLAN_NOTE);
-    }
-  });
-}
-
-function pieceInstructionContext(ctx: LocalPhaseContext, piece: PieceRecord) {
-  const { run, store } = ctx;
-  const approvedPlan = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
-  const ordered = pieceOrder(store.pieces(run.id));
-  const index = ordered.findIndex(({ pieceId }) => pieceId === piece.pieceId) + 1;
-  const pieceProgress = ordered.map((item) => ({
-    id: item.pieceId,
-    title: item.title,
-    status:
-      item.pieceId === piece.pieceId
-        ? ('current' as const)
-        : item.state === 'ready'
-          ? ('completed' as const)
-          : item.state === 'skipped'
-            ? ('skipped' as const)
-            : ('upcoming' as const),
-    dependsOn: item.dependsOn,
-  }));
-
-  if (Value.Check(planDocumentV2Schema, approvedPlan)) {
-    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
-    if (!approvedPiece) return null;
-    return {
-      piece: {
-        id: approvedPiece.id,
-        title: approvedPiece.title,
-        scope: approvedPiece.scope,
-        targetPaths: approvedPiece.targetPaths,
-        acceptanceChecks: approvedPiece.acceptanceChecks,
-        verification: approvedPiece.verification,
-        dependsOn: approvedPiece.dependsOn,
-        visualEvidenceRequired: approvedPiece.visualEvidenceRequired,
-      },
-      planContext: {
-        summary: approvedPlan.summary,
-        goal: approvedPlan.goal,
-        nonGoals: approvedPlan.nonGoals,
-        constraints: approvedPlan.constraints,
-      },
-      piecePosition: { index, total: ordered.length },
-      pieceProgress,
-    };
-  }
-
-  if (Value.Check(legacyPlanV1Schema, approvedPlan)) {
-    const approvedPiece = approvedPlan.pieces.find(({ id }) => id === piece.pieceId);
-    if (!approvedPiece) return null;
-    return {
-      piece: {
-        id: approvedPiece.id,
-        title: approvedPiece.title,
-        scope: approvedPiece.scope,
-        acceptanceChecks: approvedPiece.acceptanceChecks,
-        dependsOn: approvedPiece.dependsOn,
-        visualEvidenceRequired: classifyFrontendWorkItem({
-          labels: [],
-          title: approvedPiece.title,
-          body: approvedPiece.scope,
-        }).isFrontendRelated,
-      },
-      planContext: { summary: approvedPlan.summary },
-      piecePosition: { index, total: ordered.length },
-      pieceProgress,
-    };
-  }
-
-  return null;
-}
-
-function previousReviewPath(
-  issueNumber: number,
-  pieceId: string,
-  rounds: readonly RoundRecord[],
-): string | null {
-  const prior = rounds.findLast(({ state }) => PRIOR_REVIEW_STATES.has(state));
-  return prior === undefined ? null : reviewPath(issueNumber, pieceId, prior.attempt);
-}
-
-function clipCodePoints(text: string, maxChars: number): string {
-  const codePoints = Array.from(text);
-  return codePoints.length <= maxChars ? text : `${codePoints.slice(0, maxChars - 1).join('')}…`;
-}
-
-function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
-  return checks.map(({ name, url }) => {
-    const trimmedName = name.trim();
-    const trimmedUrl = url?.trim() ?? '';
-    return {
-      name: trimmedName.length > 0 ? clipCodePoints(trimmedName, MAX_CHECK_NAME_CHARS) : UNNAMED_CHECK,
-      url:
-        trimmedUrl.length > 0 && Array.from(trimmedUrl).length <= MAX_CHECK_URL_CHARS
-          ? trimmedUrl
-          : null,
-    };
-  });
-}
-
-function implementerCommitMessage(piece: PieceRecord, passKind: LocalPassKind): string {
-  const title = oneLine(piece.title);
-  return passKind === 'fix_piece'
-    ? `fix(${piece.pieceId}): address review findings for ${title}`
-    : `feat(${piece.pieceId}): ${title}`;
 }
 
 /** Atomically retires a piece session/round and updates the piece blocker and activity note. */
@@ -278,20 +152,6 @@ async function prepareWorkspace(
   if (!isWorking(ctx)) return { ok: false };
 
   return { ok: true, workspacePath: ensured.workspacePath, snapshot };
-}
-
-function piecePromptSummary(
-  passKind: 'implement_piece' | 'review_piece' | 'fix_piece',
-  piece: PieceRecord,
-): string {
-  switch (passKind) {
-    case 'review_piece':
-      return `Review piece ${piece.pieceId}: ${piece.title}`;
-    case 'fix_piece':
-      return `Fix review findings for piece ${piece.pieceId}: ${piece.title}`;
-    default:
-      return `Implement piece ${piece.pieceId}: ${piece.title}`;
-  }
 }
 
 function pieceToolContext(
@@ -426,10 +286,7 @@ export async function requestImplementation(
 ): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const context = pieceInstructionContext(ctx, piece);
-  if (context === null) {
-    holdIncompatiblePlan(ctx);
-    return;
-  }
+  if (context === null) return holdIncompatiblePlan(ctx, retireLocalSession);
 
   const prepared = await prepareWorkspace(ctx, run, pull);
   if (!prepared.ok) {
@@ -653,10 +510,7 @@ export async function requestReview(
 ): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const context = pieceInstructionContext(ctx, piece);
-  if (context === null) {
-    holdIncompatiblePlan(ctx);
-    return;
-  }
+  if (context === null) return holdIncompatiblePlan(ctx, retireLocalSession);
 
   const attempt = Math.max(0, ...rounds.map((round) => round.attempt)) + 1;
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, attempt);
@@ -733,10 +587,7 @@ export async function requestFix(
 ): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const context = pieceInstructionContext(ctx, piece);
-  if (context === null) {
-    holdIncompatiblePlan(ctx);
-    return;
-  }
+  if (context === null) return holdIncompatiblePlan(ctx, retireLocalSession);
 
   const prepared = await prepareWorkspace(ctx, run, pull);
   if (!prepared.ok) {

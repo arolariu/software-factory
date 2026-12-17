@@ -9,6 +9,10 @@ amended_by: []
 
 # The factory uses one GitHub App, one owner grant from sign-in, and short-lived tokens
 
+> **Proposal.** [Sign-in, repository access and Copilot](../architecture/diagrams/s1-sign-in-claim-and-grants.md)
+> still require separate approvals. A [runner grant](../architecture/diagrams/s7-pair-a-runner.md)
+> authorizes Copilot on that runner, not Git operations.
+
 Signing in with GitHub, through the device flow of the factory's one GitHub App, creates the **owner grant**: one token chain for sign-in, connections and Copilot, so one approval gives the factory all it does on its own host. Each runner keeps its BYOC grant, now for its git on GitHub too, and each Azure DevOps organization its organization grant. Tokens live only in the vault, are refreshed before they expire, and are revoked by rotating them away, since the factory holds no client secret. Portal sessions are not grants: when one ends, runs keep going.
 
 ## Context

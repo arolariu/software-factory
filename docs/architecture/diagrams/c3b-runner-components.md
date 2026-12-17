@@ -16,7 +16,7 @@ flowchart TB
   Daemon --> Link["LinkWorker (iroh 1.5.0 duplex)"]
   Link <-->|Leases, loadouts, tokens, events, tool.call| Gateway["factory-gateway"]
   Daemon --> SessionMgr["SessionManager"]
-  SessionMgr --> Materializer["Loadout materializer (/loadout/plugin)"]
+  SessionMgr --> Materializer["Loadout materializer (skills and plugin)"]
   SessionMgr --> Git["gitoxide clone & isolated push.git"]
   SessionMgr --> Driver["Container driver (bollard)"]
   SessionMgr --> Adapter["copilot-sdk 2.0.4, WriteScope & SDK MCP shim"]
@@ -38,8 +38,8 @@ flowchart TB
 
 Dark blue is the owner, blue the product, grey external systems and host services.
 `SessionManager` admits leases over the duplex `LinkWorker` (`iroh 1.5.0`, capabilities
-`sessions.v1` and `mcp.shim.v1`), verifies SHA-256 blobs into a read-only `/loadout/plugin`
-mount (hooks and LSPs stripped), enforces `WriteScope` for scoped planner/reviewer paths,
+`sessions.v1` and `mcp.shim.v1`), verifies SHA-256 blobs for the [read-only loadout](l5-plugin-install-to-session.md),
+enforces `WriteScope` for scoped planner/reviewer paths,
 forwards pinned remote HTTPS MCP tools via the SDK MCP shim (`<server>__<tool>`), and
 commits inside the container before validating diffs and pushing from an isolated host
 `push.git` repository. See [S7](s7-pair-a-runner.md) for pairing,

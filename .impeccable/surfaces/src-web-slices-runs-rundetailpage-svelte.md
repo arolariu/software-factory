@@ -1,8 +1,8 @@
 ---
 version: 1
-slug: "src-web-runs-rundetailpage-svelte"
-primary_target: "src/web/runs/RunDetailPage.svelte"
-related_targets: ["src/web/runs/RunOverview.svelte","src/web/runs/RunFiles.svelte","src/web/runs/RunActivityTab.svelte","src/web/runs/run-detail-model.ts"]
+slug: "src-web-slices-runs-rundetailpage-svelte"
+primary_target: "src/web/slices/runs/RunDetailPage.svelte"
+related_targets: ["src/web/slices/runs/components/RunOverview.svelte","src/web/slices/runs/components/RunFiles.svelte","src/web/slices/runs/components/RunActivityTab.svelte","src/web/slices/runs/model.ts"]
 ---
 
 # Individual run: Evidence ledger
@@ -19,10 +19,6 @@ Mode: operate. Seven views share a run at `/runs/:runId` in the [portal](portal.
 
 **FIRST VIEWPORT:** Keep issue, repository, runtime, PR, head and stages above the current decision. Overview puts scope, delivery, checks and latest activity on the left. Stack Measured usage, Files in PR and Progress on the right. Give other tabs the width back.
 
-**FORM:** Evidence bench (structure 3), then Evidence ledger, third seven-tab card, `seed:d7300fb8b41b41db`. Selected local sketch: `run-ledger.html`.
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
-
 ## Interaction boundaries
 
 - Tabs: Overview, Pieces, Plan, Files, Sessions, Activity and Cost. Keep
@@ -30,7 +26,7 @@ Mode: operate. Seven views share a run at `/runs/:runId` in the [portal](portal.
   usage breakdowns. Honor deep links to the exact decision or session.
 - Files is read-only. The selected path opens from the Overview summary.
   Offer tree/list, source/diff, line numbers, wrapping and previous/next.
-  The [file read](../../src/server/runs/pull-file.ts) resolves a listed
+  The [file read](../../src/server/slices/runs/pull-file.ts) resolves a listed
   file ID at the reviewed head. Keep provider patch and source separate,
   with a 256 KiB limit each, and show 500 lines at a time. Distinguish
   empty, binary, removed, oversized, partial and unavailable evidence.

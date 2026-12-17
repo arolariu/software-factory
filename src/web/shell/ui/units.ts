@@ -6,6 +6,10 @@ import {
 
 export { USD_PER_AI_CREDIT };
 
+export function hiddenCharactersLabel(count: number): string {
+  return count === 1 ? '1 hidden character' : `${count} hidden characters`;
+}
+
 const credits = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const usd = new Intl.NumberFormat('en-US', {
   style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2,

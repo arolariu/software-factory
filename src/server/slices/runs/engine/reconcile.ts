@@ -12,7 +12,7 @@ import {
   retryAfterSeconds,
   RunStopping,
 } from '../effects-runner.js';
-import type { FiledPieceIssue, PhaseContext, WorkModeStrategy } from '../phase.js';
+import type { PhaseContext } from '../phase.js';
 import { visualEvidenceAttention } from '../pull-checks.js';
 import type { ByocPhaseContext } from '../runtimes/byoc/context.js';
 import {
@@ -52,15 +52,6 @@ const unavailableCall = () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILA
 
 /** Stub `AgentTasksPort` used when opening repository-only or local/BYOC contexts. */
 export const ABSENT_TASKS: AgentTasksPort = { task: unavailableCall, tasksSince: unavailableCall };
-
-/** Default work-mode strategy rejecting legacy multi-PR work-mode calls with `CAPABILITY_UNAVAILABLE`. */
-export const defaultWorkMode = (): WorkModeStrategy => ({
-  conflictResolution: true,
-  start: unavailableCall,
-  observe: unavailableCall,
-  followUp: unavailableCall,
-  retry: unavailableCall,
-});
 
 /** Returns `true` when `run` is parked on `PIECES_BLOCKED`. */
 export const isRunParked = ({ state, attentionCode }: RunRecord): boolean =>
@@ -104,7 +95,7 @@ export function createReconcileHelpers(
     scheduleTerminalWorkspaceCleanup: (runId: string) => void;
   },
 ) {
-  const { store, effects, runner, access, workModes, offered, visualEvidenceEnabled, activityIngest, local, byoc, now, newId } =
+  const { store, effects, runner, access, offered, visualEvidenceEnabled, activityIngest, local, byoc, now, newId } =
     state;
 
   function isOwnershipCurrent(runId: string, expectedEpoch: number): boolean {
@@ -193,15 +184,12 @@ export function createReconcileHelpers(
       ports,
       store,
       effects: runner,
-      workMode: workModes(run.workMode),
+      supportsConflictResolution: state.supportsConflictResolution(run.workMode),
       now,
       newId,
       signal,
       ...(activityIngest && { activityIngest }),
       visualEvidenceEnabled: run.workMode === 'byoc' ? false : visualEvidenceEnabled(),
-      ...(state.onPieceIssueFiled && {
-        onPieceIssueFiled: (issue: FiledPieceIssue) => state.onPieceIssueFiled!(run, issue),
-      }),
     };
   }
 

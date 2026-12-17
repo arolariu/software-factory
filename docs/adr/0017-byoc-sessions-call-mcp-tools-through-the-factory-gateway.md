@@ -9,6 +9,10 @@ amended_by: []
 
 # BYOC sessions call MCP tools through the factory MCP gateway
 
+> **Implementation scope.** [S9](../architecture/diagrams/s9-mcp-tool-call.md)
+> covers remote HTTPS calls. The local stdio processes described below are not
+> started; the gateway returns `SANDBOX_UNAVAILABLE`.
+
 A BYOC session never talks to an MCP server itself. The runner's **MCP shim** gives the session its pinned tools as tools registered through the Rust SDK, and forwards each call over the runner link to the factory MCP gateway. The gateway checks the call against the run's pinned allowlist for the session's role, calls the server with secrets from the vault (remote servers over guarded HTTPS, local servers as separate low-privilege processes on the factory host) and returns the result. MCP secrets never leave the factory, and every call is audited as metadata only.
 
 ## Context

@@ -1,17 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import {
-  AUTHENTICATED_SESSION_TTL_MS,
-  OAUTH_CALLBACK_DESTINATIONS,
-  PRE_AUTH_SESSION_TTL_MS,
-  SESSION_TOKEN_BYTES,
-} from './constants.js';
+import { OAUTH_CALLBACK_DESTINATIONS, SESSION_TOKEN_BYTES } from './constants.js';
 import type { AuthorizationIntent, IdentityProvider, Purpose, RepoTarget } from './types.js';
-
-/** Alias for {@link PRE_AUTH_SESSION_TTL_MS} (`900_000` ms). */
-export const fifteenMinutes = PRE_AUTH_SESSION_TTL_MS;
-
-/** Alias for {@link AUTHENTICATED_SESSION_TTL_MS} (`28_800_000` ms). */
-export const sessionAge = AUTHENTICATED_SESSION_TTL_MS;
 
 /** Post-authorization browser redirect paths keyed by grant purpose. */
 export const destination = OAUTH_CALLBACK_DESTINATIONS;

@@ -176,9 +176,11 @@ Do:
 - Do keep one ruled list and open supporting evidence inside its row without reordering the queue.
 - Do pair the question flag with words that say a reply is needed, and keep destructive controls explicitly labeled.
 - Do keep read, launch, and destructive controls visually distinct and preserve visible keyboard focus.
-Full: .impeccable/design-full.md (read a section when you need its detail)
+Full: .impeccable/design-full.md
 
-Use the [portal guide](.impeccable/design-full.md) for layout, interaction and
-status conventions. [Shared CSS](src/web/portal.css) and the [Svelte components](src/web/)
-define the rendered interface; the [component samples](.impeccable/design.json)
-illustrate the design, not a second implementation.
+Use the [design guide](.impeccable/design-full.md) for layout and interaction,
+the [portal index](.impeccable/surfaces/portal.md) for individual pages and
+the [runner brief](.impeccable/surfaces/src-byoc-runner-src-ui-assets-index-html.md)
+for its separate loopback UI. [Shared CSS](src/web/portal.css) and the
+[Svelte components](src/web/) define the rendered portal; the
+[component samples](.impeccable/design.json) illustrate the design.

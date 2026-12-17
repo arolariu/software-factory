@@ -1,6 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
-import { TOOL_WARNING_THRESHOLD } from '../../../shared/slices/loadouts/constants.js';
+import { LOADOUT_ROLES, TOOL_WARNING_THRESHOLD } from '../../../shared/slices/loadouts/constants.js';
 import type {
   DefaultLoadouts,
   LoadoutPreview,
@@ -18,7 +18,7 @@ import {
 import type { LatestPluginVersion } from '../plugins/module.js';
 import { createCustomizationAuditSink } from '../settings/module.js';
 import type { LatestSkillVersion } from '../skills/module.js';
-import { DEFAULT_ROLE_BUILT_IN_SKILLS, LOADOUT_ROLES } from './constants.js';
+import { DEFAULT_ROLE_BUILT_IN_SKILLS } from './constants.js';
 
 /** Narrow read-only port supplying latest standalone skill versions for loadout resolution. */
 export interface LoadoutSkillsPort {

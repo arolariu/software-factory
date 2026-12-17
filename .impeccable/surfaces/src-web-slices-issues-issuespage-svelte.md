@@ -1,8 +1,8 @@
 ---
 version: 1
-slug: "src-web-work-issuespage-svelte"
-primary_target: "src/web/work/IssuesPage.svelte"
-related_targets: ["src/web/work/IssueEditDialog.svelte","src/web/work/CustomRunDialog.svelte","src/web/runs/RunLaunch.svelte"]
+slug: "src-web-slices-issues-issuespage-svelte"
+primary_target: "src/web/slices/issues/IssuesPage.svelte"
+related_targets: ["src/web/slices/issues/IssueEditDialog.svelte","src/web/slices/runs/components/CustomRunDialog.svelte","src/web/slices/runs/components/RunLaunch.svelte"]
 ---
 
 # Issues: Inline work order
@@ -19,10 +19,6 @@ editing, publication and launch separate.
 **STORY:** Narrow to a repository or filter the queue. Expand a title, inspect comments and decide whether to edit, configure or start. Collapse back into the same list.
 
 **FIRST VIEWPORT:** Keep Open, Closed, Archived, Sync and New work item above search, facets and count. Align issue number, wrapping title, repository, run or PR, assignees and age. Open the description and recent comments beneath the row with configuration alongside, stacking on narrow screens.
-
-**FORM:** Inline work order, structure 4, first card, `seed:29ed8b43a5028152`. Selected local sketch: `issues-inline.html`.
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
 
 ## Keep
 

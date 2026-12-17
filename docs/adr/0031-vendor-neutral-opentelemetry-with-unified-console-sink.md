@@ -70,7 +70,7 @@ Operators can also configure OTLP export without rebuilding the portal.
 - **Good:** Operators who already run an OTLP collector can fan out sanitized server and browser signals using standard `OTEL_EXPORTER_OTLP_*` variables without rebuilding the portal or changing code.
 - **Good:** Zero new npm dependencies; desktop sidecar `stdout` IPC and CLI subcommands remain intact; Vitest output stays silent by default.
 - **Cost:** Shared OTel JS v3 browser modules add `15.77 kB` gzipped to the Vite web bundle.
-- **Cost:** New telemetry attributes must be added to the explicit allow-list in `src/server/telemetry/sanitize.ts` and covered by privacy canary tests before emission.
+- **Cost:** New telemetry attributes must be added to the [sanitizer allowlist](../../src/server/core/telemetry/sanitize.ts) and covered by privacy canary tests before emission.
 - **Open work:** CI requirements are [reserved](README.md#reserved-numbers), not
   enforced on every PR. Instrumenting the native processes requires a separate decision.
 

@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest';
-import { formatAiCredits, formatAiCreditsUsdEstimate, formatUsage, USD_PER_AI_CREDIT } from './units.js';
+import { formatAiCredits, formatAiCreditsUsdEstimate, formatUsage, hiddenCharactersLabel, USD_PER_AI_CREDIT } from './units.js';
+
+it('labels single and multiple hidden characters in customization files', () => {
+  expect(hiddenCharactersLabel(1)).toBe('1 hidden character');
+  expect(hiddenCharactersLabel(2)).toBe('2 hidden characters');
+});
 
 it('shows nano-AIU as AI credits, to two decimals', () => {
   expect(formatAiCredits(812_000_000)).toBe('0.81 AI credits');
