@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const LIMITS = {
@@ -82,7 +83,7 @@ function usageError(message) {
   );
 }
 
-function parseCli(argv) {
+function parseCli(argv, cwd = process.cwd()) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -139,12 +140,12 @@ function parseCli(argv) {
   }
 
   return {
-    reviewPath: resolve(review),
+    reviewPath: resolve(cwd, review),
     pieceId,
     round,
     headSha: headShaArg.toLowerCase(),
     checks,
-    workspacePath: workspaceArg === undefined ? null : resolve(workspaceArg),
+    workspacePath: workspaceArg === undefined ? null : resolve(cwd, workspaceArg),
   };
 }
 
@@ -744,8 +745,8 @@ function collectWorkspaceWarnings(parsed, workspacePath) {
   return warnings;
 }
 
-function main() {
-  const args = parseCli(process.argv.slice(2));
+function main(argv = process.argv.slice(2), cwd = process.cwd()) {
+  const args = parseCli(argv, cwd);
   const text = readOptionalText(args.reviewPath);
 
   if (text === null) {
@@ -896,14 +897,41 @@ function main() {
   );
 }
 
-try {
-  main();
-} catch (error) {
-  if (error instanceof CliExit) {
-    process.stdout.write(`${JSON.stringify(error.payload)}\n`, () => {
-      process.exit(error.exitCode);
+export function runCli(argv, options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  try {
+    main(argv, cwd);
+    return { exitCode: 0, stdout: '', stderr: '' };
+  } catch (error) {
+    if (error instanceof CliExit) {
+      return {
+        exitCode: error.exitCode,
+        stdout: `${JSON.stringify(error.payload)}\n`,
+        stderr: '',
+      };
+    }
+    throw error;
+  }
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  (() => {
+    try {
+      return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+      return false;
+    }
+  })();
+
+if (isMain) {
+  const result = runCli(process.argv.slice(2));
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.stdout) {
+    process.stdout.write(result.stdout, () => {
+      process.exit(result.exitCode);
     });
   } else {
-    throw error;
+    process.exit(result.exitCode);
   }
 }

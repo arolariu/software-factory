@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { parseAgentMd } from '../../../shared/slices/agents/format.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
 import { parseSkill } from '../skills/module.js';
@@ -18,7 +18,7 @@ interface ScriptResult {
   json: Record<string, unknown> | null;
 }
 
-export function runScript(
+export function runScriptSubprocess(
   scriptRelPath: string,
   args: string[],
   cwd?: string,
@@ -48,6 +48,50 @@ export function runScript(
       json: parseJsonOrNull(stdout),
     };
   }
+}
+
+type InProcessRunner = (
+  argv: string[],
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+) => { exitCode: number; stdout: string; stderr: string };
+
+const inProcessRunners = new Map<string, InProcessRunner>();
+
+beforeAll(async () => {
+  for (const relPath of [
+    'agents/factory-planner/skills/factory-planner/scripts/validate-plan.mjs',
+    'agents/factory-reviewer/skills/factory-reviewer/scripts/validate-verdict.mjs',
+    'agents/factory-implementer/skills/factory-implementer/scripts/check-scope.mjs',
+    'agents/factory-implementer/skills/factory-visual-evidence/scripts/stage-evidence.mjs',
+    'agents/factory-merger/skills/factory-merger/scripts/check-merge-state.mjs',
+  ]) {
+    const mod = (await import(pathToFileURL(resolve(repoRoot, relPath)).href)) as {
+      runCli: InProcessRunner;
+    };
+    inProcessRunners.set(relPath, mod.runCli);
+  }
+});
+
+export function runScript(
+  scriptRelPath: string,
+  args: string[],
+  cwd?: string,
+  extraEnv?: Record<string, string>,
+): ScriptResult {
+  const runner = inProcessRunners.get(scriptRelPath);
+  if (!runner) {
+    return runScriptSubprocess(scriptRelPath, args, cwd, extraEnv);
+  }
+  const res = runner(args, {
+    cwd: cwd ?? repoRoot,
+    ...(extraEnv !== undefined ? { env: { ...process.env, ...extraEnv } } : {}),
+  });
+  return {
+    exitCode: res.exitCode,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    json: parseJsonOrNull(res.stdout),
+  };
 }
 
 function parseJsonOrNull(text: string): Record<string, unknown> | null {
@@ -2577,4 +2621,76 @@ describe('factory-merger Open Plugin package', () => {
     expect(completion).toContain('Do not wait for the owner to merge.');
   });
 });
+
+describe('in-process runCli contract and subprocess smoke parity', () => {
+  const allScripts = [
+    VALIDATE_PLAN,
+    VALIDATE_VERDICT,
+    CHECK_SCOPE,
+    STAGE_EVIDENCE,
+    CHECK_MERGE_STATE,
+  ] as const;
+
+  it('exports runCli(argv, options) respecting options.cwd and options.env without mutating process globals', async () => {
+    const isolatedDir = mkdtempSync(join(tmpdir(), 'sf-runcli-cwd-'));
+    const beforeCwd = process.cwd();
+    const envSnapshot = { ...process.env };
+    try {
+      for (const relPath of allScripts) {
+        const mod = (await import(pathToFileURL(resolve(repoRoot, relPath)).href)) as {
+          runCli: (
+            argv: string[],
+            options?: { cwd?: string; env?: NodeJS.ProcessEnv },
+          ) => { exitCode: number; stdout: string; stderr: string };
+        };
+        expect(typeof mod.runCli).toBe('function');
+        const badFlag = mod.runCli(['--unknown-flag-xyz'], {
+          cwd: isolatedDir,
+          env: { PATH: process.env['PATH'] ?? '', CUSTOM_MARKER: '1' },
+        });
+        expect(badFlag.exitCode).toBeGreaterThan(0);
+        expect(JSON.parse(badFlag.stdout.trim())).toMatchObject({ ok: false });
+        expect(process.cwd()).toBe(beforeCwd);
+        expect(process.env['CUSTOM_MARKER']).toBeUndefined();
+      }
+
+      // Verify relative path resolution uses options.cwd rather than repoRoot:
+      const planMod = (await import(pathToFileURL(resolve(repoRoot, VALIDATE_PLAN)).href)) as {
+        runCli: (argv: string[], options?: { cwd?: string }) => { exitCode: number; stdout: string };
+      };
+      writeFileSync(join(isolatedDir, 'rel-plan.md'), 'not a full plan\n', 'utf8');
+      writeFileSync(join(isolatedDir, 'rel-adr.md'), '## Context\nx\n## Decision\nx\n## Alternatives\nx\n## Consequences\nx\n', 'utf8');
+      const relRes = planMod.runCli(
+        ['--plan', 'rel-plan.md', '--adr', 'rel-adr.md', '--issue', '7'],
+        { cwd: isolatedDir },
+      );
+      const relJson = JSON.parse(relRes.stdout.trim()) as { problems: Array<{ code: string }> };
+      expect(relJson.problems.some((p) => p.code === 'PLAN_FILE_MISSING')).toBe(false);
+      expect(relJson.problems.some((p) => p.code === 'ADR_FILE_MISSING')).toBe(false);
+    } finally {
+      Object.keys(process.env).forEach((k) => {
+        if (!(k in envSnapshot)) delete process.env[k];
+      });
+      rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves exact CLI exitCode and JSON output across real node subprocess smoke checks for all 5 scripts', async () => {
+    const smokeDir = mkdtempSync(join(tmpdir(), 'sf-cli-smoke-'));
+    try {
+      for (const relPath of allScripts) {
+        const mod = (await import(pathToFileURL(resolve(repoRoot, relPath)).href)) as {
+          runCli: (argv: string[], options?: { cwd?: string }) => { exitCode: number; stdout: string; stderr: string };
+        };
+        const inProc = mod.runCli(['--unknown-flag-smoke'], { cwd: smokeDir });
+        const subProc = runScriptSubprocess(relPath, ['--unknown-flag-smoke'], smokeDir);
+        expect(subProc.exitCode).toBe(inProc.exitCode);
+        expect(subProc.json).toEqual(parseJsonOrNull(inProc.stdout));
+      }
+    } finally {
+      rmSync(smokeDir, { recursive: true, force: true });
+    }
+  });
+});
+
 
