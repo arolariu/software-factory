@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { Family } from './status-families.js';
 import StatusChip from './StatusChip.svelte';
@@ -34,6 +34,14 @@ function chip(family: Family) {
 }
 
 const look = (family: Family) => getComputedStyle(chip(family));
+
+it('explains who can move a waiting record without requiring color', async () => {
+  app = mount(StatusChip, { target, props: { status: { family: 'waiting', label: 'Waiting' }, explain: true } });
+  await tick();
+  const status = target.querySelector<HTMLElement>('.status')!;
+  expect(status.tabIndex).toBe(0);
+  expect(status.getAttribute('aria-description')).toMatch(/external/);
+});
 
 it.each(Object.entries(labels) as [Family, string][])('shows the %s family in its words', (family, label) => {
   const element = chip(family);

@@ -1,6 +1,7 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import When from './When.svelte';
+import Tooltip from './Tooltip.svelte';
 import { exactUtc, formatWhen } from './when.js';
 
 // This file also holds When.svelte's tests: When.test.ts and when.test.ts are one path on Windows and macOS.
@@ -79,6 +80,18 @@ it.each([
 
 it('shows a value that is not a time as Unknown time, in its text and its title', () => {
   expect(show({ at: 'not a time', now, ago: true })).toEqual(['not a time', 'Unknown time', 'Unknown time']);
+});
+
+it('offers both local and exact UTC time to keyboard users', async () => {
+  apps.push(mount(Tooltip, { target }));
+  show({ at: '2026-11-28T12:51:15Z', now });
+  await tick();
+  target.querySelector('time')!.focus();
+  await vi.waitFor(() => {
+    const text = target.querySelector('[role=tooltip]')?.textContent;
+    expect(text).toContain('Local');
+    expect(text).toContain('2026-11-28 12:51:15 UTC');
+  });
 });
 
 it('reads the clock when it is not given now', () => {

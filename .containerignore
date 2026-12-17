@@ -910,6 +910,12 @@ src/web/shell/ui/**
 !src/web/shell/ui/file-tree.test.ts
 !src/web/shell/ui/file-tree.ts
 !src/web/shell/ui/FileTree.svelte
+!src/web/shell/ui/glossary-terms.ts
+!src/web/shell/ui/GlossaryTerm.svelte
+!src/web/shell/ui/PopoverCard.svelte
+!src/web/shell/ui/tooltip.svelte.ts
+!src/web/shell/ui/Tooltip.svelte
+!src/web/shell/ui/Tooltip.test.ts
 !src/web/shell/ui/icons.ts
 !src/web/shell/ui/keys.test.ts
 !src/web/shell/ui/keys.ts

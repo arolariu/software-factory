@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import { trackAction } from '../telemetry/actions.js';
+  import { pinPanel } from '../ui/tooltip.svelte.js';
 
   const { me, copilot, onSignOut }: {
     me: MeDto | null;
@@ -29,7 +30,10 @@
   });
 
   $effect(() => {
-    if (open) panel?.querySelector<HTMLElement>('a')?.focus();
+    if (!open || !panel || !trigger) return;
+    const release = pinPanel(panel, trigger);
+    panel.querySelector<HTMLElement>('a')?.focus();
+    return release;
   });
 
   function close() {
@@ -112,6 +116,9 @@
   .profile-head { display: flex; align-items: center; gap: var(--space-3); }
   .panel-avatar { inline-size: 32px; block-size: 32px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid var(--line); }
   .panel {
+    --panel-width: 260px;
+    max-block-size: 75dvh;
+    overflow: auto;
     position: absolute;
     z-index: 3;
     inset-inline: var(--space-3);

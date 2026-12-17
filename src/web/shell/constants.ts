@@ -43,6 +43,11 @@ export const CLOCK_TICK_INTERVAL_MS = 1_000;
 /** Time to show clipboard confirmation before restoring the action label. */
 export const COPY_FEEDBACK_MS = 1_600;
 
+/** Pointer intent and transfer times; keyboard help is immediate. */
+export const TOOLTIP_DELAY_MS = 180;
+export const TOOLTIP_WARM_MS = 400;
+export const TOOLTIP_LEAVE_MS = 140;
+
 /** Default zoom percentage for rendered Mermaid SVG diagrams. */
 export const MERMAID_DEFAULT_ZOOM_PCT = 100;
 

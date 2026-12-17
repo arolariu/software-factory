@@ -7,6 +7,10 @@
   import type { BuildDto } from '../../../shared/core/schemas.js';
   import { railEntries, type RailEntry, type RailId, type Route } from '../routing/routes.js';
   import { icons } from '../ui/icons.js';
+  import { overflowTooltip, tooltip } from '../ui/tooltip.svelte.js';
+  import PopoverCard from '../ui/PopoverCard.svelte';
+  import CopyButton from '../ui/CopyButton.svelte';
+  import { exactUtc } from '../ui/when.js';
   import When from '../ui/When.svelte';
   import RailCredits from './RailCredits.svelte';
   import type { CopilotCredits } from './rail-credits.js';
@@ -32,11 +36,12 @@
 {#snippet link({ id, label, icon }: RailEntry)}
   {@const badge = badges[id]}
   <li>
-    <a href={hrefs[id]} aria-current={route.rail === id ? 'page' : undefined}>
+    <a href={hrefs[id]} aria-current={route.rail === id ? 'page' : undefined}
+      {@attach badge?.label ? tooltip(`${label}: ${badge.text} ${badge.label}`) : overflowTooltip(() => label)}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons[icon]} vector-effect="non-scaling-stroke" /></svg>
-      <span class="nav-label">{label}</span>
+      <span class="nav-label" data-overflow>{label}</span>
       {#if badge}
-        <span class="badge" data-tone={badge.tone ?? 'muted'} data-numeric title={badge.label ? `${badge.text} ${badge.label}` : undefined}>
+        <span class="badge" data-tone={badge.tone ?? 'muted'} data-numeric>
           {#if badge.tone === 'decision' || badge.tone === 'action'}<span aria-hidden="true">! </span>{/if}
           <span>{badge.text}</span>
           {#if badge.label}<span class="sr-only">{` ${badge.label}`}</span>{/if}
@@ -65,15 +70,30 @@
     </ul>
   </nav>
   <footer>
-    <span class="build-label">Build provenance</span>
+    <div class="build-label">
+      {#if build?.revision || build?.builtAt}
+        <PopoverCard label="Build provenance">
+          {#if build.revision}
+            <code>{build.revision}</code>
+            <CopyButton text={build.revision} label="Copy revision" />
+            {#if build.runUrl}
+              <a target="_blank" rel="noopener noreferrer" href={`https://github.com/arolariu/software-factory/commit/${build.revision}`}>Open commit on GitHub</a>
+            {/if}
+          {/if}
+          {#if build.builtAt}<span>{exactUtc(build.builtAt)}</span>{/if}
+          {#if build.runUrl}<a target="_blank" rel="noopener noreferrer" href={build.runUrl}>Open build on GitHub</a>{/if}
+          {#if summary}<span>{summary}</span>{/if}
+        </PopoverCard>
+      {:else}Build provenance{/if}
+    </div>
     <div class="build-details">
       {#if build?.revision && build.runUrl}
-        <a href={`https://github.com/arolariu/software-factory/commit/${build.revision}`}>{build.revision.slice(0, 7)}</a>
+        <a target="_blank" rel="noopener noreferrer" href={`https://github.com/arolariu/software-factory/commit/${build.revision}`}>{build.revision.slice(0, 7)}</a>
       {:else if build?.revision}
         <span>{build.revision.slice(0, 7)}</span>
       {/if}
       {#if build?.builtAt && build.runUrl}
-        <a href={build.runUrl}><When at={build.builtAt} ago /></a>
+        <a target="_blank" rel="noopener noreferrer" href={build.runUrl}><When at={build.builtAt} ago /></a>
       {:else if build?.builtAt}
         <When at={build.builtAt} ago />
       {:else}
@@ -81,7 +101,7 @@
       {/if}
     </div>
     {#if summary}<p class="summary">{summary}</p>{/if}
-    <RailCredits balance={credits} loading={creditsLoading} />
+    <RailCredits balance={credits} loading={creditsLoading} insightsHref={hrefs.insights} />
     <button class="quiet-action shortcuts" type="button" aria-haspopup="dialog" onclick={onShortcuts}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d={icons.keyboard} /></svg>
       Keyboard shortcuts

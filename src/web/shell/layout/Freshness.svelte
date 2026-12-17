@@ -1,6 +1,7 @@
 <script lang="ts">
   import { exactUtc } from '../ui/when.js';
   import { clock } from '../ui/clock.svelte.js';
+  import { tooltip } from '../ui/tooltip.svelte.js';
   import { freshnessLabel, type Freshness } from './freshness.js';
 
   const { freshness }: { freshness: Freshness | null } = $props();
@@ -12,8 +13,10 @@
     <span class="mark" class:stale={freshness.kind === 'stale'} class:unavailable={freshness.kind === 'unavailable'} aria-hidden="true"></span>
     {#if shown.time && shown.iso}
       <span class="full">{shown.lead}</span>
-      <span class="compact" title={exactUtc(shown.iso)}>{shown.lead.split(' ')[0]}</span>
-      <time datetime={shown.iso} title={exactUtc(shown.iso)}>{shown.time}</time>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Show the exact sync time in compact mode.) -->
+      <span class="compact" tabindex="0" {@attach tooltip(exactUtc(shown.iso))}>{shown.lead.split(' ')[0]}</span>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Show the exact sync time on focus.) -->
+      <time datetime={shown.iso} tabindex="0" title={exactUtc(shown.iso)} {@attach tooltip(exactUtc(shown.iso))}>{shown.time}</time>
     {:else}
       <span>{shown.lead}</span>
     {/if}

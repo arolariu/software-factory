@@ -40,6 +40,9 @@
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
+  import Tooltip from './ui/Tooltip.svelte';
+  import { tooltip } from './ui/tooltip.svelte.js';
+  import PopoverCard from './ui/PopoverCard.svelte';
   import { createKeyReader, shortcutLabel } from './ui/keys.js';
   import { shortcuts } from './ui/preferences.svelte.js';
   import { formatAiCreditsUsdEstimate } from './ui/units.js';
@@ -100,7 +103,6 @@
   let runsUnchecked = $state(0);
   let catalogs = $state<Partial<Record<RailId, RailBadge>>>({});
   let runnersOnline = $state<number | null>(null);
-  let creditsTooltipDismissed = $state(false);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
@@ -156,10 +158,6 @@
     if (estimate === null) return null;
     return `Estimated ≈ ${estimate} USD (1 AI credit = ${formatAiCreditsUsdEstimate(1)})`;
   });
-  function dismissCreditsTooltip(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
-    creditsTooltipDismissed = true;
-  }
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
@@ -636,15 +634,20 @@
         </button>
       {/if}
       {#if weeklyCreditsLabel}
-        <span class="credits-wrap" data-dismissed={creditsTooltipDismissed}>
+        <div class="credits-wrap">
           <a class="credits-pill" href={hrefs.insights} data-numeric
-            onmouseenter={() => { creditsTooltipDismissed = false; }}
-            onfocus={() => { creditsTooltipDismissed = false; }} onkeydown={dismissCreditsTooltip}
-            aria-describedby={weeklyCreditsEstimate ? 'weekly-credits-estimate' : undefined}>{weeklyCreditsLabel}</a>
-          {#if weeklyCreditsEstimate}
-            <span class="credits-tooltip" id="weekly-credits-estimate" role="tooltip">{weeklyCreditsEstimate}</span>
+            {@attach tooltip(weeklyCreditsEstimate)}>{weeklyCreditsLabel}</a>
+          {#if runsSummary}
+            <PopoverCard label="Weekly credit details" iconOnly>
+              <strong>{weeklyCreditsLabel}</strong>
+              {#if weeklyCreditsEstimate}<span>{weeklyCreditsEstimate}</span>{/if}
+              {#if runsSummary.credits.unmeasuredSessions}
+                <span>Unmeasured sessions: {runsSummary.credits.unmeasuredSessions}</span>
+              {/if}
+              <a href={hrefs.insights}>Open Insights</a>
+            </PopoverCard>
           {/if}
-        </span>
+        </div>
       {/if}
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
@@ -698,6 +701,7 @@
     {/key}
   </main>
   <ToastHost {toasts} />
+  <Tooltip />
 </div>
 
 <style>
@@ -759,27 +763,7 @@
     white-space: nowrap;
   }
   .credits-pill:hover { color: var(--link); text-decoration: underline; }
-  .credits-wrap { position: relative; display: inline-flex; }
-  .credits-tooltip {
-    position: absolute;
-    z-index: 4;
-    inset-block-start: 100%;
-    inset-inline-end: 0;
-    visibility: hidden;
-    inline-size: max-content;
-    max-inline-size: min(260px, 80vw);
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--stroke);
-    border-radius: var(--radius);
-    background: var(--ink);
-    color: var(--surface);
-    font-size: var(--text-label);
-    font-weight: 400;
-    opacity: 0;
-    white-space: nowrap;
-  }
-  .credits-wrap[data-dismissed='false']:hover .credits-tooltip,
-  .credits-wrap[data-dismissed='false']:focus-within .credits-tooltip { visibility: visible; opacity: 1; }
+  .credits-wrap { display: inline-flex; align-items: center; color: var(--muted); min-inline-size: 0; }
   @media (max-width: 1240px) {
     .palette-trigger kbd { display: none; }
     .palette-trigger { inline-size: min(16vw, 175px); }
@@ -792,6 +776,5 @@
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; padding: var(--space-3); }
     .credits-pill { white-space: normal; }
-    .credits-tooltip { white-space: normal; }
   }
 </style>

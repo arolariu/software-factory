@@ -1313,7 +1313,7 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await expect.element(page.getByRole('tooltip')).toBeVisible();
   await expect.element(page.getByRole('tooltip')).toHaveTextContent(tooltipText);
   await userEvent.keyboard('{Escape}');
-  await expect.element(page.elementLocator(target.querySelector('[role="tooltip"]')!)).not.toBeVisible();
+  await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument();
   expect(document.activeElement).toBe(creditsLink.element());
   (creditsLink.element() as HTMLElement).blur();
   await creditsLink.hover();

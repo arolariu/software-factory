@@ -1,6 +1,7 @@
 <script lang="ts">
   import { repositoryLabel, type Connection } from '../routing/scope.js';
   import { icons } from '../ui/icons.js';
+  import { overflowTooltip, pinPanel } from '../ui/tooltip.svelte.js';
 
   let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null }: {
     connections: readonly Connection[] | null;
@@ -20,7 +21,10 @@
   let popover: HTMLDivElement;
 
   $effect(() => {
-    if (open) popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+    if (!open) return;
+    const release = pinPanel(popover, trigger);
+    popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+    return release;
   });
 
   function close() {
@@ -79,8 +83,9 @@
 
 <div class="picker" bind:this={root}>
   <button class="trigger" class:narrowed={current !== null} type="button" bind:this={trigger}
-    aria-haspopup="dialog" aria-expanded={open} aria-controls={`${uid}-scope`} onclick={() => { open = !open; }}>
-    <span class="label">{current ? repositoryLabel(current) : 'All repositories'}</span>
+    aria-haspopup="dialog" aria-expanded={open} aria-controls={`${uid}-scope`} onclick={() => { open = !open; }}
+    {@attach overflowTooltip()}>
+    <span class="label" data-overflow>{current ? repositoryLabel(current) : 'All repositories'}</span>
     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.chevron} vector-effect="non-scaling-stroke" /></svg>
   </button>
   <div class="popover" id={`${uid}-scope`} role="dialog" aria-label="Repository scope" tabindex="-1" hidden={!open} bind:this={popover}>

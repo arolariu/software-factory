@@ -23,6 +23,19 @@ afterEach(async () => {
   target.remove();
 });
 
+it('keeps the full build revision available without navigating away', async () => {
+  const revision = 'd'.repeat(40);
+  app = mount(Rail, { target, props: {
+    route, hrefs, build: { revision, builtAt: '2026-12-17T10:00:00Z', runUrl: 'https://github.com/example/build' },
+    open: false, onClose: vi.fn(), onShortcuts: vi.fn(),
+  } });
+  await page.getByRole('button', { name: 'Build provenance' }).click();
+  const panel = page.getByRole('dialog', { name: 'Build provenance' });
+  await expect.element(panel.getByText(revision, { exact: true })).toBeVisible();
+  await expect.element(panel.getByRole('button', { name: 'Copy revision' })).toBeVisible();
+  expect(panel.element().querySelectorAll('a[target=_blank][rel="noopener noreferrer"]')).toHaveLength(2);
+});
+
 it('uses default badges when omitted and defaults badge tone to muted when unspecified', async () => {
   app = mount(Rail, { target, props: { route, hrefs, build: null, open: false, onClose: vi.fn(), onShortcuts: vi.fn() } });
   await expect.element(page.getByRole('navigation', { name: 'Factory' })).toBeVisible();

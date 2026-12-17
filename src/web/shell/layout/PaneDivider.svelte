@@ -1,5 +1,6 @@
 <script lang="ts">
   import { PANE_DIVIDER_KEYBOARD_STEP_PX } from '../constants.js';
+  import { tooltip } from '../ui/tooltip.svelte.js';
 
   const { label, axis, value, min, max, initial, onResize, endPane }: {
     label: string; axis: 'x' | 'y'; value: number; min: number; max: number; initial: number;
@@ -55,7 +56,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (ARIA window splitters require a focusable separator.) -->
 <div bind:this={bar} role="separator" tabindex="0" aria-label={label} aria-controls={controls}
   aria-orientation={vertical ? 'vertical' : 'horizontal'} aria-valuenow={value} aria-valuemin={min}
-  aria-valuemax={limit} aria-valuetext={`${value} pixels`} title={`${label}: drag or use arrow keys. Enter or double-click resets.`}
+  aria-valuemax={limit} aria-valuetext={`${value} pixels`} {@attach tooltip(`${label}: drag or use arrow keys. Enter or double-click resets.`)}
   class:vertical class:dragging={!!drag} onpointerdown={startDrag} onpointermove={move}
   onlostpointercapture={stopDrag} onkeydown={keydown} ondblclick={() => resize(initial)}></div>
 
