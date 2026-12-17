@@ -8,15 +8,20 @@
   const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
   let usd = $state(false);
   const rows = $derived(costTableRows(detail.sessions, detail.costs));
-  const measured = $derived(new Set(rows.filter((row) => row.aiCredits !== null).map((row) => row.session.id)).size);
-  const missing = $derived(detail.run.usage.unmeasuredSessions);
+  const counts = $derived.by(() => {
+    const measured = new Set<string>();
+    const missing = new Set<string>();
+    for (const row of rows) (row.aiCredits === null ? missing : measured).add(row.session.id);
+    const partial = [...missing].filter((id) => measured.has(id)).length;
+    return { measured: measured.size - partial, partial, missing: missing.size - partial };
+  });
   const total = $derived(rows.reduce((sum, row) => sum + (row.aiCredits ?? 0), 0));
 </script>
 
 <section class="sheet" aria-label="Run cost breakdown">
   <div class="card-head">
     <h2>Measured usage by session</h2>
-    <span class="muted" data-numeric>{measured} measured · {missing} unmeasured {missing === 1 ? 'session' : 'sessions'}</span>
+    <span class="muted" data-numeric>{counts.measured} measured · {counts.partial} partly measured · {counts.missing} unmeasured {counts.missing === 1 ? 'session' : 'sessions'}</span>
     <button type="button" aria-pressed={usd} onclick={() => { usd = !usd; }}>Estimated USD</button>
     <span class="muted" data-numeric>{`Total: ${formatCreditsCompact(detail.run.usage)} credits`}</span>
   </div>

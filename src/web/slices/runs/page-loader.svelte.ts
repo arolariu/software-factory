@@ -22,7 +22,7 @@ export interface PageLoaderOptions<T> {
  * `401` signed-out transitions, shell freshness reporting, and access-check refreshes.
  */
 export function createPageLoader<T>(
-  fetcher: (signal: AbortSignal) => Promise<LoadResult<T>>,
+  fetcher: (signal: AbortSignal) => Promise<LoadResult<T> | { deferred: true }>,
   unavailableText: string,
   options: PageLoaderOptions<T> = {},
 ) {
@@ -44,7 +44,7 @@ export function createPageLoader<T>(
     options.onBeforeLoad?.();
     try {
       const result = await fetcher(lifetime.signal);
-      if (!reads.current(ticket)) return;
+      if (!reads.current(ticket) || 'deferred' in result) return;
       data = result.data;
       signedOut = false;
       shell.reportFreshness(

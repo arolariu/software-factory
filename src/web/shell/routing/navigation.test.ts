@@ -127,18 +127,21 @@ it('keeps the current entry when a non-recoverable edit blocks leaving', async (
 it('restores history during async decisions and replays exactly one accepted Back', async () => {
   navigation.go('/queue');
   navigation.go('/editor');
-  navigation.guardLeave(() => 'unsaved job');
+  const onDiscard = vi.fn();
+  navigation.guardLeave(() => 'unsaved job', onDiscard);
   for (const accepted of [false, true]) {
     const answer = Promise.withResolvers<boolean>();
     confirm.mockReturnValueOnce(answer.promise);
     await back();
     await expect.poll(where).toBe('/editor');
+    expect(onDiscard).not.toHaveBeenCalled();
     expect(confirm).toHaveBeenLastCalledWith(['unsaved job']);
     expect(navigation.url.pathname).toBe('/editor');
     answer.resolve(accepted);
     await expect.poll(where).toBe(accepted ? '/queue' : '/editor');
   }
   expect(confirm).toHaveBeenCalledTimes(2);
+  expect(onDiscard).toHaveBeenCalledOnce();
   expect(JSON.stringify([history.state, sessionStorage, localStorage])).not.toContain('unsaved job');
 });
 

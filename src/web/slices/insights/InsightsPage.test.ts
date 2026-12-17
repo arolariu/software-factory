@@ -749,7 +749,8 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
   const model = page.getByRole('button', { name: 'Drill into model model-a' });
   (model.element() as HTMLElement).focus();
   poll();
-  await expect.element(page.getByText('New usage data available')).toBeVisible();
+  await expect.element(page.getByText('Refresh deferred')).toBeVisible();
+  await expect.element(page.getByText('New usage data available')).not.toBeInTheDocument();
   expect(reads).toBe(2);
   expect(document.activeElement).toBe(model.element());
   await userEvent.keyboard('{Enter}');
@@ -763,7 +764,7 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Apply refresh' }).click();
   await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
-  await expect.element(page.getByText('New usage data available')).not.toBeInTheDocument();
+  await expect.element(page.getByText('Refresh deferred')).not.toBeInTheDocument();
   await expect.element(page.getByRole('combobox', { name: 'Filter model' })).toHaveValue('model-a');
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Second run' })).not.toBeInTheDocument();
@@ -882,7 +883,8 @@ it('marks a stalled poll stale during a drill and preserves the drill', async ()
   await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
   expect(pollSignal?.aborted).toBe(true);
   poll();
-  await expect.element(page.getByText('New usage data available')).toBeVisible();
+  await expect.element(page.getByText('Refresh deferred')).toBeVisible();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();

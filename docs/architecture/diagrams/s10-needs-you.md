@@ -10,6 +10,9 @@ sequenceDiagram
   participant Store
   Portal->>Factory: Read run and available actions
   Factory-->>Portal: State, revision, blockers and reasons
+  opt Unsent feedback
+    Portal->>Portal: Keep an in-memory draft for this connection, run and revision
+  end
   Owner->>Portal: Decide plan or request an available retry
   Portal->>Factory: Send request ID and decision or action
   Factory->>Store: Check receipt and ownership
@@ -27,6 +30,9 @@ sequenceDiagram
 The view is advisory; the server checks the current state. A plan decision names
 the revision. A merge uses a separate operation bound to the expected head SHA.
 Accepting a retry is not proof that work succeeded.
+The portal removes drafts for resolved actions, superseded revisions or a
+confirmed discard. A failed write can offer a local copy of unsent text without
+retrying the command. Confirmed sign-out or loss of access retires those copies.
 
 [Action availability](../../../src/server/slices/runs/states.ts) · [Commands](../../../src/server/slices/runs/commands/commands.ts) ·
 [Engine](../../superpowers/specs/2026-11-29-run-engine-design.md#owner-commands)

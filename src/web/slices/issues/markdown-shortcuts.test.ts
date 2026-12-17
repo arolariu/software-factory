@@ -33,6 +33,21 @@ it('uses an HTTP URL as a selected label link but leaves ordinary paste and IME 
   expect(applyMarkdownKeydown(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }), field, () => {})).toBe(false);
 });
 
+it('pastes a URL into the selected Ctrl+K destination instead of nesting another link', () => {
+  const field = document.createElement('textarea');
+  field.value = 'Read docs';
+  field.setSelectionRange(5, 9);
+  applyMarkdownKeydown(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }), field, () => {});
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/plain', 'https://example.org/page(2)');
+  const paste = new ClipboardEvent('paste', { clipboardData, cancelable: true });
+  let draft = '';
+  applyMarkdownUrlPaste(paste, field, (next) => { draft = next; });
+  expect(paste.defaultPrevented).toBe(true);
+  expect(draft).toBe('Read [docs](https://example.org/page%282%29)');
+  expect(field.value).toBe(draft);
+});
+
 it('places the caret in an empty link and refuses an over-limit expansion without losing the selection', () => {
   const field = document.createElement('textarea');
   field.maxLength = 10;

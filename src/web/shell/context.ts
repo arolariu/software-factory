@@ -64,8 +64,8 @@ export interface ShellPorts {
   readonly pulse?: ShellPulse;
   /** Report the last confirmed host label without fetching Settings again. */
   reportDeviceLabel?(label: string): void;
-  /** Registers an unsaved-work predicate checked before route transitions; returns an unregister callback. */
-  guardLeave?(unsafe: () => boolean | string): () => void;
+  /** Discard recoverable edits only when a confirmed navigation actually leaves the page. */
+  guardLeave?(unsafe: () => boolean | string, onDiscard?: () => void): () => void;
   /** Ask before abandoning local changes or performing a destructive action. */
   confirm?(request: ConfirmRequest): Promise<boolean>;
   /** Synchronizes shell navigation state after direct `history.pushState` / `replaceState` updates. */

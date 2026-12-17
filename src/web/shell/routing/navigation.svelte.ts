@@ -9,7 +9,7 @@ export interface Navigation {
   readonly state: unknown;       // the current entry's history.state
   readonly visit: number;        // increases on every navigation that remounts the page
   readonly scrollTarget: number | null;
-  guardLeave(unsafe: () => boolean | string): () => void;
+  guardLeave(unsafe: () => boolean | string, onDiscard?: () => void): () => void;
   confirmLeave(): boolean | Promise<boolean>;
   go(href: string, options?: { replace?: boolean; remount?: boolean; state?: unknown }): void | Promise<void>;
   sync(): void;                  // a page changed the URL itself with pushState or replaceState
@@ -63,11 +63,14 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
   let url = $state.raw(new URL(location.href));
   let state = $state.raw<unknown>(history.state);
   let visit = $state(0);
-  const guards = new Set<() => boolean | string>();
-  const reasons = () => [...guards].flatMap((guard) => {
+  const guards = new Map<() => boolean | string, (() => void) | undefined>();
+  const reasons = () => [...guards.keys()].flatMap((guard) => {
     const reason = guard();
     return reason ? [reason === true ? 'Unsaved changes on this page' : reason] : [];
   });
+  function discardEdits() {
+    for (const [guard, discard] of guards) if (discard && guard()) discard();
+  }
   const confirmLeave = () => {
     const pending = reasons();
     return pending.length === 0 || (confirmDiscard?.(pending) ?? false);
@@ -105,6 +108,7 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
       } else history.replaceState(state, '', url);
       return;
     }
+    if (authorized) discardEdits();
     const from = routeTemplateOf(url);
     queues?.().put(`scroll:${position}`, scrollY);
     scrollTarget = queues?.().read(`scroll:${destination}`, (value): value is number => typeof value === 'number') ?? null;
@@ -119,8 +123,8 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
   addEventListener('beforeunload', unload);
   return {
     confirmLeave,
-    guardLeave(guard) {
-      guards.add(guard);
+    guardLeave(guard, onDiscard) {
+      guards.set(guard, onDiscard);
       return () => { guards.delete(guard); };
     },
     get url() { return url; },
@@ -138,6 +142,7 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
       if (!effectiveReplace) queues?.().put(`scroll:${position}`, scrollY);
       if (remount || !effectiveReplace) scrollTarget = null;
       history[effectiveReplace ? 'replaceState' : 'pushState'](entry, '', next);
+      if (allowed !== true) discardEdits();
       sync(effectiveReplace ? position : position + 1);
       if (!effectiveReplace) queues?.().drop(`scroll:${position}`);
       if (remount) visit += 1;

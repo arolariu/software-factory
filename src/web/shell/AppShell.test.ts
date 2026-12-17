@@ -1324,6 +1324,34 @@ it('keeps a long repository name inside 320 CSS px', async () => {
   expect(box.right).toBeLessThanOrEqual(320);
 });
 
+it('discovers and retires new decisions while hidden through the same summary timer', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let decisions = 0;
+  const wire = show('/information', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/runs?range=7d') return Response.json({ runs: [], unchecked: [{}], summary: {
+      runsInFlight: 2, needsYouRuns: decisions, needsYouHasDecision: decisions > 0,
+      credits: { measured: null, unmeasuredSessions: 0 },
+    } });
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(reads(wire, '/api/runs?range=7d')).toBe(1));
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  try {
+    document.dispatchEvent(new Event('visibilitychange'));
+    decisions = 2;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads(wire, '/api/runs?range=7d')).toBe(2);
+    await expect.poll(() => document.title).toBe('(≥2) Information · Software Factory');
+    expect(document.head.querySelector('link[rel=icon][href^="data:image/svg+xml"]')).not.toBeNull();
+    decisions = 0;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect.poll(() => document.title).toBe('Information · Software Factory');
+    expect(reads(wire, '/api/runs?range=7d')).toBe(3);
+  } finally { visibility.mockRestore(); hidden.mockRestore(); }
+});
+
 it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
   show('/overview?repo=rb', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog, portal] });
@@ -1476,6 +1504,23 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
   await expect.element(page.getByRole('button', { name: 'Account: Alex Olariu', exact: true })).toBeVisible();
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
   await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
+});
+
+it.each([['j', '/jobs'], ['k', '/settings/skills']] as const)('finishes G %s before moving a focused queue row', async (key, destination) => {
+  show('/pull-requests', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url.includes('/pull-requests?')) return Response.json({
+      freshness: 'current', fetchedAt: builtAt, nextCursor: null,
+      items: [{ key: '84', title: 'Linked PR', url: 'https://github.com/contoso/catalog-api/pull/84',
+        sourceBranch: 'change', targetBranch: 'main', state: 'active', draft: false, author: null, origin: 'factory', session: null }],
+    });
+    return new Response(null, { status: 401 });
+  });
+  const row = page.getByRole('button', { name: 'Linked PR' });
+  await expect.element(row).toBeVisible();
+  (row.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard(`g${key}`);
+  await expect.poll(() => location.pathname).toBe(destination);
 });
 
 it('opens the newest pull request run with the keyboard', async () => {

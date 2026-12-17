@@ -1,23 +1,3 @@
-<script module lang="ts">
-  class RunDraft {
-    readonly feedback: string;
-    readonly answers: Record<string, string>;
-    readonly pieces: Record<string, string>;
-    readonly reviews: Record<string, string>;
-    readonly planning: string;
-    readonly visual: string;
-    constructor(feedback: string, answers: Record<string, string>, pieces: Record<string, string>,
-      reviews: Record<string, string>, planning: string, visual: string) {
-      this.feedback = feedback;
-      this.answers = answers;
-      this.pieces = pieces;
-      this.reviews = reviews;
-      this.planning = planning;
-      this.visual = visual;
-    }
-  }
-</script>
-
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { useShell } from '../../shell/context.js';
@@ -46,6 +26,7 @@
   import {
     buildStations,
     revisionsOf,
+    RunDraft,
     runDestination,
     runTabUrl,
     runTabs,
@@ -153,20 +134,20 @@
     'This run could not be loaded. It may have been removed or access may have changed.',
   );
 
-  const draft = $derived(new RunDraft(feedback, questionAnswers, retryGuidanceByPiece, retryReviewGuidanceByPiece,
-    retryPlanningGuidance, retryVisualGuidance));
-  const dirty = $derived([draft.feedback, draft.planning, draft.visual, ...Object.values(draft.answers),
-    ...Object.values(draft.pieces), ...Object.values(draft.reviews)].some(Boolean));
   const connectionId = $derived(loader.data?.meta?.connectionId);
   const repoId = $derived(loader.data?.meta?.repoId);
   const revision = $derived(loader.data?.plan?.revision);
-  const draftKey = $derived(`run-draft:${runId}:${revision ?? 'none'}`);
+  const draftKey = $derived(`run-feedback:${runId}`);
+  const draft = $derived(new RunDraft(revision, {
+    feedback, answers: questionAnswers, pieces: retryGuidanceByPiece, reviews: retryReviewGuidanceByPiece,
+    planning: retryPlanningGuidance, visual: retryVisualGuidance,
+  }));
+  const dirty = $derived(!!draft.unsentText);
   const store = $derived(connectionId ? shell.drafts.forConnection(connectionId) : null);
   $effect.pre(() => {
     mergeMethod = preferences.getMergeMethod(repoId ?? null);
   });
-  $effect.pre(() => {
-    const saved = store?.read(draftKey, (value): value is RunDraft => value instanceof RunDraft);
+  function restoreDraft(saved?: RunDraft['fields']) {
     requestingChanges = !!saved?.feedback;
     feedback = saved?.feedback ?? '';
     questionAnswers = saved?.answers ?? {};
@@ -174,13 +155,48 @@
     retryReviewGuidanceByPiece = saved?.reviews ?? {};
     retryPlanningGuidance = saved?.planning ?? '';
     retryVisualGuidance = saved?.visual ?? '';
+  }
+  $effect.pre(() => {
+    const current = store;
+    const key = draftKey;
+    const planRevision = revision;
+    // A late account read may enable persistence, but must never rehydrate over active typing.
+    const saved = untrack(() => current?.read(key, (value): value is RunDraft =>
+      value instanceof RunDraft && value.revision === planRevision));
+    restoreDraft(saved?.fields);
+  });
+  $effect.pre(() => {
+    const detail = loader.data;
+    if (!detail) return;
+    const pending = detail.pendingItems ?? [];
+    untrack(() => {
+      if (!pending.some((item) => item.type === 'plan_approval') || !detail.actions.requestChanges.available) {
+        requestingChanges = false;
+        feedback = '';
+      }
+      if (!pending.some((item) => item.type === 'retry_planning')) retryPlanningGuidance = '';
+      if (!pending.some((item) => item.id === 'visual-evidence')) retryVisualGuidance = '';
+      for (const id of Object.keys(questionAnswers)) {
+        if (!detail.byocQuestions?.some((q) => q.id === id && q.state === 'open')) delete questionAnswers[id];
+      }
+      for (const id of Object.keys(retryGuidanceByPiece)) {
+        if (!pending.some((item) => item.type === 'retry_piece' && item.pieceId === id)) delete retryGuidanceByPiece[id];
+      }
+      for (const id of Object.keys(retryReviewGuidanceByPiece)) {
+        if (!pending.some((item) => item.type === 'retry_review' && item.pieceId === id)) delete retryReviewGuidanceByPiece[id];
+      }
+    });
   });
   $effect(() => {
     if (!store) return;
     if (dirty) store.put(draftKey, draft);
     else store.drop(draftKey);
   });
-  onMount(() => shell.guardLeave?.(() => dirty && 'unsent run feedback or question answer'));
+  onMount(() => shell.guardLeave?.(() => dirty && 'unsent run feedback or question answer', () => {
+    store?.drop(draftKey);
+    restoreDraft();
+    shell.pulse?.dismissAuthRescue();
+  }));
 
   async function send<T>(
     work: () => Promise<T>,
@@ -192,14 +208,19 @@
     problem = '';
     try {
       const result = await work();
+      if (loader.signal.aborted) return;
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
+      if (!dirty) shell.pulse?.dismissAuthRescue();
       confirmingSkipPieceId = null;
       confirming = null;
       confirmMergeSha = '';
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
-      if (accessProblem(error) === 'AUTH_REQUIRED') {
+      if (loader.signal.aborted) return;
+      const signedOut = accessProblem(error) === 'AUTH_REQUIRED';
+      if (dirty && (signedOut || error instanceof TypeError)) shell.pulse?.reportAuthWriteBlocked(draft.unsentText);
+      if (signedOut) {
         loader.markSignedOut();
         return;
       }

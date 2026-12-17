@@ -254,7 +254,11 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               ctx,
             ),
           ),
-        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`,
+        () => {
+          host.clearPieceGuidance(piece.id);
+          host.clearReviewGuidance(piece.id);
+          return `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`;
+        },
       );
       return;
     }

@@ -114,10 +114,10 @@ export function queueKeys(node: HTMLElement) {
 }
 
 /** Creates a stateful keyboard shortcut reader honoring the active {@link ShortcutMode} and `G` chord timeout. */
-export function createKeyReader(mode: () => ShortcutMode, now: () => number = Date.now): (input: KeyInput) => KeyIntent | null {
+export function createKeyReader(mode: () => ShortcutMode, now: () => number = Date.now) {
   let pendingAt: number | null = null;
 
-  return (input) => {
+  function read(input: KeyInput): KeyIntent | null {
     if (input.repeat || modifierKeys.has(input.key)) return null;
     if ((input.ctrlKey || input.metaKey) && !input.altKey && (input.code === 'KeyK' || input.key.toLowerCase() === 'k')) {
       pendingAt = null;
@@ -154,7 +154,9 @@ export function createKeyReader(mode: () => ShortcutMode, now: () => number = Da
     if (input.code === 'Slash') return { kind: 'palette' };
     if (input.code === 'KeyR') return { kind: 'scope' };
     return null;
-  };
+  }
+  read.awaitingTarget = () => pendingAt !== null && now() - pendingAt < sequenceTimeout;
+  return read;
 }
 
 /** Formats the visible keybinding hint for `key` under `mode`, or `null` when single-key shortcuts are disabled. */

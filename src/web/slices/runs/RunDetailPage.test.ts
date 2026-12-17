@@ -1,9 +1,11 @@
 import { mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
-import { shellContext } from '../../shell/context.js';
+import { createDrafts, shellContext } from '../../shell/context.js';
+import { createNavigation } from '../../shell/routing/navigation.svelte.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
@@ -430,6 +432,21 @@ it('displays the durable premium total without attributing unknown stage costs',
   expect(page.getByText('Premium requests', { exact: true }).element().parentElement?.textContent).toContain('3');
 });
 
+it('counts a session with a measured checkpoint and a missing checkpoint only once', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    costs: [
+      { sessionId: 's1', role: 'planner', pieceId: null, aiCredits: 1.2, premiumRequests: 1, source: 'tasks_api' },
+      { sessionId: 's1', role: 'planner', pieceId: null, aiCredits: null, premiumRequests: null, source: null },
+      { sessionId: 's2', role: 'implementer', pieceId: 'p1', aiCredits: 0, premiumRequests: 0, source: 'sdk' },
+    ],
+  };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Cost', exact: true }).click();
+  await expect.element(page.getByText('1 measured · 1 partly measured · 0 unmeasured sessions')).toBeVisible();
+});
+
 it('opens the exact ordinal in a piece deep link, not the first piece or the overview', async () => {
   const url = location.href;
   history.replaceState(null, '', '/runs/run-43#piece-2');
@@ -459,6 +476,84 @@ it('honors an explicit session destination without overwriting the selected tab 
   } finally {
     history.replaceState(null, '', url);
   }
+});
+
+it('keeps feedback written before owner discovery and drops it only after a confirmed departure', async () => {
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
+  const owner = fromStore(writable(false));
+  const drafts = createDrafts(() => owner.current);
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const nav = createNavigation(confirm);
+  const context = shellContext({ drafts, guardLeave: nav.guardLeave });
+  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  try {
+    instance = show();
+    await page.getByRole('button', { name: 'Request changes…' }).click();
+    const field = page.getByLabelText('What should the planner change?');
+    await field.fill('Include the acceptance checks');
+    expect(drafts.hasAny()).toBe(false);
+    owner.current = true;
+    await vi.waitFor(() => expect(drafts.hasAny()).toBe(true));
+    await expect.element(field).toHaveValue('Include the acceptance checks');
+    await nav.go('/runs');
+    expect(drafts.hasAny()).toBe(true);
+    await nav.go('/runs');
+    expect(nav.url.pathname).toBe('/runs');
+    await unmount(instance);
+    instance = show();
+    await expect.element(page.getByRole('button', { name: 'Request changes…' })).toBeVisible();
+    expect(drafts.hasAny()).toBe(false);
+  } finally { nav.dispose(); }
+});
+
+it.each(['resolved', 'revised'])('releases a parked decision when a refreshed run is %s', async (change) => {
+  let current = sampleDetail;
+  const drafts = createDrafts();
+  let unsafe: () => boolean | string = () => false;
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : current));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({
+    drafts, guardLeave(guard) { unsafe = guard; return () => {}; },
+  }) });
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  await page.getByLabelText('What should the planner change?').fill('An edit that was superseded');
+  expect(unsafe()).toBeTruthy();
+  current = change === 'resolved'
+    ? { ...sampleDetail, pendingItems: [], actions: { ...sampleDetail.actions, requestChanges: off } }
+    : { ...sampleDetail, plan: { ...sampleDetail.plan!, revision: 3 } };
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByLabelText('What should the planner change?')).not.toBeInTheDocument();
+  expect(unsafe()).toBe(false);
+  expect(drafts.hasAny()).toBe(false);
+});
+
+it.each(['expired', 'offline'])('offers only the unsent run text when a revision write is %s', async (condition) => {
+  const pulse = createShellPulse(() => false);
+  const drafts = createDrafts();
+  let writes = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (init?.method === 'POST') {
+      writes++;
+      if (condition === 'expired') return new Response(null, { status: 401 });
+      throw new TypeError('Unavailable');
+    }
+    return Response.json(url.endsWith('/pull') ? {} : sampleDetail);
+  });
+  try {
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse, drafts }) });
+    await page.getByRole('button', { name: 'Request changes…' }).click();
+    const field = page.getByLabelText('What should the planner change?');
+    await field.fill('Retain the current API');
+    await page.getByRole('button', { name: 'Send revision request' }).click();
+    if (condition === 'expired') await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
+    else await expect.element(field).toHaveValue('Retain the current API');
+    await vi.waitFor(() => expect(pulse.authRescue?.unsavedText).toBe('Retain the current API'));
+    expect(writes).toBe(1);
+    expect(JSON.stringify([location.href, history.state, sessionStorage, localStorage])).not.toContain('Retain the current API');
+    drafts.retire();
+    pulse.clearSession();
+    expect(pulse.authRescue).toBeNull();
+  } finally { pulse.dispose(); }
 });
 
 it('restores only unsent feedback for the same connection and plan revision', async () => {
@@ -1465,10 +1560,12 @@ it('supports retrying a failed piece with additional context, skipping a failed 
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   // Skip piece from recovery card confirms and posts skip_piece
+  await guidance.fill('Only needed for a retry');
   await page.getByRole('button', { name: 'Skip piece', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm skip', exact: true }).click();
   await vi.waitFor(() => expect(posts).toHaveLength(2));
   expect(posts[1]?.body).toMatchObject({ action: 'skip_piece', pieceId: 'p1' });
+  await expect.element(guidance).toHaveValue('');
 
   // Plan tab renders the Mermaid diagram as an SVG
   await page.getByRole('tab', { name: /Plan/ }).click();

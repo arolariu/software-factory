@@ -44,7 +44,7 @@
   import ShellActivity from './layout/ShellActivity.svelte';
   import ShellBanners from './layout/ShellBanners.svelte';
   import ErrorBoundary from './ui/ErrorBoundary.svelte';
-  import { createKeyReader, paletteShortcutLabel, shortcutLabel } from './ui/keys.js';
+  import { createKeyReader, goTargets, paletteShortcutLabel, shortcutLabel } from './ui/keys.js';
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
@@ -551,6 +551,10 @@
   });
 
   onMount(() => {
+    // A pending G chord wins over row shortcuts; editor chords still run before the palette.
+    window.addEventListener('keydown', (event) => {
+      if (!event.ctrlKey && !event.metaKey && readKey.awaitingTarget() && goTargets[event.code]) onWindowKeydown(event);
+    }, { capture: true, signal: shellController.signal });
     const wide = matchMedia(WIDE_SHELL_MEDIA_QUERY);
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
@@ -565,7 +569,7 @@
       .catch(() => { if (!shellController.signal.aborted) void pulse.checkHealth(); });
     loadSession();
     const summaryTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && connections?.length) void pulse.loadSummary(sessionController.signal);
+      if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal);
     }, SUMMARY_POLL_MS);
     return () => {
       clearInterval(summaryTimer);

@@ -22,6 +22,30 @@ export type { GroupedCheck, LivePull, Piece, Revision, Station, StationState, Ta
 /** Ordered tab list for `RunDetailPage`. */
 export const runTabs = RUN_DETAIL_TABS;
 
+/** One recoverable set of owner edits for the current plan revision of a run. */
+export class RunDraft {
+  readonly revision: number | undefined;
+  readonly fields: {
+    feedback: string;
+    answers: Record<string, string>;
+    pieces: Record<string, string>;
+    reviews: Record<string, string>;
+    planning: string;
+    visual: string;
+  };
+
+  constructor(revision: number | undefined, fields: RunDraft['fields']) {
+    this.revision = revision;
+    this.fields = fields;
+  }
+
+  get unsentText() {
+    const { feedback, planning, visual, answers, pieces, reviews } = this.fields;
+    return [feedback, planning, visual, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]
+      .filter(Boolean).join('\n\n');
+  }
+}
+
 /** Replace a legacy destination without leaking a selected file or document. */
 export function runTabUrl(url: URL, tab: TabId): string {
   const next = new URL(url);

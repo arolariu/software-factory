@@ -1,7 +1,7 @@
 # Svelte 5 Portal Quality-of-Life Overhaul (100 Updates)
 
-**Date:** 2026-12-17  
-**Status:** Approved for planning and execution, 17 December 2026  
+**Date:** 2026-12-17\
+**Status:** Approved for planning and execution, 17 December 2026\
 **Scope:** Full project (`src/web/` across shell and all 14 portal slices; zero database migrations; zero new runtime dependencies)
 
 ---

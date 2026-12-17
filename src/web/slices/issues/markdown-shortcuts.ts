@@ -48,6 +48,8 @@ export function applyMarkdownUrlPaste(event: ClipboardEvent, field: HTMLTextArea
   const selected = field.value.slice(start, end);
   if (field.disabled || field.readOnly || event.defaultPrevented || event.clipboardData?.files.length ||
     !text || !/^https?:\/\/\S+$/i.test(text) || !URL.canParse(text) || !selected.trim() || /^https?:\/\//i.test(selected)) return false;
-  const link = `[${selected.replace(/[[\]\\]/g, '\\$&')}](${text.replaceAll('(', '%28').replaceAll(')', '%29')})`;
+  const url = text.replaceAll('(', '%28').replaceAll(')', '%29');
+  const destination = field.value.slice(start - 2, start) === '](' && field.value[end] === ')';
+  const link = destination ? url : `[${selected.replace(/[[\]\\]/g, '\\$&')}](${url})`;
   return replace(event, field, setValue, start, end, link, link.length);
 }

@@ -35,6 +35,8 @@ shared schema does not by itself make a capability available.
   Search terms, draft text, scroll positions and selected file paths do not.
   Run links can name a tab by fragment. Information links use a published
   `record` identifier and optional `short=1`, not the text used to find it.
+  While online with a connected repository, the shell keeps its existing
+  30-second run summary poll active in a background tab for decision badges.
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
@@ -160,7 +162,9 @@ drill-down returns the selected contribution, range usage and whole-run usage
 separately. Provider flows sum credits, not overlapping counts of runs or
 sessions. For **Exclude Unknown**, the summary groups known allocations
 by stage within each run before counting runs or calculating averages.
-The evidence grid totals only loaded rows. Missing usage is not zero.
+The evidence grid totals only loaded rows. Missing usage is not zero. Run Cost
+counts a session with both reported and missing credit checkpoints once, as
+partly measured.
 The [portal](../../src/web/slices/insights/InsightsPage.svelte) defers background
 refresh during inspection. **Apply refresh** retains the filters and reloads
 the first page. CSV and JSON downloads contain either the summary attribution

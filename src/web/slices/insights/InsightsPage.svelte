@@ -77,7 +77,7 @@
   let hasPage = $state(false);
   let rangeControl = $state<HTMLSelectElement>();
   let pageElement = $state<HTMLDivElement>();
-  let deferredRefresh = $state(false);
+  let deferredRefresh = $state<'paused' | 'available' | null>(null);
   let refreshMode: 'poll' | 'apply' | undefined;
   let summaryInFlight: number | null = null;
   let drillRevision = 0;
@@ -111,7 +111,7 @@
       const scope = shell.scope;
       const mode = refreshMode;
       refreshMode = undefined;
-      if (mode !== 'poll') deferredRefresh = false;
+      deferredRefresh = null;
       const params = new URLSearchParams({ range: selectedRange });
       if (scope !== null) params.set('repoId', scope);
       summaryInFlight = ticket;
@@ -133,10 +133,9 @@
         if (startedAuthEpoch !== authEpoch) throw new PortalReadError('AUTH_REQUIRED', 401);
         if (summaryReads.current(ticket) && selectedRange === range && scope === shell.scope && !signal.aborted) {
           if (mode === 'poll' && (filter !== null || drawerOpen || pageElement?.contains(document.activeElement))) {
-            deferredRefresh = true;
-            throw new Error('Refresh deferred while interacting');
+            deferredRefresh = 'available';
+            return { deferred: true };
           }
-          deferredRefresh = false;
           if (drillRevision === startedDrillRevision) {
             if (mode === 'apply' && activeDrill && filter) void applyFilter(filter, false);
             else if (!mode) resetDrill();
@@ -198,7 +197,7 @@
     const timer = setInterval(() => {
       if (document.visibilityState !== 'visible' || loader.signedOut || summaryInFlight !== null) return;
       if (activeDrill || drawerOpen || pageElement?.contains(document.activeElement)) {
-        deferredRefresh = true;
+        deferredRefresh ??= 'paused';
         return;
       }
       refreshMode = 'poll';
@@ -422,11 +421,11 @@
     {#if attention}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
     {#if deferredRefresh}
       <div class="deferred">
-        <span role="status">New usage data available</span>
+        <span role="status">{deferredRefresh === 'available' ? 'New usage data available' : 'Refresh deferred'}</span>
         <button type="button" class="quiet-action" onclick={() => { refreshMode = 'apply'; void loader.load(); }}>Apply refresh</button>
       </div>
     {/if}
-    {#if loader.errorText && !deferredRefresh}
+    {#if loader.errorText}
       <div class="notice" role="status">{`Showing stale insights. ${loader.errorText} `}<button type="button" onclick={() => void loader.load()}>Retry</button></div>
     {/if}
 
