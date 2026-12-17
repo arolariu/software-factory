@@ -1,7 +1,8 @@
 /** Identifier for 24×24 stroke icons rendered across shell navigation and controls. */
 export type IconName =
   | 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings'
-  | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop' | 'keyboard';
+  | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop' | 'keyboard'
+  | 'copy' | 'collapse' | 'expand' | 'alert';
 
 /** SVG path data for a 24 × 24 viewBox, drawn at 16px with 1.5px round strokes. */
 export const icons: Record<IconName, string> = {
@@ -23,6 +24,10 @@ export const icons: Record<IconName, string> = {
   keyboard: 'M3 5h18v14H3zM6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8',
   chevron: 'm6 9 6 6 6-6',
   check: 'm5 12 5 5L20 7',
+  copy: 'M8 8h12v13H8zM4 16H3V3h12v1',
+  collapse: 'M3 4h18v16H3zM9 4v16m7-11-3 3 3 3',
+  expand: 'M3 4h18v16H3zM9 4v16m5-11 3 3-3 3',
+  alert: 'M12 3 2 20h20L12 3zm0 6v5m0 3h.01',
   plus: 'M12 5v14M5 12h14',
   external: 'M14 5h5v5m0-5-9 9M19 14v5H5V5h5',
   refresh: 'M20 12a8 8 0 1 1-2.34-5.66L20 9m0-5v5h-5',

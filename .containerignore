@@ -896,6 +896,14 @@ src/web/shell/telemetry/bootstrap/**
 !src/web/shell/ui/
 src/web/shell/ui/**
 !src/web/shell/ui/clock.svelte.ts
+!src/web/shell/ui/clipboard.ts
+!src/web/shell/ui/CopyButton.svelte
+!src/web/shell/ui/CopyButton.test.ts
+!src/web/shell/ui/CrossScopeNotice.svelte
+!src/web/shell/ui/ErrorBoundary.svelte
+!src/web/shell/ui/MiddleTruncate.svelte
+!src/web/shell/ui/NoticeBanner.svelte
+!src/web/shell/ui/primitives.test.ts
 !src/web/shell/ui/Coverage.svelte
 !src/web/shell/ui/Coverage.test.ts
 !src/web/shell/ui/file-tree.test.ts

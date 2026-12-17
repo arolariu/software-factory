@@ -1,12 +1,13 @@
 <script lang="ts">
   import { exactUtc } from '../ui/when.js';
+  import { clock } from '../ui/clock.svelte.js';
   import { freshnessLabel, type Freshness } from './freshness.js';
 
   const { freshness }: { freshness: Freshness | null } = $props();
 </script>
 
 {#if freshness}
-  {@const shown = freshnessLabel(freshness, Date.now())}
+  {@const shown = freshnessLabel(freshness, clock.now)}
   <p class="freshness">
     <span class="mark" class:stale={freshness.kind === 'stale'} class:unavailable={freshness.kind === 'unavailable'} aria-hidden="true"></span>
     {#if shown.time && shown.iso}

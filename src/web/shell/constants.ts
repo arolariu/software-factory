@@ -40,8 +40,8 @@ export const TOAST_ERROR_DURATION_MS = 10_000;
 /** Shared reactive wall-clock tick interval in milliseconds for relative `<When>` timestamps. */
 export const CLOCK_TICK_INTERVAL_MS = 1_000;
 
-/** Duration in milliseconds that Mermaid diagram copy buttons show `'Copied'` before resetting. */
-export const MERMAID_COPY_FEEDBACK_MS = 1_600;
+/** Time to show clipboard confirmation before restoring the action label. */
+export const COPY_FEEDBACK_MS = 1_600;
 
 /** Default zoom percentage for rendered Mermaid SVG diagrams. */
 export const MERMAID_DEFAULT_ZOOM_PCT = 100;

@@ -49,7 +49,7 @@
 
 <script lang="ts">
   import {
-    MERMAID_COPY_FEEDBACK_MS,
+    COPY_FEEDBACK_MS,
     MERMAID_DEFAULT_ZOOM_PCT,
     MERMAID_MAX_ZOOM_PCT,
     MERMAID_MIN_ZOOM_PCT,
@@ -86,7 +86,7 @@
   async function copySource() {
     await navigator.clipboard.writeText(source).then(() => {
       copied = true;
-      setTimeout(() => { copied = false; }, MERMAID_COPY_FEEDBACK_MS);
+      setTimeout(() => { copied = false; }, COPY_FEEDBACK_MS);
     }, () => { copied = false; });
   }
 </script>
