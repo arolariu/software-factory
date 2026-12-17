@@ -7,18 +7,20 @@ separates the working contract from the proposed common adapter interface. Use t
 
 ## Current boundary
 
-The [HTTP schemas](../../../src/shared/api/schemas.ts) and [run types](../../../src/server/runs/types.ts)
-agree on `workMode`: `github_managed` or `factory_managed`. The two modes share plan
-decisions, piece records, action availability, activity and merge handling. They do
-not share an execution process.
+The [HTTP schemas](../../../src/shared/slices/runs/schemas.ts) and
+[run types](../../../src/server/slices/runs/types.ts) use the same
+[wire values](../../../src/shared/slices/runs/constants.ts) for `workMode`:
+`github_managed`, `factory_managed` and `byoc`. All three handle GitHub.com
+issues on one branch and one draft PR. Plan decisions, pieces, activity, recovery
+actions and owner-confirmed merges share one run model.
 
-| Responsibility | GitHub-managed | Factory-managed |
-|---|---|---|
-| Start a plan | Assign Copilot to the parent issue. Discover its draft PR and read the documents at the observed head. | Start a local planner in a workspace. Validate the plan, push the branch and create a draft PR. |
-| Advance work | Post marked mentions, then observe agent tasks, commits, review documents, checks and native review. | Supervise one local turn at a time for that run. Validate changes and record the resulting commit before a push. |
-| Resolve a conflict | Request work on the existing PR and check the result against its base and head. | Prepare the merge locally, supervise a resolver turn and check the result before pushing. |
-| Interrupt or restart | Reconcile the task and repository; the factory does not control the remote process. | Abort a live turn on stop. Recover interrupted turns and reconcile writes from recorded evidence. |
-| Source | [Cloud phases](../../../src/server/runs/github-managed/) | [Local phases](../../../src/server/runs/factory-managed/) |
+The [engine dispatch tables](../../../src/server/slices/runs/engine/dispatch.ts)
+select the phase handler for the stored mode and state. Compare the sequences for
+[GitHub assignments and mentions](../../architecture/diagrams/s5-github-managed-run.md),
+[local SDK turns](../../architecture/diagrams/s6-factory-managed-run.md) and
+[runner leases](../../architecture/diagrams/s8-byoc-run.md). The factory's
+[bundled role packages](../../../agents/) are distinct from the owner's
+[pinned BYOC loadouts](../../architecture/diagrams/l5-plugin-install-to-session.md).
 
 ### Run states and phases
 
@@ -28,7 +30,7 @@ already active. Do not use a provider task state as a run state. See the
 
 ### Normalized run events
 
-The [activity ingest path](../../../src/server/runs/activity/) records structured
+The [activity ingest path](../../../src/server/slices/runs/activity/) records structured
 observations with a run ID, level, category, runtime source and sequence. Read the
 snapshot before following the run's stream. Sequences order results; a gap need not
 mean data loss. Lifecycle records, detailed activity, measured costs and operational
@@ -42,8 +44,9 @@ payloads and replay protocol are not the current HTTP response shape.
 
 The server returns a reason and the available actions for a run or piece. Prefer
 these over inferring a button from the selected mode. Plan decisions are tied to a
-revision. A retry can carry guidance for the next attempt. A general question,
-answer and steering channel across runtimes remains proposed.
+revision. A retry can carry guidance for the next attempt. BYOC sessions can
+ask the owner a question; the [run detail page](../../../src/web/slices/runs/components/RunPendingStack.svelte)
+offers choices or a free-text reply. General steering across runtimes remains proposed.
 
 ### Effects
 
@@ -54,11 +57,12 @@ write just because a runtime process restarted.
 
 ### Portal
 
-[Run options](../../../src/server/runs/capabilities.ts) describe availability per
-mode and model. The server rechecks at start; the UI's initial selection is not
-authorization. A mirrored run is not actionable until the owner takes it over.
-[Jobs](../../../src/server/jobs/scheduler.ts) have a separate contract: a job
-definition can mention BYOC, but the scheduler cannot execute it.
+`GET /api/connections/:id/run-options` describes availability per mode, model
+and runner. `POST /api/connections/:id/runs` checks [admission](../../../src/server/slices/runs/capabilities.ts)
+for the requested mode. The UI's initial selection is not authorization. A
+mirrored run is not actionable until the owner takes it over.
+[Jobs](../../../src/server/slices/jobs/scheduler/) have a separate contract: a
+job definition can mention BYOC, but the scheduler cannot execute it.
 
 ## Proposed common adapter
 
@@ -74,11 +78,6 @@ The following are interface requirements, not importable TypeScript symbols.
 | `cancel`, `reconcile` | Stop new work; after interruption, compare the recorded intent with upstream evidence before allowing another write. |
 | Engine host | Own transitions, event ordering, message references, effect reservations and scheduling. Dispatch by the stored selection, never by a new default. |
 
-The [BYOC proposal](2026-11-29-byoc-runs-and-dispatch-design.md) adds capacity,
-leases and per-role pinned loadouts. It does not authorize injecting owner packages
-into today's modes. The [factory's bundled role packages](../../../agents/) are part
-of the build, not an owner-selected loadout.
-
 ### Contract tests
 
 An adapter should prove that unsupported capabilities fail without writes, replaying
@@ -86,4 +85,4 @@ an owner request cannot duplicate work, a changed request cannot reuse a receipt
 and interruption at each effect boundary reconciles safely. Include stop during
 active work, unavailable credentials, event ordering, isolation from other runtimes
 and rejection of private material in public output. These are acceptance criteria
-for the proposed interface, not a claim that a BYOC adapter has passed them.
+for the proposed interface, not a claim that a generic registry exists.

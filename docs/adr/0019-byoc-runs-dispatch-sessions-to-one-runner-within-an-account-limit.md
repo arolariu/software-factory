@@ -9,6 +9,10 @@ amended_by: []
 
 # BYOC runs dispatch their sessions to one runner, within an account-wide limit
 
+> **Implementation scope.** Start with the [single-PR amendment](#amendment-proposed-2026-12-13-v1-single-pr-runtime-integration)
+> and [lease states](../architecture/diagrams/m4-runner-and-lease-states.md).
+> The original swarm, parking and runner transfer design below is not the v1 workflow.
+
 A BYOC run is bound to one paired runner, chosen in Configure run, and all its sessions go there. Sessions start whenever that runner has room and fewer than the account-wide limit (3 by default) are running; ready sessions wait in one queue for the account, oldest first, and a session that waits for the owner parks and frees its room. After plan approval the factory files 1 to 6 pieces; each gets an implementer session, up to 2 review rounds and one draft pull request that only the owner merges. A lost runner never fails over by itself: after a lapse window its run goes to `needs_recovery`, and the owner retries or moves the run.
 
 ## Context
@@ -82,8 +86,8 @@ _[proposed; implemented in v1]_ While keeping the lease, epoch, account-limit sc
 
 1. **Single-branch / single-PR lifecycle in v1:** A v1 BYOC run executes on one run branch (`factory/issue-<N>-<8-char-runId>`) and opens one draft PR through `run_effects`: plan → owner approval → sequential piece implement → review → fix (up to 2 rounds) → conflict resolution → `ready_for_review`, where the owner explicitly merges. Multiple runs on different issues execute in parallel across runner capacity up to `account_session_limit`. Sub-issue filing, per-piece PRs, and `waiting_for_merge` remain deferred to a follow-up swarm slice.
 2. **Scoped file writes for Planner and Reviewer:** Planner writes `docs/plans/issue-<N>/{adr,plan}.md` and Reviewer writes `docs/plans/issue-<N>/reviews/piece-<id>-round-<n>.md` under strict `allowedWritePrefixes` enforcement on the runner (`WriteScope` / `policy.rs`) and post-push re-verification on the Factory via the GitHub compare API; zero repository code or `git` runs on the Factory host.
-3. **No cross-container session parking or visual evidence in v1:** Each pass (`planner_*`, `implement_piece`, `review_piece`, `fix_piece`, `resolve_conflicts`) runs as its own lease/session on the shared run branch; a container stays alive up to 10 minutes waiting for an `ask_owner` answer (`question.ask` / `question.answer`, up to 64 choices), after which it ends cleanly (`parkedSessions` remains `0` until parking lands). `visualEvidenceEnabled` is forced `false` for `byoc` runs in v1 because the runner session image carries no browser/Playwright layer.
-4. **Unified activity stream and local stdio MCP precondition:** Full Copilot SDK session events (158 event types) forward over `session.events` into unified `run_activity_events` (`runtime_source = 'byoc'`) for `RunActivityTab`, while logs, OTel (`byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), and `byoc_tool_audit` remain sanitized and metadata-only. Remote HTTPS MCP servers run through `src/server/slices/mcp-gateway/` with vault secrets never leaving the Factory; local stdio MCP servers return `SANDBOX_UNAVAILABLE` (`LOCAL_MCP_UNSUPPORTED` in loadout previews) per ADR 0017 rule 11 until the ADR 0023 OS-sandbox proof passes.
+3. **No cross-container session parking or visual evidence in v1:** Each pass runs as its own lease on the shared run branch. `ask_owner` waits up to 10 minutes for an answer; a timeout returns an error to the tool, not a parked session. BYOC disables visual evidence because the runner image has no browser layer.
+4. **Activity and MCP:** The runner filters SDK deltas and forwards bounded events through `session.events` to [run activity](../architecture/diagrams/s3-poll-event-log-live-update.md). Remote HTTPS tools use the [MCP gateway](../architecture/diagrams/s9-mcp-tool-call.md) and metadata-only audit. Local stdio returns `SANDBOX_UNAVAILABLE` per ADR 0017 rule 11.
 
 ## Diagrams
 

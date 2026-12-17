@@ -1,13 +1,13 @@
 # Run engine
 
-The [engine](../../../src/server/runs/engine.ts) coordinates work independently of
+The [engine](../../../src/server/slices/runs/engine/engine.ts) coordinates work independently of
 the browser. This guide follows the running code. [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)
 describes a broader proposed engine, including a queued run state, a generalized
 command interface and an `abandoned` effect state. Those are not current wire values.
 
 ## States and transitions
 
-[Run types](../../../src/server/runs/types.ts) define the persisted vocabulary.
+[Shared constants](../../../src/shared/slices/runs/constants.ts) define the persisted vocabulary.
 [M1](../../architecture/diagrams/m1-run-states.md) shows the common path.
 
 | Stage | Evidence required to advance |
@@ -21,16 +21,17 @@ command interface and an `abandoned` effect state. Those are not current wire va
 
 `filing` and `waiting_for_merge` remain representable for compatibility. Today's
 approved, single-PR issue runs enter `working` directly. GitHub-managed continuation
-can read supported [older approved plans](../../../src/server/runs/github-managed/pieces.ts);
+can read supported [older approved plans](../../../src/server/slices/runs/runtimes/github-managed/pieces.ts);
 this is not permission to emit an old schema for new plans.
 
 ## Owner commands
 
-[Routes](../../../src/server/http/routes.ts) validate requests against the
-[shared schemas](../../../src/shared/api/schemas.ts). The [command handler](../../../src/server/runs/commands.ts)
+[Routes](../../../src/server/slices/runs/routes.ts) validate requests against the
+[shared schemas](../../../src/shared/slices/runs/schemas.ts). The [command handler](../../../src/server/slices/runs/commands/commands.ts)
 checks ownership, state and input. Start uses `startRequestId`; plan decisions,
 actions and merge requests use `requestId`. Replays are checked against receipts.
-Stop is state-guarded. Do not assume every operation accepts the same request body.
+Stop is state-guarded. A BYOC answer targets a specific open question, not a
+plan revision. Do not assume every operation accepts the same request body.
 
 For an in-portal merge the owner chooses a method and confirms the expected head.
 The server checks the live PR, marks it ready if necessary, and attempts the merge
@@ -41,7 +42,7 @@ different SHA. See [ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-requ
 
 `needs_attention` covers actionable problems, including missing evidence or a
 blocked piece. `needs_auth` requires re-establishing access. `needs_recovery` means
-the engine cannot yet safely advance. Check [available actions](../../../src/server/runs/states.ts)
+the engine cannot yet safely advance. Check [available actions](../../../src/server/slices/runs/states.ts)
 before offering a retry, skip, recheck or stop. Retry scope matters: a reviewer
 failure need not cause another implementation pass.
 
@@ -53,7 +54,7 @@ discarding the previous attempts.
 ## The effect ledger
 
 An owner command and a provider write have different identities. One command can
-cause several effects. The [ledger](../../../src/server/persistence/run-effects.ts)
+cause several effects. The [ledger](../../../src/server/slices/runs/store/run-effects.ts)
 deduplicates each by `(run_id, kind, subject)`:
 
 1. Reserve the intent. Only the caller that moves it to `in_flight` may perform it.
@@ -72,9 +73,10 @@ rows in `run_effects`.
 ## Stop
 
 `stopping` ends new phase work. For local work the engine aborts the active turn
-and cleans the workspace. For cloud work it can observe outstanding tasks; it
-cannot promise immediate remote cancellation. A stop does not delete an existing
-PR or undo an external write.
+and cleans the workspace. For BYOC it revokes the run's leases and requests
+rotation of any lent runner Copilot token. For cloud work it can observe
+outstanding tasks; it cannot promise immediate remote cancellation. A stop
+does not delete an existing PR or undo an external write.
 
 ## Restart
 
@@ -82,8 +84,10 @@ The engine recovers interrupted effects as `uncertain` and checks what happened.
 A queued or running local turn cannot survive a process restart: recovery records
 the interruption and makes the appropriate retry or attention path available.
 Persisted results, such as a completed turn's commit, are evidence for reconciliation.
-The [run store](../../../src/server/persistence/run-store.ts) also keeps cost and
-activity records independent of the live session.
+The [run store](../../../src/server/slices/runs/store/store.ts) also keeps cost and
+activity records independent of the live session. For BYOC, a reconnect can
+[re-adopt a matching live session](../../architecture/diagrams/m4-runner-and-lease-states.md)
+at a new epoch. It cannot restart an ended container as a parked session.
 
 Only the owning installation advances a run. The [metadata sync design](2026-12-10-branch-metadata-sync-design.md)
 explains ownership epochs and takeover. Do not point two installations at a shared
@@ -92,6 +96,5 @@ SQLite directory.
 ## Extension points
 
 The proposed [runtime contract](2026-11-29-runtime-contract-design.md) would move
-adapter dispatch behind a registry and expose capability-specific operations. BYOC
-would add leases and scheduling across pieces; a factory-wide event hub would
-provide cross-run notifications. Neither is required for the existing engine.
+adapter dispatch behind a registry. Per-piece BYOC pull requests and a factory-wide
+event hub are also proposals, not prerequisites for the existing engine.

@@ -10,7 +10,7 @@ For a possible vulnerability or exposure of private data, follow the
 | A repository is unavailable | Check the app installation, reconnect if authorization expired and use **Sync**. [How Sync works](docs/operations.md#repository-sync) |
 | Copilot works but **Start run** is unavailable | Check the open issue, Team runs policy, linked account and [permissions for your mode](docs/architecture/runtime-capability-matrix.md#admission-and-defaults). Catalog access alone is not run access. |
 | A write needs recovery | Inspect the linked pull request or artifact branch before using **Recheck**. Don't repeat a write blindly. [Recovery and backups](docs/operations.md#recovery-and-backups) |
-| A paired runner is online but cannot start a run | Pairing and status are available. BYOC issue-run dispatch is not. |
+| A paired runner is online but cannot start a run | Check **Team runs** is `all`, the runner's own Copilot authorization, the container engine and the [default role loadouts](docs/architecture/runtime-capability-matrix.md#what-a-loadout-preview-means). |
 
 Still stuck? [Search existing issues](https://github.com/arolariu/software-factory/issues)
 or [open an issue](https://github.com/arolariu/software-factory/issues/new/choose).

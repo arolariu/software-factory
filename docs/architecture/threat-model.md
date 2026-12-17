@@ -12,8 +12,12 @@ Rule numbers refer to ADR 0023. The original **built** labels are a design-time 
 Check the [current architecture](README.md) and [runtime matrix](runtime-capability-matrix.md)
 for actual deployment boundaries:
 
-- The GitHub App uses separate grants. The one-grant model, Azure DevOps authorization,
-  BYOC dispatch and the MCP tool gateway below are proposals.
+- The GitHub App uses separate grants. The one-grant model and Azure DevOps
+  authorization remain proposals.
+- [BYOC issue runs](diagrams/s8-byoc-run.md) use a paired runner and a container
+  per pass. The Rust gateway talks to Node over private stdio, not a loopback
+  WebSocket. The separate [MCP gateway](diagrams/s9-mcp-tool-call.md) in Node
+  calls remote HTTPS servers. It does not run local stdio servers.
 - Local SDK turns can execute shell commands on the factory host. A workspace is **not**
   OS isolation. Only use factory-managed execution with trusted repositories.
 - Protect the [application and vault databases](data-model.md), local session diagnostics,
@@ -62,7 +66,7 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B4 | (2) and (5) | Copilot token, prompts, one JSON block | No tools; schema check |
 | B5 | (2) with (6) and third parties | Calls, secrets, results, plugin files | Process sandbox; network guard; pinned hashes; limits |
 | B6 | (2) and (9) | Reads, writes, tokens, git | Connectors; effect ledger; neutralizer; no redirects |
-| B7 | (2) and (7), through (10) | Leases, loadouts, tokens, events, tool calls | Both keys verified; leases and epochs; a launch token on loopback |
+| B7 | (2) and (7), optionally through (10) | Leases, loadouts, tokens, events, tool calls | Both keys verified; leases and epochs; [private stdio bridge](../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) |
 | B8 | (7) and (8) | Copilot token, checkout, loadout, tool calls | Mounts; read-only loadout; no owner-grant or Azure DevOps token |
 | B9 | (7), (8) and (9) | Pushes, model calls, egress | Push guard; a token per push |
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |

@@ -9,6 +9,10 @@ amended_by: []
 
 # Plugins reach BYOC sessions through pinned loadouts
 
+> **Implementation scope.** [L5](../architecture/diagrams/l5-plugin-install-to-session.md)
+> shows versioned files and saved role defaults. Git URL installation, a pending
+> update review queue and per-run deselection are proposals.
+
 Plugins are installed on the factory and managed next to skills and MCP servers. When a BYOC run starts, the factory pins each role's loadout: the exact versions and hashes of every customization the owner left selected. For each session, the runner turns that loadout into one generated **loadout plugin**, checked by hash, which the session's Copilot home loads: instructions, skills and custom agents. A plugin's MCP servers join the MCP server store and are served through the factory MCP gateway ([ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)); its hooks, language servers and commands are stored but not used yet. No other runtime receives plugins.
 
 ## Context

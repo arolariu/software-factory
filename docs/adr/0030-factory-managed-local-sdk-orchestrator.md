@@ -101,8 +101,8 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 - **Good:** Dead cloud-session code (`src/server/runs/phases/*`, `work-modes.ts`, `copilot/sessions.ts`, `turns.ts`) is retired.
 - **Cost:** The factory host runs local builds/tests and stores temporary clones under `<data>/workspaces/<run-id>/`, and the container image adds Debian Bookworm's `git` package.
 - **Cost (risk AR7):** Workspace shell tools run as the factory OS user without
-  an OS sandbox. Do not use this mode for untrusted repositories. BYOC dispatch
-  is not currently available.
+  an OS sandbox. Do not use this mode for untrusted repositories. Compare the
+  [BYOC execution boundary](../architecture/runtime-capability-matrix.md#issue-runs).
 - **Open work:** non-GitHub adapters for `GitWorkspacePort` and `PullRequestHostPort`.
 
 ## Diagrams

@@ -9,8 +9,11 @@ amended_by: ["0015", "0017", "0022"]
 
 # BYOC credentials are issued on demand and rotated when the work ends
 
-> **Proposal for dispatched sessions.** The implementation supports a separate
-> [runner grant](../architecture/diagrams/s7-pair-a-runner.md), not per-lease issuance.
+> **Implementation scope.** The [token broker](../../src/server/slices/runners/token-broker.ts)
+> serves requests for current leases. It coordinates refresh and rotation of the
+> [runner Copilot grant](../architecture/diagrams/s7-pair-a-runner.md). Repository
+> access uses the connection grant, with a `push_branch` reservation before a
+> push. The broader rotation and parking policy below is proposed.
 
 A BYOC session needs two GitHub credentials, and the factory keeps both:
 

@@ -48,18 +48,14 @@ still checks for pending controls on existing tasks.
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
   with a problem code, not a separate `abandoned` state.
 - `run_activity` holds lifecycle entries. `run_activity_events` adds normalized events
-  with sequence, category, level, `runtime_source` (`github_managed`, `factory_managed`,
-  `byoc`, including 158-event BYOC SDK forwarding) and optional source version for
+  with sequence, category, level, [runtime source](../../src/shared/slices/runs/constants.ts)
+  (`engine`, `github_managed`, `factory_managed`, `byoc`) and optional source version for
   deduplication. Its sequence is not a gapless counter per run. The server notifies
   listeners after commit.
-- Schema versions `v43`–`v45` (`20261214100000-runs-byoc-work-mode.sql`,
-  `20261214100100-capabilities-run-loadouts.sql`,
-  `20261214100200-byoc-leases-questions-audit.sql`) add BYOC run binding (`runs.runner_id`),
-  content-addressed pinned loadouts (`default_loadout_plugins`, `run_loadouts`,
-  `run_loadout_items`, `run_loadout_blobs`), runner readiness columns
-  (`runners.engine_available`, `runners.copilot_token_lent`), durable leases (`byoc_leases`),
-  owner questions (`byoc_questions`) and metadata-only MCP tool audit (`byoc_tool_audit`,
-  never storing arguments, results or secrets).
+- [BYOC loadouts](diagrams/l5-plugin-install-to-session.md) pin role versions and
+  content hashes at start. [Leases](diagrams/m4-runner-and-lease-states.md) have
+  their own state and epoch, separate from run ownership. `byoc_tool_audit` stores
+  call metadata, not arguments, results or secrets.
 - The [engine](../../src/server/slices/runs/engine/engine.ts) prunes local session events and activity
   events at level 4 or higher for terminal runs last updated at least 30 days ago.
   This is not a general expiry policy for run history or cost checkpoints.

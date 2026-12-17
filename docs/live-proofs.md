@@ -33,9 +33,10 @@ replace the example owner, name and immutable numeric IDs.
 
 ### Single-session trials
 
-These entry points test the earlier SDK cloud handshake, not the two issue-run
-modes. Use a repository with a non-sensitive README and Issues and Pull requests
-read access. Start with the [CLI trial](../src/server/slices/tasks/trials/copilot-cloud-trial.ts):
+These entry points test the earlier SDK cloud handshake, not the
+[issue-run runtimes](architecture/runtime-capability-matrix.md). Use a repository
+with a non-sensitive README and Issues and Pull requests read access. Start with
+the [CLI trial](../src/server/slices/tasks/trials/copilot-cloud-trial.ts):
 
 ```bash
 bash scripts/check-copilot-cloud.sh https://github.com/OWNER/REPOSITORY REPOSITORY_ID GITHUB_USER_ID

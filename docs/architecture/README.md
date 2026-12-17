@@ -75,35 +75,22 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
 
 ### Plan, implement, review and merge
 
-1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks an open GitHub.com issue,
-   the connection, permissions, Copilot account and selected runtime (`github_managed`,
-   `factory_managed`, or `byoc`). For BYOC it also checks Team runs `all`, an online
-   paired runner with an active Copilot grant and working container engine, and valid
-   default loadouts without local stdio MCP tools. The
-   [run store](../../src/server/slices/runs/store/store.ts) records the selection (and
-   bound `runner_id` for BYOC) and starts the run in `planning`.
-2. All three launchable runtimes use one draft pull request in v1. The planner writes
+1. [Admission](../../src/server/slices/runs/capabilities.ts) checks the connection,
+   permissions, Copilot account, requested runtime and open GitHub.com issue.
+   [Start](../../src/server/slices/runs/commands/start.ts) records the run in `planning`
+   and the request receipt together. For BYOC the same transaction binds the runner
+   and pins the owner's role loadouts. See [requirements by runtime](runtime-capability-matrix.md#admission-and-defaults).
+2. All three runtimes use one draft pull request. The planner writes
    `plan.md` and `adr.md` under `docs/plans/issue-<number>/` in the **target repository**.
    The owner approves a revision, asks for changes or rejects it. [Instruction validators](../../src/server/slices/runs/instructions/)
    check the plan and per-piece review documents.
-3. The [engine](../../src/server/slices/runs/engine/engine.ts) advances due runs through the
-   [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/),
-   [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) or
-   [BYOC](../../src/server/slices/runs/runtimes/byoc/) phases. On BYOC, the factory schedules leases to
-   the bound Rust `factory-runner` over an end-to-end encrypted `iroh 1.5.0` QUIC link
-   (direct, hole-punched or `n0`/self-hosted `iroh-relay` fallback) up to runner
-   capacity and `account_session_limit`. The runner executes hardened session containers
-   (`ghcr.io/github/copilot-cli:1.0.117`, `bollard`, `copilot-sdk 2.0.4`), mounts pinned
-   owner skills and [ADR 0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md)
-   plugins read-only at `/loadout/plugin` (hooks/LSPs stripped), routes remote HTTPS MCP
-   calls through the [Factory MCP Gateway](../../src/server/slices/mcp-gateway/) while vault
-   secrets stay on the factory, enforces scoped planner/reviewer writes (`WriteScope`)
-   and pushes from an isolated host `push.git` after `push_branch` effect reservation.
-   The factory re-verifies pushed paths via the GitHub compare API with zero local `git`
-   or repository code on the factory host. Reviews can lead to bounded fixes. Checks,
-   visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
-   (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
-   a run for owner action.
+3. The [engine](../../src/server/slices/runs/engine/engine.ts) dispatches each phase
+   to the selected runtime: [GitHub tasks and mentions](diagrams/s5-github-managed-run.md),
+   [local SDK turns](diagrams/s6-factory-managed-run.md) or
+   [BYOC leases](diagrams/s8-byoc-run.md). Implementation and review proceed
+   one piece at a time on the same branch. Reviews can lead to bounded fixes.
+   Checks, visual evidence (GitHub-managed and factory-managed), runner questions
+   (BYOC) and conflicts can require owner action.
 4. `ready_for_review` is a run state, not proof that GitHub has marked the PR ready.
    The owner may merge on GitHub or explicitly confirm **Merge pull request** in the
    portal. The server checks the expected head and marks a draft ready when necessary
@@ -113,8 +100,8 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
 ownership. Request receipts deduplicate owner commands. The [effect ledger](../../src/server/slices/runs/store/run-effects.ts)
 reserves a write before dispatch. A restart moves interrupted writes to `uncertain`;
 the engine looks for evidence instead of assuming failure and repeating the write.
-Stopping a run revokes active BYOC leases and rotates the runner's Copilot token, but
-is not a promise that a remote cloud agent stopped or that its PR was deleted.
+[Stopping a run](diagrams/s11-stop-and-recovery.md) does not promise that a remote
+cloud agent stopped or that its PR was deleted.
 
 ### Observe and recover
 
@@ -138,11 +125,10 @@ preview and any open merge confirmation when the revision changes. See the
 
 The browser refreshes views with HTTP reads. The Activity tab (`RunActivityTab`) also reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
-using server-sent events across all three runtimes, including full 158-event Copilot
-SDK forwarding from BYOC runners (`runtime_source = 'byoc'`). The
-[activity client](../../src/web/slices/runs/activity-client.ts) can resume by sequence. This
-is separate from the owner telemetry stream (which also emits BYOC OpenTelemetry domain
-operations `byoc.lease`, `byoc.token`, `byoc.mcp_call`, and `mcp.outcome`); there is no
+using server-sent events across all three runtimes. The
+[activity client](../../src/web/slices/runs/activity-client.ts) can resume by sequence.
+[Activity](diagrams/s3-poll-event-log-live-update.md) is a normalized history, not
+a raw SDK transcript or the [telemetry stream](../telemetry.md). There is no
 factory-wide `/api/events` route.
 
 [Cost checkpoints](../../src/server/slices/runs/costs.ts) preserve measured usage. A bounded
@@ -195,13 +181,13 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants (`runner_copilot_grants` included), credential vault and Copilot catalog |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
-| [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, `github-managed`/`factory-managed`/`byoc` phase handlers (`src/server/slices/runs/runtimes/byoc/`), unified activity, costs, Insights projections, prompt construction and document validation |
+| [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [tasks](../../src/server/slices/tasks/) | Earlier single-session task records and explicit development trials, not normal issue-run dispatch |
-| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts)) |
-| [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS MCP servers: 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret injection, metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
-| [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry, Copilot grants, worker metadata, durable `byoc_leases`, oldest-ready-first scheduler, token broker, built-in tools & `byoc_questions`, Rust `factory-gateway`, and `factory-runner` ([session_manager.rs](../../src-byoc/runner/src/session_manager.rs), SDK MCP shim, `gitoxide` + `push.git`) |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v45`), instance lock and SQLite database lifecycle |
-| [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
+| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, role defaults and [pinned per-run loadouts](diagrams/l5-plugin-install-to-session.md) |
+| [mcp-gateway](../../src/server/slices/mcp-gateway/) | [Remote HTTPS tool calls](diagrams/s9-mcp-tool-call.md), schema checks, vault secret resolution and metadata-only audit |
+| [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner grants, worker metadata, [lease scheduling](diagrams/m4-runner-and-lease-states.md), token broker, built-in tools, questions, Rust gateway and [runner session manager](../../src-byoc/runner/src/session_manager.rs) |
+| [server/core/persistence](../../src/server/core/persistence/) | [Migrations](data-model.md#migrations), instance lock and SQLite database lifecycle |
+| [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
 ## Deployment
 
