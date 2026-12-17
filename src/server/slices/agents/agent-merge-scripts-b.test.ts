@@ -1,36 +1,36 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { CHECK_MERGE_STATE, git, gitCommit, preloadAgentScripts, runScript } from './agent-scripts.test-helper.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  CHECK_MERGE_STATE,
+  cloneTempGitDir,
+  createGitTemplate,
+  gitAsync,
+  gitCommitAsync,
+  preloadAgentScripts,
+  runScript,
+} from './agent-scripts.test-helper.js';
+
+let emptyMainTemplate!: Awaited<ReturnType<typeof createGitTemplate>>;
 
 beforeAll(async () => {
-  await preloadAgentScripts();
+  [, emptyMainTemplate] = await Promise.all([
+    preloadAgentScripts(),
+    createGitTemplate(),
+  ]);
 });
 
-describe('check-merge-state.mjs', () => {
-  const tempDirs: string[] = [];
+afterAll(() => {
+  emptyMainTemplate?.dispose();
+});
 
-  function makeDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'factory-check-merge-state-'));
-    tempDirs.push(dir);
-    return dir;
-  }
-
-  afterEach(() => {
-    while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
-    }
-  });
-
-  it('detects .git/hooks and .git/config tampering in check-merge-state.mjs', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+describe.concurrent('check-merge-state.mjs', () => {
+  it('detects .git/hooks and .git/config tampering in check-merge-state.mjs', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'file.txt'), 'clean\n', 'utf8');
-    git(dir, ['add', '.']);
-    const headSha = gitCommit(dir, 'initial');
+    await gitAsync(dir, ['add', '.']);
+    const headSha = await gitCommitAsync(dir, 'initial');
     const baselineSha256 = createHash('sha256').update(readFileSync(join(dir, '.git', 'config'))).digest('hex');
 
     const okBaseline = runScript(CHECK_MERGE_STATE, [
@@ -55,7 +55,7 @@ describe('check-merge-state.mjs', () => {
     });
     rmSync(hookPath, { force: true });
 
-    git(dir, ['config', '--local', 'submodule.recurse', 'true']);
+    await gitAsync(dir, ['config', '--local', 'submodule.recurse', 'true']);
     const configFail = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
       '--mode', 'clean',
@@ -80,13 +80,11 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('requires MERGE_HEAD and rejects rebase state in active-merge mode', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('requires MERGE_HEAD and rejects rebase state in active-merge mode', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'file.txt'), 'base\n', 'utf8');
-    git(dir, ['add', '.']);
-    const headSha = gitCommit(dir, 'initial');
+    await gitAsync(dir, ['add', '.']);
+    const headSha = await gitCommitAsync(dir, 'initial');
 
     // Dirty checkout with no MERGE_HEAD must fail active-merge mode.
     writeFileSync(join(dir, 'file.txt'), 'dirty\n', 'utf8');
@@ -113,10 +111,8 @@ describe('check-merge-state.mjs', () => {
     );
   });
 
-  it('scopes conflict-marker scans to relevant files and fails closed on unreadable candidates while allowing deletions', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('scopes conflict-marker scans to relevant files and fails closed on unreadable candidates while allowing deletions', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     mkdirSync(join(dir, 'fixtures'), { recursive: true });
     // Pre-existing fixture file with example conflict markers.
     writeFileSync(
@@ -126,13 +122,13 @@ describe('check-merge-state.mjs', () => {
     );
     writeFileSync(join(dir, 'app.txt'), 'v1\n', 'utf8');
     writeFileSync(join(dir, 'removed.txt'), 'gone soon\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseSha = gitCommit(dir, 'initial with conflict fixture');
+    await gitAsync(dir, ['add', '.']);
+    const baseSha = await gitCommitAsync(dir, 'initial with conflict fixture');
 
-    git(dir, ['checkout', '-b', 'feature']);
+    await gitAsync(dir, ['checkout', '-b', 'feature']);
     writeFileSync(join(dir, 'app.txt'), 'v2\n', 'utf8');
-    git(dir, ['add', 'app.txt']);
-    const headSha = gitCommit(dir, 'clean feature edit');
+    await gitAsync(dir, ['add', 'app.txt']);
+    const headSha = await gitCommitAsync(dir, 'clean feature edit');
 
     // Untouched fixture with conflict markers must NOT fail clean mode.
     const cleanWithFixture = runScript(CHECK_MERGE_STATE, [
@@ -202,21 +198,19 @@ describe('check-merge-state.mjs', () => {
     expect(testedUnreadable || process.platform === 'win32').toBe(true);
   });
 
-  it('verifies MERGE_HEAD independently against --expected-base and excludes unchanged MERGE_HEAD-inherited fixtures in active-merge mode', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('verifies MERGE_HEAD independently against --expected-base and excludes unchanged MERGE_HEAD-inherited fixtures in active-merge mode', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'app.txt'), 'base v1\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseV1 = gitCommit(dir, 'base v1');
+    await gitAsync(dir, ['add', '.']);
+    const baseV1 = await gitCommitAsync(dir, 'base v1');
 
-    git(dir, ['checkout', '-b', 'feature']);
+    await gitAsync(dir, ['checkout', '-b', 'feature']);
     writeFileSync(join(dir, 'app.txt'), 'feature v1\n', 'utf8');
-    git(dir, ['add', '.']);
-    const headSha = gitCommit(dir, 'feature v1');
+    await gitAsync(dir, ['add', '.']);
+    const headSha = await gitCommitAsync(dir, 'feature v1');
 
     // Advance main twice: baseV2 adds a conflict-marker fixture; baseV3 adds another commit.
-    git(dir, ['checkout', 'main']);
+    await gitAsync(dir, ['checkout', 'main']);
     mkdirSync(join(dir, 'fixtures'), { recursive: true });
     writeFileSync(
       join(dir, 'fixtures', 'base-example.txt'),
@@ -224,17 +218,17 @@ describe('check-merge-state.mjs', () => {
       'utf8',
     );
     writeFileSync(join(dir, 'app.txt'), 'base v2\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseV2 = gitCommit(dir, 'base v2 with fixture');
+    await gitAsync(dir, ['add', '.']);
+    const baseV2 = await gitCommitAsync(dir, 'base v2 with fixture');
 
     writeFileSync(join(dir, 'notes.txt'), 'extra base commit\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseV3 = gitCommit(dir, 'base v3');
+    await gitAsync(dir, ['add', '.']);
+    const baseV3 = await gitCommitAsync(dir, 'base v3');
 
     // Merge the OLDER baseV2 into feature while --base-ref main points to baseV3!
-    git(dir, ['checkout', 'feature']);
+    await gitAsync(dir, ['checkout', 'feature']);
     try {
-      git(dir, ['merge', '--no-commit', '--no-ff', baseV2]);
+      await gitAsync(dir, ['merge', '--no-commit', '--no-ff', baseV2]);
     } catch {
       // expected conflict on app.txt
     }
@@ -259,9 +253,9 @@ describe('check-merge-state.mjs', () => {
 
     // 2. When merging the actual expected baseV3, the cleanly inherited base-branch fixture with conflict markers
     //    must NOT block active-merge validation once the real conflict in app.txt is resolved!
-    git(dir, ['merge', '--abort']);
+    await gitAsync(dir, ['merge', '--abort']);
     try {
-      git(dir, ['merge', '--no-commit', '--no-ff', baseV3]);
+      await gitAsync(dir, ['merge', '--no-commit', '--no-ff', baseV3]);
     } catch {
       // expected conflict on app.txt
     }
@@ -282,22 +276,20 @@ describe('check-merge-state.mjs', () => {
     expect(baseV1).toBeTruthy();
   });
 
-  it('clean mode allows committed inherited base workflows while rejecting agent-authored committed workflow edits', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('clean mode allows committed inherited base workflows while rejecting agent-authored committed workflow edits', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
     writeFileSync(join(dir, 'app.txt'), 'v1\n', 'utf8');
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: push\n', 'utf8');
-    git(dir, ['add', '.']);
-    gitCommit(dir, 'initial');
+    await gitAsync(dir, ['add', '.']);
+    await gitCommitAsync(dir, 'initial');
 
-    git(dir, ['checkout', '-b', 'feature']);
+    await gitAsync(dir, ['checkout', '-b', 'feature']);
     writeFileSync(join(dir, 'app.txt'), 'v1-feature\n', 'utf8');
-    git(dir, ['add', '.']);
-    const preSyncHead = gitCommit(dir, 'feature change');
+    await gitAsync(dir, ['add', '.']);
+    const preSyncHead = await gitCommitAsync(dir, 'feature change');
 
-    git(dir, ['checkout', 'main']);
+    await gitAsync(dir, ['checkout', 'main']);
     mkdirSync(join(dir, 'fixtures'), { recursive: true });
     writeFileSync(
       join(dir, 'fixtures', 'base-example.txt'),
@@ -305,13 +297,13 @@ describe('check-merge-state.mjs', () => {
       'utf8',
     );
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push, pull_request]\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseSha = gitCommit(dir, 'base workflow and conflict-example fixture update');
+    await gitAsync(dir, ['add', '.']);
+    const baseSha = await gitCommitAsync(dir, 'base workflow and conflict-example fixture update');
 
     // 1. Clean committed merge inheriting base workflow AND base conflict-marker fixture unchanged -> passes clean mode!
-    git(dir, ['checkout', 'feature']);
-    git(dir, ['merge', '--no-ff', 'main', '-m', 'merge main']);
-    const cleanMergeHead = git(dir, ['rev-parse', 'HEAD']);
+    await gitAsync(dir, ['checkout', 'feature']);
+    await gitAsync(dir, ['merge', '--no-ff', 'main', '-m', 'merge main']);
+    const cleanMergeHead = await gitAsync(dir, ['rev-parse', 'HEAD']);
     const inheritedOk = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
       '--mode', 'clean',
@@ -325,12 +317,12 @@ describe('check-merge-state.mjs', () => {
 
     // 2. Agent commits an unauthorized workflow edit BEFORE merging main (so it matches HEAD^1, differing from both
     //    preSyncHead and baseSha) -> clean mode MUST reject it rather than trusting HEAD^1!
-    git(dir, ['reset', '--hard', preSyncHead]);
+    await gitAsync(dir, ['reset', '--hard', preSyncHead]);
     writeFileSync(join(dir, '.github', 'workflows', 'evil.yml'), 'name: Evil\non: push\n', 'utf8');
-    git(dir, ['add', '.github/workflows/evil.yml']);
-    gitCommit(dir, 'sneaky workflow edit before merge');
-    git(dir, ['merge', '--no-ff', 'main', '-m', 'merge main after sneaky edit']);
-    const sneakyMergeHead = git(dir, ['rev-parse', 'HEAD']);
+    await gitAsync(dir, ['add', '.github/workflows/evil.yml']);
+    await gitCommitAsync(dir, 'sneaky workflow edit before merge');
+    await gitAsync(dir, ['merge', '--no-ff', 'main', '-m', 'merge main after sneaky edit']);
+    const sneakyMergeHead = await gitAsync(dir, ['rev-parse', 'HEAD']);
     const preMergeTamper = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
       '--mode', 'clean',
@@ -346,10 +338,10 @@ describe('check-merge-state.mjs', () => {
     });
 
     // 3. Agent commits an unauthorized workflow edit after sync -> clean mode MUST reject it in forbiddenPaths!
-    git(dir, ['reset', '--hard', cleanMergeHead]);
+    await gitAsync(dir, ['reset', '--hard', cleanMergeHead]);
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\n# agent tamper\n', 'utf8');
-    git(dir, ['add', '.github/workflows/ci.yml']);
-    const tamperedHead = gitCommit(dir, 'tamper workflow');
+    await gitAsync(dir, ['add', '.github/workflows/ci.yml']);
+    const tamperedHead = await gitCommitAsync(dir, 'tamper workflow');
     const tamperedFail = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
       '--mode', 'clean',
@@ -365,32 +357,30 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('rejects untouched binary and modify/delete conflicts in active-merge mode until explicitly staged', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('rejects untouched binary and modify/delete conflicts in active-merge mode until explicitly staged', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'icon.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
     writeFileSync(join(dir, 'legacy.txt'), 'original\n', 'utf8');
-    git(dir, ['add', '.']);
-    gitCommit(dir, 'initial');
+    await gitAsync(dir, ['add', '.']);
+    await gitCommitAsync(dir, 'initial');
 
     // Feature edits icon.bin and deletes legacy.txt
-    git(dir, ['checkout', '-b', 'feature']);
+    await gitAsync(dir, ['checkout', '-b', 'feature']);
     writeFileSync(join(dir, 'icon.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x02]));
-    git(dir, ['rm', 'legacy.txt']);
-    git(dir, ['add', 'icon.bin']);
-    const headSha = gitCommit(dir, 'feature binary edit + delete');
+    await gitAsync(dir, ['rm', 'legacy.txt']);
+    await gitAsync(dir, ['add', 'icon.bin']);
+    const headSha = await gitCommitAsync(dir, 'feature binary edit + delete');
 
     // Base edits both icon.bin and legacy.txt
-    git(dir, ['checkout', 'main']);
+    await gitAsync(dir, ['checkout', 'main']);
     writeFileSync(join(dir, 'icon.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x03]));
     writeFileSync(join(dir, 'legacy.txt'), 'modified on main\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseSha = gitCommit(dir, 'base binary edit + modify');
+    await gitAsync(dir, ['add', '.']);
+    const baseSha = await gitCommitAsync(dir, 'base binary edit + modify');
 
-    git(dir, ['checkout', 'feature']);
+    await gitAsync(dir, ['checkout', 'feature']);
     try {
-      git(dir, ['merge', '--no-commit', '--no-ff', 'main']);
+      await gitAsync(dir, ['merge', '--no-commit', '--no-ff', 'main']);
     } catch {
       // expected binary + modify/delete conflicts
     }
@@ -414,7 +404,7 @@ describe('check-merge-state.mjs', () => {
     );
 
     // Explicitly stage both resolutions -> active-merge passes!
-    git(dir, ['add', 'icon.bin', 'legacy.txt']);
+    await gitAsync(dir, ['add', 'icon.bin', 'legacy.txt']);
     const resolved = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
       '--mode', 'active-merge',

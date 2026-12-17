@@ -1,41 +1,40 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CHECK_MERGE_STATE,
   CHECK_SCOPE,
-  git,
-  gitCommit,
-  initGitRepo,
+  cloneTempGitDir,
+  createGitTemplate,
+  gitAsync,
+  gitCommitAsync,
   makeMinimalPng,
+  makeScopedTempDir,
   preloadAgentScripts,
   runScript,
 } from './agent-scripts.test-helper.js';
 
+let seededTemplate!: Awaited<ReturnType<typeof createGitTemplate>>;
+
 beforeAll(async () => {
-  await preloadAgentScripts();
+  [, seededTemplate] = await Promise.all([
+    preloadAgentScripts(),
+    createGitTemplate({
+      'src/app.ts': 'export const value = 1;\n',
+      'src/other.ts': 'export const other = 1;\n',
+    }),
+  ]);
 });
 
-describe('check-scope.mjs', () => {
-  const tempDirs: string[] = [];
+afterAll(() => {
+  seededTemplate?.dispose();
+});
 
-  function makeDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'factory-check-scope-'));
-    tempDirs.push(dir);
-    return dir;
-  }
-
-  afterEach(() => {
-    while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
-    }
-  });
-
-  it('passes on scoped git changes and reports out-of-target warnings', () => {
-    const dir = makeDir();
-    const baseSha = initGitRepo(dir);
+describe.concurrent('check-scope.mjs', () => {
+  it('passes on scoped git changes and reports out-of-target warnings', async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
+    const baseSha = seededTemplate.headSha;
 
     writeFileSync(join(dir, 'src', 'app.ts'), 'export const value = 2;\n', 'utf8');
     // Staged visual evidence files must be ignored when checking scope/forbidden paths.
@@ -76,9 +75,8 @@ describe('check-scope.mjs', () => {
     });
   }, 15_000);
 
-  it('fails on empty diff, forbidden .github/workflows edits, and workspace-escaping symlinks', () => {
-    const dir = makeDir();
-    initGitRepo(dir);
+  it('fails on empty diff, forbidden .github/workflows edits, and workspace-escaping symlinks', async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
 
     const clean = runScript(CHECK_SCOPE, ['--workspace', dir]);
     expect(clean.exitCode).toBe(1);
@@ -100,7 +98,7 @@ describe('check-scope.mjs', () => {
     });
     rmSync(join(dir, '.github'), { recursive: true, force: true });
 
-    const outsideDir = makeDir();
+    const outsideDir = makeScopedTempDir('factory-check-scope-out-', onTestFinished);
     const outsideFile = join(outsideDir, 'secret.txt');
     writeFileSync(outsideFile, 'outside', 'utf8');
     const linkPath = join(dir, 'src', 'escape-link.txt');
@@ -126,16 +124,15 @@ describe('check-scope.mjs', () => {
     expect(badUsage.json).toMatchObject({ ok: false });
   }, 15_000);
 
-  it('detects forbidden workflow edits when a workflow file is renamed and committed against --base', () => {
-    const dir = makeDir();
-    initGitRepo(dir);
+  it('detects forbidden workflow edits when a workflow file is renamed and committed against --base', async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
     mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: push\n', 'utf8');
-    git(dir, ['add', '.github/workflows/ci.yml']);
-    const baseSha = gitCommit(dir, 'add workflow');
+    await gitAsync(dir, ['add', '.github/workflows/ci.yml']);
+    const baseSha = await gitCommitAsync(dir, 'add workflow');
 
-    git(dir, ['mv', '.github/workflows/ci.yml', 'moved.yml']);
-    gitCommit(dir, 'rename workflow out of forbidden directory');
+    await gitAsync(dir, ['mv', '.github/workflows/ci.yml', 'moved.yml']);
+    await gitCommitAsync(dir, 'rename workflow out of forbidden directory');
 
     const renamed = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
     expect(renamed.exitCode).toBe(1);
@@ -147,9 +144,8 @@ describe('check-scope.mjs', () => {
     });
   }, 15_000);
 
-  it('detects .git/hooks and .git/config tampering alongside a source edit', () => {
-    const dir = makeDir();
-    initGitRepo(dir);
+  it('detects .git/hooks and .git/config tampering alongside a source edit', async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
     const configPath = join(dir, '.git', 'config');
     const baselineSha256 = createHash('sha256').update(readFileSync(configPath)).digest('hex');
 
@@ -174,7 +170,7 @@ describe('check-scope.mjs', () => {
     rmSync(hookPath, { force: true });
 
     // Tampering with .git/config (e.g., core.hooksPath) fails both with and without baseline.
-    git(dir, ['config', '--local', 'core.hooksPath', '.evil-hooks']);
+    await gitAsync(dir, ['config', '--local', 'core.hooksPath', '.evil-hooks']);
     const configTamperNoBaseline = runScript(CHECK_SCOPE, ['--workspace', dir]);
     expect(configTamperNoBaseline.exitCode).toBe(1);
     expect(configTamperNoBaseline.json).toMatchObject({
@@ -197,12 +193,12 @@ describe('check-scope.mjs', () => {
     expect(badHash.exitCode).toBe(2);
   }, 15_000);
 
-  it('supports linked git worktrees via --git-common-dir and disables core.fsmonitor before git status', () => {
-    const mainRepo = makeDir();
-    const wtRoot = makeDir();
+  it('supports linked git worktrees via --git-common-dir and disables core.fsmonitor before git status', async ({ onTestFinished }) => {
+    const mainRepo = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-main-', onTestFinished);
+    const wtRoot = makeScopedTempDir('factory-check-scope-wt-', onTestFinished);
     const wtDir = join(wtRoot, 'linked-wt');
-    const baseSha = initGitRepo(mainRepo);
-    git(mainRepo, ['worktree', 'add', '-b', 'wt-branch', wtDir]);
+    const baseSha = seededTemplate.headSha;
+    await gitAsync(mainRepo, ['worktree', 'add', '-b', 'wt-branch', wtDir]);
 
     // Valid edit inside linked worktree passes metadata inspection against shared git-common-dir.
     writeFileSync(join(wtDir, 'src', 'app.ts'), 'export const value = 99;\n', 'utf8');
@@ -215,7 +211,7 @@ describe('check-scope.mjs', () => {
     const escapedCanary = canaryPath.replace(/\\/g, '/');
     const nodeExe = process.execPath.replace(/\\/g, '/');
     const evilCmd = `"${nodeExe}" -e "require('fs').writeFileSync('${escapedCanary}','pwned')"`;
-    git(mainRepo, ['config', '--local', 'core.fsmonitor', evilCmd]);
+    await gitAsync(mainRepo, ['config', '--local', 'core.fsmonitor', evilCmd]);
 
     const scopeRes = runScript(CHECK_SCOPE, ['--workspace', wtDir, '--base', baseSha]);
     expect(scopeRes.exitCode).toBe(1);
@@ -228,12 +224,12 @@ describe('check-scope.mjs', () => {
     expect(existsSync(canaryPath)).toBe(false);
 
     // Tampered filter.*.clean must also NOT execute before check-scope or check-merge-state exits!
-    git(mainRepo, ['config', '--local', '--unset', 'core.fsmonitor']);
+    await gitAsync(mainRepo, ['config', '--local', '--unset', 'core.fsmonitor']);
     const filterCanary = join(wtRoot, 'filter-ran.txt');
     const escapedFilterCanary = filterCanary.replace(/\\/g, '/');
     const evilFilter = `"${nodeExe}" -e "require('fs').writeFileSync('${escapedFilterCanary}','pwned');process.stdin.pipe(process.stdout)"`;
     writeFileSync(join(wtDir, '.gitattributes'), '*.ts filter=evil\n', 'utf8');
-    git(mainRepo, ['config', '--local', 'filter.evil.clean', evilFilter]);
+    await gitAsync(mainRepo, ['config', '--local', 'filter.evil.clean', evilFilter]);
 
     const filterScopeRes = runScript(CHECK_SCOPE, ['--workspace', wtDir, '--base', baseSha]);
     expect(filterScopeRes.exitCode).toBe(1);
@@ -246,7 +242,7 @@ describe('check-scope.mjs', () => {
     expect(existsSync(filterCanary)).toBe(false);
 
     // Parent GIT_CONFIG_* env vars must be stripped so .gitattributes cannot trigger an inherited filter.
-    git(mainRepo, ['config', '--local', '--unset', 'filter.evil.clean']);
+    await gitAsync(mainRepo, ['config', '--local', '--unset', 'filter.evil.clean']);
     const envCanary = join(wtRoot, 'env-filter-ran.txt');
     const envFilter = `"${nodeExe}" -e "require('fs').writeFileSync('${envCanary.replace(/\\/g, '/')}','pwned');process.stdin.pipe(process.stdout)"`;
     const injectedGitEnv = {
@@ -262,9 +258,9 @@ describe('check-scope.mjs', () => {
     expect(existsSync(envCanary)).toBe(false);
 
     // Private config.worktree must be rejected even when extensions.worktreeConfig=true and --git-config-sha256 matches common config!
-    git(mainRepo, ['config', '--local', 'extensions.worktreeConfig', 'true']);
+    await gitAsync(mainRepo, ['config', '--local', 'extensions.worktreeConfig', 'true']);
     const commonConfigSha = createHash('sha256').update(readFileSync(join(mainRepo, '.git', 'config'))).digest('hex');
-    const wtGitDir = resolve(wtDir, git(wtDir, ['rev-parse', '--git-dir']));
+    const wtGitDir = resolve(wtDir, await gitAsync(wtDir, ['rev-parse', '--git-dir']));
     const wtCanary = join(wtRoot, 'wt-config-ran.txt');
     const wtFilter = `"${nodeExe}" -e "require('fs').writeFileSync('${wtCanary.replace(/\\/g, '/')}','pwned');process.stdin.pipe(process.stdout)"`;
     writeFileSync(join(wtGitDir, 'config.worktree'), `[filter "evil"]\n\tclean = ${wtFilter}\n`, 'utf8');
@@ -288,15 +284,15 @@ describe('check-scope.mjs', () => {
     expect(existsSync(wtCanary)).toBe(false);
   }, 30_000);
 
-  it('rejects tracked/committed visual-evidence files as forbidden and catches dangling symlinks through escaping bridge symlinks', () => {
-    const dir = makeDir();
-    const baseSha = initGitRepo(dir);
+  it('rejects tracked/committed visual-evidence files as forbidden and catches dangling symlinks through escaping bridge symlinks', async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
+    const baseSha = seededTemplate.headSha;
 
     // 1. Staged or committed .software-factory/visual-evidence/** alongside a valid edit MUST fail as forbidden.
     writeFileSync(join(dir, 'src', 'app.ts'), 'export const value = 3;\n', 'utf8');
     mkdirSync(join(dir, '.software-factory', 'visual-evidence'), { recursive: true });
     writeFileSync(join(dir, '.software-factory', 'visual-evidence', 'before.png'), makeMinimalPng());
-    git(dir, ['add', 'src/app.ts', '.software-factory/visual-evidence/before.png']);
+    await gitAsync(dir, ['add', 'src/app.ts', '.software-factory/visual-evidence/before.png']);
     const stagedRes = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
     expect(stagedRes.exitCode).toBe(1);
     expect(stagedRes.json).toMatchObject({
@@ -304,7 +300,7 @@ describe('check-scope.mjs', () => {
       forbiddenPaths: ['.software-factory/visual-evidence/before.png'],
     });
 
-    gitCommit(dir, 'accidentally commit visual evidence');
+    await gitCommitAsync(dir, 'accidentally commit visual evidence');
     const committedRes = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
     expect(committedRes.exitCode).toBe(1);
     expect(committedRes.json).toMatchObject({
@@ -313,9 +309,8 @@ describe('check-scope.mjs', () => {
     });
 
     // 2. Dangling symlink pointing through an escaping bridge symlink must be rejected.
-    const dir2 = makeDir();
-    const outsideDir = makeDir();
-    initGitRepo(dir2);
+    const dir2 = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-2-', onTestFinished);
+    const outsideDir = makeScopedTempDir('factory-check-scope-out2-', onTestFinished);
     writeFileSync(join(dir2, 'src', 'app.ts'), 'export const value = 4;\n', 'utf8');
     let symlinksOk = false;
     try {
@@ -337,11 +332,10 @@ describe('check-scope.mjs', () => {
 
     // 3. On POSIX, literal backslashes in Git filenames must be preserved so symlink/marker checks inspect the real file.
     if (process.platform !== 'win32') {
-      const dirPosix = makeDir();
-      const outsidePosix = makeDir();
+      const dirPosix = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-posix-', onTestFinished);
+      const outsidePosix = makeScopedTempDir('factory-check-scope-outp-', onTestFinished);
       const outsideTarget = join(outsidePosix, 'secret.txt');
       writeFileSync(outsideTarget, 'secret', 'utf8');
-      initGitRepo(dirPosix);
       const backslashLink = join(dirPosix, 'src', 'bad\\escape');
       symlinkSync(outsideTarget, backslashLink);
       const posixScope = runScript(CHECK_SCOPE, ['--workspace', dirPosix]);

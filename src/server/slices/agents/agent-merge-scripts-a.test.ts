@@ -1,41 +1,42 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { CHECK_MERGE_STATE, git, gitCommit, preloadAgentScripts, repoRoot, runScript } from './agent-scripts.test-helper.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  CHECK_MERGE_STATE,
+  cloneTempGitDir,
+  createGitTemplate,
+  gitAsync,
+  gitCommitAsync,
+  preloadAgentScripts,
+  repoRoot,
+  runScript,
+} from './agent-scripts.test-helper.js';
+
+let emptyMainTemplate!: Awaited<ReturnType<typeof createGitTemplate>>;
 
 beforeAll(async () => {
-  await preloadAgentScripts();
+  [, emptyMainTemplate] = await Promise.all([
+    preloadAgentScripts(),
+    createGitTemplate(),
+  ]);
 });
 
-describe('check-merge-state.mjs', () => {
-  const tempDirs: string[] = [];
+afterAll(() => {
+  emptyMainTemplate?.dispose();
+});
 
-  function makeDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'factory-check-merge-state-'));
-    tempDirs.push(dir);
-    return dir;
-  }
-
-  afterEach(() => {
-    while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
-    }
-  });
-
-  it('clean mode passes on clean matching heads and fails on moved head, dirty files, or conflict markers', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+describe.concurrent('check-merge-state.mjs', () => {
+  it('clean mode passes on clean matching heads and fails on moved head, dirty files, or conflict markers', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     mkdirSync(join(dir, 'src'), { recursive: true });
     writeFileSync(join(dir, 'src', 'app.txt'), 'line 1\nbase\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseSha = gitCommit(dir, 'initial base');
+    await gitAsync(dir, ['add', '.']);
+    const baseSha = await gitCommitAsync(dir, 'initial base');
 
-    git(dir, ['checkout', '-b', 'feature']);
+    await gitAsync(dir, ['checkout', '-b', 'feature']);
     writeFileSync(join(dir, 'src', 'app.txt'), 'line 1\nfeature\n', 'utf8');
-    git(dir, ['add', '.']);
-    const headSha = gitCommit(dir, 'feature work');
+    await gitAsync(dir, ['add', '.']);
+    const headSha = await gitCommitAsync(dir, 'feature work');
 
     // Clean repo with matching expected head and base -> exit 0
     const cleanPass = runScript(CHECK_MERGE_STATE, [
@@ -141,10 +142,8 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('active-merge mode allows resolved MERGE_HEAD and inherited .github/workflows changes while rejecting locally modified workflows and skipping binary files', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('active-merge mode allows resolved MERGE_HEAD and inherited .github/workflows changes while rejecting locally modified workflows and skipping binary files', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     mkdirSync(join(dir, 'src'), { recursive: true });
     mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
     mkdirSync(join(dir, 'assets'), { recursive: true });
@@ -159,27 +158,27 @@ describe('check-merge-state.mjs', () => {
         Buffer.from('\n<<<<<<< HEAD\n=======\n>>>>>>> main\n', 'utf8'),
       ]),
     );
-    git(dir, ['add', '.']);
-    gitCommit(dir, 'initial commit');
+    await gitAsync(dir, ['add', '.']);
+    await gitCommitAsync(dir, 'initial commit');
 
     // Feature branch edits src/app.txt
-    git(dir, ['checkout', '-b', 'feature']);
+    await gitAsync(dir, ['checkout', '-b', 'feature']);
     writeFileSync(join(dir, 'src', 'app.txt'), 'header\nfeature side\n', 'utf8');
-    git(dir, ['add', '.']);
-    const headSha = gitCommit(dir, 'feature change');
+    await gitAsync(dir, ['add', '.']);
+    const headSha = await gitCommitAsync(dir, 'feature change');
 
     // Base branch edits both src/app.txt (conflicting) and .github/workflows/ci.yml (inherited cleanly)
-    git(dir, ['checkout', 'main']);
+    await gitAsync(dir, ['checkout', 'main']);
     writeFileSync(join(dir, 'src', 'app.txt'), 'header\nbase side\n', 'utf8');
     writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push, pull_request]\n', 'utf8');
-    git(dir, ['add', '.']);
-    const baseSha = gitCommit(dir, 'base update with workflow change');
+    await gitAsync(dir, ['add', '.']);
+    const baseSha = await gitCommitAsync(dir, 'base update with workflow change');
 
     // Switch back to feature and start a real conflicting merge
-    git(dir, ['checkout', 'feature']);
+    await gitAsync(dir, ['checkout', 'feature']);
     let mergeFailed = false;
     try {
-      git(dir, ['merge', '--no-commit', '--no-ff', 'main']);
+      await gitAsync(dir, ['merge', '--no-commit', '--no-ff', 'main']);
     } catch {
       mergeFailed = true;
     }
@@ -234,7 +233,7 @@ describe('check-merge-state.mjs', () => {
     });
 
     // Staging src/app.txt while keeping MERGE_HEAD active also passes -> exit 0
-    git(dir, ['add', 'src/app.txt']);
+    await gitAsync(dir, ['add', 'src/app.txt']);
     const resolved = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
       '--mode', 'active-merge',
@@ -291,7 +290,7 @@ describe('check-merge-state.mjs', () => {
     });
 
     // Even if staged, locally modified workflow must still be rejected
-    git(dir, ['add', '.github/workflows/ci.yml']);
+    await gitAsync(dir, ['add', '.github/workflows/ci.yml']);
     const stagedWorkflowEdit = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
       '--mode', 'active-merge',
@@ -336,13 +335,11 @@ describe('check-merge-state.mjs', () => {
     expect(invalidLengthSha.json).toMatchObject({ ok: false });
   });
 
-  it('fails closed when git inspection commands fail (e.g., corrupt index)', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('fails closed when git inspection commands fail (e.g., corrupt index)', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'file.txt'), 'clean\n', 'utf8');
-    git(dir, ['add', '.']);
-    const headSha = gitCommit(dir, 'initial');
+    await gitAsync(dir, ['add', '.']);
+    const headSha = await gitCommitAsync(dir, 'initial');
 
     // Corrupt .git/index so `git rev-parse HEAD` succeeds while diff/status/ls-files all fail.
     writeFileSync(join(dir, '.git', 'index'), 'CORRUPT_INDEX_DATA', 'utf8');
@@ -378,17 +375,15 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('ignores Setext ======= headings in clean Markdown files while catching diff3 ||||||| markers', { timeout: 30_000 }, () => {
-    const dir = makeDir();
-    git(dir, ['init']);
-    git(dir, ['checkout', '-B', 'main']);
+  it('ignores Setext ======= headings in clean Markdown files while catching diff3 ||||||| markers', { timeout: 30_000 }, async ({ onTestFinished }) => {
+    const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(
       join(dir, 'README.md'),
       'Project\n=======\n\nOverview\n--------\n\nClean documentation.\n',
       'utf8',
     );
-    git(dir, ['add', 'README.md']);
-    const headSha = gitCommit(dir, 'add readme with setext heading');
+    await gitAsync(dir, ['add', 'README.md']);
+    const headSha = await gitCommitAsync(dir, 'add readme with setext heading');
 
     const cleanSetext = runScript(CHECK_MERGE_STATE, [
       '--workspace', dir,
