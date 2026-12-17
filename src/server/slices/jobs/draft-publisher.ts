@@ -10,7 +10,7 @@ import {
 } from '../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation } from '../../core/telemetry/domain.js';
-import { neutralizeGitHubText } from '../../runs/instructions.js';
+import { neutralizeGitHubText } from '../runs/instructions/shared-instructions.js';
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,

@@ -10,7 +10,6 @@ import {
 import {
   ApiProblemSchema,
   at,
-  availability,
   BuildSchema,
   ByIdParams,
   ByKeyParams,
@@ -22,7 +21,6 @@ import {
   page,
   pagination,
   PagingQuery,
-  reasonCodeSchema as reasonCode,
   strictObject,
   urlSchema as url,
 } from '../core/schemas.js';
@@ -102,6 +100,37 @@ import {
   OperationResponse,
   SyncRequestSchema,
 } from '../slices/repositories/schemas.js';
+import { RUN_STATES, RUN_WORK_MODES } from '../slices/runs/constants.js';
+import {
+  AnswerRunQuestionRequest,
+  ByocQuestionSchema,
+  ByRunQuestionParams,
+  MergeRunRequest,
+  PlanDecisionRequest,
+  RunAcceptedResponse,
+  RunActionRequest,
+  RunActivityCategorySchema,
+  RunActivityEventSchema,
+  RunActivityLevelSchema,
+  RunActivityQuery,
+  RunActivityResponse,
+  RunActivityStatusSchema,
+  RunDefaultsBody,
+  RunDetailResponse,
+  RunOptionsQuery,
+  RunOptionsResponse,
+  RunOwnershipSchema,
+  RunPullFileQuery,
+  RunPullFileResponse,
+  RunPullResponse,
+  RunQuery,
+  RunsOverviewQuery,
+  RunsOverviewResponse,
+  RunsResponse,
+  StartRunRequest,
+  TakeoverPreviewResponse,
+  TakeoverRunRequest,
+} from '../slices/runs/schemas.js';
 
 export { OPAQUE_ID_SEGMENT, opaqueIdSegment } from '../core/opaque-id.js';
 export * from '../core/schemas.js';
@@ -113,6 +142,7 @@ export * from '../slices/pull-requests/schemas.js';
 export * from '../slices/repositories/schemas.js';
 export * from '../slices/jobs/schemas.js';
 export * from '../slices/tasks/schemas.js';
+export * from '../slices/runs/schemas.js';
 
 const object = strictObject;
 const text = Type.String();
@@ -120,125 +150,8 @@ const nonempty = Type.String({ minLength: 1 });
 const count = Type.Integer({ minimum: 0 });
 const credits = Type.Number({ minimum: 0 });
 const provider = names('github', 'azure_devops');
-const workMode = names('github_managed', 'factory_managed', 'byoc');
-const uuid = Type.String({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' });
-const byocRunnerOption = object({
-  id: uuid,
-  name: Type.String({ minLength: 1, maxLength: 64 }),
-  online: Type.Boolean(),
-  linkPath: nullable(names('direct', 'relay')),
-  capacity: count,
-  runningSessions: count,
-  engineAvailable: Type.Boolean(),
-  isDefault: Type.Boolean(),
-});
-const byocQuestion = object({
-  id,
-  leaseId: id,
-  sessionRowId: id,
-  question: nonempty,
-  choices: nullable(Type.Array(nonempty, { maxItems: 64 })),
-  state: names('open', 'answered', 'expired', 'cancelled'),
-  answer: nullable(text),
-  createdAt: at,
-  answeredAt: nullable(at),
-});
-const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
-  'ready_for_review',
-  'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed');
-const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
-  'needs_recovery', 'skipped'] as const;
-const pieceState = names(...pieceStates);
-const pieceBlocker = names('implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
-  'prerequisite_closed', 'workflow_approval', 'deployment_approval');
-const agentState = names('queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled');
-const modelName = Type.String({ minLength: 1, maxLength: 128 });
-const modelChoice = object({ model: modelName, reasoningEffort: Type.Optional(Type.String({ minLength: 1, maxLength: 32 })) });
-const revisionNumber = Type.Integer({ minimum: 1, maximum: 3 });
-const planRevision = object({
-  revision: revisionNumber, summary: text,
-  pieces: Type.Array(object({ id, title: text, scope: text, acceptanceChecks: Type.Array(text), dependsOn: Type.Array(id) })),
-  decision: nullable(names('approve', 'request_changes', 'reject')), feedback: nullable(text),
-  documents: nullable(object({ headSha: nonempty, plan: url, adr: url })), outsideFiles: nullable(count),
-});
-const planRevisionDetail = object({
-  ...planRevision.properties,
-  decidedAt: nullable(at),
-  createdAt: at,
-});
-const pendingItem = object({
-  id: nonempty,
-  kind: names('decision', 'action'),
-  type: names(
-    'plan_approval', 'merge_ready', 'question', 'checks_approval', 'deployment_approval',
-    'retry_planning', 'retry_piece', 'retry_review', 'recheck', 'reconnect', 'runs_disabled', 'pull_closed', 'plan_incompatible',
-  ),
-  label: nonempty,
-  detail: text,
-  pieceId: nullable(id),
-  pieceOrdinal: nullable(count),
-  since: at,
-  actionLabel: nonempty,
-  externalUrl: nullable(url),
-});
-const runStage = names('plan', 'approve', 'build', 'review', 'resolve_conflicts', 'merge', 'held', 'done');
-const conflictStage = object({
-  outcome: names('skipped', 'running', 'resolved', 'failed'),
-  attempts: count, maxAttempts: count, expectedBaseSha: nullable(nonempty), expectedHeadSha: nonempty,
-  startedAt: at, deadlineAt: at, problemCode: nullable(reasonCode),
-});
-const conflictAttempt = object({
-  attempt: Type.Integer({ minimum: 1 }), trigger: names('automatic', 'owner'),
-  guidance: nullable(Type.String({ maxLength: 4_000 })),
-  mergerModel: modelName, observedModel: nullable(modelName), expectedBaseSha: nullable(nonempty), expectedHeadSha: nonempty,
-  state: names('requested', 'running', 'completed'), outcome: nullable(names('resolved', 'failed')),
-  problemCode: nullable(reasonCode), problemNote: nullable(Type.String({ maxLength: 4_000 })), createdAt: at, updatedAt: at,
-});
-const checkState = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
-const pullState = names('draft', 'ready', 'merged', 'closed');
-const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
-// A run's pieces counted by state; a state no piece is in may be left out.
-const pieceCounts = Type.Partial(
-  Type.Object(Object.fromEntries(pieceStates.map((state) => [state, count])) as Record<(typeof pieceStates)[number], typeof count>),
-  { additionalProperties: false },
-);
-const runOwnership = object({
-  syncMode: names('owned', 'mirrored'),
-  deviceId: nullable(Type.String({ minLength: 1, maxLength: 128 })),
-  deviceName: nullable(Type.String({ minLength: 1, maxLength: 64 })),
-  epoch: Type.Integer({ minimum: 1 }),
-});
-const runRow = object({
-  runId: id, workItemKey: id, title: text, issueUrl: url, state: runState, workMode, pieceCounts, liveSessions: count,
-  usage: object({ measured: nullable(credits), unmeasuredSessions: count }), updatedAt: at,
-  ownership: Type.Optional(runOwnership),
-});
-const controlRoomRun = object({
-  runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
-  state: runState, workMode, stage: runStage, conflictStage: Type.Optional(nullable(conflictStage)),
-  attention: nullable(object({ code: reasonCode, note: nullable(text) })),
-  pendingItems: Type.Array(pendingItem),
-  pull: nullable(object({ number: count, url, status: pullState })),
-  pieces: Type.Array(object({
-    id, ordinal: count, title: text, state: pieceState, blocker: nullable(pieceBlocker),
-    checks: nullable(checkState), checkCounts: nullable(object({ passed: count, total: count })),
-    round: count, openFindings: nullable(count),
-  })),
-  liveSessions: count,
-  plannerModel: modelName,
-  usage: object({ measured: nullable(credits), unmeasuredSessions: count, premiumRequests: nullable(credits) }),
-  hasFailedChecks: Type.Boolean(),
-  usedAllReviewRounds: Type.Boolean(),
-  planRevisions: count,
-  createdAt: at,
-  updatedAt: at,
-  ownership: Type.Optional(runOwnership),
-});
-const sessionRole = names('planner', 'implementer', 'reviewer', 'resolver');
-const runDefaultsBody = object({
-  workMode: nullable(workMode), plannerModel: nullable(modelName), implementerModel: nullable(modelName), reviewerModel: nullable(modelName),
-  mergerModel: Type.Optional(nullable(modelName)),
-});
+const workMode = names(...RUN_WORK_MODES);
+const runState = names(...RUN_STATES);
 const insightsTimeRange = names(...analyticsTimeWindowIds);
 const insightsStage = names(...insightsStages);
 const insightsCostBucket = names(...costBucketIds);
@@ -361,120 +274,6 @@ const insightsRun = object({
 });
 // A repository a cross-repository read leaves out because its access is unchecked.
 const withheld = WithheldRepositorySchema;
-const gitSha = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
-const pullFileDigest = Type.String({ pattern: '^[0-9a-f]{64}$' });
-const pullFileContent = Type.Union([
-  object({ state: Type.Literal('text'), text: Type.String({ maxLength: 262144 }) }),
-  object({ state: Type.Union([Type.Literal('unavailable'), Type.Literal('too_large'), Type.Literal('binary'), Type.Literal('removed')]) }),
-]);
-
-const localFailureCategory = names(
-  'auth', 'startup', 'permission_denied', 'tool_error', 'stalled',
-  'timeout', 'process_exit', 'validation', 'interrupted', 'unknown',
-);
-const localPassKind = names(
-  'planner_initial', 'planner_revise', 'planner_fix', 'planner_replan',
-  'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence',
-);
-const localTurnStatus = names('queued', 'running', 'completed', 'failed', 'timed_out', 'aborted');
-const localTurnStatusTransition = object({
-  status: nonempty,
-  at,
-  note: Type.Optional(text),
-});
-const localSessionDetail = object({
-  passKind: localPassKind,
-  status: localTurnStatus,
-  startedAt: nullable(at),
-  endedAt: nullable(at),
-  durationMs: nullable(count),
-  failureCategory: nullable(localFailureCategory),
-  errorCode: nullable(nonempty),
-  errorNote: nullable(text),
-  errorDetail: nullable(text),
-  exitCode: nullable(Type.Integer()),
-  exitSignal: nullable(nonempty),
-  retryCount: count,
-  toolCallCount: count,
-  failedToolCount: count,
-  promptSummary: nullable(text),
-  lastOutputExcerpt: nullable(text),
-  agentPackage: nullable(nonempty),
-  agentName: nullable(nonempty),
-  agentSkills: Type.Array(nonempty),
-  agentScripts: Type.Array(nonempty),
-  statusHistory: Type.Array(localTurnStatusTransition, { maxItems: 64 }),
-});
-const activityLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
-const activitySeq = Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0,14})$' }));
-const runActivityLevel = Type.Enum(['error', 'warn', 'info', 'debug', 'trace']);
-const runActivityCategory = Type.Enum([
-  'lifecycle', 'tool', 'subagent', 'skill', 'message', 'reasoning',
-  'permission', 'hook', 'mcp', 'context', 'usage', 'error', 'other',
-]);
-const runActivityStatus = Type.Enum(['running', 'succeeded', 'failed', 'denied', 'cancelled', 'info']);
-const runActivityRuntimeSource = Type.Enum(['factory_managed', 'byoc', 'github_managed', 'engine']);
-const activityCategoryAtom = 'lifecycle|tool|subagent|skill|message|reasoning|permission|hook|mcp|context|usage|error|other';
-const runActivityQuery = object({
-  minLevel: Type.Optional(runActivityLevel),
-  categories: Type.Optional(Type.String({
-    pattern: `^(?:${activityCategoryAtom})(?:,(?:${activityCategoryAtom}))*$`,
-    maxLength: 256,
-  })),
-  sessionId: Type.Optional(id),
-  pieceId: Type.Optional(id),
-  afterSeq: activitySeq,
-  beforeSeq: activitySeq,
-  tail: Type.Optional(names('1', 'true')),
-  limit: activityLimit,
-});
-const runActivityEvent = object({
-  seq: count,
-  eventId: nonempty,
-  parentEventId: nullable(nonempty),
-  pieceId: nullable(id),
-  sessionRowId: nullable(id),
-  runtimeSource: runActivityRuntimeSource,
-  sdkType: nonempty,
-  category: runActivityCategory,
-  level: runActivityLevel,
-  status: runActivityStatus,
-  title: text,
-  occurredAt: at,
-  payload: Type.Record(Type.String(), Type.Unknown()),
-});
-const runActivity = object({
-  runId: id,
-  workMode,
-  live: Type.Boolean(),
-  finalized: Type.Boolean(),
-  mirrored: Type.Boolean(),
-  sessions: Type.Array(object({
-    id,
-    sessionId: nullable(nonempty),
-    role: sessionRole,
-    pieceId: nullable(id),
-    model: modelName,
-    passKind: nullable(localPassKind),
-    agentName: nullable(nonempty),
-    state: nullable(agentState),
-    failureCategory: nullable(localFailureCategory),
-    startedAt: nullable(at),
-    endedAt: nullable(at),
-  })),
-  levelCounts: object({
-    error: count,
-    warn: count,
-    info: count,
-    debug: count,
-    trace: count,
-  }),
-  events: Type.Array(runActivityEvent, { maxItems: 500 }),
-  firstSeq: nullable(count),
-  nextSeq: nullable(count),
-  hasEarlier: Type.Boolean(),
-  hasMore: Type.Boolean(),
-});
 
 export const ApiSchemas = {
   empty: EmptySchema,
@@ -482,7 +281,7 @@ export const ApiSchemas = {
   problem: ApiProblemSchema,
   byId: ByIdParams,
   byKey: ByKeyParams,
-  byRunQuestion: object({ id, questionId: id }),
+  byRunQuestion: ByRunQuestionParams,
   providerPath: ProviderPathParams,
   paging: PagingQuery,
   issueQuery: IssueQuery,
@@ -535,66 +334,14 @@ export const ApiSchemas = {
   taskAccepted: TaskAcceptedResponse,
   operationAccepted: OperationAcceptedResponse,
   issueClosed: IssueClosedResponse,
-  runOptionsQuery: object({ copilotAccountId: Type.Optional(id) }),
-  runOptions: object({
-    copilotAccountId: nullable(id), start: availability,
-    workModes: object({ github_managed: availability, factory_managed: availability, byoc: Type.Optional(availability) }),
-    byocRunners: Type.Optional(Type.Array(byocRunnerOption)),
-    models: object({ availability, items: Type.Array(object({
-      id: modelName, name: text, family: nonempty, supportedEfforts: Type.Array(nonempty), workModes: Type.Array(workMode),
-    })) }),
-    defaults: nullable(object({
-      workMode, planner: modelChoice, implementer: modelChoice, reviewer: modelChoice, merger: Type.Optional(modelChoice),
-    })),
-    limits: object({
-      maxPieces: count, maxParallel: count, maxPlanRevisions: count, maxReviewRounds: count,
-      maxConflictAttempts: count, conflictStageMs: count,
-    }),
-  }),
-  startRun: object({ startRequestId: id, workItemKey: id, copilotAccountId: id, workMode,
-    runnerId: Type.Optional(uuid),
-    planner: Type.Optional(modelChoice), implementer: Type.Optional(modelChoice), reviewer: Type.Optional(modelChoice),
-    merger: Type.Optional(modelChoice),
-    customInstructions: Type.Optional(Type.String({ maxLength: 4_000, pattern: '^[^\\u0000]*$' })) }),
-  runAccepted: object({ runId: id, state: Type.Literal('planning') }),
-  runQuery: object({ state: Type.Literal('active'), ...pagination }),
-  runsOverviewQuery: object({
-    days: Type.Optional(names('7', '30')),
-    range: Type.Optional(insightsTimeRange),
-    repoId: Type.Optional(id),
-  }),
-  runs: page(runRow),
-  runsOverview: object({
-    days: count,
-    range: Type.Optional(insightsTimeRange),
-    repositories: Type.Array(object({ id, connectionId: id, name: nonempty, provider })),
-    unchecked: Type.Array(withheld),
-    runs: Type.Array(controlRoomRun),
-    summary: object({
-      runsInFlight: count,
-      activeSessions: count,
-      needsYouRuns: count,
-      needsYouHasDecision: Type.Boolean(),
-      oldestWaitAt: nullable(at),
-      prsOpened: count,
-      prsMerged: count,
-      prsClosedUnmerged: count,
-      credits: object({ measured: nullable(credits), unmeasuredSessions: count, premiumRequests: nullable(credits) }),
-      medianCreditsPerMergedPr: object({ value: nullable(credits), sampleSize: count }),
-      dailyCredits: Type.Array(object({
-        date: nonempty, credits: nullable(credits), unmeasuredSessions: count, partial: Type.Boolean(),
-      })),
-      dailyRunsInFlight: Type.Array(object({ date: Type.String({ format: 'date' }), count })),
-      models: Type.Array(object({
-        model: modelName, role: sessionRole, source: names('chosen', 'provider', 'configured', 'unknown'),
-        credits: nullable(credits), sessions: count, unmeasuredSessions: count,
-      })),
-      friction: object({
-        usedAllReviewRounds: count, failedChecks: count, agentQuestions: count,
-        planRevisionsRequested: count, strayChanges: count, retries: count,
-      }),
-    }),
-  }),
+  runOptionsQuery: RunOptionsQuery,
+  runOptions: RunOptionsResponse,
+  startRun: StartRunRequest,
+  runAccepted: RunAcceptedResponse,
+  runQuery: RunQuery,
+  runsOverviewQuery: RunsOverviewQuery,
+  runs: RunsResponse,
+  runsOverview: RunsOverviewResponse,
   insightsQuery: object({ range: insightsTimeRange, repoId: Type.Optional(id) }),
   insights: object({
     range: insightsTimeRange,
@@ -646,166 +393,25 @@ export const ApiSchemas = {
     ...pagination,
   }),
   insightsRuns: page(insightsRun),
-  runDetail: object({
-    run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
-    runnerId: Type.Optional(nullable(uuid)),
-    byocQuestions: Type.Optional(Type.Array(byocQuestion)),
-    ownership: Type.Optional(runOwnership),
-    duplicateCollisionRunId: Type.Optional(nullable(id)),
-    duplicateCollisionSyncMode: Type.Optional(nullable(names('owned', 'mirrored'))),
-    conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),
-    pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
-    meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
-    planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
-    implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
-    reviewer: object({ model: modelName, reasoningEffort: nullable(nonempty), sameFamily: Type.Boolean() }),
-    merger: Type.Optional(object({ model: modelName, reasoningEffort: nullable(nonempty) })),
-    attention: nullable(object({ code: reasonCode, note: nullable(text) })),
-    pendingItems: Type.Optional(Type.Array(pendingItem)),
-    plan: nullable(planRevision), previousPlan: nullable(planRevision),
-    revisions: Type.Optional(Type.Array(planRevisionDetail)),
-    revisionsLeft: count,
-    pieces: Type.Array(object({
-      id, ordinal: count, title: text, state: pieceState, blocker: nullable(pieceBlocker), dependsOn: Type.Array(id),
-      label: nullable(text), issue: nullable(object({ number: count, url })),
-      pr: nullable(object({ number: count, url, headSha: nonempty })),
-      checks: nullable(names('awaiting_approval', 'none', 'pending', 'passed', 'failed')),
-      checkCounts: nullable(object({ passed: count, total: count })),
-      round: count, openFindings: nullable(count),
-      // The latest round's verdict, and what it found.
-      review: nullable(object({
-        verdict: names('approve', 'changes_requested'),
-        findings: Type.Array(object({
-          severity: names('high', 'medium', 'low'), path: text, line: Type.Optional(Type.Integer({ minimum: 1 })), summary: text,
-        }), { maxItems: 20 }),
-      })),
-      // What the factory noted about why the implementer or the reviewer failed, such as the error GitHub reported.
-      blockerNote: nullable(text),
-      // An informational note on the piece, such as plan documents changed after approval or a review that changed code.
-      note: nullable(text),
-      // The piece's pull requests that were closed without merging, oldest first; a replacement closes the same sub-issue.
-      previousPrs: Type.Array(object({ number: count, url })),
-      actions: object({ retryPiece: availability, retryReview: availability, skipPiece: Type.Optional(availability) }),
-    })),
-    sessions: Type.Array(object({
-      id, sessionId: Type.Optional(nullable(nonempty)), role: sessionRole, pieceId: nullable(id), model: modelName,
-      state: nullable(agentState), observedAt: nullable(at), url: nullable(url),
-      usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
-      local: Type.Optional(localSessionDetail),
-    })),
-    costs: Type.Optional(Type.Array(object({
-      sessionId: id, role: sessionRole, pieceId: nullable(id), aiCredits: nullable(credits), premiumRequests: nullable(credits),
-      source: Type.Optional(nullable(names('tasks_api', 'sdk'))),
-    }))),
-    costTotals: Type.Optional(runUsage),
-    actions: object({ approve: availability, requestChanges: availability, reject: availability,
-      retryPlanning: availability, retryConflicts: Type.Optional(availability),
-      retryVisualEvidence: Type.Optional(availability), recheck: availability,
-      merge: Type.Optional(availability), stop: availability }),
-    activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
-    observedAt: nullable(at),
-  }),
-  planDecision: Type.Union([
-    object({ requestId: id, revision: revisionNumber, decision: Type.Literal('approve') }),
-    object({ requestId: id, revision: revisionNumber, decision: Type.Literal('request_changes'),
-      feedback: Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' }) }),
-    object({ requestId: id, revision: revisionNumber, decision: Type.Literal('reject') }),
-  ]),
-  runAction: Type.Union([
-    object({ requestId: id, action: Type.Literal('recheck') }),
-    object({
-      requestId: id, action: names('retry_planning', 'retry_visual_evidence', 'retry_conflicts'),
-      guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
-    }),
-    object({
-      requestId: id, action: names('retry_review', 'retry_piece'), pieceId: id,
-      guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
-    }),
-    object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
-  ]),
-  mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
-  answerRunQuestion: object({ answer: Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' }) }),
-  byocQuestion,
-  runActivityLevel,
-  runActivityCategory,
-  runActivityStatus,
-  runActivityQuery,
-  runActivityEvent,
-  runActivity,
-  runPullFileQuery: object({ headSha: gitSha, baseSnapshot: pullFileDigest, fileId: pullFileDigest, fileProof: pullFileDigest }),
-  runPullFile: object({ headSha: gitSha, fileId: pullFileDigest, source: pullFileContent, diff: pullFileContent }),
-  runPull: object({
-    pull: nullable(object({
-      number: count,
-      url,
-      title: text,
-      state: names('open', 'closed'),
-      draft: Type.Boolean(),
-      merged: Type.Boolean(),
-      mergeable: nullable(Type.Boolean()),
-      mergeableState: nullable(text),
-      headRef: nonempty,
-      baseRef: nonempty,
-      baseSnapshot: Type.Optional(pullFileDigest),
-      headSha: nonempty,
-      additions: nullable(count),
-      deletions: nullable(count),
-      changedFiles: nullable(count),
-      files: Type.Array(object({
-        path: nonempty, previousPath: nullable(nonempty), fileId: Type.Optional(pullFileDigest), fileProof: Type.Optional(pullFileDigest),
-      })),
-      filesComplete: Type.Boolean(),
-      checks: object({
-        passed: count,
-        failed: count,
-        pending: count,
-        total: count,
-        items: Type.Array(object({ name: text, status: nonempty, conclusion: nullable(text), url: nullable(url) })),
-      }),
-      documents: object({
-        plan: nullable(Type.String()),
-        adr: nullable(Type.String()),
-        planTruncated: Type.Optional(Type.Boolean()),
-        adrTruncated: Type.Optional(Type.Boolean()),
-      }),
-    })),
-  }),
-  runOwnership,
-  takeoverPreview: object({
-    runId: id,
-    state: runState,
-    workMode,
-    ownerDeviceName: nullable(Type.String({ minLength: 1, maxLength: 64 })),
-    epoch: Type.Integer({ minimum: 1 }),
-    snapshotBlobSha: gitSha,
-    lastSnapshotAt: at,
-    liveDeviceWarning: Type.Boolean(),
-    provenanceVerified: Type.Boolean(),
-    provenanceReason: nullable(reasonCode),
-    models: object({
-      planner: modelName,
-      implementer: modelName,
-      reviewer: modelName,
-      merger: modelName,
-    }),
-    customInstructions: nullable(Type.String({ maxLength: 4_000 })),
-    pendingFeedback: nullable(Type.String({ maxLength: 4_000 })),
-    pieceRetryGuidance: Type.Array(object({
-      pieceId: id,
-      title: text,
-      guidance: Type.String({ minLength: 1, maxLength: 4_000 }),
-    }), { maxItems: 20 }),
-    conflictGuidance: nullable(Type.String({ maxLength: 4_000 })),
-  }),
-  takeoverRun: object({
-    requestId: id,
-    expectedEpoch: Type.Integer({ minimum: 1 }),
-    expectedBlobSha: Type.Optional(gitSha),
-    copilotAccountId: id,
-    intent: Type.Optional(names('resume', 'stop')),
-    clearGuidance: Type.Optional(Type.Boolean()),
-  }),
-  runDefaults: runDefaultsBody,
+  runDetail: RunDetailResponse,
+  planDecision: PlanDecisionRequest,
+  runAction: RunActionRequest,
+  mergeRun: MergeRunRequest,
+  answerRunQuestion: AnswerRunQuestionRequest,
+  byocQuestion: ByocQuestionSchema,
+  runActivityLevel: RunActivityLevelSchema,
+  runActivityCategory: RunActivityCategorySchema,
+  runActivityStatus: RunActivityStatusSchema,
+  runActivityQuery: RunActivityQuery,
+  runActivityEvent: RunActivityEventSchema,
+  runActivity: RunActivityResponse,
+  runPullFileQuery: RunPullFileQuery,
+  runPullFile: RunPullFileResponse,
+  runPull: RunPullResponse,
+  runOwnership: RunOwnershipSchema,
+  takeoverPreview: TakeoverPreviewResponse,
+  takeoverRun: TakeoverRunRequest,
+  runDefaults: RunDefaultsBody,
   job: JobDto,
   jobExecution: JobExecutionDto,
   jobRepositoryStatus: JobRepositoryStatusDto,

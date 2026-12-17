@@ -456,6 +456,77 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/report-read.svelte.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/ActiveSessionsPage.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/IssueTaskLaunch.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/runs/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/runs/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/types.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/instructions/primitives.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/instructions/blueprint.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/instructions/plan-v2.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/instructions/verdict-v2.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/instructions/visual-evidence-policy.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/instructions/shared-instructions.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/row-mappers.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/defaults-queries.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/lifecycle-queries.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/pieces-reviews-queries.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/conflicts-takeover-queries.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/telemetry-costs-queries.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/run-effects.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/store/store.ts'))).toBe(true);
+    for (const storeFile of [
+      'constants.ts',
+      'row-mappers.ts',
+      'defaults-queries.ts',
+      'lifecycle-queries.ts',
+      'pieces-reviews-queries.ts',
+      'conflicts-takeover-queries.ts',
+      'telemetry-costs-queries.ts',
+      'run-effects.ts',
+      'store.ts',
+    ]) {
+      expect(
+        readFileSync(resolve(repoRoot, `src/server/slices/runs/store/${storeFile}`), 'utf8').split(/\r?\n/).length,
+      ).toBeLessThan(550);
+    }
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/activity/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/activity/sdk-catalog.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/activity/payload-extractors.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/activity/normalize.ts'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/server/slices/runs/activity/normalize.ts'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(450);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/github/agent-tasks.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/github/github-port.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/github/mergeability.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/github-managed/pieces.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/byoc/pieces.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/factory-managed/sessions/supervisor.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/factory-managed/instructions/builders.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/factory-managed/conflicts/resolver.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/factory-managed/pieces/pieces.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/factory-managed/workspace/workspace.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/runtimes/factory-managed/permission-guard/guard.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/engine/constants.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/engine/types.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/engine/dispatch.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/engine/reconcile.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/engine/completion.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/engine/engine.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/proofs/proof-steps.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/proofs/prove-team-runs.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/instructions'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/identity/visual-evidence-policy.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/persistence/run-store.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/persistence/run-effects.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs/engine.ts'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs/activity'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs/github'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs/github-managed'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs/factory-managed'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs/byoc'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/runs/proofs'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/jobs'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/http/job-routes.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/tasks'))).toBe(false);
@@ -562,6 +633,8 @@ describe('scanArchitectureViolations', () => {
         'src/shared/slices/tasks',
         'src/server/slices/tasks',
         'src/web/slices/tasks',
+        'src/shared/slices/runs',
+        'src/server/slices/runs',
       ],
     })).toEqual([]);
   });

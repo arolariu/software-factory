@@ -2,8 +2,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { analyticsTimeWindowSpecs, costBucketFor, type AnalyticsTimeRange } from '../../shared/analytics.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
-import { ApiFailure } from '../http/problems.js';
-import type { InsightsPosition, RunStore } from '../persistence/run-store.js';
+import { ApiFailure } from '../core/http/problems.js';
+import type { InsightsPosition, RunStore } from '../slices/runs/store/store.js';
 import { selectedUsage, summarizeInsights } from './insights.js';
 
 export function createInsightsReads(deps: {

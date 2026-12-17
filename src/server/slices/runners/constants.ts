@@ -1,5 +1,5 @@
 import { DEFAULT_ACCOUNT_SESSION_LIMIT, MAX_PAIRING_TICKET_LENGTH } from '../../../shared/slices/runners/constants.js';
-import { localSessionEventKinds, type LocalFailureCategory } from '../../runs/types.js';
+import { localSessionEventKinds, type LocalFailureCategory } from '../runs/types.js';
 
 /** Prefix prepended to base64url-encoded BYOC pairing tickets. */
 export const PAIRING_TICKET_PREFIX = 'sf-pair-1.';

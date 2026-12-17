@@ -5,8 +5,8 @@ import {
   recordSessionFinished,
   recordSessionStarted,
 } from '../../core/telemetry/domain.js';
-import { redactSecrets } from '../../runs/factory-managed/redact.js';
-import type { LocalSessionEventKind } from '../../runs/types.js';
+import { redactSecrets } from '../runs/runtimes/factory-managed/redact.js';
+import type { LocalSessionEventKind } from '../runs/types.js';
 import type { McpGateway } from '../mcp-gateway/module.js';
 import {
   CONSOLE_TRUNCATION_SUFFIX,

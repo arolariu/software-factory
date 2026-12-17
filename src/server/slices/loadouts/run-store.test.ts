@@ -6,7 +6,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
 import { migrate } from '../../core/persistence/migrations.js';
-import { createRunStore } from '../../persistence/run-store.js';
+import { createRunStore } from '../runs/store/store.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import {
   canonicalJson,

@@ -29,7 +29,7 @@ import {
   neutralizeGitHubText,
 } from '../../../core/security/text-neutralizer.js';
 import { domainOperation, recordDraftOutcome } from '../../../core/telemetry/domain.js';
-import { classifyFrontendWorkItem } from '../../../identity/visual-evidence-policy.js';
+import { classifyFrontendWorkItem } from '../../runs/instructions/visual-evidence-policy.js';
 import {
   CORRECTION_TIMEOUT_MS,
   DRAFT_AUTH_TIMEOUT_MS,

@@ -12,7 +12,7 @@ import {
   numberToLevel,
   type ActivityCategory,
   type ActivityLevelName,
-} from '../runs/activity/types.js';
+} from '../slices/runs/activity/types.js';
 import { registerArtifactRoutes } from '../slices/artifacts/routes.js';
 import { registerIdentityRoutes } from '../slices/identity/routes.js';
 import { logDraftFailure, registerIssueRoutes } from '../slices/issues/routes.js';

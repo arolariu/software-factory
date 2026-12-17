@@ -19,10 +19,10 @@ if [[ ! "$node_version" =~ ^v24\. ]]; then
   exit 1
 fi
 
-if [[ ! -f "$root/dist/server/runs/factory-managed/workspace.js" || \
-      ! -f "$root/dist/server/runs/factory-managed/git-exec.js" || \
-      ! -f "$root/dist/server/runs/factory-managed/permission-guard.js" || \
-      ! -f "$root/dist/server/runs/factory-managed/local-sessions.js" ]]; then
+if [[ ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/workspace/workspace.js" || \
+      ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/git-exec.js" || \
+      ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/permission-guard/guard.js" || \
+      ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/sessions/supervisor.js" ]]; then
   printf 'dist/ build output missing; running npm run build...\n'
   if command -v npm >/dev/null 2>&1; then
     npm run build
@@ -63,12 +63,12 @@ function importDist(relativePath) {
   return import(pathToFileURL(resolve(repoRoot, 'dist', relativePath)).href);
 }
 
-const { probeGit } = await importDist('server/runs/factory-managed/git-exec.js');
-const { createGitWorkspacePort, runBranchName } = await importDist('server/runs/factory-managed/workspace.js');
-const { createPermissionGuard } = await importDist('server/runs/factory-managed/permission-guard.js');
-const { createLocalSessionSupervisor } = await importDist('server/runs/factory-managed/local-sessions.js');
-const { migrate } = await importDist('server/persistence/migrations.js');
-const { createRunStore } = await importDist('server/persistence/run-store.js');
+const { probeGit } = await importDist('server/slices/runs/runtimes/factory-managed/git-exec.js');
+const { createGitWorkspacePort, runBranchName } = await importDist('server/slices/runs/runtimes/factory-managed/workspace/workspace.js');
+const { createPermissionGuard } = await importDist('server/slices/runs/runtimes/factory-managed/permission-guard/guard.js');
+const { createLocalSessionSupervisor } = await importDist('server/slices/runs/runtimes/factory-managed/sessions/supervisor.js');
+const { migrate } = await importDist('server/core/persistence/migrations.js');
+const { createRunStore } = await importDist('server/slices/runs/store/store.js');
 const { inspectCatalogWithSdk } = await importDist('server/slices/identity/copilot-catalog.js');
 
 function runBareGit(cwd, args, extraEnv = {}) {

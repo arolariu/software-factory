@@ -24,8 +24,8 @@ import {
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
-import { createGitHubRest } from '../../../runs/github/rest.js';
-import { fenceUntrusted, neutralizeGitHubText } from '../../../runs/instructions.js';
+import { createGitHubRest } from '../../../core/provider/github-rest.js';
+import { fenceUntrusted, neutralizeGitHubText } from '../../runs/instructions/shared-instructions.js';
 import {
   selectRepositoryDocumentation,
   type RepositoryDocumentationEntry,

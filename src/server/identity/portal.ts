@@ -32,7 +32,7 @@ import {
   type RepositoryAutoSyncPolicy,
 } from '../slices/repositories/module.js';
 import { createCopilotCatalog, type CatalogInspection } from '../slices/identity/copilot-catalog.js';
-import { appendVisualEvidenceBonus } from './visual-evidence-policy.js';
+import { appendVisualEvidenceBonus } from '../slices/runs/instructions/visual-evidence-policy.js';
 import {
   createTasksModule,
   probeCloudTaskWithSdk,
@@ -40,10 +40,10 @@ import {
   type TrialTarget,
 } from '../slices/tasks/module.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
-import type { RunRecord } from '../runs/types.js';
+import type { RunRecord } from '../slices/runs/types.js';
 import { createJobsModule } from '../slices/jobs/module.js';
-import { createGitHubPort } from '../runs/github/github-port.js';
-import { createGitHubRest } from '../runs/github/rest.js';
+import { createGitHubPort } from '../slices/runs/github/github-port.js';
+import { createGitHubRest } from '../core/provider/github-rest.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 

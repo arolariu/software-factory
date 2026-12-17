@@ -6,12 +6,12 @@ import type {
   RunnerPlatform,
   RunnerState,
 } from '../../../shared/slices/runners/schemas.js';
-import type { RawSdkEvent } from '../../runs/activity/normalize.js';
+import type { RawSdkEvent } from '../runs/activity/normalize.js';
 import type {
   LocalFailureCategory,
   LocalPassKind,
   LocalSessionEventKind,
-} from '../../runs/types.js';
+} from '../runs/types.js';
 import type { Tokens } from '../identity/credentials.js';
 import type {
   RunnerCopilotGrantState,

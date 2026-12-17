@@ -1,14 +1,14 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { runSnapshotPath } from '../../shared/artifacts.js';
+import { runSnapshotPath } from '../../shared/slices/artifacts/manifest.js';
 import {
   parseRunBranchSnapshot,
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RUN_SNAPSHOT_MAX_BYTES,
   type RunBranchSnapshot,
   type WorkItemBranchMetadata,
-} from '../../shared/branch-metadata.js';
+} from '../../shared/slices/artifacts/branch-metadata.js';
 import {
   TokenBrokerError,
   type ByocLeaseRecord,
@@ -18,41 +18,41 @@ import {
   type ValidatedLease,
 } from '../slices/runners/module.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure } from '../core/http/problems.js';
 import type { LoadoutStore, RunLoadoutStore } from '../slices/loadouts/module.js';
 import type { McpGateway, ToolAuditEntry, ToolChangeDiff } from '../slices/mcp-gateway/module.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../slices/settings/instance.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
-import { createRunEffects } from '../persistence/run-effects.js';
-import { createRunStore } from '../persistence/run-store.js';
+import { createRunEffects } from '../slices/runs/store/run-effects.js';
+import { createRunStore } from '../slices/runs/store/store.js';
 import type {
   ArtifactGitHubService,
   MetadataStore,
   MetadataSyncService,
   PutMetadataBatchResult,
 } from '../slices/artifacts/module.js';
-import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
-import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
-import { createActivityIngest } from './activity/ingest.js';
-import { createSdkEventNormalizer, type SdkEventNormalizer } from './activity/normalize.js';
-import type { ActivityCategory, ActivityLevel, ActivityStatus } from './activity/types.js';
-import { byocBranchName, type ByocRuntimePort } from './byoc/context.js';
-import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
+import { createRunAccess, type AccessIdentity, type RunAccessService } from '../slices/runs/access.js';
+import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from '../slices/runs/activity/bus.js';
+import { createActivityIngest } from '../slices/runs/activity/ingest.js';
+import { createSdkEventNormalizer, type SdkEventNormalizer } from '../slices/runs/activity/normalize.js';
+import type { ActivityCategory, ActivityLevel, ActivityStatus } from '../slices/runs/activity/types.js';
+import { byocBranchName, type ByocRuntimePort } from '../slices/runs/runtimes/byoc/context.js';
+import { createRunCapabilities, type CatalogModel, type RunConnection } from '../slices/runs/capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
-import { captureCost, costObservationMarker } from './costs.js';
-import { createRunEngine, type ByocEngineDeps } from './engine.js';
-import type { GitProbeResult } from './factory-managed/git-exec.js';
+import { captureCost, costObservationMarker } from '../slices/runs/costs.js';
+import { createRunEngine, type ByocEngineDeps } from '../slices/runs/engine/engine.js';
+import type { GitProbeResult } from '../slices/runs/runtimes/factory-managed/git-exec.js';
 import {
   createLocalSessionSupervisor,
   defaultMaxConcurrentLocalSessions,
   type LocalClientFactory,
   type LocalSessionSupervisor,
-} from './factory-managed/local-sessions.js';
-import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
-import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
-import { documentPaths } from './github-managed/documents.js';
-import { baseSnapshotFor, fileIdFor, maxLiveFiles } from './pull-file.js';
-import { hydrateCosts } from './hydrate-costs.js';
+} from '../slices/runs/runtimes/factory-managed/sessions/supervisor.js';
+import type { VisualEvidenceUploader } from '../slices/runs/runtimes/factory-managed/visual-evidence.js';
+import { createGitWorkspacePort, type GitWorkspacePort } from '../slices/runs/runtimes/factory-managed/workspace/workspace.js';
+import { documentPaths } from '../slices/runs/runtimes/github-managed/documents.js';
+import { baseSnapshotFor, fileIdFor, maxLiveFiles } from '../slices/runs/pull-file.js';
+import { hydrateCosts } from '../slices/runs/hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
 import {
   createRunReads,
@@ -61,9 +61,9 @@ import {
   toActivityEventDto,
   toByocQuestionDto,
 } from './reads.js';
-import { serializeRunSnapshot } from './snapshot-codec.js';
-import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
-import { isTerminal } from './states.js';
+import { serializeRunSnapshot } from '../slices/runs/snapshot-codec.js';
+import { hydrateRunSnapshot, type HydrateRunBlobResult } from '../slices/runs/snapshot-hydrator.js';
+import { isTerminal } from '../slices/runs/states.js';
 import {
   RunAccessLost,
   runStates,
@@ -74,8 +74,8 @@ import {
   type RunRecord,
   type RunState,
   type RunSyncMode,
-} from './types.js';
-import { recordRunStarted, recordRunTerminal } from '../telemetry/domain.js';
+} from '../slices/runs/types.js';
+import { recordRunStarted, recordRunTerminal } from '../core/telemetry/domain.js';
 
 export interface RunsByocBridge {
   isRunActive(runId: string): boolean;

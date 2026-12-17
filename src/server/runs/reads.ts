@@ -2,9 +2,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { ByocQuestionRecord } from '../slices/runners/module.js';
 import type { Requester } from '../http/portal-modules.js';
-import { ApiFailure } from '../http/problems.js';
-import type { RunEffects } from '../persistence/run-effects.js';
-import type { RequestKind, RunStore } from '../persistence/run-store.js';
+import { ApiFailure } from '../core/http/problems.js';
+import type { RunEffects } from '../slices/runs/store/run-effects.js';
+import type { RequestKind, RunStore } from '../slices/runs/store/store.js';
 import {
   ACTIVITY_CATEGORIES,
   ACTIVITY_LEVEL_NAMES,
@@ -12,20 +12,20 @@ import {
   type ActivityCategory,
   type ActivityEventRecord,
   type ActivityLevelName,
-} from './activity/types.js';
-import { pieceOfActiveRun } from './capabilities.js';
-import { buildControlRoomRun, resolveTimeRange, runPendingItems, summarizeControlRoom, type RunMaterial } from './control-room.js';
-import { documentPaths, documentUrl } from './github-managed/documents.js';
-import { pieceNotes } from './github-managed/pieces.js';
-import { gateNotes } from './pull-checks.js';
-import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
+} from '../slices/runs/activity/types.js';
+import { pieceOfActiveRun } from '../slices/runs/capabilities.js';
+import { buildControlRoomRun, resolveTimeRange, runPendingItems, summarizeControlRoom, type RunMaterial } from '../slices/runs/control-room.js';
+import { documentPaths, documentUrl } from '../slices/runs/runtimes/github-managed/documents.js';
+import { pieceNotes } from '../slices/runs/runtimes/github-managed/pieces.js';
+import { gateNotes } from '../slices/runs/pull-checks.js';
+import { verifiedSessionUrl } from '../slices/runs/session-url.js';
+import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from '../slices/runs/states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type LocalTurnRecord,
   type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
-} from './types.js';
-import { durableUsage, totalUsage } from './usage.js';
+} from '../slices/runs/types.js';
+import { durableUsage, totalUsage } from '../slices/runs/usage.js';
 
 type Detail = ApiDto<'runDetail'>;
 type Row = ApiDto<'runs'>['items'][number];

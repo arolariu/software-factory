@@ -1,5 +1,5 @@
 import type { ApiFailure } from '../../core/http/problems.js';
-import type { AgentTaskState } from '../../runs/types.js';
+import type { AgentTaskState } from '../runs/types.js';
 
 /** Route path for `GET /api/jobs`. */
 export const JOBS_LIST_ROUTE_PATH = '/api/jobs';

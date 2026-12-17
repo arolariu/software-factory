@@ -2,8 +2,8 @@ import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { Value } from 'typebox/value';
 import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
-import { migrate } from '../persistence/migrations.js';
-import { createRunStore, insightsMaterialSql, type NewRun } from '../persistence/run-store.js';
+import { migrate } from '../core/persistence/migrations.js';
+import { createRunStore, insightsMaterialSql, type NewRun } from '../slices/runs/store/store.js';
 import { selectedUsage, summarizeInsights } from './insights.js';
 import { createInsightsReads } from './insights-reads.js';
 

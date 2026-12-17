@@ -6,12 +6,12 @@ import {
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
-import { isCopilotLogin } from '../../../runs/evidence.js';
-import { createAgentTasks } from '../../../runs/github/agent-tasks.js';
-import { createGitHubPort } from '../../../runs/github/github-port.js';
-import { createGitHubRest, lookup } from '../../../runs/github/rest.js';
-import { neutralizeGitHubText } from '../../../runs/instructions.js';
-import type { AgentTask, PullInfo } from '../../../runs/types.js';
+import { isCopilotLogin } from '../../runs/evidence.js';
+import { createAgentTasks } from '../../runs/github/agent-tasks.js';
+import { createGitHubPort } from '../../runs/github/github-port.js';
+import { createGitHubRest, lookup } from '../../../core/provider/github-rest.js';
+import { neutralizeGitHubText } from '../../runs/instructions/shared-instructions.js';
+import type { AgentTask, PullInfo } from '../../runs/types.js';
 import {
   AGENT_TASKS_API_VERSION,
   DEFINITE_GITHUB_ISSUE_CREATE_REFUSALS,

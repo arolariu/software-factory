@@ -2,8 +2,8 @@ import {
   escapeJsonUntrusted,
   fenceUntrusted,
   isSafeRepoRelativePath,
-} from '../../instructions/primitives.js';
-import { redactSecrets } from '../../runs/factory-managed/redact.js';
+} from '../runs/instructions/primitives.js';
+import { redactSecrets } from '../runs/runtimes/factory-managed/redact.js';
 import {
   BUILTIN_TOOL_CALL_ID_TTL_MS,
   MAX_FINDINGS_PER_RUN,

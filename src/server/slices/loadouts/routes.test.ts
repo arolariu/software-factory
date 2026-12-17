@@ -9,7 +9,7 @@ import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
-import { createRunStore } from '../../persistence/run-store.js';
+import { createRunStore } from '../runs/store/store.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { createMcpServersModule, type McpServerStore } from '../mcp-servers/module.js';
 import { createPluginsModule, type PluginStore } from '../plugins/module.js';

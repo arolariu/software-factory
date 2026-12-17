@@ -1,9 +1,9 @@
 import { analyticsTimeWindowSpecs, costBucketFor, costBuckets, insightsStages, insightsTimeBucketIndex,
   insightsTimeBuckets, modelProvider, type AnalyticsTimeRange, type InsightsStage } from '../../shared/analytics.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import type { InsightsMaterial, InsightsPosition, RunStore } from '../persistence/run-store.js';
-import { workModes, type RunState, type SessionRecord, type SessionUsage, type WorkMode } from './types.js';
-import { durableUsage } from './usage.js';
+import type { InsightsMaterial, InsightsPosition, RunStore } from '../slices/runs/store/store.js';
+import { workModes, type RunState, type SessionRecord, type SessionUsage, type WorkMode } from '../slices/runs/types.js';
+import { durableUsage } from '../slices/runs/usage.js';
 
 type Aggregate = ApiDto<'insights'>['totals'];
 type BucketRows = ApiDto<'insights'>['costBuckets'];

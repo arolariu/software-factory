@@ -1,9 +1,9 @@
 import SQLite from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { migrate } from '../../../core/persistence/migrations.js';
-import { createRunStore } from '../../../persistence/run-store.js';
-import { createActivityEventBus } from '../../../runs/activity/bus.js';
-import { createActivityIngest } from '../../../runs/activity/ingest.js';
+import { createRunStore } from '../../runs/store/store.js';
+import { createActivityEventBus } from '../../runs/activity/bus.js';
+import { createActivityIngest } from '../../runs/activity/ingest.js';
 import {
   createByocActivityIngestHandler,
   decodePairingTicket,

@@ -1,7 +1,7 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
-import { rescheduleVisualEvidenceHeldRuns } from '../../persistence/run-store.js';
+import { rescheduleVisualEvidenceHeldRuns } from '../runs/store/store.js';
 import { createManagementSettings } from './settings.js';
 
 const owner = { id: 'owner' };

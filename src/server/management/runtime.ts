@@ -23,7 +23,7 @@ import { createConfiguredPortal } from '../identity/portal.js';
 import { createRunnerCopilotGrantStore } from '../slices/identity/runner-grants.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubDeviceFlow } from '../slices/identity/device-flow.js';
-import { rescheduleVisualEvidenceHeldRuns } from '../persistence/run-store.js';
+import { rescheduleVisualEvidenceHeldRuns } from '../slices/runs/store/store.js';
 import {
   assertInstanceOwner,
   assertManagementData,

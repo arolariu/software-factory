@@ -1,6 +1,6 @@
 import type { ApiDto, ApiSchemas, AuthorizationIntent } from '../../shared/api/schemas.js';
 import type { AttachmentMimeType, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
-import type { ActivityStreamMessage } from '../runs/activity/bus.js';
+import type { ActivityStreamMessage } from '../slices/runs/activity/bus.js';
 
 export interface RunActivityStreamHandle {
   initial: ApiDto<'runActivityEvent'>[];

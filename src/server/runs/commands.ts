@@ -3,23 +3,23 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import {
   RUN_SNAPSHOT_MAX_ACTIVITY,
   type RunBranchSnapshot,
-} from '../../shared/branch-metadata.js';
+} from '../../shared/slices/artifacts/branch-metadata.js';
 import type { Requester } from '../http/portal-modules.js';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure } from '../core/http/problems.js';
 import type { FactoryInstanceIdentity } from '../slices/settings/types.js';
-import type { RunEffects } from '../persistence/run-effects.js';
-import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persistence/run-store.js';
+import type { RunEffects } from '../slices/runs/store/run-effects.js';
+import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../slices/runs/store/store.js';
 import type { FileCommitProvenanceReason } from '../slices/artifacts/module.js';
-import type { ActivityIngestPort } from './activity/types.js';
-import type { RunCapabilities } from './capabilities.js';
-import { neutralizeGitHubText } from './instructions.js';
-import { compactRunBranchSnapshot } from './snapshot-codec.js';
+import type { ActivityIngestPort } from '../slices/runs/activity/types.js';
+import type { RunCapabilities } from '../slices/runs/capabilities.js';
+import { neutralizeGitHubText } from '../slices/runs/instructions/shared-instructions.js';
+import { compactRunBranchSnapshot } from '../slices/runs/snapshot-codec.js';
 import {
   deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, runActions, visualEvidencePrefix, visualEvidenceSubjectPrefix,
   type Availability,
-} from './states.js';
-import { runLimits, runStates, type PieceRecord, type RunRecord, type RunState } from './types.js';
-import { recordSessionFinished, recordSessionStarted } from '../telemetry/domain.js';
+} from '../slices/runs/states.js';
+import { runLimits, runStates, type PieceRecord, type RunRecord, type RunState } from '../slices/runs/types.js';
+import { recordSessionFinished, recordSessionStarted } from '../core/telemetry/domain.js';
 
 export interface RemoteRunSnapshot {
   snapshot: RunBranchSnapshot;

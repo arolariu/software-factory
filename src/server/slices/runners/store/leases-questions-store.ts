@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { redactSecrets } from '../../../runs/factory-managed/redact.js';
+import { redactSecrets } from '../../runs/runtimes/factory-managed/redact.js';
 import {
   GIT_SHA_HEX_PATTERN,
   LAPSE_WINDOW_MS,

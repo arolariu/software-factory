@@ -4,14 +4,14 @@ import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../shared/slices/artifacts/branch-metadata.js';
 import { TokenBrokerError } from '../slices/runners/module.js';
-import { ApiFailure } from '../http/problems.js';
+import { ApiFailure } from '../core/http/problems.js';
 import { createFactoryInstanceStore } from '../slices/settings/instance.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
-import { migrate } from '../persistence/migrations.js';
-import { createRunEffects } from '../persistence/run-effects.js';
-import { createRunStore } from '../persistence/run-store.js';
+import { migrate } from '../core/persistence/migrations.js';
+import { createRunEffects } from '../slices/runs/store/run-effects.js';
+import { createRunStore } from '../slices/runs/store/store.js';
 import {
   createArtifactBranchStore,
   createMetadataStore,
@@ -19,16 +19,16 @@ import {
   type ArtifactGitHubService,
   type PutMetadataBatchInput,
 } from '../slices/artifacts/module.js';
-import type { RunConnection } from './capabilities.js';
-import { reconcileDelayMs } from './effects-runner.js';
-import { pollMs } from './engine.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from './fake-ports.js';
-import { toPullRequestHostPort } from './factory-managed/host-port.js';
-import type { LocalSessionSupervisor } from './factory-managed/local-sessions.js';
-import type { GitWorkspacePort } from './factory-managed/workspace.js';
-import { marker } from './instructions.js';
+import type { RunConnection } from '../slices/runs/capabilities.js';
+import { reconcileDelayMs } from '../slices/runs/effects-runner.js';
+import { pollMs } from '../slices/runs/engine/engine.js';
+import { createFakePorts, fakeBaseMainSha, seedRun } from '../slices/runs/fake-ports.js';
+import { toPullRequestHostPort } from '../slices/runs/runtimes/factory-managed/host-port.js';
+import type { LocalSessionSupervisor } from '../slices/runs/runtimes/factory-managed/sessions/supervisor.js';
+import type { GitWorkspacePort } from '../slices/runs/runtimes/factory-managed/workspace/workspace.js';
+import { marker } from '../slices/runs/instructions/shared-instructions.js';
 import { createRuns } from './module.js';
-import { RunAccessLost, type LocalRunAccessPorts, type Plan } from './types.js';
+import { RunAccessLost, type LocalRunAccessPorts, type Plan } from '../slices/runs/types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -867,7 +867,7 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   vi.restoreAllMocks();
 });
 
-function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus }) {
+function syncFixture(extra?: { activityBus?: import('../slices/runs/activity/bus.js').ActivityEventBus }) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -2396,7 +2396,7 @@ it('exposes activity and activityStream on runs.port for both factory_managed an
   const ghStream = await runs.port.activityStream!(alice, ghRunId, { minLevel: 'info' });
   expect(ghStream.live).toBe(true);
   expect(ghStream.finalized).toBe(false);
-  const ghMessages: import('./activity/bus.js').ActivityStreamMessage[] = [];
+  const ghMessages: import('../slices/runs/activity/bus.js').ActivityStreamMessage[] = [];
   const unsubGh = ghStream.subscribe((msg) => ghMessages.push(msg));
   await runs.port.decide(alice, ghRunId, { requestId: 'req-reject-90', revision: 1, decision: 'reject' });
   unsubGh();
@@ -3083,13 +3083,13 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
 });
 
 it('releases activityBus subscription and clears buffered events when an activityStream closes before subscribe() runs', async () => {
-  const { createActivityEventBus } = await import('./activity/bus.js');
+  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
   const realBus = createActivityEventBus();
   const subscriptions: Array<{
     listenerSpy: ReturnType<typeof vi.fn>;
     unsubSpy: ReturnType<typeof vi.fn>;
   }> = [];
-  const trackedBus: import('./activity/bus.js').ActivityEventBus = {
+  const trackedBus: import('../slices/runs/activity/bus.js').ActivityEventBus = {
     publish: (event) => realBus.publish(event),
     notifyFinalized: (id, state) => realBus.notifyFinalized(id, state),
     subscribe: (id, listener) => {
@@ -3171,7 +3171,7 @@ it('releases activityBus subscription and clears buffered events when an activit
 });
 
 it('streams live hydrated snapshot updates and done on activityStream for non-terminal mirrored runs while keeping REST activity.live false', async () => {
-  const { createActivityEventBus } = await import('./activity/bus.js');
+  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
   const activityBus = createActivityEventBus();
   const { runs, store } = syncFixture({ activityBus });
   const mirroredId = 'mirrored-sse-run';
@@ -3212,7 +3212,7 @@ it('streams live hydrated snapshot updates and done on activityStream for non-te
   expect(stream.finalized).toBe(false);
   expect(stream.initial).toHaveLength(1);
 
-  const received: import('./activity/bus.js').ActivityStreamMessage[] = [];
+  const received: import('../slices/runs/activity/bus.js').ActivityStreamMessage[] = [];
   const unsub = stream.subscribe((msg) => received.push(msg));
 
   const hydrated = store.appendActivityEvent({
@@ -3239,7 +3239,7 @@ it('streams live hydrated snapshot updates and done on activityStream for non-te
 });
 
 it('defers BYOC session activity bus notifications until the shared SQLite transaction commits and suppresses them on rollback', async () => {
-  const { createActivityEventBus } = await import('./activity/bus.js');
+  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
   const { createByocLeaseStore } = await import('../slices/runners/leases.js');
   const activityBus = createActivityEventBus();
   const { db, runs, store } = syncFixture({ activityBus });

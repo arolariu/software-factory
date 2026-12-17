@@ -15,12 +15,12 @@ import { openCredentialVault } from '../slices/identity/credentials.js';
 import { createRegistry } from '../slices/identity/github-hosts.js';
 import { openManagementRuntime } from '../management/runtime.js';
 import type { TeamRunSettings } from '../slices/settings/types.js';
-import { createRunEffects } from '../persistence/run-effects.js';
-import { createRunStore } from '../persistence/run-store.js';
+import { createRunEffects } from '../slices/runs/store/run-effects.js';
+import { createRunStore } from '../slices/runs/store/store.js';
 import { createArtifactEffectStore } from '../slices/artifacts/module.js';
 import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
 import { getBranchMetadataSchemaArtifacts } from '../../shared/branch-metadata.js';
-import type { Plan } from '../runs/types.js';
+import type { Plan } from '../slices/runs/types.js';
 import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,

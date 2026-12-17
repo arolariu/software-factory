@@ -14,9 +14,9 @@ import { buildApp } from '../build-app.js';
 import { DraftExecutionError, DraftResponseError } from '../slices/issues/module.js';
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
-import { createRunStore } from '../persistence/run-store.js';
-import type { ActivityStreamMessage } from '../runs/activity/bus.js';
-import { seedRun } from '../runs/fake-ports.js';
+import { createRunStore } from '../slices/runs/store/store.js';
+import type { ActivityStreamMessage } from '../slices/runs/activity/bus.js';
+import { seedRun } from '../slices/runs/fake-ports.js';
 import { createRuns } from '../runs/module.js';
 import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { ApiFailure } from './problems.js';
@@ -1580,7 +1580,7 @@ it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover wi
 });
 
 it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream with filters, Last-Event-ID resume, dedup, finalization & shutdown, and retires /console with 404', async () => {
-  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
   const bus = createActivityEventBus();
   const base = runFixtures();
   const sampleEvent = {
@@ -1972,7 +1972,7 @@ it('serves POST /api/runs/:id/questions/:questionId/answer with owner auth, Orig
 });
 
 it('disposes live SSE activityStream and releases activityBus when client disconnects or logs out mid-replay before subscribe() runs', async () => {
-  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
   const bus = createActivityEventBus();
   const base = runFixtures();
   const largePayload = 'z'.repeat(64 * 1024);
@@ -1995,7 +1995,7 @@ it('disposes live SSE activityStream and releases activityBus when client discon
   interface TrackedHandle {
     handle: import('./portal-modules.js').RunActivityStreamHandle;
     replayStarted: Promise<void>;
-    buffered: import('../runs/activity/bus.js').ActivityStreamMessage[];
+    buffered: import('../slices/runs/activity/bus.js').ActivityStreamMessage[];
     busListenerSpy: ReturnType<typeof vi.fn>;
     unsubBusSpy: ReturnType<typeof vi.fn>;
     subscribeSpy: ReturnType<typeof vi.fn>;
@@ -2003,12 +2003,12 @@ it('disposes live SSE activityStream and releases activityBus when client discon
   }
 
   const makeBackpressuredLiveHandle = (runId: string): TrackedHandle => {
-    const buffered: import('../runs/activity/bus.js').ActivityStreamMessage[] = [];
+    const buffered: import('../slices/runs/activity/bus.js').ActivityStreamMessage[] = [];
     let released = false;
     let markReplayStarted!: () => void;
     const replayStarted = new Promise<void>((resolve) => { markReplayStarted = resolve; });
 
-    const busListenerSpy = vi.fn((msg: import('../runs/activity/bus.js').ActivityStreamMessage) => {
+    const busListenerSpy = vi.fn((msg: import('../slices/runs/activity/bus.js').ActivityStreamMessage) => {
       if (released) return;
       buffered.push(msg);
     });
@@ -2141,7 +2141,7 @@ it('emits sse.activity.stream span events and tracks factory.sse.streams.active 
     instrumentations: [],
   });
 
-  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
   const bus = createActivityEventBus();
   const base = runFixtures();
   const activityStream = vi.fn(
