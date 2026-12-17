@@ -1132,8 +1132,10 @@ src/web/slices/skills/**
 !src/web/slices/skills/inspection.ts
 !src/web/slices/skills/SkillDetail.svelte
 !src/web/slices/skills/SkillEditor.svelte
+!src/web/slices/skills/SkillsCatalogAndCreate.test.ts
 !src/web/slices/skills/SkillsPage.svelte
-!src/web/slices/skills/SkillsPage.test.ts
+!src/web/slices/skills/SkillsVersionsAndBundle.test.ts
+!src/web/slices/skills/skills-page.test-helper.ts
 !src/web/slices/skills/components/
 src/web/slices/skills/components/**
 !src/web/slices/skills/components/SkillFileBrowser.svelte
