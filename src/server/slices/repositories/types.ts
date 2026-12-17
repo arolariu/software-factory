@@ -23,6 +23,7 @@ export type BoundRepositoryAccess = RepositoryAccess | (Omit<RepositoryAccess, '
   grantId: null;
   identityId: string;
   targetBranch: string;
+  runModes: readonly ['factory_managed'];
 });
 
 /** Normalized work-item snapshot row returned by repository providers. */

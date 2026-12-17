@@ -39,6 +39,7 @@ export type LocalPull = Static<typeof LocalPull>;
 
 const recordPaths = [
   /^(?:manifest|local\/counters)\.json$/,
+  /^local\/branches\/[a-zA-Z0-9_-]{1,128}\.json$/,
   /^(?:work-items|pull-requests)\/[1-9]\d{0,15}\.json$/,
   /^comments\/[1-9]\d{0,15}\/[1-9]\d{0,15}\.json$/,
   /^runs\/[a-zA-Z0-9_-]{1,128}\.json$/,

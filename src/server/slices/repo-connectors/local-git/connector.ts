@@ -18,6 +18,8 @@ import { createTracker, initialRecords, readRecord, trackerPaths } from './track
 import { localWorkItems } from './work-items.js';
 import { createLocalMedia } from './media.js';
 import { createLocalSource } from './source.js';
+import { createLocalRunHost } from './pulls.js';
+import type { RunRecord } from '../../runs/types.js';
 
 interface ConnectionRow {
   id: string;
@@ -52,6 +54,7 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     if (!row) return undefined;
     return {
       ...row, provider: 'local_git' as const, grantId: null, scope: row.repositoryId,
+      runModes: ['factory_managed'] as const,
       target: { host: 'local', scope: row.alias, project: null, name: row.name },
     };
   }
@@ -181,7 +184,18 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return createLocalSource(binding).documentation(sha, signal);
   }
 
-  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems, media, image, documentation };
+  async function runHost(requester: Requester, id: string, run?: RunRecord) {
+    const binding = await verify(id, requester);
+    const row = resolve(id, requester);
+    if (!row || (run && (run.connectionGeneration !== row.generation || run.repoId !== row.repoId ||
+      run.identityId !== row.identityId || run.providerRepoId !== row.repositoryId ||
+      run.defaultBranch !== binding.targetBranch || !row.runModes.some((mode) => mode === run.workMode)))) {
+      throw new ApiFailure('ACCESS_DENIED');
+    }
+    return createLocalRunHost(binding, tracker(binding), workItems(id, requester), row.alias, row.subject, run);
+  }
+
+  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems, media, image, documentation, runHost };
 }
 
 export type LocalGitConnector = ReturnType<typeof createLocalGitConnector>;

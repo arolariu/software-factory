@@ -105,7 +105,7 @@ function planView(
   }));
   const paths = documentPaths(run.parentIssueNumber);
   const documents =
-    headSha === null
+    headSha === null || run.issueUrl.startsWith('/')
       ? null
       : {
           headSha,

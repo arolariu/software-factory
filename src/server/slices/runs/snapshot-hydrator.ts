@@ -874,6 +874,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     requesterId: string;
     onSteppedDown?: (runId: string) => void;
   }): HydrateRunBlobResult {
+    if (input.connection.grantId === null) return 'invalid';
     return hydrateRunSnapshot({
       snapshot: input.snapshot,
       blobSha: input.blobSha,

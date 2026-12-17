@@ -36,6 +36,9 @@ import {
   classifyFrontendWorkItem,
 } from './instructions/visual-evidence-policy.js';
 import { createRunPullReads } from './pull-reads.js';
+import type { LocalGitConnector } from '../repo-connectors/module.js';
+export { documentPaths } from './runtimes/github-managed/documents.js';
+export { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
 export { fileIdFor, maxLiveFiles, previewBytes, reviewedFile } from './pull-file.js';
 export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
 import { createRunReads } from './reads.js';
@@ -111,6 +114,7 @@ const NO_DEFAULTS: RunDefaultsDto = {
 /** Dependencies required to compose the `runs` vertical slice module via {@link createRuns}. */
 export interface CreateRunsDeps {
   db: SQLite.Database;
+  localGit?: LocalGitConnector | undefined;
   options: RunsOptions;
   fetcher: typeof fetch;
   cursorKey: Uint8Array;
@@ -151,7 +155,7 @@ export function createRuns(deps: CreateRunsDeps) {
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
-  const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
+  const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher, localGit: deps.localGit });
   const requestKey = createHmac('sha256', cursorKey).update(RUN_REQUEST_KEY_DOMAIN).digest();
   const activityBus = deps.activityBus ?? createActivityEventBus();
   const activityIngest = createActivityIngest({ store, bus: activityBus, now });
@@ -200,7 +204,7 @@ export function createRuns(deps: CreateRunsDeps) {
       recordRunTerminal(run.state, run.workMode);
       byocDeps?.mcpGateway?.()?.closeForRun(runId);
     }
-    if (run.workMode === 'byoc') return;
+    if (run.workMode === 'byoc' || deps.localGit?.resolve(run.connectionId, { id: run.requesterId })) return;
     const needsBump =
       !change.initial && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
     const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
@@ -280,7 +284,7 @@ export function createRuns(deps: CreateRunsDeps) {
       if (run.syncMode !== 'owned' || !metadataSync) return;
       const requester: Requester = { id: run.requesterId };
       const connection = identity.repositoryContext(run.connectionId, requester);
-      if (!connection) return;
+      if (!connection || connection.grantId === null) return;
       metadataSync.recordCreatedWorkItem(requester, connection, {
         workItemKey: issue.workItemKey,
         issueUrl: issue.issueUrl,

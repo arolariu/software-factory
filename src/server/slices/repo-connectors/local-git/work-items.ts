@@ -117,6 +117,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
   return {
     create,
     read,
+    row,
     update: (key: string, input: UpdateIssueDto) =>
       change(key, input.requestId, input.expectedRevision, { kind: 'update', changes: input.changes }),
     close: (key: string, revision: string, requestId: string) => change(key, requestId, revision, { kind: 'close' }),

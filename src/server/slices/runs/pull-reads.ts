@@ -109,7 +109,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
       connection.repoId !== run.repoId ||
       connection.identityId !== run.identityId ||
       connection.repositoryId !== run.providerRepoId ||
-      connection.provider !== 'github'
+      (connection.grantId !== null && connection.provider !== 'github')
     ) {
       throw new ApiFailure('NOT_FOUND');
     }

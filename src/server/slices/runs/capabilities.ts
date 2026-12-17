@@ -7,7 +7,7 @@ import type {
   StartRunDto,
 } from '../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { RepositoryAccess } from '../repositories/types.js';
+import type { BoundRepositoryAccess as RepositoryAccess } from '../repositories/types.js';
 import type { ByocRunOptionRunner } from '../runners/module.js';
 import type { TeamRunSettings } from '../settings/types.js';
 import { marker } from './instructions/shared-instructions.js';
@@ -64,6 +64,10 @@ const unavailable = (reasonCode: string): Availability => ({ available: false, r
 const granted = (permissions: Readonly<Record<string, string>>, name: string, level: 'read' | 'write') =>
   permissions[name] === 'write' || permissions[name] === level;
 const onGitHubCom = (connection: RepositoryAccess) => connection.provider === 'github' && connection.target.host === 'github.com';
+function supportedModes(connection: RunConnection): readonly WorkMode[] {
+  if ('runModes' in connection) return connection.runModes;
+  return onGitHubCom(connection) ? workModes : [];
+}
 const issueNumber = /^[1-9][0-9]*$/;
 const loadoutRoles = ['planner', 'implementer', 'reviewer'] as const;
 
@@ -206,6 +210,13 @@ export function createRunCapabilities(deps: CapabilityDeps) {
   }
 
   async function probe(requester: Requester, connection: RunConnection, accountId: string, githubManaged: boolean): Promise<Probe> {
+    if (connection.grantId === null) {
+      const ports = await open(requester, connection.id, accountId);
+      const start = typeof ports === 'string' ? ports :
+        !(await ports.github.repository()).canPush ? 'WRITE_ACCESS_REQUIRED' :
+          (await probeGit()).available ? null : 'GIT_UNAVAILABLE';
+      return { start, githubManaged: 'PLATFORM_UNSUPPORTED', factoryManaged: start };
+    }
     const key = JSON.stringify([requester.id, connection.id, connection.generation, accountId, githubManaged]);
     const at = now();
     const cached = probes.get(key);
@@ -237,7 +248,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (mode === 'off') return { accountId: null, reason: 'RUNS_DISABLED' };
     const connection = deps.connection(requester, connectionId);
     if (!connection) throw new ApiFailure('NOT_FOUND');
-    if (!onGitHubCom(connection)) return { accountId: null, reason: 'NOT_GITHUB_COM' };
+    if (!supportedModes(connection).length) return { accountId: null, reason: 'NOT_GITHUB_COM' };
     const access = deps.access(connectionId, requester);
     if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
     if (access === 'unverified') throw new ApiFailure('ACCESS_UNVERIFIED');
@@ -248,7 +259,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
     const found = await probe(requester, connection, account.id, mode === 'all' && probeGithubManaged);
     if (found.start !== null) return { accountId: account.id, reason: found.start };
-    const byocStatus = mode === 'all'
+    const byocStatus = !supportedModes(connection).includes('byoc') ? { reason: 'PLATFORM_UNSUPPORTED', runners: [] } : mode === 'all'
       ? evaluateByoc(requester, deps.byocRunners, deps.previewLoadouts)
       : { reason: 'MODE_DISABLED', runners: [] };
     return {
@@ -258,9 +269,9 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     };
   }
 
-  function present({ accountId, githubManaged, factoryManaged, byoc, byocRunners, models, saved }: Offer): Options {
+  function present({ connection, accountId, githubManaged, factoryManaged, byoc, byocRunners, models, saved }: Offer): Options {
     const items = (models ?? []).map(({ id, name, supportedEfforts }) => ({
-      id, name, family: modelFamily(id), supportedEfforts, workModes: [...workModes],
+      id, name, family: modelFamily(id), supportedEfforts, workModes: [...supportedModes(connection)],
     }));
     const modes = {
       github_managed: githubManaged === null ? available : unavailable(githubManaged),
@@ -395,7 +406,9 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       const { mode } = deps.settings();
       if (mode === 'off' || ((workMode === 'github_managed' || workMode === 'byoc') && mode !== 'all')) return false;
       const connection = deps.connection(requester, connectionId);
-      return connection !== undefined && onGitHubCom(connection);
+      if (!connection) return false;
+      const supported = supportedModes(connection);
+      return workMode === undefined ? supported.length > 0 : supported.includes(workMode);
     },
   };
 }

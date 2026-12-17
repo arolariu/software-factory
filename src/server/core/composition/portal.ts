@@ -44,6 +44,7 @@ import {
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import { createTasksModule } from '../../slices/tasks/module.js';
 import { ApiFailure } from '../http/problems.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import {
   CREDENTIAL_VAULT_FILENAME,
@@ -332,12 +333,23 @@ export function createConfiguredPortal(
       options: runs,
       fetcher: request,
       cursorKey,
-      identity,
+      localGit,
+      identity: { ...identity, repositoryContext: resolveRepository, readGrant: repositoryAccess, connections: listRepositories },
       instance: factoryInstance,
       artifacts: artifactGitHub,
       metadata: metadataStore,
       metadataSync,
-      verifyOwnershipBeforeWrite: workers.verifyOwnershipBeforeWrite,
+      async verifyOwnershipBeforeWrite(run, signal) {
+        const requester = { id: run.requesterId };
+        if (!localGit?.resolve(run.connectionId, requester)) return workers.verifyOwnershipBeforeWrite(run, signal);
+        try {
+          await localGit.verify(run.connectionId, requester);
+          return 'owned';
+        } catch (error) {
+          recordSafeFailure(error, 'warn', { 'error.code': 'LOCAL_GIT_OWNERSHIP_UNVERIFIED' });
+          return 'unverified';
+        }
+      },
       ...(catalog && { catalog }),
       ...(runs.workspacesRoot && { workspacesRoot: runs.workspacesRoot }),
       visualUploader: artifactsModule.visualUploader,
@@ -347,8 +359,8 @@ export function createConfiguredPortal(
     ? createInsightsModule({
         source: teamRuns.insightsSource,
         cursorKey,
-        access: identity.readGrant,
-        connections: identity.connections,
+        access: repositoryAccess,
+        connections: listRepositories,
       })
     : undefined;
 

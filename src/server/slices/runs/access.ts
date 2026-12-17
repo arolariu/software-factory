@@ -1,5 +1,7 @@
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
+import type { LocalGitConnector } from '../repo-connectors/module.js';
+import { ABSENT_TASKS } from './engine/reconcile.js';
 import type { RunConnection } from './capabilities.js';
 import type { GitAuth } from './runtimes/factory-managed/git-exec.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
@@ -36,15 +38,25 @@ async function token(read: () => Promise<string>): Promise<string> {
 }
 
 /** Opens repository, agent-task, and local/BYOC ports bound to the run's identity and generation. */
-export function createRunAccess(deps: { identity: AccessIdentity; fetcher: typeof fetch }): RunAccessService {
+export function createRunAccess(deps: {
+  identity: AccessIdentity;
+  fetcher: typeof fetch;
+  localGit?: LocalGitConnector | undefined;
+}): RunAccessService {
   const { identity, fetcher } = deps;
+
+  async function localHost(requester: Requester, id: string, run?: RunRecord) {
+    if (!deps.localGit) throw new RunAccessLost('TARGET_GONE');
+    return deps.localGit.runHost(requester, id, run);
+  }
 
   // The connection, while it reaches its repository (the run's, given its GitHub ID) on github.com under a grant that isn't
   // denied.
   function connected(requester: Requester, connectionId: string, providerRepoId?: string): RunConnection {
     const connection = identity.repositoryContext(connectionId, requester);
     if (!connection) throw new RunAccessLost('CONNECTION_REMOVED');
-    if (!onGitHubCom(connection) || connection.repositoryId !== (providerRepoId ?? connection.repositoryId)) {
+    if ((!onGitHubCom(connection) && connection.grantId !== null) ||
+      connection.repositoryId !== (providerRepoId ?? connection.repositoryId)) {
       throw new RunAccessLost('TARGET_GONE');
     }
     if (identity.readGrant(connectionId, requester) === 'denied') throw new RunAccessLost('ACCESS_LOST');
@@ -60,6 +72,11 @@ export function createRunAccess(deps: { identity: AccessIdentity; fetcher: typeo
   }
 
   async function ports(requester: Requester, connection: RunConnection, accountId: string, repository: Repository): Promise<RunPorts> {
+    if (connection.grantId === null) {
+      if (!identity.copilotLaunchAccount(requester, accountId)) throw new RunAccessLost('REAUTH_REQUIRED');
+      const { host } = await localHost(requester, connection.id);
+      return { github: host, tasks: ABSENT_TASKS };
+    }
     if (identity.copilotLaunchAccount(requester, accountId)?.identityId !== connection.identityId) {
       throw new RunAccessLost('ACCOUNT_CHANGED');
     }
@@ -85,6 +102,7 @@ export function createRunAccess(deps: { identity: AccessIdentity; fetcher: typeo
     async openRepository(run) {
       const requester = { id: run.requesterId };
       const connection = verifyRunConnection(requester, run);
+      if (connection.grantId === null) return (await localHost(requester, connection.id, run)).host;
       const repositoryToken = await token(async () => (await identity.readTokens(connection.grantId, requester)).accessToken);
       return createGitHubPort({
         rest: createGitHubRest({ token: repositoryToken, fetcher }),
@@ -94,6 +112,24 @@ export function createRunAccess(deps: { identity: AccessIdentity; fetcher: typeo
     async openLocal(run): Promise<LocalRunAccessPorts> {
       const requester = { id: run.requesterId };
       const connection = verifyRunConnection(requester, run);
+      if (connection.grantId === null) {
+        const { host, transport } = await localHost(requester, connection.id, run);
+        if (!transport) throw new RunAccessLost('TARGET_GONE');
+        const copilotToken = async () => {
+          verifyRunConnection(requester, run);
+          if (!identity.copilotLaunchAccount(requester, run.copilotAccountId)) throw new RunAccessLost('REAUTH_REQUIRED');
+          return token(() => identity.readCopilotToken(run.copilotAccountId, requester));
+        };
+        await copilotToken();
+        return {
+          host: toPullRequestHostPort(host), github: host, remoteUrl: null, copilotToken,
+          gitAuth: async () => {
+            verifyRunConnection(requester, run);
+            return transport;
+          },
+          author: { name: 'Software Factory', email: 'factory@localhost.invalid' },
+        };
+      }
       if (identity.copilotLaunchAccount(requester, run.copilotAccountId)?.identityId !== connection.identityId) {
         throw new RunAccessLost('ACCOUNT_CHANGED');
       }
@@ -105,6 +141,7 @@ export function createRunAccess(deps: { identity: AccessIdentity; fetcher: typeo
       });
       const gitAuth = async (): Promise<GitAuth> => {
         const latest = verifyRunConnection(requester, run);
+        if (latest.grantId === null) throw new RunAccessLost('ACCOUNT_CHANGED');
         const accessToken = await token(async () => (await identity.readTokens(latest.grantId, requester)).accessToken);
         return { username: 'x-access-token', token: accessToken };
       };

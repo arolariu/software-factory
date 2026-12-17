@@ -1,5 +1,6 @@
 import Type, { type Static } from 'typebox';
 import { ANALYTICS_TIME_WINDOW_IDS } from '../insights/constants.js';
+import { localIssueLink, localReviewLink } from '../repo-connectors/local-git.js';
 import {
   at,
   availability,
@@ -56,7 +57,9 @@ const text = Type.String();
 const nonempty = Type.String({ minLength: 1 });
 const count = Type.Integer({ minimum: 0 });
 const credits = Type.Number({ minimum: 0 });
-const provider = names('github', 'azure_devops');
+const provider = names('github', 'azure_devops', 'local_git');
+const issueLocation = Type.Union([url, localIssueLink]);
+const reviewLocation = Type.Union([url, localReviewLink]);
 const workMode = names(...RUN_WORK_MODES);
 const uuid = Type.String({ pattern: UUID_PATTERN });
 const runState = names(...RUN_STATES);
@@ -157,7 +160,7 @@ const pendingItem = object({
   pieceOrdinal: nullable(count),
   since: at,
   actionLabel: nonempty,
-  externalUrl: nullable(url),
+  externalUrl: nullable(Type.Union([url, localIssueLink, localReviewLink])),
 });
 
 const conflictStage = object({
@@ -217,7 +220,7 @@ export const RunRowSchema = object({
   runId: id,
   workItemKey: id,
   title: text,
-  issueUrl: url,
+  issueUrl: issueLocation,
   state: runState,
   workMode,
   pieceCounts,
@@ -236,14 +239,14 @@ export const ControlRoomRunSchema = object({
   repoName: nonempty,
   workItemKey: id,
   title: text,
-  issueUrl: url,
+  issueUrl: issueLocation,
   state: runState,
   workMode,
   stage: runStage,
   conflictStage: Type.Optional(nullable(conflictStage)),
   attention: nullable(object({ code: reasonCode, note: nullable(text) })),
   pendingItems: Type.Array(pendingItem),
-  pull: nullable(object({ number: count, url, status: pullState })),
+  pull: nullable(object({ number: count, url: reviewLocation, status: pullState })),
   pieces: Type.Array(
     object({
       id,
@@ -464,7 +467,7 @@ export const RunDetailResponse = object({
   duplicateCollisionRunId: Type.Optional(nullable(id)),
   duplicateCollisionSyncMode: Type.Optional(nullable(names(...RUN_SYNC_MODES))),
   conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: RUN_CONFLICT_ATTEMPTS_MAX_ITEMS })),
-  pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
+  pull: nullable(object({ number: count, url: reviewLocation, draft: Type.Optional(Type.Boolean()) })),
   meta: Type.Optional(
     object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at }),
   ),
@@ -487,8 +490,8 @@ export const RunDetailResponse = object({
       blocker: nullable(pieceBlocker),
       dependsOn: Type.Array(id),
       label: nullable(text),
-      issue: nullable(object({ number: count, url })),
-      pr: nullable(object({ number: count, url, headSha: nonempty })),
+      issue: nullable(object({ number: count, url: issueLocation })),
+      pr: nullable(object({ number: count, url: reviewLocation, headSha: nonempty })),
       checks: nullable(checkState),
       checkCounts: nullable(object({ passed: count, total: count })),
       round: count,
@@ -509,7 +512,7 @@ export const RunDetailResponse = object({
       ),
       blockerNote: nullable(text),
       note: nullable(text),
-      previousPrs: Type.Array(object({ number: count, url })),
+      previousPrs: Type.Array(object({ number: count, url: reviewLocation })),
       actions: object({
         retryPiece: availability,
         retryReview: availability,
@@ -722,7 +725,7 @@ export const RunPullResponse = object({
   pull: nullable(
     object({
       number: count,
-      url,
+      url: reviewLocation,
       title: text,
       state: names('open', 'closed'),
       draft: Type.Boolean(),

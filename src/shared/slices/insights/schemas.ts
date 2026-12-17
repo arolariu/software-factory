@@ -10,6 +10,7 @@ import {
   urlSchema as url,
 } from '../../core/schemas.js';
 import { RUN_STATES, RUN_WORK_MODES } from '../runs/constants.js';
+import { localIssueLink } from '../repo-connectors/local-git.js';
 import { WithheldRepositorySchema } from '../tasks/schemas.js';
 import {
   ANALYTICS_TIME_WINDOW_IDS,
@@ -25,7 +26,7 @@ const text = Type.String();
 const nonempty = Type.String({ minLength: 1 });
 const count = Type.Integer({ minimum: 0 });
 const credits = Type.Number({ minimum: 0 });
-const provider = names('github', 'azure_devops');
+const provider = names('github', 'azure_devops', 'local_git');
 const workMode = names(...RUN_WORK_MODES);
 const runState = names(...RUN_STATES);
 const insightsTimeRange = names(...ANALYTICS_TIME_WINDOW_IDS);
@@ -154,7 +155,7 @@ const insightsTopRun = object({
   repoName: nonempty,
   workItemKey: id,
   title: text,
-  issueUrl: url,
+  issueUrl: Type.Union([url, localIssueLink]),
   state: runState,
   workMode,
   credits: nullable(credits),
@@ -184,7 +185,7 @@ export const InsightsRunSchema = object({
   repoName: nonempty,
   workItemKey: id,
   title: text,
-  issueUrl: url,
+  issueUrl: Type.Union([url, localIssueLink]),
   state: runState,
   credits: nullable(credits),
   premiumRequests: nullable(credits),
