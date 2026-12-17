@@ -1,7 +1,7 @@
 # Fast Tooling Pipeline: TypeScript 7, Build, Unit/UI Tests, and E2E Proofs
 
 **Date:** 2026-12-17  
-**Status:** Draft (pending owner approval)  
+**Status:** Approved (2026-12-17)  
 **Relates to:** ADRs [`0000`](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md), [`0002`](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md), [`0003`](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md), [`0004`](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md), [`0011`](../../adr/0011-one-owner-per-factory-and-every-capability-on.md), [`0024`](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), [`0031`](../../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md), [`0032`](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)
 
 ---
