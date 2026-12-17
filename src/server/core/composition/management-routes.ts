@@ -5,6 +5,7 @@ import { registerLoadoutRoutes } from '../../slices/loadouts/routes.js';
 import { registerMcpServerRoutes } from '../../slices/mcp-servers/routes.js';
 import { registerPluginRoutes } from '../../slices/plugins/routes.js';
 import { registerRunnersRoutes } from '../../slices/runners/routes.js';
+import { registerLocalGitRoutes } from '../../slices/repo-connectors/routes.js';
 import { registerSettingsRoutes } from '../../slices/settings/routes.js';
 import { registerSkillRoutes } from '../../slices/skills/routes.js';
 import { createSessionGuards } from '../http/guards.js';
@@ -55,6 +56,11 @@ export function registerManagementRoutes(
   if (management.stores) {
     const { assertOwner, skills, agents, servers, plugins, loadouts, listTools } =
       management.stores;
+    if (management.localSelections) {
+      registerLocalGitRoutes(app, {
+        guards, assertOwner, selections: management.localSelections, native: management.nativeSetup === true,
+      });
+    }
     registerSkillRoutes(app, {
       skills,
       guards,

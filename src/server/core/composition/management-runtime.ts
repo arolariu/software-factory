@@ -15,6 +15,7 @@ import { createMcpGateway, type McpGateway } from '../../slices/mcp-gateway/modu
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
 import { createPluginsModule } from '../../slices/plugins/module.js';
 import { defaultRepositoryAutoSyncPolicy } from '../../slices/repositories/module.js';
+import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import {
   createRunnersModule,
   parseAdvertiseAddresses,
@@ -309,6 +310,7 @@ export function openManagementRuntime(
       setup,
       authorization,
       portal: configured?.portal,
+      localSelections: configured && createLocalSelections(db, dataDir),
       settings,
       stores,
       generateSkill,

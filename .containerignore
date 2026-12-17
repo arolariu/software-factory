@@ -360,8 +360,12 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/git.ts
 !src/server/slices/repo-connectors/local-git/repository.test.ts
 !src/server/slices/repo-connectors/local-git/repository.ts
+!src/server/slices/repo-connectors/local-git/selection.ts
 !src/server/slices/repo-connectors/local-git/store.test.ts
 !src/server/slices/repo-connectors/local-git/store.ts
+!src/server/slices/repo-connectors/module.ts
+!src/server/slices/repo-connectors/routes.ts
+!src/server/slices/repo-connectors/routes.test.ts
 !src/server/slices/repositories/
 src/server/slices/repositories/**
 !src/server/slices/repositories/access-checks.test.ts
@@ -795,6 +799,7 @@ src/shared/slices/pull-requests/**
 !src/shared/slices/repo-connectors/
 src/shared/slices/repo-connectors/**
 !src/shared/slices/repo-connectors/constants.ts
+!src/shared/slices/repo-connectors/local-git.ts
 !src/shared/slices/repo-connectors/schemas.test.ts
 !src/shared/slices/repo-connectors/schemas.ts
 !src/shared/slices/repo-connectors/url-parser.test.ts

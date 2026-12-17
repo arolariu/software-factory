@@ -17,6 +17,7 @@ import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
 import type { IssueRoutesPort } from '../../slices/issues/routes.js';
 import type { createJobsModule } from '../../slices/jobs/module.js';
 import type { JobRoutesPort } from '../../slices/jobs/routes.js';
+import type { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import type { LoadoutStore, RunLoadoutStore } from '../../slices/loadouts/module.js';
 import type { McpServerStore } from '../../slices/mcp-servers/module.js';
 import type { PluginStore } from '../../slices/plugins/module.js';
@@ -124,6 +125,7 @@ export interface ManagementOptions {
 
 /** Management HTTP route dependencies wired into `buildApp` and `registerManagementRoutes`. */
 export interface ManagementRoutes {
+  readonly localSelections?: ReturnType<typeof createLocalSelections> | undefined;
   readonly origin: string;
   readonly setup: SetupStore;
   readonly authorization?: AuthorizationService | undefined;

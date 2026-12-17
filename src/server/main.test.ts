@@ -367,6 +367,8 @@ it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-inte
   };
   try {
     await expectFailureCode({ FACTORY_DATA_DIR: dataDir }, args, 'SETUP_TERMINAL_REQUIRED');
+    await expectFailureCode({ FACTORY_DATA_DIR: join(artifactDir, 'build.json') },
+      ['node', 'factory', 'register-local-repo'], 'LOCAL_GIT_TERMINAL_REQUIRED');
     await expectFailureCode({ FACTORY_DATA_DIR: dataDir, FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, 'LEGACY_IDENTITY_UNSUPPORTED');
     await expectFailureCode({
       FACTORY_DATA_DIR: dataDir, FACTORY_PUBLIC_ORIGIN: 'http://factory.example',
