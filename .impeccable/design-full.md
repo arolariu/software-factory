@@ -234,7 +234,7 @@ The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail with a flexible
 
 In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the three reporting panels below. The [Runs stage map](surfaces/src-web-slices-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
 
-Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. The [pull request query bar](surfaces/src-web-slices-pull-requests-pullrequestspage-svelte.md) leaves room for at least 18 ordinary rows at 1080 × 720 and 24 at 1440 × 900. Wrap longer titles rather than clipping the action.
+Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. Under the [pull request query bar](surfaces/src-web-slices-pull-requests-pullrequestspage-svelte.md), target at least 18 complete **single-line** rows at 1080 × 720 and 24 at 1440 × 900. Longer titles and [calendar dates](../src/web/shell/ui/when.ts) can wrap and reduce the visible count. Keep the action accessible without scrolling sideways.
 
 [Settings](surfaces/src-web-slices-settings-settingspage-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub, Factory and BYOC within Managed Runtimes.
 
