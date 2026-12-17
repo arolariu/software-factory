@@ -9,17 +9,118 @@ version: 1
 claimedByInstanceId: inst-ac77693e
 leaseExpiresAt: 2026-12-17T09:45:06.639Z
 startedAt: 2026-12-17T09:00:06.639Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-17T09:00:49.837Z
+durationSec: 43
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 12.3122
+outcome: needs_decision
+summary: "Two work items for @​arolariu: diagnose recurring Desktop and BYOC Runner CI failures, and check whether agent
+  and plugin editors can share a draft-recovery decision. The CI failures are confirmed; code duplication is not. No
+  source checkout was available for a project-by-project audit."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (6e71414): 13 open PRs, 19 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 4d39e3075cdab5b7b578db0f3bf6427e156174378451ff5a43fb2f55f9731ff5
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2026-12-17
+
+
+    **Prioritize CI diagnosis.** Desktop and BYOC Runner both failed at the reported `main` head, `6e714148eeeb`, and at
+    two earlier revisions. The failures predate the latest merge; their timing alone does not establish a shared cause.
+
+
+    | Area | Bucket | Evidence and recommendation |
+
+    | --- | --- | --- |
+
+    | Desktop and BYOC Runner | CI reliability | The snapshot lists 10 Desktop failures and 5 BYOC Runner failures.
+    Compare the first failing step in each
+    [Desktop](https://github.com/arolariu/software-factory/actions/runs/49757975632) and [BYOC
+    Runner](https://github.com/arolariu/software-factory/actions/runs/49757975826) run at head before changing either
+    workflow. |
+
+    | Web portal: agent and plugin editors | Refactoring candidate | `a3ea155ced79` addresses parked agent edits against
+    newer versions; `befda344d471` compares parked plugin drafts with the latest tree. Inspect how each decides whether
+    the saved edit still matches its source. Share that decision only if the rules match; leave editor-specific recovery
+    behavior intact. |
+
+
+    **Scope:** Only repository metadata was available. I could not pull `main`, inventory the projects, inspect source
+    or read workflow logs. These are draft proposals, not filed or assigned issues. The editor proposal excludes
+    new-issue draft persistence, already tracked by #132 and PR #136.
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Identify and fix the recurring Desktop and BYOC Runner workflow failures
+    summary: Both workflows failed at three of the same revisions. Compare the first actionable errors to determine whether
+      one fix or two are needed.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      At `6e714148eeeb`, [Desktop](https://github.com/arolariu/software-factory/actions/runs/49757975632) and [BYOC
+      Runner](https://github.com/arolariu/software-factory/actions/runs/49757975826) both failed. The same pair failed
+      at `2acbd1c1b03c` and `ae856df5cc5a`, before PR #150 merged. A shared revision is not evidence of a shared defect.
+
+
+      **Acceptance criteria**
+
+      - Identify the first actionable error for each workflow at head, with a link to the failing step. Compare it with
+      an earlier failure of the same workflow to establish whether it recurs.
+
+      - If both fail on the same prerequisite, fix it once. If the causes differ, track the fixes separately rather than
+      consolidating workflow logic.
+
+      - Link a successful run of each affected workflow on its corrected revision, with the previously failing step
+      still enabled.
+    labels:
+      - bug
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-2
+    kind: issue
+    title: Compare parked-draft recovery in the agent and plugin editors before extracting shared logic
+    summary: Determine whether both editors use the same rule to decide if a parked edit still matches its source. Extract
+      only a confirmed common decision, not a shared storage or UI layer.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      Agent draft recovery changed in `a3ea155ced79`; plugin draft comparison changed in `befda344d471`. Both concern
+      reopening an edit after its source may have changed, but a versioned agent and a plugin tree may require different
+      comparisons.
+
+
+      **Acceptance criteria**
+
+      - Trace both recovery paths on current `main`. Cite the functions involved and record what each editor does when
+      the source is unchanged versus changed since the draft was parked.
+
+      - If the same decision is implemented twice, extract that decision and preserve each editor's source lookup,
+      storage and user prompts. Cover both unchanged-source and changed-source outcomes so the refactor cannot silently
+      overwrite a newer edit.
+
+      - If the decisions differ or already use a common helper, document that finding and close without adding an
+      abstraction.
+
+
+      New-issue persistence and its resume dialog remain in #132 / PR #136.
+    labels:
+      - frontend
+      - enhancement
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
