@@ -4,34 +4,46 @@ import {
   backendTelemetry,
   backendTelemetryReady,
   shutdownBackendTelemetry,
-} from './bootstrap.js';
+} from './core/bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
-import { buildApp, type BuildAppOptions, type BuildMetadata } from './build-app.js';
-import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
-import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
-import { hasCurrentSchema, migrate, schemaVersion } from './persistence/migrations.js';
-import { openDatabase } from './persistence/open.js';
-import { InstanceLockError, lockDataDirectory } from './persistence/instance-lock.js';
+import { parseAdvertiseAddresses } from './slices/runners/module.js';
+import { buildApp, type BuildAppOptions, type BuildMetadata } from './core/app.js';
 import {
-  ManagementVaultError,
+  CLI_STOP_DEADLINE_MS,
+  DEFAULT_GITHUB_CLIENT_ID,
+  DEFAULT_HTTP_PORT,
+  DESKTOP_CHANNEL_TOKEN_PATTERN,
+  DESKTOP_ORIGIN,
+  MAX_TCP_PORT,
+  MIN_TCP_PORT,
+  SUPPORTED_CONTAINER_FILESYSTEMS,
+} from './core/constants.js';
+import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
+import { hasCurrentSchema, migrate, schemaVersion } from './core/persistence/migrations.js';
+import { openDatabase } from './core/persistence/open.js';
+import { recordSafeFailure } from './core/telemetry/errors.js';
+import type { BackendTelemetry } from './core/telemetry/sdk.js';
+import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
+import { inspectCatalogWithSdk } from './slices/identity/module.js';
+import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
+import {
   openManagementRuntime,
-  OwnerAppError,
   type ManagementOptions,
-} from './management/runtime.js';
-import { createFactoryInstanceStore } from './management/instance.js';
-import { issueOperatorCode } from './management/operator.js';
-import { rebindManagedOwner } from './management/owner-rebind.js';
-import { createSetupStore } from './management/setup.js';
-import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
-import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
-import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
-import { recordSafeFailure } from './telemetry/errors.js';
-import type { BackendTelemetry } from './telemetry/sdk.js';
-import type { TelemetryStdoutStream } from './telemetry/sink.js';
+} from './core/composition/management-runtime.js';
+import {
+  createFactoryInstanceStore,
+  createSetupStore,
+  issueOperatorCode,
+  ManagementVaultError,
+  OwnerAppError,
+  rebindManagedOwner,
+} from './slices/settings/module.js';
+import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
+import { cloudTrialOrigin, type TrialTarget } from './slices/tasks/module.js';
 
 await backendTelemetryReady;
 
@@ -50,6 +62,7 @@ interface StartupOptions {
   attachTelemetryFile?: boolean;
 }
 
+/** Optional telemetry and stdio stream overrides supplied to {@link runCli}. */
 export interface CliRuntimeOptions {
   telemetry?: BackendTelemetry;
   stdout?: TelemetryStdoutStream;
@@ -57,7 +70,7 @@ export interface CliRuntimeOptions {
   attachTelemetryFile?: boolean;
 }
 
-const supportedDataFilesystems = new Set(['ext4', 'xfs', 'btrfs', 'zfs']);
+const supportedDataFilesystems = new Set<string>(SUPPORTED_CONTAINER_FILESYSTEMS);
 const dataDirErrorCodes = new Set(['ENOENT', 'EACCES', 'EPERM']);
 const invalidPort = 'PORT must be a valid TCP port.';
 const invalidGatewayPort = 'FACTORY_GATEWAY_PORT must be a valid UDP port.';
@@ -80,10 +93,10 @@ const startupFailureCodes: Readonly<Record<string, string>> = {
   'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
   'Owner rebind requires an interactive operator terminal.': 'REBIND_TERMINAL_REQUIRED',
 };
-export const desktopOrigin = 'https://factory.localhost';
+export const desktopOrigin = DESKTOP_ORIGIN;
 // Public Client ID of the arolariu-software-factory GitHub App (device flow enabled; not a secret).
-export const defaultGitHubClientId = 'Iv23liltv4OpmsNxSuQU';
-const channelPattern = /^[a-f0-9]{64}$/;
+export const defaultGitHubClientId = DEFAULT_GITHUB_CLIENT_ID;
+const channelPattern = DESKTOP_CHANNEL_TOKEN_PATTERN;
 export class StartupAssetsError extends Error {}
 export class DataDirectoryUnavailableError extends Error {}
 
@@ -94,6 +107,7 @@ function isDataDirFsError(error: unknown): boolean {
     && dataDirErrorCodes.has((error as { code: string }).code);
 }
 
+/** Maps a known startup exception or invariant failure to its machine-readable reason code. */
 export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
   if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
@@ -128,6 +142,7 @@ function desktopChannel(token: string): NonNullable<BuildAppOptions['allowReques
   };
 }
 
+/** Asserts `/data` is a private (`0700`) container mount backed by ext4, XFS, Btrfs, or ZFS. */
 export function verifyContainerData(dataDir: string, mode: number, mountInfo: string): void {
   const filesystem = mountInfo.split('\n')
     .findLast((line) => line.split(' ')[4] === '/data')?.split(' - ')[1]?.split(' ')[0];
@@ -163,11 +178,12 @@ function parsePort(value: string): number {
   return Number(value);
 }
 
+/** Parses and validates an optional `FACTORY_GATEWAY_PORT` UDP port string (`1..65535`). */
 export function parseGatewayPort(value: string | undefined): number | null {
   if (value === undefined) return null;
   if (!/^[0-9]+$/.test(value)) throw new Error(invalidGatewayPort);
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(invalidGatewayPort);
+  if (!Number.isInteger(port) || port < MIN_TCP_PORT || port > MAX_TCP_PORT) throw new Error(invalidGatewayPort);
   return port;
 }
 
@@ -190,6 +206,7 @@ function withSpan<T>(
   });
 }
 
+/** Locks the data directory, migrates SQLite, composes the Factory runtime, and binds the HTTP listener. */
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
   const { desktop, cloudTrial, management: managed } = options;
@@ -316,6 +333,7 @@ export async function startServer(options: StartupOptions) {
   });
 }
 
+/** Parses CLI flags and environment variables, executes operator subcommands, or starts the Factory server. */
 export async function runCli(
   env = process.env,
   args = process.argv,
@@ -330,7 +348,7 @@ export async function runCli(
       throw new Error('Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.');
     }
     const container = args.includes('--container');
-    const port = parsePort(env['PORT'] ?? '3000');
+    const port = parsePort(env['PORT'] ?? String(DEFAULT_HTTP_PORT));
     const configuredDir = env['FACTORY_DATA_DIR'];
     const dataDir = configuredDir ?? (container ? '/data' : resolve(artifactDir, '..', 'data'));
     const publicOrigin = env['FACTORY_PUBLIC_ORIGIN'] ?? (container ? '' : `http://127.0.0.1:${port}`);
@@ -381,7 +399,7 @@ export async function runCli(
     });
     const stop = async () => {
       process.off('SIGTERM', stop).off('SIGINT', stop);
-      const deadline = setTimeout(() => process.exit(1), 8_000).unref();
+      const deadline = setTimeout(() => process.exit(1), CLI_STOP_DEADLINE_MS).unref();
       try {
         try {
           await server.close();

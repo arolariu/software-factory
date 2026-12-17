@@ -1,0 +1,241 @@
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import InformationPage from './InformationPage.svelte';
+import '../../portal.css';
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+let entryUrl: string;
+
+beforeEach(() => {
+  entryUrl = location.href;
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  await page.viewport(1280, 720);
+  target.remove();
+  history.replaceState(null, '', entryUrl);
+});
+
+function clickImmediately(name: string): void {
+  const button = page.getByRole('button', { name }).element();
+  if (!(button instanceof HTMLButtonElement)) throw new TypeError(`${name} is not a button`);
+  flushSync(() => button.click());
+}
+
+it('renders the field report from local data without changing product state', async () => {
+  const fetchMock = vi.fn();
+  const href = location.href;
+  vi.stubGlobal('fetch', fetchMock);
+  app = mount(InformationPage, { target });
+
+  await expect.element(page.getByRole('heading', { name: 'Information', level: 1 })).toBeVisible();
+  await expect.element(page.getByRole('heading', {
+    name: 'You approve the plan and decide when to merge.',
+  })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+
+  const switchyard = target.querySelector('[aria-label="Software Factory runtime switchyard"]');
+  const report = target.querySelector('[aria-label="Software Factory Information report"]');
+  expect(switchyard?.querySelectorAll('button')).toHaveLength(15);
+  expect(report?.querySelectorAll('.report-headers button')).toHaveLength(3);
+  expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
+  expect(target.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
+
+  const table = page.getByRole('table', { name: 'Runtime comparison' });
+  await expect.element(table).toBeVisible();
+  expect(table.getByRole('columnheader').elements()).toHaveLength(11);
+
+  expect(switchyard?.textContent).not.toContain('BYOC (planned)');
+  expect(switchyard?.textContent).toContain('BYOC');
+  expect(target.textContent).not.toContain('Azure DevOps');
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(location.href).toBe(href);
+});
+
+it('traces every station without dispatch and keeps the BYOC boundary in short descriptions', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  app = mount(InformationPage, { target });
+  await page.getByRole('button', { name: 'Short descriptions' }).click();
+  const visited = new Set<string>();
+  for (const button of target.querySelectorAll<HTMLButtonElement>('button[data-record]')) {
+    flushSync(() => button.click());
+    const record = button.dataset['record']!;
+    visited.add(record);
+    expect(target.querySelector(`article[data-record="${record}"]:not([inert])`)).not.toBeNull();
+    if (record.startsWith('byoc')) expect(target.querySelector('.switchyard-status')?.textContent)
+      .toContain('Open GitHub.com issues (Team runs set to all, runner online).');
+  }
+  expect(visited.size).toBe(15);
+  await page.getByRole('button', { name: 'Full descriptions' }).click();
+  await expect.element(page.getByRole('heading', { name: 'Field notes' })).toBeVisible();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('opens runtime and stage records from the switchyard and keeps one accordion expanded', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  app = mount(InformationPage, { target });
+
+  clickImmediately('Open BYOC runtime information');
+  await expect.element(page.getByRole('heading', { name: 'BYOC runs containers on your compute.' })).toBeVisible();
+  expect(target.textContent).toContain('iroh QUIC');
+  expect(target.textContent).toContain('local stdio MCP awaits sandbox proof');
+  expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
+  expect(target.querySelectorAll('path[data-runtime-route][data-active="true"]')).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Open the Factory-managed plan stage' }).click();
+  await expect.element(page.getByRole('heading', {
+    name: 'Factory-managed plans locally on a draft pull request.',
+  })).toBeVisible();
+  await expect.element(page.getByText('One local Copilot SDK session on the factory host.')).toBeVisible();
+  const outgoingRoute = target.querySelector<SVGPathElement>('path[data-runtime-route="byoc"]')!;
+  const activeRoute = target.querySelector<SVGPathElement>('path[data-runtime-route="factory"]')!;
+  expect(outgoingRoute.dataset['active']).toBe('false');
+  expect(getComputedStyle(outgoingRoute).animationName).toBe('none');
+  expect(getComputedStyle(activeRoute).animationName).toContain('sf-route-trace');
+
+  await page.getByRole('button', { name: 'Open the BYOC implementation stage' }).click();
+  await expect.element(page.getByRole('heading', {
+    name: 'Runner containers implement each approved piece.',
+  })).toBeVisible();
+  expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
+
+  const factoryHeader = page.getByRole('button', { name: 'The factory' });
+  await factoryHeader.click();
+  await factoryHeader.click();
+  await expect.element(page.getByRole('heading', {
+    name: 'You control the change. GitHub keeps the record.',
+  })).toBeVisible();
+  expect(factoryHeader.element().getAttribute('aria-expanded')).toBe('true');
+
+  await page.getByRole('button', { name: 'Production path' }).click();
+  await expect.element(page.getByRole('heading', {
+    name: 'Follow an issue from scope to delivery.',
+  })).toBeVisible();
+  expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('reflows the report and keeps the wide switchyard in a local scroll region', async () => {
+  app = mount(InformationPage, { target });
+  const scroll = target.querySelector<HTMLElement>('.map-scroll');
+  expect(scroll).not.toBeNull();
+
+  await page.viewport(1080, 720);
+  target.style.inlineSize = '836px';
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  expect(target.querySelector<HTMLElement>('.report-headers')!.getBoundingClientRect().bottom)
+    .toBeLessThan(window.innerHeight - 44);
+  expect(target.querySelector<HTMLElement>('[data-report-panel][data-open="true"]')!.getBoundingClientRect().top)
+    .toBeLessThan(window.innerHeight - 44);
+  for (const name of ['The factory', 'The runtimes', 'Production path']) {
+    await expect.element(page.getByRole('button', { name })).toBeVisible();
+  }
+
+  await page.viewport(767, 900);
+  target.style.removeProperty('inline-size');
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  expect(getComputedStyle(scroll!).overflowX).toBe('auto');
+  expect(getComputedStyle(target.querySelector<HTMLElement>('.report-record')!).gridTemplateColumns.split(' '))
+    .toHaveLength(1);
+
+  await page.viewport(480, 720);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  expect(scroll!.scrollWidth).toBeGreaterThan(scroll!.clientWidth);
+  expect(getComputedStyle(scroll!).overflowX).toBe('auto');
+  expect(target.querySelectorAll('input, select, textarea')).toHaveLength(0);
+});
+
+it('reveals records without blanking or resizing the report', async () => {
+  await page.viewport(1000, 760);
+  target.style.inlineSize = '758px';
+  app = mount(InformationPage, { target });
+
+  const openPanel = () => target.querySelector<HTMLElement>('[data-report-panel][data-open="true"]')!;
+  const initialHeight = openPanel().getBoundingClientRect().height;
+
+  clickImmediately('Open BYOC runtime information');
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const transitioningRecords = [...target.querySelectorAll<HTMLElement>('.report-record')];
+  expect(transitioningRecords).toHaveLength(2);
+  const outgoing = target.querySelector<HTMLElement>('.record-outgoing')!;
+  expect(outgoing.getAttribute('aria-hidden')).toBe('true');
+  expect(outgoing.inert).toBe(true);
+  expect(getComputedStyle(target.querySelector<HTMLElement>('.record-incoming')!).backgroundColor)
+    .not.toBe('rgba(0, 0, 0, 0)');
+  expect(transitioningRecords.reduce((opacity, article) =>
+    opacity + Number(getComputedStyle(article).opacity), 0)).toBeGreaterThanOrEqual(.95);
+  expect(openPanel().getBoundingClientRect().height).toBeCloseTo(initialHeight, 0);
+
+  await vi.waitFor(() => expect(target.querySelectorAll('.report-record')).toHaveLength(1));
+  const settledHeight = openPanel().getBoundingClientRect().height;
+  await page.getByRole('button', { name: 'Production path' }).click();
+  expect(target.querySelectorAll('.report-record')).toHaveLength(2);
+  expect(openPanel().getBoundingClientRect().height).toBeCloseTo(settledHeight, 0);
+});
+
+it('clears outgoing content when reduced motion starts during a reveal', async () => {
+  const query = matchMedia('(prefers-reduced-motion: reduce)');
+  let reducedMotion = false;
+  Object.defineProperty(query, 'matches', {
+    configurable: true,
+    get: () => reducedMotion,
+  });
+  vi.spyOn(window, 'matchMedia').mockReturnValue(query);
+  app = mount(InformationPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+
+  clickImmediately('Open BYOC runtime information');
+  expect(target.querySelectorAll('.record-outgoing')).toHaveLength(1);
+
+  reducedMotion = true;
+  flushSync(() => query.dispatchEvent(new Event('change')));
+  expect(target.querySelectorAll('.record-outgoing')).toHaveLength(0);
+  expect(target.querySelectorAll('.report-record')).toHaveLength(1);
+});
+
+it('keeps presentation independent from the route fragment', async () => {
+  history.replaceState(null, '', '/information#information-report');
+  vi.stubGlobal('fetch', vi.fn());
+  const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {});
+
+  app = mount(InformationPage, { target });
+
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  expect(location.hash).toBe('#information-report');
+});
+
+it('syncs the thesis evidence chain, stage rail and comparison table with the switchyard', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  app = mount(InformationPage, { target });
+
+  await page.getByRole('button', { name: 'Step 1: Intent — open work item record' }).click();
+  await expect.element(page.getByRole('heading', { name: 'Start with one open GitHub issue.' })).toBeVisible();
+  expect(target.textContent).toContain('Uploading screenshots can write to the artifact branch before you publish.');
+
+  await page.getByRole('button', { name: 'BYOC (Bring-Your-Own-Compute)' }).click();
+  await expect.element(page.getByRole('heading', { name: 'BYOC runs containers on your compute.' })).toBeVisible();
+  expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
+
+  await page.getByRole('button', { name: 'Stage 4: Review' }).click();
+  await expect.element(page.getByRole('heading', { name: 'Runner review, conflict resolution and owner merge.' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Step 4: Review — open review stage' }).element().getAttribute('aria-pressed'))
+    .toBe('true');
+
+  await page.getByRole('button', { name: 'Step 5: Proof — open pull request record' }).click();
+  await expect.element(page.getByRole('heading', {
+    name: 'You decide when to merge.',
+  })).toBeVisible();
+  expect(fetchMock).not.toHaveBeenCalled();
+});

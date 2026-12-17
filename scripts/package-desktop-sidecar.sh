@@ -213,11 +213,11 @@ rm -rf -- "$stage"
 mkdir -p -- "$stage"
 cp -R -- "$repo/dist" "$stage/"
 rm -f -- \
-  "$stage/dist/server/identity/copilot-access.js" \
-  "$stage/dist/server/tasks/copilot-cloud-trial.js" \
-  "$stage/dist/server/tasks/copilot-portal-trial.js" \
-  "$stage/dist/server/runs/proofs/prove-team-runs.js" \
-  "$stage/dist/server/runs/proofs/proof-steps.js"
+  "$stage/dist/server/slices/identity/copilot-access.js" \
+  "$stage/dist/server/slices/tasks/trials/copilot-cloud-trial.js" \
+  "$stage/dist/server/slices/tasks/trials/copilot-portal-trial.js" \
+  "$stage/dist/server/slices/runs/proofs/prove-team-runs.js" \
+  "$stage/dist/server/slices/runs/proofs/proof-steps.js"
 cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"
 (
   cd "$stage"
@@ -305,7 +305,7 @@ chmod +x "$stage/$node_executable" 2>/dev/null || true
 printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   "$target" "$revision" "$node_version" > "$stage/runtime.json"
 
-[[ -f $stage/dist/server/management/desktop-sidecar.js ]] ||
+[[ -f $stage/dist/server/slices/settings/desktop-sidecar.js ]] ||
   fail 'The staged product is missing the desktop sidecar'
 [[ -f $stage/dist/agents/factory-planner/com.github.copilot/agents/planner.agent.md ]] ||
   fail 'The staged product is missing dist/agents'

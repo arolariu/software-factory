@@ -27,5 +27,5 @@ The sequence is ordered but not gapless per run. This is not the proposed global
 stream in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md).
 [Telemetry](t2-telemetry-flow.md) is separate.
 
-[Activity client](../../../src/web/runs/activity-client.ts) · [Run routes](../../../src/server/http/routes.ts) ·
+[Activity client](../../../src/web/slices/runs/activity-client.ts) · [Run routes](../../../src/server/core/composition/portal-routes.ts) ·
 [Activity design](../../superpowers/specs/2026-12-13-unified-run-activity-design.md)

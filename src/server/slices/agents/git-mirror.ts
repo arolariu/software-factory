@@ -1,0 +1,135 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { AGENT_GIT_BRANCH } from '../../../shared/slices/agents/constants.js';
+import {
+  AGENT_GIT_EXEC_TIMEOUT_MS,
+  AGENT_GIT_NULL_HOOKS_PATH,
+  ALLOWED_AGENT_GIT_ENV_KEYS,
+  MAX_AGENT_GIT_COMMIT_MESSAGE_LENGTH,
+  SAFE_AGENT_GIT_RELATIVE_PATH_REGEX,
+} from './constants.js';
+
+/** Provenance receipt for a single `.agent.md` commit in the local Git mirror. */
+export interface AgentGitCommit {
+  branch: string;
+  path: string;
+  commitSha: string;
+}
+
+/** Local Git repository mirror tracking `.agent.md` definitions on {@link AGENT_GIT_BRANCH}. */
+export interface AgentGitMirror {
+  readonly branch: string;
+  writeFile(relativePath: string, content: string, message: string): AgentGitCommit;
+  writeBatch(files: readonly { path: string; content: string }[], message: string): string;
+  deleteFile(relativePath: string, message: string): string | null;
+}
+
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: AGENT_GIT_NULL_HOOKS_PATH,
+    GIT_AUTHOR_NAME: 'Software Factory',
+    GIT_AUTHOR_EMAIL: 'factory@local',
+    GIT_COMMITTER_NAME: 'Software Factory',
+    GIT_COMMITTER_EMAIL: 'factory@local',
+  };
+  for (const key of ALLOWED_AGENT_GIT_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+function runGit(cwd: string, args: readonly string[]): string {
+  return execFileSync('git', ['-c', `core.hooksPath=${AGENT_GIT_NULL_HOOKS_PATH}`, ...args], {
+    cwd,
+    env: gitEnv(),
+    encoding: 'utf8',
+    timeout: AGENT_GIT_EXEC_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function assertSafePath(relativePath: string): void {
+  if (!SAFE_AGENT_GIT_RELATIVE_PATH_REGEX.test(relativePath)) {
+    throw new TypeError(`Invalid agent git path: ${relativePath}`);
+  }
+}
+
+/** Creates a local hook-isolated Git mirror in `repoDir` tracking `.agent.md` revisions on `branch`. */
+export function createAgentGitMirror(repoDir: string, branch = AGENT_GIT_BRANCH): AgentGitMirror {
+  const root = resolve(repoDir);
+  let initialized = false;
+
+  function ensureRepo(): void {
+    if (initialized) return;
+    mkdirSync(root, { recursive: true });
+    if (!existsSync(join(root, '.git'))) {
+      runGit(root, ['init', '-b', branch]);
+    } else {
+      const current = runGit(root, ['symbolic-ref', '--short', 'HEAD']);
+      if (current !== branch) runGit(root, ['checkout', '-B', branch]);
+    }
+    initialized = true;
+  }
+
+  function headSha(): string {
+    return runGit(root, ['rev-parse', 'HEAD']);
+  }
+
+  function sanitizeCommitMessage(message: string): string {
+    return message.replace(/[\r\n]+/g, ' ').slice(0, MAX_AGENT_GIT_COMMIT_MESSAGE_LENGTH);
+  }
+
+  function commitPaths(paths: readonly string[], message: string): string {
+    runGit(root, ['add', '--', ...paths]);
+    const staged = runGit(root, ['diff', '--cached', '--name-only', '--', ...paths]);
+    if (staged) {
+      runGit(root, ['commit', '--no-gpg-sign', '-m', sanitizeCommitMessage(message)]);
+    }
+    return headSha();
+  }
+
+  return {
+    branch,
+    writeFile(relativePath: string, content: string, message: string): AgentGitCommit {
+      assertSafePath(relativePath);
+      ensureRepo();
+      const target = join(root, ...relativePath.split('/'));
+      if (existsSync(target) && readFileSync(target, 'utf8') === content) {
+        return { branch, path: relativePath, commitSha: headSha() };
+      }
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content, 'utf8');
+      return { branch, path: relativePath, commitSha: commitPaths([relativePath], message) };
+    },
+    writeBatch(files: readonly { path: string; content: string }[], message: string): string {
+      ensureRepo();
+      const changed: string[] = [];
+      for (const file of files) {
+        assertSafePath(file.path);
+        const target = join(root, ...file.path.split('/'));
+        if (existsSync(target) && readFileSync(target, 'utf8') === file.content) continue;
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, file.content, 'utf8');
+        changed.push(file.path);
+      }
+      if (changed.length === 0) return headSha();
+      return commitPaths(changed, message);
+    },
+    deleteFile(relativePath: string, message: string): string | null {
+      assertSafePath(relativePath);
+      ensureRepo();
+      const target = join(root, ...relativePath.split('/'));
+      if (!existsSync(target)) return null;
+      rmSync(target, { force: true });
+      runGit(root, ['add', '-A', '--', relativePath]);
+      const staged = runGit(root, ['diff', '--cached', '--name-only', '--', relativePath]);
+      if (!staged) return null;
+      runGit(root, ['commit', '--no-gpg-sign', '-m', sanitizeCommitMessage(message)]);
+      return headSha();
+    },
+  };
+}

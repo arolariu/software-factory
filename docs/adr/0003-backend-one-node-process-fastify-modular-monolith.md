@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by: ["0032"]
 ---
 
 # Backend: one Node.js process running a Fastify modular monolith
@@ -93,6 +93,10 @@ The decision covers:
 
 - 2026-12-14, implementation reference: [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
   replaced the original GitHub-only execution assumption. See the [current module map](../architecture/README.md#building-blocks),
-  [HTTP routes](../../src/server/http/), [container image](../../Containerfile) and
+  [portal routes](../../src/server/core/composition/portal-routes.ts), [container image](../../Containerfile) and
   [gateway bridge](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)
   for the server's current responsibilities and child processes.
+- 2026-12-16: Proposed [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
+  reorganizes the in-process Fastify monolith into `src/server/core/` (HTTP, persistence,
+  security, telemetry and `composition/`) and `src/server/slices/<slice>/` vertical slices
+  with automated dependency and file-size enforcement.

@@ -7,8 +7,8 @@ sequenceDiagram
   autonumber
   actor Owner
   participant Portal
-  participant Engine as Run engine &amp; runs/byoc
-  participant Byoc as BYOC module<br/>leases, scheduler, token broker, mcp-gateway
+  participant Engine as Run engine &amp; runs/runtimes/byoc
+  participant Byoc as Runners &amp; MCP gateway<br/>slices/runners, slices/mcp-gateway
   participant Runner as Runner<br/>factory-runner
   participant Session as Session container<br/>copilot-cli 1.0.117
   participant Platform as GitHub API &amp; Git
@@ -42,7 +42,7 @@ sequenceDiagram
     Runner->>Session: Checkout branch, run implementer container with pinned /loadout/plugin &amp; MCP shim
     opt Agent calls remote HTTPS MCP tool
       Session->>Runner: &lt;server&gt;__&lt;tool&gt;
-      Runner->>Byoc: tool.call -&gt; src/server/mcp-gateway/ (schema-hash check, vault secrets)
+      Runner->>Byoc: tool.call -&gt; src/server/slices/mcp-gateway/ (schema-hash check, vault secrets)
       Byoc-->>Runner: Tool result (metadata logged to byoc_tool_audit)
       Runner-->>Session: Tool result
     end
@@ -87,7 +87,7 @@ sequenceDiagram
 
 ## Notes
 
-- **Live v1 single-PR runtime parity (2026-12-13 amendment to ADR 0019):** Implemented in `src/server/runs/byoc/`, `src/server/byoc/`, `src/server/mcp-gateway/`, and `src-byoc/runner/`. All passes for a run share one branch (`factory/issue-<N>-<8-char-runId>`) and one draft PR, while multiple runs on different issues execute in parallel across runner capacity up to `account_session_limit` (default `3`). Zero repository code or local `git` runs on the Factory host.
+- **Live v1 single-PR runtime parity (2026-12-13 amendment to ADR 0019):** Implemented in `src/server/slices/runs/runtimes/byoc/`, `src/server/slices/runners/`, `src/server/slices/mcp-gateway/`, and `src-byoc/runner/`. All passes for a run share one branch (`factory/issue-<N>-<8-char-runId>`) and one draft PR, while multiple runs on different issues execute in parallel across runner capacity up to `account_session_limit` (default `3`). Zero repository code or local `git` runs on the Factory host.
 - **Deferred multi-PR swarm &amp; parking:** Sub-issue filing with `blocked_by`, parallel per-piece draft PRs, `waiting_for_merge`, Azure DevOps connectors, visual evidence screenshots, BYOC scheduled jobs, and cross-container session parking (`parkedSessions: 0`) remain deferred; the `sessions.v1` / `mcp.shim.v1` wire contract supports them without redesign.
 - **Recovery &amp; stop:** Transient QUIC drops readopt live sessions on `hello.heldSessions` with bumped epochs and replay unacknowledged `outbox.jsonl` events and undelivered `question.answer` replies. Copilot grants refresh single-flight when under 70 minutes remain (`token.rotated`). Stopping a run sends `lease.revoke` and rotates the runner's Copilot token.
 - MCP tool calls are detailed in [S9](s9-mcp-tool-call.md); runner and lease states are in [M4](m4-runner-and-lease-states.md).

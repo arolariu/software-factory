@@ -1,0 +1,254 @@
+import { context, type Context } from '@opentelemetry/api';
+import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
+import {
+  analyticsTimeWindowLabel,
+  analyticsTimeWindows,
+} from '../../../shared/slices/insights/analytics.js';
+import { readPortal } from '../../shell/http/client.js';
+import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
+import type {
+  ControlRoomRun,
+  PendingItem,
+  RunDetail,
+  RunOwnership,
+  RunsOverview,
+  RunStage,
+  TimeRange,
+} from './types.js';
+
+export type {
+  ControlRoomRun,
+  PendingItem,
+  RunDetail,
+  RunOwnership,
+  RunsOverview,
+  RunStage,
+  TimeRange,
+};
+
+type PullRequestRow = NonNullable<PullRequestsResponseDto['items']>[number];
+
+/** Returns `true` when `ownership` indicates a live cross-device mirrored run. */
+export function isMirroredRun(
+  ownership: RunOwnership | undefined,
+  state?: ControlRoomRun['state'],
+): boolean {
+  return ownership?.syncMode === 'mirrored' && (state === undefined || !isRunTerminal(state));
+}
+
+/** Formats the active remote device badge label for a mirrored run. */
+export function mirroredDeviceLabel(ownership: RunOwnership | undefined): string {
+  const name = ownership?.deviceName?.trim();
+  return name ? `Active on ${name}` : 'Active on another device';
+}
+
+/** Ordered time-range options shared across Overview, Runs, and Insights. */
+export const timeRanges: readonly { id: TimeRange; label: string }[] = analyticsTimeWindows;
+
+/** Returns the human-readable label for `range`. */
+export function timeRangeLabel(range: TimeRange): string {
+  return (
+    analyticsTimeWindows.find((window) => window.id === range)?.label ??
+    analyticsTimeWindowLabel('7d')
+  );
+}
+
+/** Fetches the cross-repository runs overview (`GET /api/runs?range=...`). */
+export function readRunsOverview(
+  range: TimeRange,
+  signal: AbortSignal,
+  repoId: string | null = null,
+  traceContext?: Context,
+): Promise<RunsOverview> {
+  const parentCtx = traceContext ?? context.active();
+  const params = new URLSearchParams({ range });
+  if (repoId) params.set('repoId', repoId);
+  return readPortal<RunsOverview>(`/api/runs?${params}`, signal, undefined, parentCtx);
+}
+
+function normalizedPullUrl(value: string): string {
+  try {
+    const parsed = new URL(value);
+    parsed.hash = '';
+    parsed.hostname = parsed.hostname.toLowerCase();
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return value.replace(/\/+$/, '');
+  }
+}
+
+/** Matches a repository pull-request row to its most recent supervised run on `connectionId`. */
+export function resolvePullRequestRun(
+  connectionId: string,
+  pull: Pick<PullRequestRow, 'key' | 'url'>,
+  runs: readonly ControlRoomRun[],
+): ControlRoomRun | null {
+  const scoped = runs.filter((run) => run.connectionId === connectionId && run.pull !== null);
+  const pullUrl = normalizedPullUrl(pull.url);
+  const matches = scoped.filter(
+    (run) => normalizedPullUrl(run.pull!.url) === pullUrl || String(run.pull!.number) === pull.key,
+  );
+  return (
+    matches.toSorted(
+      (left, right) =>
+        right.createdAt.localeCompare(left.createdAt) ||
+        right.updatedAt.localeCompare(left.updatedAt) ||
+        right.runId.localeCompare(left.runId),
+    )[0] ?? null
+  );
+}
+
+/** Ordered active pipeline stages (excluding `held` and `done`). */
+export const pipelineStages: readonly { id: Exclude<RunStage, 'held' | 'done'>; label: string }[] =
+  PIPELINE_STAGES;
+
+/** Ordered stage filter pills including `held`. */
+export const activeStages = [...pipelineStages, { id: 'held', label: 'Held' }] as const;
+
+/** Counts non-terminal runs per active pipeline stage. */
+export function stageOccupancy(runs: readonly ControlRoomRun[]): ReadonlyMap<RunStage, number> {
+  const counts = new Map<RunStage, number>(activeStages.map(({ id }) => [id, 0]));
+  for (const { state, stage } of runs) {
+    if (stage !== 'done' && !isRunTerminal(state)) counts.set(stage, counts.get(stage)! + 1);
+  }
+  return counts;
+}
+
+const STAGE_NAMES: Record<RunStage, string> = {
+  plan: 'Planning',
+  approve: 'Plan approval',
+  build: 'Building',
+  review: 'Reviewing',
+  resolve_conflicts: 'Resolving conflicts',
+  merge: 'Ready for review',
+  held: 'Needs attention',
+  done: 'Finished',
+};
+
+const PULL_NAMES: Record<NonNullable<ControlRoomRun['pull']>['status'], string> = {
+  draft: 'draft',
+  ready: 'ready',
+  merged: 'merged',
+  closed: 'closed',
+};
+
+const numberFmt = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 2,
+  roundingMode: 'floor',
+});
+
+/** Formats a run `stage` identifier into its human-readable label. */
+export function stageLabel(stage: string): string {
+  return STAGE_NAMES[stage as keyof typeof STAGE_NAMES] ?? 'Unknown';
+}
+
+/** Formats a pull-request status identifier into its compact chip label. */
+export function pullStatusChip(status: string): string {
+  return PULL_NAMES[status as keyof typeof PULL_NAMES] ?? status;
+}
+
+/** Formats conflict-resolution stage metadata into a status phrase, or `null` when absent. */
+export function conflictStageLabel(stage: ControlRoomRun['conflictStage']): string | null {
+  if (!stage) return null;
+  if (stage.outcome === 'skipped') return 'Conflicts skipped';
+  if (stage.outcome === 'resolved') return 'Conflicts resolved';
+  if (stage.outcome === 'failed') return 'Conflict resolution failed';
+  return `Resolving conflicts · attempt ${stage.attempts} of ${stage.maxAttempts}`;
+}
+
+/** Maps a pending item `kind` to its `StatusChip` family (`decision` or `action`). */
+export function pendingFamily(kind: string): 'decision' | 'action' {
+  return kind === 'decision' ? 'decision' : 'action';
+}
+
+/** Formats measured AI credits compactly with `≥ ` prefix when unmeasured sessions exist. */
+export function formatCreditsCompact(usage: {
+  measured: number | null;
+  unmeasuredSessions: number;
+}): string {
+  if (usage.measured === null) return '—';
+  const value = numberFmt.format(usage.measured);
+  return usage.unmeasuredSessions > 0 ? `≥ ${value}` : value;
+}
+
+/** Returns `true` when `state` is terminal (`completed`, `rejected`, `stopped`, `failed`). */
+export const isRunTerminal = (state: ControlRoomRun['state']): boolean =>
+  TERMINAL_RUN_STATE_SET.has(state);
+
+/** Computes a completion-proximity score so runs closest to done sort first. */
+export function runProgressRank(run: ControlRoomRun): number {
+  if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') return 500;
+  if (run.state === 'resolving_conflicts') return 450;
+  if (run.pieces.length > 0) {
+    const ready = run.pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length;
+    return 200 + Math.round((ready / run.pieces.length) * 200);
+  }
+  if (run.state === 'awaiting_approval') return 150;
+  if (run.state === 'planning' || run.state === 'filing') return 50;
+  return 100;
+}
+
+/** Actionable owner-queue entry pairing a run with its pending item and target destination. */
+export interface PendingQueueEntry {
+  run: ControlRoomRun;
+  item: PendingItem;
+  href: string;
+  external: boolean;
+}
+
+/** Flattens and orders pending owner items across `runs` (decisions first, then oldest wait). */
+export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry[] {
+  const entries: PendingQueueEntry[] = [];
+  for (const run of runs) {
+    for (const item of run.pendingItems) {
+      entries.push({ run, item, ...runPendingHref(run, item) });
+    }
+  }
+  return entries.toSorted((left, right) => {
+    if (left.item.kind !== right.item.kind) return left.item.kind === 'decision' ? -1 : 1;
+    return left.item.since.localeCompare(right.item.since);
+  });
+}
+
+/** Resolves the navigation `href` and `external` flag for a pending item on `run`. */
+export function runPendingHref(
+  run: ControlRoomRun,
+  item: PendingItem,
+): { href: string; external: boolean } {
+  if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
+  if (item.type === 'runs_disabled') return { href: '/settings/factory', external: false };
+  if (item.type === 'reconnect') return { href: '/settings/repository', external: false };
+  return {
+    href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,
+    external: false,
+  };
+}
+
+/** Filters `overview` to `scope` while reporting runs needing attention in other repositories. */
+export function scopeOverview(overview: RunsOverview, scope: string | null) {
+  if (scope === null) {
+    return {
+      runs: overview.runs,
+      inFlight: overview.runs.filter((run) => !isRunTerminal(run.state)),
+      queue: pendingQueue(overview.runs),
+      otherNeedsYouRuns: 0,
+      otherNeedsYouHasDecision: false,
+      summary: overview.summary,
+    };
+  }
+  const runs = overview.runs.filter((run) => run.repoId === scope);
+  const inFlight = runs.filter((run) => !isRunTerminal(run.state));
+  const otherNeeds = overview.runs.filter(
+    (run) => run.repoId !== scope && !isRunTerminal(run.state) && run.pendingItems.length > 0,
+  );
+  return {
+    runs,
+    inFlight,
+    queue: pendingQueue(runs),
+    otherNeedsYouRuns: otherNeeds.length,
+    otherNeedsYouHasDecision: otherNeeds.some((run) =>
+      run.pendingItems.some((item) => item.kind === 'decision'),
+    ),
+    summary: overview.summary,
+  };
+}

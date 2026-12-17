@@ -1,0 +1,140 @@
+import type { DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
+import type { ControlRoomRun } from '../runs/control-room-client.js';
+import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
+import type {
+  Connection,
+  SnapshotFailure,
+  TruncatedSnapshot,
+} from '../workbench/scope-sync.js';
+
+/** Issue view filter tab states on `IssuesPage.svelte`. */
+export type IssueStateFilter = 'open' | 'closed' | 'archived';
+
+/** Remembered queue filter and expansion state persisted across History navigation. */
+export interface IssueQueueState {
+  stateFilter: IssueStateFilter;
+  query: string;
+  factoryOnly: boolean;
+  hasRunOnly: boolean;
+  unassignedOnly: boolean;
+  expandedKey: string | null;
+}
+
+/** Atomic composer draft snapshot stored per `(repoId, connectionId)` in shell draft memory. */
+export interface ComposerSnapshot {
+  prompt: string;
+  title: string;
+  body: string;
+  labels: string[];
+  open: boolean;
+  batch: ReturnType<typeof crypto.randomUUID>;
+  receipts: AttachmentUploadResponse[];
+}
+
+/** Nominal wrapper stored in `ownerDrafts.forConnection(id)` for type-safe composer draft recovery. */
+export class IssueDraft {
+  readonly data: ComposerSnapshot;
+  constructor(data: ComposerSnapshot) {
+    this.data = data;
+  }
+}
+
+/** Single synced work-item row DTO. */
+export type IssueRow = IssueDetailDto['issue'];
+
+/** Work-item row paired with its owning repository connection. */
+export interface ScopedIssue {
+  connection: Connection;
+  item: IssueRow;
+}
+
+/** Optimistically overlaid edited work-item row awaiting snapshot convergence. */
+export interface EditedIssue extends ScopedIssue {
+  baselineRevision: string | null;
+}
+
+/** Newly created work-item row with its immediate description cached prior to Sync completion. */
+export interface CreatedIssue extends ScopedIssue {
+  description: IssueDetailDto['description'];
+}
+
+/** Loaded snapshot aggregate rendered by `IssuesPage.svelte`. */
+export interface IssuesData {
+  episode: string;
+  connections: Connection[];
+  rows: ScopedIssue[];
+  unsynced: Connection[];
+  syncing: Connection[];
+  failed: Connection[];
+  failures: SnapshotFailure[];
+  truncated: TruncatedSnapshot[];
+}
+
+/** Retryable run-start state retained when work-item creation succeeds but run launch fails. */
+export interface PendingRunStart {
+  connection: Connection;
+  issue: IssueRow;
+  requestId: string;
+  launch: RunLaunchInput | undefined;
+  error: string;
+}
+
+/** Individual composer field names supporting single-field AI generation. */
+export type ComposerDraftField = 'title' | 'description' | 'labels';
+
+/** Unsettled screenshot upload command retained for Recheck or Cancel recovery. */
+export interface AttachmentRecovery {
+  id: string;
+  connectionId: string;
+  batch: string;
+  displayName: string;
+  mimeType: string;
+  contentBase64: string;
+  effectId?: string;
+  busy: boolean;
+}
+
+/** Per-connection automatic Sync failure banner entry. */
+export interface AutomaticSyncFailureEntry {
+  connection: Connection;
+  message: string;
+  loadFailed: boolean;
+}
+
+/** Active local + mirrored remote run pair colliding on the same repository work item. */
+export interface DuplicateRunCollision {
+  key: string;
+  localRun: ControlRoomRun;
+  remoteRun: ControlRoomRun;
+}
+
+/** Scoped status banner note displayed after Sync, issue creation, or issue update. */
+export type SyncNote =
+  | { message: string; connection: Connection }
+  | { message: string; episode: string };
+
+/** Mutable reactive composer state shared between `IssuesPage`, `IssueComposerPanel`, and `AttachmentStrip`. */
+export interface ComposerDraftState {
+  creating: boolean;
+  targetConnectionId: string;
+  prompt: string;
+  title: string;
+  body: string;
+  labels: string[];
+  receipts: AttachmentUploadResponse[];
+  recoveries: AttachmentRecovery[];
+  uploadsPending: number;
+  batch: ReturnType<typeof crypto.randomUUID>;
+  connectionId: string;
+  createBusy: boolean;
+  createError: string;
+}
+
+/** Validated whole-draft AI generation result ready to apply to composer state. */
+export interface WholeDraftAppliedResult {
+  drafted: DraftedIssueDto;
+  before: { title: string; body: string; labels: string[] };
+  mode: 'generate' | 'enhance';
+  labelsUnavailable?: boolean;
+}

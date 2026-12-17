@@ -101,9 +101,9 @@ permissions, limits and model selection.
 | **Skill** | A `SKILL.md` instruction package, optionally with supporting files. |
 | **Plugin** | A versioned bundle of agent configuration and resources delivered to BYOC sessions in `/loadout/plugin` (hooks and LSPs stripped). The factory also ships its own read-only role packages in [agents/](agents/). |
 | **Built-in** | Content supplied by the release rather than edited by the owner. |
-| **MCP server** | A Model Context Protocol tool provider. Remote HTTPS MCP tools execute in BYOC runs through the Factory MCP Gateway (`src/server/mcp-gateway/`) with vault secrets; local stdio MCP servers return `SANDBOX_UNAVAILABLE` pending the ADR 0023 sandbox proof. |
+| **MCP server** | A Model Context Protocol tool provider. Remote HTTPS MCP tools execute in BYOC runs through the Factory MCP Gateway (`src/server/slices/mcp-gateway/`) with vault secrets; local stdio MCP servers return `SANDBOX_UNAVAILABLE` pending the ADR 0023 sandbox proof. |
 | **Loadout** | The selection of skills, plugins and tools for a role. Previewed in Settings and pinned per BYOC run (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`) into a read-only `/loadout/plugin` mount. |
-| **Factory MCP gateway**, **MCP shim** | The factory-side tool broker (`src/server/mcp-gateway/`) and runner-side Rust SDK tool shim described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Live for remote HTTPS MCP servers (`<server>__<tool>`, schema-hash verification, `byoc_tool_audit`); distinct from `factory-gateway`. |
+| **Factory MCP gateway**, **MCP shim** | The factory-side tool broker (`src/server/slices/mcp-gateway/`) and runner-side Rust SDK tool shim described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Live for remote HTTPS MCP servers (`<server>__<tool>`, schema-hash verification, `byoc_tool_audit`); distinct from `factory-gateway`. |
 | **Runner** | `factory-runner`, the Rust program installed on the owner's compute. |
 | **Gateway**, **runner link** | `factory-gateway` bridges private stdio pipes to the runner's `iroh 1.5.0` QUIC connection. A relay (`n0` or self-hosted `iroh-relay`) carries traffic when a direct path is unavailable. |
 | **Pairing** | Registering a runner with the factory using a pairing ticket. Runner Copilot authorization is separate. |
@@ -115,8 +115,9 @@ permissions, limits and model selection.
 
 | Term | Meaning |
 |---|---|
-| **Owner module** | The module responsible for writing a table. Other modules use its operations. |
-| **Migration** | A forward-only SQL step registered by contiguous version in [migrations.ts](src/server/persistence/migrations.ts). |
+| **Vertical slice** | One business capability organized end-to-end across shared contracts, server store/domain/routes and portal UI, rather than split across horizontal technical layers ([ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)). |
+| **Owner module** | The slice store responsible for writing a table. Other slices use its narrow module operations. |
+| **Migration** | A forward-only SQL step registered by contiguous version in [migrations.ts](src/server/core/persistence/migrations.ts). |
 | **Backup pair** | Consistent copies of the application and credential databases. Escrow the vault key separately. |
 | **Pin** | An exact dependency version, revision or digest. |
 | **Telemetry sink** | The shared destination for sanitized OpenTelemetry records from the browser and server. |

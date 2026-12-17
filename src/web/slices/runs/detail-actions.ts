@@ -1,0 +1,386 @@
+import { PortalReadError } from '../../shell/http/client.js';
+import { trackAction } from '../../shell/telemetry/actions.js';
+import {
+  answerRunQuestion,
+  decidePlan,
+  mergeRun,
+  refreshRun,
+  runAction,
+  stopRemoteRun,
+  stopRun,
+} from './api.js';
+import type { RunDetail } from './control-room-client.js';
+import { mergeReasonText, reasonText } from './labels.js';
+import type { Piece } from './model.js';
+import type { MergeMethod } from './types.js';
+
+const RUN_COMMAND_NOTICE = {
+  retry_planning: 'Retrying planning.',
+  recheck: 'Rechecking GitHub status.',
+  retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
+} as const;
+
+/** Mutable conflict-retry idempotency tracker across uncertain network failures. */
+export interface ConflictRetryPending {
+  requestId: string;
+  guidance: string;
+  uncertain: boolean;
+}
+
+/** Reactive bridge hooks supplied by `RunDetailPage.svelte` to {@link createRunDetailActions}. */
+export interface RunDetailActionsHost {
+  readonly runId: string;
+  readonly signal: AbortSignal;
+  getCurrentDetail(): RunDetail | null;
+  getFeedback(): string;
+  getRetryPlanningGuidance(): string;
+  clearRetryPlanningGuidance(): void;
+  getRetryVisualGuidance(): string;
+  clearRetryVisualGuidance(): void;
+  getPieceGuidance(pieceId: string): string;
+  clearPieceGuidance(pieceId: string): void;
+  getReviewGuidance(pieceId: string): string;
+  clearReviewGuidance(pieceId: string): void;
+  clearQuestionAnswer(questionId: string): void;
+  getConflictPending(): ConflictRetryPending | null;
+  setConflictPending(next: ConflictRetryPending | null): void;
+  setConflictSnapshot(snapshot: RunDetail | null): void;
+  getConfirmMerge(): { method: MergeMethod; expectedHeadSha: string };
+  send<T>(
+    work: () => Promise<T>,
+    okMessage: string | ((result: T) => string),
+    describeError?: (code: string) => string,
+  ): Promise<void>;
+}
+
+/**
+ * Builds OpenTelemetry-instrumented command handlers for `RunDetailPage`, preserving
+ * `StackContextManager` parent span propagation (`(ctx) => ...`) across every `await`.
+ */
+export function createRunDetailActions(host: RunDetailActionsHost) {
+  const { runId } = host;
+
+  function approvePlan(revision: number): void {
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.plan_decision',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'approve' },
+          (ctx) =>
+            decidePlan(
+              runId,
+              { requestId: crypto.randomUUID(), revision, decision: 'approve' },
+              host.signal,
+              ctx,
+            ),
+        ),
+      'Plan approved. Software Factory will start piece 1.',
+    );
+  }
+
+  function rejectPlan(revision: number): void {
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.plan_decision',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'reject' },
+          (ctx) =>
+            decidePlan(
+              runId,
+              { requestId: crypto.randomUUID(), revision, decision: 'reject' },
+              host.signal,
+              ctx,
+            ),
+        ),
+      'Plan rejected. The pull request was left untouched.',
+    );
+  }
+
+  function submitChanges(event: SubmitEvent, revision: number): void {
+    event.preventDefault();
+    const trimmed = host.getFeedback().trim();
+    if (!trimmed) return;
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.plan_decision',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': 'request_changes' },
+          (ctx) =>
+            decidePlan(
+              runId,
+              {
+                requestId: crypto.randomUUID(),
+                revision,
+                decision: 'request_changes',
+                feedback: trimmed,
+              },
+              host.signal,
+              ctx,
+            ),
+        ),
+      'Changes requested. Copilot will revise the plan in the pull request.',
+    );
+  }
+
+  function runCommand(action: keyof typeof RUN_COMMAND_NOTICE, rawGuidance?: string): void {
+    const attrs = { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action };
+    if (action === 'retry_planning' || action === 'retry_visual_evidence') {
+      const fallback =
+        action === 'retry_planning'
+          ? host.getRetryPlanningGuidance()
+          : host.getRetryVisualGuidance();
+      const guidance = (rawGuidance ?? fallback).trim();
+      const body = guidance
+        ? { requestId: crypto.randomUUID(), action, guidance }
+        : { requestId: crypto.randomUUID(), action };
+      void host.send(
+        () =>
+          trackAction('ui.action.run.action', attrs, (ctx) =>
+            runAction(runId, body, host.signal, ctx),
+          ),
+        () => {
+          if (action === 'retry_planning') host.clearRetryPlanningGuidance();
+          else host.clearRetryVisualGuidance();
+          return guidance
+            ? action === 'retry_planning'
+              ? 'Retrying planning with your guidance.'
+              : 'Requesting Copilot to add visual evidence with your guidance.'
+            : RUN_COMMAND_NOTICE[action];
+        },
+      );
+      return;
+    }
+    void host.send(
+      () =>
+        trackAction('ui.action.run.action', attrs, (ctx) =>
+          runAction(runId, { requestId: crypto.randomUUID(), action }, host.signal, ctx),
+        ),
+      RUN_COMMAND_NOTICE[action],
+    );
+  }
+
+  function retryConflicts(guidance: string, accepted: () => void): void {
+    const request = host.getConflictPending() ?? {
+      requestId: crypto.randomUUID(),
+      guidance,
+      uncertain: false,
+    };
+    host.setConflictPending(request);
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.conflict_recovery',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId },
+          async (ctx) => {
+            try {
+              return await runAction(
+                runId,
+                {
+                  requestId: request.requestId,
+                  action: 'retry_conflicts',
+                  ...(request.guidance ? { guidance: request.guidance } : {}),
+                },
+                host.signal,
+                ctx,
+              );
+            } catch (error) {
+              if (
+                !request.uncertain &&
+                error instanceof PortalReadError &&
+                error.status >= 400 &&
+                error.status < 500 &&
+                error.status !== 408 &&
+                error.status !== 429
+              ) {
+                host.setConflictPending(null);
+              } else {
+                request.uncertain = true;
+              }
+              throw error;
+            }
+          },
+        ),
+      () => {
+        host.setConflictPending(null);
+        host.setConflictSnapshot(host.getCurrentDetail());
+        accepted();
+        return 'Re-launching conflict resolution.';
+      },
+    );
+  }
+
+  function pieceCommand(
+    action: 'retry_piece' | 'retry_review' | 'skip_piece',
+    piece: Piece,
+    rawGuidance?: string,
+  ): void {
+    const attrs = {
+      'ui.component': 'RunDetailPage',
+      'run.id': runId,
+      'piece.id': piece.id,
+      'operation.name': action,
+    };
+    if (action === 'retry_piece') {
+      const guidance = (rawGuidance ?? host.getPieceGuidance(piece.id)).trim();
+      const body = guidance
+        ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
+        : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
+      void host.send(
+        () =>
+          trackAction('ui.action.run.action', attrs, (ctx) =>
+            runAction(runId, body, host.signal, ctx),
+          ),
+        () => {
+          host.clearPieceGuidance(piece.id);
+          return guidance
+            ? `Retrying piece ${piece.ordinal} with your guidance.`
+            : `Retrying piece ${piece.ordinal}.`;
+        },
+      );
+      return;
+    }
+    if (action === 'skip_piece') {
+      void host.send(
+        () =>
+          trackAction('ui.action.run.action', attrs, (ctx) =>
+            runAction(
+              runId,
+              { requestId: crypto.randomUUID(), action, pieceId: piece.id },
+              host.signal,
+              ctx,
+            ),
+          ),
+        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`,
+      );
+      return;
+    }
+    const guidance = (rawGuidance ?? host.getReviewGuidance(piece.id)).trim();
+    const body = guidance
+      ? { requestId: crypto.randomUUID(), action, pieceId: piece.id, guidance }
+      : { requestId: crypto.randomUUID(), action, pieceId: piece.id };
+    void host.send(
+      () =>
+        trackAction('ui.action.run.action', attrs, (ctx) =>
+          runAction(runId, body, host.signal, ctx),
+        ),
+      () => {
+        host.clearReviewGuidance(piece.id);
+        return guidance
+          ? `Retrying review of piece ${piece.ordinal} with your guidance.`
+          : `Retrying review of piece ${piece.ordinal}.`;
+      },
+    );
+  }
+
+  function confirmStop(): void {
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.stop',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId },
+          (ctx) => stopRun(runId, host.signal, ctx),
+        ),
+      'Stopping the run.',
+    );
+  }
+
+  function submitQuestionAnswer(questionId: string, rawAnswer: string): void {
+    const trimmed = rawAnswer.trim();
+    if (!trimmed) return;
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.answer_question',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'question.id': questionId },
+          (ctx) => answerRunQuestion(runId, questionId, trimmed, host.signal, ctx),
+        ),
+      () => {
+        host.clearQuestionAnswer(questionId);
+        return 'Answer sent to BYOC runner.';
+      },
+    );
+  }
+
+  function stopCollisionLocal(localRunId: string): void {
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.stop',
+          {
+            'ui.component': 'RunDetailPage',
+            'run.id': localRunId,
+            'operation.name': 'stop_local',
+          },
+          (ctx) => stopRun(localRunId, host.signal, ctx),
+        ),
+      'Stopping local run.',
+    );
+  }
+
+  function stopCollisionRemote(remoteRunId: string): void {
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.stop',
+          {
+            'ui.component': 'RunDetailPage',
+            'run.id': remoteRunId,
+            'operation.name': 'stop_remote',
+          },
+          (ctx) => stopRemoteRun(remoteRunId, host.signal, ctx),
+        ),
+      'Stopping remote run.',
+    );
+  }
+
+  function checkGitHubNow(): void {
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.refresh',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId },
+          (ctx) => refreshRun(runId, host.signal, ctx),
+        ),
+      'Checked GitHub status.',
+    );
+  }
+
+  function confirmMerge(): void {
+    const { method, expectedHeadSha } = host.getConfirmMerge();
+    void host.send(
+      () =>
+        trackAction(
+          'ui.action.run.merge',
+          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': method },
+          (ctx) =>
+            mergeRun(
+              runId,
+              { requestId: crypto.randomUUID(), method, expectedHeadSha },
+              host.signal,
+              ctx,
+            ),
+        ),
+      (detail) =>
+        detail.run.state === 'completed'
+          ? 'Pull request merged.'
+          : 'Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.',
+      mergeReasonText,
+      );
+  }
+
+  return {
+    approvePlan,
+    rejectPlan,
+    submitChanges,
+    runCommand,
+    retryConflicts,
+    pieceCommand,
+    confirmStop,
+    submitQuestionAnswer,
+    stopCollisionLocal,
+    stopCollisionRemote,
+    checkGitHubNow,
+    confirmMerge,
+    describeDefaultError: reasonText,
+  };
+}

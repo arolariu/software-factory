@@ -87,7 +87,7 @@ and [schema diagram](../architecture/diagrams/e1-data-model.md).
 
 ## Amendments
 
-- 2026-12-14, implementation note: [the current registry](../../src/server/persistence/migrations.ts)
+- 2026-12-14, implementation note: [the current registry](../../src/server/core/persistence/migrations.ts)
   keeps serial names through `014` and assigns explicit versions to later timestamped SQL.
   The ledger in ADR 0021 is still proposed. See the [actual retention and backup rules](../architecture/data-model.md)
   and [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) for job storage.

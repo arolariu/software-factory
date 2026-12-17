@@ -17,7 +17,7 @@ second terminal when issuing a setup code.
 | `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. |
 | `FACTORY_GITHUB_CLIENT_ID` | Optional **public** client ID for a device-flow GitHub App. The [default app](https://github.com/apps/arolariu-software-factory) is built in. `FACTORY_GITHUB_PORTAL_CLIENT_ID` is a compatibility fallback. |
 
-The [managed server](../src/server/management/runtime.ts) registers GitHub.com.
+The [managed server](../src/server/core/composition/management-runtime.ts) registers GitHub.com.
 Do not set `FACTORY_IDENTITY_CONFIG_FILE`: the CLI rejects legacy file-based
 identity. A fresh setup cannot claim a populated legacy database.
 
@@ -93,7 +93,7 @@ complete fetch, with a 20-page provider limit. Each source has its own 15-minute
 freshness window. An unavailable read can schedule background recovery; additional
 reads share the pending Sync for that connection generation.
 
-| [Recovery setting](../src/server/repositories/sync.ts) | Default | Meaning |
+| [Recovery setting](../src/server/slices/repositories/sync.ts) | Default | Meaning |
 |---|---|---|
 | `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` disables automatic recovery only. Manual Sync remains available. |
 | `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` | `60000` | Positive integer milliseconds between automatic attempts for the connection. |
@@ -149,7 +149,7 @@ Saving changed content creates a version. The factory's [bundled role packages](
 are separate from owner customizations. When a **BYOC** run starts, the factory pins
 the role loadouts (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`), delivers
 skills and plugins read-only under `/loadout/plugin` (hooks and LSPs stripped), and
-executes pinned remote HTTPS MCP tools through the [Factory MCP Gateway](../src/server/mcp-gateway/)
+executes pinned remote HTTPS MCP tools through the [Factory MCP Gateway](../src/server/slices/mcp-gateway/)
 without sending vault secrets to the runner. Local stdio MCP servers fail BYOC loadout
 previews with `LOCAL_MCP_UNSUPPORTED` and return `SANDBOX_UNAVAILABLE` at gateway runtime
 until the ADR 0023 OS-sandbox proof passes. GitHub-managed and factory-managed runs
@@ -165,7 +165,7 @@ never receive owner customizations.
 - Use `${NAME}` references for secrets in environment values, header values and
   arguments, not in commands or URLs. Values are write-only. After a server
   target changes, confirm or replace its secrets for that target.
-- **List tools** contacts public HTTPS servers. The [listing client](../src/server/capabilities/mcp-listing.ts)
+- **List tools** contacts public HTTPS servers. The [listing client](../src/server/slices/mcp-servers/listing.ts)
   limits listings to 15 seconds or the shorter server timeout, 10 pages, 500 tools
   and 1 MiB per reply. Accept changes before using the listing. Declare tools for
   local, private or unsupported streaming servers instead.
@@ -193,7 +193,7 @@ unavailable.
    runner in the portal. Copilot authorization for that runner is a separate step.
    `factory-runner unpair` removes local pairing and notifies a reachable factory.
 
-The [gateway supervisor](../src/server/byoc/gateway-supervisor.ts) uses private
+The [gateway supervisor](../src/server/slices/runners/gateway-supervisor.ts) uses private
 stdio with Node. The gateway reaches runners over iroh. For a direct address,
 `FACTORY_GATEWAY_PORT` selects the UDP port and `FACTORY_GATEWAY_ADVERTISE_ADDR`
 accepts comma-separated `IP:port` or `[IPv6]:port` addresses. A published HTTP
@@ -217,7 +217,7 @@ port does not publish UDP. See the [pairing diagram](architecture/diagrams/s7-pa
   current public ID, set `FACTORY_GITHUB_REBIND_CLIENT_ID` to the replacement
   and run `node dist/server/main.js rebind-github-app` interactively. Approve as
   the existing owner. After success restart with the new ID, unset the rebind
-  variable, sign in and reconnect repositories. This [rebind](../src/server/management/owner-rebind.ts)
+  variable, sign in and reconnect repositories. This [rebind](../src/server/slices/settings/owner-rebind.ts)
   does not transfer ownership or change app installations.
 
 For further diagnosis see [telemetry](telemetry.md) and [support](../SUPPORT.md).

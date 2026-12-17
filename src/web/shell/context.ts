@@ -1,6 +1,6 @@
 import { getContext, setContext } from 'svelte';
-import type { Freshness } from './freshness.js';
-import type { ToastNotification } from './toast.js';
+import type { ToastNotification } from './feedback/toast.js';
+import type { Freshness } from './layout/freshness.js';
 
 function draftStore(canUse: () => boolean) {
   const slots = new Map<string, unknown>();
@@ -18,6 +18,9 @@ function draftStore(canUse: () => boolean) {
   };
 }
 
+/**
+ * Creates an in-memory draft and queue-scroll store scoped to the active owner and connected repositories.
+ */
 export function createDrafts(canUse = () => true) {
   const owner = draftStore(canUse);
   const repositories = new Map<string, ReturnType<typeof draftStore>>();
@@ -49,20 +52,35 @@ export function createDrafts(canUse = () => true) {
   };
 }
 
+/** Typed Svelte context ports exposed by `AppShell` to portal pages and widgets. */
 export interface ShellPorts {
+  /** Ephemeral draft and queue-position cache retired on sign-out or connection loss. */
   readonly drafts: ReturnType<typeof createDrafts>;
+  /** Registers an unsaved-work predicate checked before route transitions; returns an unregister callback. */
   guardLeave?(unsafe: () => boolean): () => void;
+  /** Synchronizes shell navigation state after direct `history.pushState` / `replaceState` updates. */
   locationChanged(): void;
-  readonly scope: string | null;        // a repository ID, or null for all repositories
-  readonly scopeName: string | null;    // the scoped connection's name
+  /** Active repository `repoId` filter, or `null` when viewing all repositories. */
+  readonly scope: string | null;
+  /** Display name of the scoped repository connection, or `null` when unscoped. */
+  readonly scopeName: string | null;
+  /** Updates the active repository scope (`null` selects all repositories). */
   setScope(repoId: string | null): void;
-  readonly accessVersion: number;       // increases whenever a check changes any connection's access
+  /** Monotonic counter incremented whenever an access check mutates connection access states. */
+  readonly accessVersion: number;
+  /** Triggers an access verification check for `connectionId`. */
   checkAccess(connectionId: string): Promise<void>;
+  /** Reports the current page's data freshness indicator to the top bar. */
   reportFreshness(freshness: Freshness | null): void;
+  /** Displays a transient single-slot success or error notification banner. */
   notifyToast(notification: ToastNotification): void;
+  /** Enqueues an actionable or informational toast in the bottom-right toast host. */
   showToast(message: string, activate?: () => void): void;
+  /** Navigates to `href` inside the SPA router. */
   navigate(href: string): void;
+  /** Refreshes top-bar run and online-runner summary counts. */
   refreshSummary?(): void;
+  /** Reloads authenticated owner, Copilot account, and connection session state. */
   refreshSession?(): void;
 }
 
@@ -73,16 +91,19 @@ const standalone: Omit<ShellPorts, 'drafts'> = {
   refreshSummary() {}, refreshSession() {},
 };
 
+/** Installs `ports` into Svelte component context for descendant shell consumers. */
 export function provideShell(ports: ShellPorts): void {
   setContext(key, ports);
 }
 
-// The shell's ports, or standalone no-ops when a page mounts alone.
+/** Reads {@link ShellPorts} from Svelte context, falling back to standalone no-ops in isolated component mounts. */
 export function useShell(): ShellPorts {
   return getContext<ShellPorts | undefined>(key) ?? { ...standalone, drafts: createDrafts() };
 }
 
-// Each queue owns its snapshot type. Only an opaque lookup key travels with the history entry.
+/**
+ * Defines a typed list-queue history helper that restores filter state and focused row links across Back/Forward.
+ */
 export function defineQueue<T>() {
   class Position {
     readonly href: string;
@@ -123,7 +144,7 @@ export function defineQueue<T>() {
   };
 }
 
-// A mount() context for tests.
+/** Builds a Svelte `mount(..., { context })` map pre-populated with partial {@link ShellPorts} overrides for tests. */
 export function shellContext(ports: Partial<ShellPorts>): Map<unknown, unknown> {
   return new Map([[key, { ...standalone, drafts: createDrafts(), ...ports }]]);
 }

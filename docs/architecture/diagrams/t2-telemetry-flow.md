@@ -22,5 +22,5 @@ The ring is bounded and process-local. These records do not replace the persiste
 stdout for its protocol.
 
 [ADR 0031](../../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) ·
-[Telemetry routes](../../../src/server/http/telemetry-routes.ts) ·
-[Server telemetry](../../../src/server/telemetry/) · [Browser telemetry](../../../src/web/telemetry/)
+[Telemetry routes](../../../src/server/core/telemetry/routes.ts) ·
+[Server telemetry](../../../src/server/core/telemetry/) · [Browser telemetry](../../../src/web/shell/telemetry/)

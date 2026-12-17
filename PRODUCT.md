@@ -24,7 +24,7 @@ A personal control room; decisions first; evidence, not narration; GitHub stays 
 
 ## Operating Context
 
-The [portal rail](src/web/shell/routes.ts) separates repository work from factory administration. The scope picker narrows Overview, Runs, Issues, Pull requests and Insights. A run has its own detail page. The owner manages jobs, agents, plugins, skills, MCP servers, runners and settings separately.
+The [portal rail](src/web/shell/routing/routes.ts) separates repository work from factory administration. The scope picker narrows Overview, Runs, Issues, Pull requests and Insights. A run has its own detail page. The owner manages jobs, agents, plugins, skills, MCP servers, runners and settings separately.
 
 ## Capabilities and Constraints
 
@@ -55,4 +55,4 @@ Every state shows in one of nine status families, with colour and words:
 
 ## Evidence on Hand
 
-Use the [design system](DESIGN.md) for presentation, the [portal](src/web/) and its colocated browser tests for interactions, and the [run projection](src/server/runs/control-room.ts) for pending decisions. [ADR 0026](docs/adr/0026-owner-initiated-in-portal-pull-request-merge.md) governs explicit owner merges.
+Use the [design system](DESIGN.md) for presentation, the [portal](src/web/) and its colocated browser tests for interactions, and the [run projection](src/server/slices/runs/control-room.ts) for pending decisions. [ADR 0026](docs/adr/0026-owner-initiated-in-portal-pull-request-merge.md) governs explicit owner merges.

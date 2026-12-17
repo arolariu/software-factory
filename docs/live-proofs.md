@@ -35,7 +35,7 @@ replace the example owner, name and immutable numeric IDs.
 
 These entry points test the earlier SDK cloud handshake, not the two issue-run
 modes. Use a repository with a non-sensitive README and Issues and Pull requests
-read access. Start with the [CLI trial](../src/server/tasks/copilot-cloud-trial.ts):
+read access. Start with the [CLI trial](../src/server/slices/tasks/trials/copilot-cloud-trial.ts):
 
 ```bash
 bash scripts/check-copilot-cloud.sh https://github.com/OWNER/REPOSITORY REPOSITORY_ID GITHUB_USER_ID
@@ -46,7 +46,7 @@ billable README summary. A returned message ID alone does not confirm delivery.
 If delivery is ambiguous, inspect the session on GitHub before trying again.
 Missing usage is not zero usage.
 
-For the [portal trial](../src/server/tasks/copilot-portal-trial.ts) on the same
+For the [portal trial](../src/server/slices/tasks/trials/copilot-portal-trial.ts) on the same
 repository, run `bash scripts/start-copilot-portal-trial.sh REPOSITORY_ID GITHUB_USER_ID`.
 Set up a trusted local TLS proxy for `https://factory-trial.localhost:3444`,
 bound only to loopback, preserving `Host` and forwarding to the printed backend.
@@ -69,12 +69,12 @@ bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY \
   --proofs all --receipt "$proof_dir/team-runs.json"
 ```
 
-The [driver](../src/server/runs/proofs/prove-team-runs.ts) verifies the account,
+The [driver](../src/server/slices/runs/proofs/prove-team-runs.ts) verifies the account,
 repository and push access. `--proofs` also takes comma-separated numbers.
 Keep dependent proofs together: 3, 4 and 9 use 2's PR, 6 compares usage from
 earlier sessions, and 10 needs a PR from 5 or 2. Use `--model` and
 `--reviewer-model` to override model selection. Check the
-[ten proof definitions](../src/server/runs/proofs/proof-steps.ts) and the
+[ten proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
 resulting JSON receipts rather than treating an attempted proof as a pass.
 
 ## Runner checks

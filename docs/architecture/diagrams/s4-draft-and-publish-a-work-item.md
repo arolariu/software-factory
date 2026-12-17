@@ -33,5 +33,5 @@ The server reads documentation without cloning the repository. A failed suggesti
 does not replace the current editor contents. A run start is separate from publishing.
 [M3](m3-draft-states.md) covers proposed persistent drafts, not today's composer.
 
-[Composer](../../../src/web/work/IssuesPage.svelte) · [HTTP routes](../../../src/server/http/routes.ts) ·
+[Composer](../../../src/web/slices/issues/IssuesPage.svelte) · [HTTP routes](../../../src/server/core/composition/portal-routes.ts) ·
 [ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)

@@ -15,7 +15,7 @@ A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud
 
 - [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) settles this runtime's shape (a draft pull request whose first commit holds the plan, approval in the portal, `@copilot` on the same pull request, Copilot code review) and leaves the details here, including who approves held workflow runs.
 - PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0010 rule 9 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
-- The [GitHub-managed phases](../../src/server/runs/github-managed/) use issue
+- The [GitHub-managed phases](../../src/server/slices/runs/runtimes/github-managed/) use issue
   assignment for planning and mentions for later work. Assignment and visibility
   of a task do not guarantee a usable PR, approved workflows or a valid verdict.
 

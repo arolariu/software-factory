@@ -1,0 +1,110 @@
+<script lang="ts">
+  import { icons } from '../../../shell/ui/icons.js';
+  import StatusChip from '../../../shell/ui/StatusChip.svelte';
+  import type { PendingItem, RunDetail } from '../control-room-client.js';
+  import { mergeHeadSha, mergeSummaryText, pendingCopy, type LivePull } from '../model.js';
+  import type { MergeMethod } from '../types.js';
+
+  let {
+    uid,
+    item,
+    detail,
+    livePull,
+    mirrored,
+    busy,
+    mergeMethod = $bindable<MergeMethod>('squash'),
+    confirming = $bindable<'stop' | 'reject' | 'merge' | null>(null),
+    confirmMergeSha = $bindable(''),
+    onOpenMergeConfirm,
+    onConfirmMerge,
+  }: {
+    uid: string;
+    item: PendingItem;
+    detail: RunDetail;
+    livePull: LivePull | null;
+    mirrored: boolean;
+    busy: boolean;
+    mergeMethod?: MergeMethod;
+    confirming?: 'stop' | 'reject' | 'merge' | null;
+    confirmMergeSha?: string;
+    onOpenMergeConfirm: (headSha: string) => void;
+    onConfirmMerge: () => void;
+  } = $props();
+
+  const pull = $derived(detail.pull!);
+  const mergeSha = $derived(mergeHeadSha(detail, livePull));
+</script>
+
+<article id={`pending-${item.id}`} class="sheet pending-card roomy" data-kind="decision">
+  <div class="pending-top">
+    <div>
+      <StatusChip
+        status={{
+          family: 'decision',
+          label: `${mergeSha ? 'Ready to merge' : 'Review required'} · PR #${pull.number}`,
+        }}
+      />
+      <p class="plan-summary">{livePull ? livePull.title : `Pull request #${pull.number}`}</p>
+    </div>
+    <a class="control-link" href={pull.url} target="_blank" rel="noreferrer">
+      <span>Open on GitHub</span>
+      <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
+    </a>
+  </div>
+  <p class="consequence muted">
+    {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
+  </p>
+  {#if !mirrored && detail.actions.merge?.available && mergeSha}
+    {#if confirming === 'merge' && confirmMergeSha}
+      <div class="inline-confirm">
+        <p>{`Merge PR #${pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
+        <div class="inline-actions">
+          <button type="button" class="primary" onclick={onConfirmMerge} disabled={busy}>Confirm merge</button>
+          <button
+            type="button"
+            onclick={() => {
+              confirming = null;
+              confirmMergeSha = '';
+            }}
+            disabled={busy}
+          >Cancel</button>
+        </div>
+      </div>
+    {:else}
+      <div class="inline-actions">
+        <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
+        <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}>
+          <option value="squash">Squash and merge</option>
+          <option value="merge">Create a merge commit</option>
+          <option value="rebase">Rebase and merge</option>
+        </select>
+        <button
+          type="button"
+          class="primary"
+          onclick={() => onOpenMergeConfirm(mergeSha)}
+          disabled={busy}
+        >Merge pull request</button>
+      </div>
+    {/if}
+  {/if}
+</article>
+
+<style>
+  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ext-icon { inline-size: 13px; block-size: 13px; }
+  .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .pending-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-content: stretch;
+    gap: var(--space-3) var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    background: var(--amber-fill);
+    border-color: var(--amber-mark);
+  }
+  .pending-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+  .plan-summary { margin: var(--space-2) 0 0; font-weight: 600; color: var(--ink); }
+  .consequence { margin: 0; font-size: var(--text-label); }
+  .inline-confirm { display: grid; gap: var(--space-2); }
+  .inline-confirm p { margin: 0; color: var(--red-ink); font-weight: 600; }
+</style>

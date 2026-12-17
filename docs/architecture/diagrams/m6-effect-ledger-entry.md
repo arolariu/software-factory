@@ -17,7 +17,7 @@ stateDiagram-v2
   confirmed --> [*]
 ```
 
-This is the normal path through [run-effects.ts](../../../src/server/persistence/run-effects.ts).
+This is the normal path through [run-effects.ts](../../../src/server/slices/runs/store/run-effects.ts).
 Reconciliation can also confirm a previously unconfirmed row from evidence.
 An interrupted write is **not** automatically retried. `abandoned` in
 [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)

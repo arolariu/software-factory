@@ -1,0 +1,147 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
+import { openDatabase } from '../../core/persistence/open.js';
+import {
+  VAULT_CIPHER_ALGORITHM,
+  VAULT_GCM_NONCE_BYTES,
+  VAULT_KEY_BYTE_LENGTH,
+  VAULT_MARKER_HMAC_DOMAIN,
+  VAULT_MARKER_SALT_BYTES,
+} from './constants.js';
+import type { Tokens } from './types.js';
+
+export type { Tokens };
+
+const aad = (ref: string, binding: string) => Buffer.from(JSON.stringify([ref, binding]));
+
+/**
+ * Opens or initializes the encrypted `credentials.sqlite` vault backed by a 32-byte AES-256-GCM key,
+ * verifying key affinity against `vault_marker` and binding every entry's AAD to `[ref, binding]`.
+ */
+export function openCredentialVault(path: string, material: Uint8Array) {
+  if (material.byteLength !== VAULT_KEY_BYTE_LENGTH) {
+    throw new Error('Credential encryption requires a 32-byte key.');
+  }
+  const key = Buffer.from(material);
+  const db = openDatabase(path);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS credential_entries (
+      id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, tag BLOB NOT NULL, ciphertext BLOB NOT NULL
+    )`);
+    db.exec(`CREATE TABLE IF NOT EXISTS vault_marker (
+      id INTEGER PRIMARY KEY CHECK (id=1), salt BLOB NOT NULL, mac BLOB NOT NULL
+    )`);
+    db.transaction(() => {
+      const marker = db
+        .prepare<[], { salt: Buffer; mac: Buffer }>('SELECT salt,mac FROM vault_marker WHERE id=1')
+        .get();
+      const salt = marker?.salt ?? randomBytes(VAULT_MARKER_SALT_BYTES);
+      const mac = createHmac('sha256', key)
+        .update(VAULT_MARKER_HMAC_DOMAIN)
+        .update(salt)
+        .digest();
+      if (!marker) {
+        db.prepare('INSERT INTO vault_marker VALUES (1,?,?)').run(salt, mac);
+      } else if (marker.mac.length !== mac.length || !timingSafeEqual(marker.mac, mac)) {
+        throw new Error('Credential encryption key does not match the existing vault.');
+      }
+    }).immediate();
+  } catch (error) {
+    db.close();
+    key.fill(0);
+    throw error;
+  }
+
+  return {
+    put(binding: string, tokens: unknown): string {
+      const ref = randomUUID();
+      const nonce = randomBytes(VAULT_GCM_NONCE_BYTES);
+      const cipher = createCipheriv(VAULT_CIPHER_ALGORITHM, key, nonce);
+      cipher.setAAD(aad(ref, binding));
+      const ciphertext = Buffer.concat([
+        cipher.update(JSON.stringify(tokens), 'utf8'),
+        cipher.final(),
+      ]);
+      db.prepare('INSERT INTO credential_entries VALUES (?, ?, ?, ?)').run(
+        ref,
+        nonce,
+        cipher.getAuthTag(),
+        ciphertext,
+      );
+      return ref;
+    },
+    get<T = Tokens>(ref: string, binding: string): T | null {
+      const row = db
+        .prepare<[string], { nonce: Buffer; tag: Buffer; ciphertext: Buffer }>(
+          'SELECT nonce, tag, ciphertext FROM credential_entries WHERE id = ?',
+        )
+        .get(ref);
+      if (!row) return null;
+      const decipher = createDecipheriv(VAULT_CIPHER_ALGORITHM, key, row.nonce);
+      decipher.setAAD(aad(ref, binding));
+      decipher.setAuthTag(row.tag);
+      return JSON.parse(
+        Buffer.concat([decipher.update(row.ciphertext), decipher.final()]).toString('utf8'),
+      ) as T;
+    },
+    delete(ref: string): void {
+      db.prepare('DELETE FROM credential_entries WHERE id = ?').run(ref);
+    },
+    close(): void {
+      db.close();
+      key.fill(0);
+    },
+  };
+}
+
+/** Encrypted credential vault instance returned by {@link openCredentialVault}. */
+export type CredentialVault = ReturnType<typeof openCredentialVault>;
+
+/** Transaction staging handle passed to {@link withVaultCompensation} callbacks. */
+export interface StagedVaultScope {
+  /** Writes `tokens` to the vault and schedules compensation deletion if the enclosing callback throws. */
+  put(binding: string, tokens: unknown): string;
+  /** Marks a superseded vault `ref` for deletion only after the enclosing callback completes without throwing. */
+  deleteAfterCommit(ref: string | null | undefined): void;
+}
+
+/**
+ * Coordinates vault writes with a synchronous SQLite transaction: any secrets written via `stage.put`
+ * are deleted from `vault` if `run` throws, while replaced refs queued via `stage.deleteAfterCommit`
+ * are purged only after `run` commits cleanly.
+ */
+export function withVaultCompensation<T>(
+  vault: Pick<CredentialVault, 'put' | 'delete'>,
+  run: (stage: StagedVaultScope) => T,
+): T {
+  const writtenRefs: string[] = [];
+  const obsoleteRefs: string[] = [];
+  let result: T;
+  try {
+    result = run({
+      put(binding, tokens) {
+        const ref = vault.put(binding, tokens);
+        writtenRefs.push(ref);
+        return ref;
+      },
+      deleteAfterCommit(ref) {
+        if (ref) obsoleteRefs.push(ref);
+      },
+    });
+  } catch (error) {
+    for (const ref of writtenRefs) {
+      vault.delete(ref);
+    }
+    throw error;
+  }
+  for (const ref of obsoleteRefs) {
+    vault.delete(ref);
+  }
+  return result;
+}

@@ -32,5 +32,5 @@ resumes the affected phase, not necessarily planning. Stop is also available fro
 eligible holds. The diagram omits compatibility states `filing` and `waiting_for_merge`.
 `queued` can describe a task or turn, not a new run.
 
-[Run types](../../../src/server/runs/types.ts) · [Engine design](../../superpowers/specs/2026-11-29-run-engine-design.md) ·
+[Run types](../../../src/server/slices/runs/types.ts) · [Engine design](../../superpowers/specs/2026-11-29-run-engine-design.md) ·
 [Owner actions](s10-needs-you.md) · [Merge decision](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md)

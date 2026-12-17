@@ -26,7 +26,7 @@ For browser tests, run `npm exec -- playwright install chromium` once.
 | Change | Checks |
 |---|---|
 | TypeScript or Svelte | `npm run check` |
-| Server or shared code | `npm test` or, for one file, `npm test -- src/server/repositories/sync.test.ts` |
+| Server or shared code | `npm test` or, for one file, `npm test -- src/server/slices/repositories/sync.test.ts` |
 | Portal | `npm exec -- vitest run --config vitest.ui.config.ts` |
 | Both coverage suites | `npm run coverage` |
 | End-to-end flow | `npm run build` then `npm run test:browser` |

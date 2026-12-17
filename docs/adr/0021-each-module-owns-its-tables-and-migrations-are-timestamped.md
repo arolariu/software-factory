@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0004"]
-amended_by: []
+amended_by: ["0032"]
 ---
 
 # Each module owns its tables and new migrations use timestamped names
@@ -17,7 +17,7 @@ when contributing.
 ## Context
 
 Two branches originally chose `011`. The merged registry now includes `001` through
-`014`, followed by timestamped SQL. The [migration runner](../../src/server/persistence/migrations.ts)
+`014`, followed by timestamped SQL. The [migration runner](../../src/server/core/persistence/migrations.ts)
 applies explicit contiguous versions, not an alphabetical directory listing. SQLite
 `user_version` records the last applied revision. The vault has its own lifecycle.
 
@@ -79,4 +79,10 @@ deleted data. Adding a migration framework would duplicate the existing runner.
 Backups need local disk space; restoration requires the matching vault key. A future
 ledger would detect more forms of drift but would also need a tested upgrade from
 the current registry. See [E1](../architecture/diagrams/e1-data-model.md) and the
-[migration tests](../../src/server/persistence/migrations.test.ts).
+[migration tests](../../src/server/core/persistence/migrations.test.ts).
+
+## Amendments
+
+- 2026-12-16: Proposed [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
+  places each module's table operations inside `src/server/slices/<slice>/store/` while
+  retaining the central migration runner in `src/server/core/persistence/migrations.ts`.

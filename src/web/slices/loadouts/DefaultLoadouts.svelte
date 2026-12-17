@@ -1,0 +1,919 @@
+<script module lang="ts">
+  import type { DefaultLoadouts } from '../../../shared/slices/loadouts/schemas.js';
+
+  /** Selectable BYOC role configured by `DefaultLoadouts` (`planner`, `implementer`, `reviewer`). */
+  export type LoadoutRole = keyof DefaultLoadouts['roles'];
+
+  /** Per-role skill count, tool count, and readiness summary surfaced to `SettingsPage`. */
+  export interface RoleLoadoutSummary {
+    skills: number;
+    tools: number;
+    ready: boolean;
+  }
+
+  /** Aggregated readiness, dirty state, and catalog counts surfaced from `DefaultLoadouts` to `SettingsPage`. */
+  export interface LoadoutsSummary {
+    unsaved: boolean;
+    ready: boolean;
+    blockedCount: number;
+    skillCount: number;
+    serverCount: number;
+    totalTools: number;
+    roles: Record<LoadoutRole, RoleLoadoutSummary>;
+  }
+</script>
+
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { TOOL_WARNING_THRESHOLD } from '../../../shared/slices/loadouts/constants.js';
+  import type {
+    LoadoutPreview,
+    RoleLoadout,
+    RolePreview,
+  } from '../../../shared/slices/loadouts/schemas.js';
+  import type { McpServerDetail, McpServerRow } from '../../../shared/slices/mcp-servers/schemas.js';
+  import type { PluginRow } from '../../../shared/slices/plugins/schemas.js';
+  import type { SkillRow } from '../../../shared/slices/skills/schemas.js';
+  import { useShell } from '../../shell/context.js';
+  import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { trackAction } from '../../shell/telemetry/actions.js';
+  import { logUiEvent } from '../../shell/telemetry/logger.js';
+  import {
+    fieldMessage,
+    formatLoadoutProblem,
+    hiddenCharactersLabel,
+    readStore,
+    sendStore,
+    type LoadoutNames,
+    type LoadoutProblemSubject,
+  } from './api.js';
+  import {
+    DEFAULT_LOADOUTS_API_PATH,
+    DEFAULT_LOADOUTS_PREVIEW_API_PATH,
+    LOADOUT_ACTION_FALLBACK_MESSAGE,
+    LOADOUT_ROLE_LABELS,
+    LOADOUT_SAVE_EXPLANATIONS,
+    LOADOUT_SECRET_LABELS,
+    LOADOUT_SOURCE_LABELS,
+    MCP_SERVERS_CATALOG_API_PATH,
+    PLUGINS_CATALOG_API_PATH,
+    SKILLS_CATALOG_API_PATH,
+  } from './constants.js';
+
+  const {
+    activeRole,
+    onSummary,
+  }: {
+    activeRole: LoadoutRole;
+    onSummary: (summary: LoadoutsSummary | null | undefined) => void;
+  } = $props();
+
+  type Role = LoadoutRole;
+  type Tool = RoleLoadout['tools'][number];
+  type Problem = RolePreview['problems'][number];
+  type Source = RolePreview['tools'][number]['source'];
+  interface Offer {
+    name: string;
+    source: 'listed' | 'declared';
+    hiddenCharacters: number;
+    roles: readonly Role[] | undefined;
+  }
+  interface Server {
+    id: string;
+    name: string;
+    reason: string | undefined;
+    underReview: readonly string[];
+    offers: Offer[];
+  }
+  interface SkillChoice {
+    id: string;
+    name: string;
+    version: number | null;
+    builtIn: boolean;
+    hidden: number;
+    note: string;
+  }
+  interface PluginChoice {
+    id: string;
+    name: string;
+    version: number | null;
+    hidden: number;
+    note: string;
+  }
+  interface ToolChoice {
+    name: string;
+    source: Source;
+    hidden: number;
+    required: boolean;
+    disabled: boolean;
+    note: string;
+  }
+  interface ToolGroup {
+    id: string;
+    name: string;
+    choices: ToolChoice[];
+  }
+
+  const meterSegments = Array.from({ length: TOOL_WARNING_THRESHOLD }, (_, index) => index);
+  const lifetime = new AbortController();
+  const shell = useShell();
+  const uid = $props.id();
+  let stored = $state<DefaultLoadouts>();
+  let chosen = $state<DefaultLoadouts['roles']>();
+  let preview = $state<LoadoutPreview>();
+  let skills = $state<SkillRow[]>([]);
+  let plugins = $state<PluginRow[]>([]);
+  let servers = $state<Server[]>([]);
+  let failed = $state(false);
+  let previewing = $state(false);
+  let previewStale = $state(false);
+  const unsaved = $derived(!!stored && JSON.stringify(chosen) !== JSON.stringify(stored.roles));
+  let busy = $state(false);
+  let status = $state('');
+  let alert = $state('');
+  let fields = $state<string[]>([]);
+  let sent: LoadoutNames = {};
+
+  const sameTool = (a: Tool, b: Tool) => a.serverId === b.serverId && a.name === b.name;
+  const toolKey = ({ serverId, name }: Tool) => JSON.stringify([serverId, name]);
+  const sentence = (problem: Problem) => formatLoadoutProblem(problem).sentence;
+
+  $effect(() => {
+    if (!chosen || !preview || previewStale) {
+      onSummary(failed || previewStale ? null : undefined);
+      return;
+    }
+    const roleSummary = (role: Role): RoleLoadoutSummary => ({
+      skills: chosen![role].skills.length,
+      tools: chosen![role].tools.length,
+      ready: preview!.roles[role].ready,
+    });
+    const planner = roleSummary('planner');
+    const implementer = roleSummary('implementer');
+    const reviewer = roleSummary('reviewer');
+    const blockedCount = [planner, implementer, reviewer].filter((entry) => !entry.ready).length;
+    onSummary({
+      unsaved,
+      ready: blockedCount === 0,
+      blockedCount,
+      skillCount: skills.length,
+      serverCount: servers.length,
+      totalTools: planner.tools + implementer.tools + reviewer.tools,
+      roles: { planner, implementer, reviewer },
+    });
+  });
+
+  function problemsWith(
+    { problems }: RolePreview,
+    subjects: Partial<Record<LoadoutProblemSubject, string>>,
+  ): string {
+    return problems
+      .filter((problem) => subjects[formatLoadoutProblem(problem).about] === problem.subject)
+      .map(sentence)
+      .join(' ');
+  }
+
+  function serverOf({ server, versions, acceptedListing, pendingListing }: McpServerDetail): Server {
+    const listed = acceptedListing?.tools ?? [];
+    const declared = versions[0]!.declaredTools;
+    return {
+      id: server.id,
+      name: server.name,
+      reason: server.incomplete
+        ? 'Set its secrets first'
+        : server.listingNeeded
+          ? 'List its tools again first'
+          : undefined,
+      underReview: [...(pendingListing?.changes.changed ?? []), ...(pendingListing?.changes.removed ?? [])],
+      offers: [...new Set([...listed, ...declared].map((tool) => tool.name))].sort().map((name) => {
+        const listing = listed.find((tool) => tool.name === name);
+        return {
+          name,
+          source: listing ? 'listed' : 'declared',
+          hiddenCharacters: listing?.hiddenCharacters ?? 0,
+          roles: declared.find((tool) => tool.name === name)?.roles,
+        };
+      }),
+    };
+  }
+
+  function skillChoices(resolved: RolePreview): SkillChoice[] {
+    const active = skills.map((skill): SkillChoice => ({
+      id: skill.id,
+      name: skill.name,
+      version: skill.latestVersion,
+      builtIn: skill.origin === 'builtin',
+      hidden: skill.hiddenCharacters,
+      note: '',
+    }));
+    const kept = resolved.skills
+      .filter((skill) => !skills.some((entry) => entry.id === skill.skillId))
+      .map((skill): SkillChoice => ({
+        id: skill.skillId,
+        name: skill.name,
+        version: skill.version,
+        builtIn: false,
+        hidden: skill.hiddenCharacters,
+        note: problemsWith(resolved, { skill: skill.name }),
+      }));
+    return [...active, ...kept];
+  }
+
+  function pluginChoices(resolved: RolePreview): PluginChoice[] {
+    const active = plugins.map((plugin): PluginChoice => ({
+      id: plugin.id,
+      name: plugin.name,
+      version: plugin.latestVersion,
+      hidden: plugin.hiddenCharacters,
+      note: '',
+    }));
+    const kept = (resolved.plugins ?? [])
+      .filter((plugin) => !plugins.some((entry) => entry.id === plugin.pluginId))
+      .map((plugin): PluginChoice => ({
+        id: plugin.pluginId,
+        name: plugin.name,
+        version: plugin.version,
+        hidden: plugin.hiddenCharacters,
+        note: problemsWith(resolved, { plugin: plugin.name }),
+      }));
+    return [...active, ...kept];
+  }
+
+  function toolGroups(role: Role, held: readonly Tool[], resolved: RolePreview): ToolGroup[] {
+    const groups = servers.map((server): ToolGroup => ({
+      id: server.id,
+      name: server.name,
+      choices: server.offers
+        .filter((offer) => offer.roles?.includes(role) ?? true)
+        .map((offer): ToolChoice => {
+          const tool = { serverId: server.id, name: offer.name };
+          const reason =
+            server.reason ?? (server.underReview.includes(offer.name) ? 'Changed: accept the new listing first' : '');
+          const required = resolved.tools.some((entry) => entry.required && sameTool(entry, tool));
+          const isHeld = held.some((entry) => sameTool(entry, tool));
+          const blocked = reason !== '' && !isHeld;
+          const heldProblem = isHeld
+            ? problemsWith(resolved, { server: server.name, tool: `${server.name}.${offer.name}` })
+            : '';
+          return {
+            name: offer.name,
+            source: offer.source,
+            hidden: offer.hiddenCharacters,
+            required,
+            disabled: required || blocked,
+            note: blocked ? reason : heldProblem,
+          };
+        }),
+    }));
+    for (const tool of resolved.tools) {
+      const group = groups.find((entry) => entry.id === tool.serverId);
+      if (group?.choices.some((choice) => choice.name === tool.name)) continue;
+      const kept: ToolChoice = {
+        name: tool.name,
+        source: tool.source,
+        hidden: 0,
+        required: tool.required,
+        disabled: tool.required,
+        note: problemsWith(resolved, { server: tool.serverName, tool: `${tool.serverName}.${tool.name}` }),
+      };
+      if (group) group.choices.push(kept);
+      else groups.push({ id: tool.serverId, name: tool.serverName, choices: [kept] });
+    }
+    return groups.filter((group) => group.choices.length > 0);
+  }
+
+  function namesOf(
+    saving: DefaultLoadouts['roles'],
+    held: DefaultLoadouts['roles'],
+    resolution: LoadoutPreview,
+  ): LoadoutNames {
+    return Object.fromEntries(
+      LOADOUT_ROLE_LABELS.map(({ role }) => {
+        const resolved = resolution.roles[role];
+        const skillNames = new Map(skillChoices(resolved).map((choice): [string, string] => [choice.id, choice.name]));
+        const pluginNames = new Map(
+          pluginChoices(resolved).map((choice): [string, string] => [choice.id, choice.name]),
+        );
+        const toolNames = new Map(
+          toolGroups(role, held[role].tools, resolved).flatMap((group) =>
+            group.choices.map(
+              (choice): [string, string] => [
+                toolKey({ serverId: group.id, name: choice.name }),
+                `${group.name}.${choice.name}`,
+              ],
+            ),
+          ),
+        );
+        return [
+          role,
+          {
+            skills: saving[role].skills.map((id) => skillNames.get(id)),
+            plugins: (saving[role].plugins ?? []).map((id) => pluginNames.get(id)),
+            tools: saving[role].tools.map((tool) => toolNames.get(toolKey(tool))),
+          },
+        ];
+      }),
+    );
+  }
+
+  function normalizeRoles(raw: DefaultLoadouts['roles']): DefaultLoadouts['roles'] {
+    return {
+      planner: {
+        skills: [...raw.planner.skills],
+        plugins: [...(raw.planner.plugins ?? [])],
+        tools: structuredClone(raw.planner.tools),
+      },
+      implementer: {
+        skills: [...raw.implementer.skills],
+        plugins: [...(raw.implementer.plugins ?? [])],
+        tools: structuredClone(raw.implementer.tools),
+      },
+      reviewer: {
+        skills: [...raw.reviewer.skills],
+        plugins: [...(raw.reviewer.plugins ?? [])],
+        tools: structuredClone(raw.reviewer.tools),
+      },
+    };
+  }
+
+  async function readAll<T>(url: string): Promise<T[]> {
+    const items: T[] = [];
+    let next = url;
+    while (next) {
+      const page = await readStore<{ items: T[]; nextCursor: string | null }>(next, lifetime.signal);
+      items.push(...page.items);
+      next = page.nextCursor === null ? '' : `${url}?${new URLSearchParams({ cursor: page.nextCursor })}`;
+    }
+    return items;
+  }
+
+  async function load() {
+    const [loadouts, resolution, skillRows, pluginRows, details] = await Promise.all([
+      readStore<DefaultLoadouts>(DEFAULT_LOADOUTS_API_PATH, lifetime.signal),
+      readStore<LoadoutPreview>(DEFAULT_LOADOUTS_PREVIEW_API_PATH, lifetime.signal),
+      readAll<SkillRow>(SKILLS_CATALOG_API_PATH),
+      readAll<PluginRow>(PLUGINS_CATALOG_API_PATH),
+      readAll<McpServerRow>(MCP_SERVERS_CATALOG_API_PATH).then((rows) =>
+        Promise.all(
+          rows.map((row) =>
+            readStore<McpServerDetail>(
+              `${MCP_SERVERS_CATALOG_API_PATH}/${encodeURIComponent(row.id)}`,
+              lifetime.signal,
+            ),
+          ),
+        ),
+      ),
+    ]);
+    if (!loadouts?.roles?.planner || !resolution?.roles?.planner) {
+      throw new Error('Invalid default loadouts response.');
+    }
+    skills = skillRows;
+    plugins = pluginRows;
+    servers = details.map(serverOf);
+    preview = resolution;
+    previewStale = false;
+    stored = { ...loadouts, roles: normalizeRoles(loadouts.roles) };
+    chosen = normalizeRoles(loadouts.roles);
+  }
+
+  async function open() {
+    busy = true;
+    failed = false;
+    try {
+      await load();
+    } catch {
+      failed = true;
+    } finally {
+      busy = false;
+    }
+  }
+
+  onMount(() => {
+    void open();
+    const release = shell.guardLeave?.(() => unsaved);
+    return () => {
+      release?.();
+      lifetime.abort();
+    };
+  });
+
+  async function perform(action: () => Promise<void>, saving = false) {
+    if (busy) return;
+    busy = true;
+    status = '';
+    alert = '';
+    fields = [];
+    try {
+      await action();
+    } catch (error) {
+      if (lifetime.signal.aborted) return;
+      const message = LOADOUT_SAVE_EXPLANATIONS[problemCode(error) ?? ''] ?? LOADOUT_ACTION_FALLBACK_MESSAGE;
+      alert = message;
+      fields = problemFields(error).map((field) => fieldMessage(field, { roles: sent }));
+      if (saving) {
+        logUiEvent('error', 'UI_SETTINGS_SAVE_FAILED', { 'ui.component': 'DefaultLoadouts' }, error);
+        shell.notifyToast({ kind: 'error', message });
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  function setSkill(role: Role, id: string, on: boolean) {
+    const others = chosen![role].skills.filter((entry) => entry !== id);
+    chosen![role].skills = on ? [...others, id] : others;
+  }
+
+  function setPlugin(role: Role, id: string, on: boolean) {
+    const others = (chosen![role].plugins ?? []).filter((entry) => entry !== id);
+    chosen![role].plugins = on ? [...others, id] : others;
+  }
+
+  function setTool(role: Role, tool: Tool, on: boolean) {
+    const others = chosen![role].tools.filter((entry) => !sameTool(entry, tool));
+    chosen![role].tools = on ? [...others, tool] : others;
+  }
+
+  function save(event: SubmitEvent) {
+    event.preventDefault();
+    const body: DefaultLoadouts = { version: stored!.version, roles: $state.snapshot(chosen!) };
+    sent = namesOf(body.roles, stored!.roles, preview!);
+    void perform(
+      () =>
+        trackAction(
+          'ui.action.capability.loadouts_save',
+          { 'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'save' },
+          async (ctx) => {
+            let saved: DefaultLoadouts;
+            try {
+              saved = (await sendStore<DefaultLoadouts>(
+                DEFAULT_LOADOUTS_API_PATH,
+                'PUT',
+                body,
+                lifetime.signal,
+                ctx,
+              ))!;
+            } catch (error) {
+              if (problemCode(error) === 'SETTINGS_CHANGED') {
+                try {
+                  await load();
+                } catch (recoveryError) {
+                  logUiEvent(
+                    'error',
+                    'UI_LOADOUTS_RELOAD_FAILED',
+                    { 'ui.component': 'DefaultLoadouts' },
+                    recoveryError,
+                  );
+                }
+              }
+              throw error;
+            }
+            stored = { ...saved, roles: normalizeRoles(saved.roles) };
+            chosen = normalizeRoles(saved.roles);
+            status = 'Saved your default loadouts.';
+            shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
+            try {
+              preview = await readStore<LoadoutPreview>(DEFAULT_LOADOUTS_PREVIEW_API_PATH, lifetime.signal, ctx);
+              previewStale = false;
+            } catch (error) {
+              previewStale = true;
+              logUiEvent(
+                'error',
+                'UI_LOADOUTS_PREVIEW_REFRESH_FAILED',
+                { 'ui.component': 'DefaultLoadouts' },
+                error,
+              );
+            }
+          },
+        ),
+      true,
+    );
+  }
+
+  function showPreview() {
+    void perform(() =>
+      trackAction(
+        'ui.action.capability.loadouts_preview',
+        { 'ui.component': 'DefaultLoadouts', 'capability.kind': 'loadout', 'capability.action': 'preview' },
+        async () => {
+          preview = await readStore<LoadoutPreview>(DEFAULT_LOADOUTS_PREVIEW_API_PATH, lifetime.signal);
+          previewStale = false;
+          previewing = true;
+        },
+      ),
+    );
+  }
+</script>
+
+<section class="loadouts" aria-labelledby={`${uid}-heading`}>
+  <div class="section-head">
+    <div>
+      <h2 id={`${uid}-heading`}>Default loadouts</h2>
+      <p class="muted intro">The skills, plugins, and tools each role starts with in a BYOC run.</p>
+    </div>
+  </div>
+
+  {#if failed}
+    <div class="notice" role="alert"><p>Default loadouts couldn't be loaded. Check your session, then try again.</p></div>
+    <div class="controls"><button type="button" onclick={() => void open()}>Retry</button></div>
+  {:else if stored && preview && chosen}
+    {@const held = stored.roles}
+    {@const resolution = preview}
+    {@const selection = chosen}
+    {@const blockedRoles = LOADOUT_ROLE_LABELS.filter(({ role }) => !resolution.roles[role].ready).length}
+    {@const unsetSecrets = LOADOUT_ROLE_LABELS.reduce((sum, { role }) =>
+      sum + (resolution.roles[role].secrets ?? []).filter((secret) => secret.state !== 'set').length, 0)}
+    {#if status}<p class="notice" role="status">{status}</p>{/if}
+    {#if previewStale}
+      <p class="notice" role="alert">Preview out of date. Choose Preview resolved loadouts to refresh the saved configuration.</p>
+    {/if}
+    {#if alert}
+      <div class="notice" role="alert">
+        <p>{alert}</p>
+        {#if fields.length}<ul>{#each fields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
+      </div>
+    {/if}
+    <form onsubmit={save}>
+      {#each LOADOUT_ROLE_LABELS as { role, label } (role)}
+        {@const resolved = resolution.roles[role]}
+        {@const count = selection[role].tools.length}
+        {@const overBudget = count > TOOL_WARNING_THRESHOLD}
+        {@const skillOptions = skillChoices(resolved)}
+        {@const pluginOptions = pluginChoices(resolved)}
+        <fieldset class="role" disabled={busy} hidden={activeRole !== role}>
+          <legend>{label}</legend>
+
+          <div class="meter" class:over={overBudget}>
+            <span class="meter-label">Tool count</span>
+            <div class="segments" aria-hidden="true">
+              {#each meterSegments as segment (segment)}
+                <span class="segment" class:filled={segment < count} class:over={overBudget && segment < count}></span>
+              {/each}
+            </div>
+            <p class="count" data-numeric>{count === 1 ? '1 tool' : `${count} tools`}</p>
+            <span class="threshold muted" data-numeric>Warn above {TOOL_WARNING_THRESHOLD}</span>
+          </div>
+
+          {#if overBudget}
+            <p class="warning">Consider reducing this role to {TOOL_WARNING_THRESHOLD} tools or fewer, including required tools.</p>
+          {/if}
+
+          <div class="matrix">
+            <fieldset class="part matrix-row">
+              <legend>Skills</legend>
+              <div class="rack">
+                {#each skillOptions as choice, index (choice.id)}
+                  {@const noteId = `${uid}-${role}-skill-${index}`}
+                  {@const checked = selection[role].skills.includes(choice.id)}
+                  <div class="choice">
+                    <label class="cartridge" class:checked class:flagged={choice.hidden > 0 || !!choice.note}>
+                      <input type="checkbox" {checked} aria-describedby={choice.note ? noteId : undefined}
+                        onchange={(event) => setSkill(role, choice.id, event.currentTarget.checked)} />
+                      <span class="name">{choice.name}</span>
+                      {#if choice.version !== null}<span class="chip">{`v${choice.version}`}</span>{/if}
+                      {#if choice.builtIn}<span class="chip">built-in</span>{/if}
+                      {#if choice.hidden > 0}<span class="chip flag">{hiddenCharactersLabel(choice.hidden)}</span>{/if}
+                    </label>
+                    {#if choice.note}<span class="note" id={noteId}>{choice.note}</span>{/if}
+                  </div>
+                {:else}
+                  <p class="muted empty">No skills to choose from.</p>
+                {/each}
+              </div>
+            </fieldset>
+
+            <fieldset class="part matrix-row">
+              <legend>Plugins</legend>
+              <div class="rack">
+                {#each pluginOptions as choice, index (choice.id)}
+                  {@const noteId = `${uid}-${role}-plugin-${index}`}
+                  {@const checked = (selection[role].plugins ?? []).includes(choice.id)}
+                  <div class="choice">
+                    <label class="cartridge" class:checked class:flagged={choice.hidden > 0 || !!choice.note}>
+                      <input type="checkbox" {checked} aria-describedby={choice.note ? noteId : undefined}
+                        onchange={(event) => setPlugin(role, choice.id, event.currentTarget.checked)} />
+                      <span class="name">{choice.name}</span>
+                      {#if choice.version !== null}<span class="chip">{`v${choice.version}`}</span>{/if}
+                      {#if choice.hidden > 0}<span class="chip flag">{hiddenCharactersLabel(choice.hidden)}</span>{/if}
+                    </label>
+                    {#if choice.note}<span class="note" id={noteId}>{choice.note}</span>{/if}
+                  </div>
+                {:else}
+                  <p class="muted empty">No plugins to choose from.</p>
+                {/each}
+              </div>
+            </fieldset>
+
+            <fieldset class="part tools-part">
+              <legend>Tools</legend>
+              <div class="server-list">
+                {#each toolGroups(role, held[role].tools, resolved) as group, g (group.id)}
+                  <fieldset class="server matrix-row">
+                    <legend>{group.name}</legend>
+                    <div class="rack">
+                      {#each group.choices as choice, c (choice.name)}
+                        {@const tool = { serverId: group.id, name: choice.name }}
+                        {@const noteId = `${uid}-${role}-tool-${g}-${c}`}
+                        {@const checked = selection[role].tools.some((entry) => sameTool(entry, tool))}
+                        <div class="choice">
+                          <label class="cartridge" class:checked class:required={choice.required} class:locked={choice.disabled && !choice.required}
+                            class:flagged={choice.hidden > 0 || !!choice.note}>
+                            <input type="checkbox" {checked} disabled={choice.disabled}
+                              aria-describedby={choice.note ? noteId : undefined}
+                              onchange={(event) => setTool(role, tool, event.currentTarget.checked)} />
+                            {#if choice.required}
+                              <svg class="lock-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <rect x="5" y="11" width="14" height="10" rx="2" />
+                                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                              </svg>
+                            {/if}
+                            <code>{choice.name}</code>
+                            <span class="chip">{choice.source}</span>
+                            {#if choice.required}<span class="chip">Required</span>{/if}
+                            {#if choice.hidden > 0}<span class="chip flag">{hiddenCharactersLabel(choice.hidden)}</span>{/if}
+                          </label>
+                          {#if choice.note}<span class="note" id={noteId}>{choice.note}</span>{/if}
+                        </div>
+                      {/each}
+                    </div>
+                  </fieldset>
+                {:else}
+                  <p class="muted empty">No tools to choose from.</p>
+                {/each}
+              </div>
+            </fieldset>
+          </div>
+        </fieldset>
+      {/each}
+
+      <div class="action-bar">
+        <div class="controls">
+          <button class="primary" type="submit" disabled={busy}>Save default loadouts</button>
+          <button type="button" disabled={busy} onclick={showPreview}>Preview resolved loadouts</button>
+        </div>
+        {#if !previewStale}
+          <div class="readiness-strip" aria-label="Saved defaults" role="group">
+            {#each LOADOUT_ROLE_LABELS as { role, label } (role)}
+              {@const ready = resolution.roles[role].ready}
+              <span class="ready-summary">
+                <span>{label}</span>
+                <span class="status" data-family={ready ? 'ready' : 'action'}>{ready ? 'Ready' : 'Blocked'}</span>
+              </span>
+            {/each}
+            <span class="muted summary-meta" data-numeric>
+              {blockedRoles === 0 && unsetSecrets === 0
+                ? 'All roles ready'
+                : `${blockedRoles} blocked · ${unsetSecrets} secrets need attention`}
+            </span>
+          </div>
+        {/if}
+      </div>
+    </form>
+
+    {#if previewing && !previewStale}
+      <section class="preview" aria-labelledby={`${uid}-preview`}>
+        <div class="preview-head">
+          <h3 id={`${uid}-preview`}>Resolved loadouts</h3>
+          <p class="muted">What a BYOC run starting now receives from your saved defaults (pinned versions, remote HTTPS MCP tools, and secret status; local stdio MCP stays blocked pending OS-sandbox proof).</p>
+        </div>
+        <div class="resolved-list">
+          {#each LOADOUT_ROLE_LABELS as { role, label } (role)}
+            {@const resolved = resolution.roles[role]}
+            <div class="resolved">
+              <div class="row-head">
+                <h4>{label}</h4>
+                <span class="status" data-family={resolved.ready ? 'ready' : 'action'}>{resolved.ready ? 'Ready' : 'Blocked'}</span>
+              </div>
+              {#if resolved.problems.length > 0}
+                <ul class="problems">{#each resolved.problems as problem, index (index)}<li>{sentence(problem)}</li>{/each}</ul>
+              {/if}
+              <dl>
+                <dt>Skills</dt>
+                <dd>
+                  {#each resolved.skills as skill (skill.skillId)}
+                    <span>
+                      <code>{skill.name}</code>
+                      {#if skill.version !== null}{`v${skill.version}`}{/if}
+                      {#if skill.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(skill.hiddenCharacters)}</span>{/if}
+                    </span>
+                  {:else}None{/each}
+                </dd>
+                <dt>Plugins</dt>
+                <dd>
+                  {#each resolved.plugins ?? [] as plugin (plugin.pluginId)}
+                    <span>
+                      <code>{plugin.name}</code>
+                      {#if plugin.version !== null}{`v${plugin.version}`}{/if}
+                      {#if plugin.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(plugin.hiddenCharacters)}</span>{/if}
+                    </span>
+                  {:else}None{/each}
+                </dd>
+                <dt>Tools</dt>
+                <dd>
+                  {#each resolved.tools as tool, index (index)}
+                    {@const server = tool.serverVersion === null ? tool.serverName : `${tool.serverName} v${tool.serverVersion}`}
+                    <span>{`${server} · `}<code>{tool.name}</code>{` · ${LOADOUT_SOURCE_LABELS[tool.source]}`}</span>
+                  {:else}None{/each}
+                </dd>
+                <dt>Secrets</dt>
+                <dd>
+                  {#each resolved.secrets as secret, index (index)}
+                    <span><code>{`${secret.serverName}.${secret.name}`}</code>{` ${LOADOUT_SECRET_LABELS[secret.state]}`}</span>
+                  {:else}None{/each}
+                </dd>
+              </dl>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+  {:else}
+    <p class="muted" role="status">Loading default loadouts…</p>
+  {/if}
+</section>
+
+<style>
+  .loadouts { display: grid; gap: var(--space-3); min-inline-size: 0; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+  h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
+  .intro { margin: 2px 0 0; font-size: var(--text-label); }
+  .notice { margin: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+  .notice p { margin: 0; }
+  .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
+  form { display: grid; gap: var(--space-3); min-inline-size: 0; }
+  fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+  legend { padding: 0; }
+  .role {
+    display: grid;
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .role[hidden] { display: none; }
+  .role > legend {
+    display: block;
+    inline-size: 100%;
+    padding: 6px 0 4px;
+    border-top: 1px solid var(--line);
+    font-size: var(--text-body);
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .meter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: 6px 10px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas);
+  }
+  .meter.over { border-color: var(--danger); background: var(--danger-surface); }
+  .meter-label { font-size: var(--text-label); font-weight: 700; color: var(--ink); }
+  .segments {
+    flex: 1 1 12rem;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 2px;
+    block-size: 8px;
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .segment { background: var(--quiet); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent); }
+  .segment.filled { background: var(--action); border-color: var(--action); }
+  .segment.over { background: var(--danger); border-color: var(--danger); }
+  .count { margin: 0; font-family: var(--mono); font-size: var(--text-label); font-weight: 700; color: var(--ink); }
+  .threshold { font-family: var(--mono); font-size: var(--text-label); }
+  .warning {
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius);
+    color: var(--danger);
+    background: var(--danger-surface);
+    font-size: var(--text-label);
+    font-weight: 600;
+  }
+  .matrix {
+    display: grid;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .matrix-row {
+    display: grid;
+    grid-template-columns: minmax(110px, 148px) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-3) 2px;
+    border-top: 1px solid var(--line);
+  }
+  .matrix > .matrix-row:first-child { border-top: 0; }
+  .part > legend {
+    float: left;
+    font-size: var(--text-label);
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .tools-part { display: block; border-top: 1px solid var(--line); }
+  .tools-part > legend {
+    float: none;
+    display: block;
+    inline-size: 100%;
+    padding: 5px 8px;
+    background: var(--quiet);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-label);
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .server-list { display: grid; }
+  .server-list > .matrix-row:first-child { border-top: 0; }
+  .server > legend {
+    float: left;
+    font: var(--text-label)/1.4 var(--mono);
+    font-weight: 700;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .rack { display: flex; flex-wrap: wrap; gap: 6px; min-inline-size: 0; }
+  .choice { display: inline-flex; flex-direction: column; gap: 2px; max-inline-size: 100%; }
+  .cartridge {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 1px solid var(--stroke);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--text-label);
+    transition: border-color var(--motion), background-color var(--motion);
+  }
+  .cartridge:has(input:enabled) { cursor: pointer; }
+  .cartridge:has(input:enabled):hover { border-color: var(--action); background: var(--quiet); }
+  .cartridge.checked { border-color: var(--action); background: var(--selection); }
+  .cartridge.required { border-style: dashed; border-color: var(--line); background: var(--quiet); color: var(--muted); }
+  .cartridge.locked { opacity: .65; border-style: dashed; background: var(--quiet); }
+  .cartridge.flagged { border-color: var(--danger); }
+  .cartridge input { inline-size: 14px; block-size: 14px; min-height: auto; margin: 0; accent-color: var(--action); }
+  .lock-icon { inline-size: 12px; block-size: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .name, code { font-family: var(--mono); font-size: var(--text-label); }
+  .note { color: var(--danger); font-size: var(--text-label); padding-inline-start: 2px; }
+  .empty { margin: 0; font-size: var(--text-label); }
+  .flag { border-color: var(--danger); color: var(--danger); background: var(--danger-surface); }
+  .action-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .readiness-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    font-size: var(--text-label);
+  }
+  .ready-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .summary-meta { font-size: var(--text-label); }
+  .preview {
+    display: grid;
+    gap: var(--space-2);
+    padding-block-start: var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+  .preview-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+  h3 { margin: 0; font-size: var(--text-section); font-weight: 700; }
+  .preview-head p { margin: 0; font-size: var(--text-label); }
+  .resolved-list { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--surface); }
+  .resolved { padding: var(--space-3) 2px; border-top: 1px solid var(--line); }
+  .resolved:first-child { border-top: 0; }
+  .row-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  h4 { margin: 0; font-size: var(--text-body); font-weight: 700; }
+  .problems { margin: .35rem 0 0; padding-inline-start: 1.2rem; color: var(--danger); font-size: var(--text-label); }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; margin: .4rem 0 0; font-size: var(--text-label); }
+  dt { color: var(--muted); font-weight: 600; }
+  dd { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; }
+  @media (max-width: 640px) {
+    .matrix-row { grid-template-columns: 1fr; }
+    .part > legend, .server > legend { float: none; }
+    dl { grid-template-columns: 1fr; gap: 2px; }
+    dt { margin-top: 4px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cartridge { transition: none; }
+  }
+</style>

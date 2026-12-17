@@ -34,5 +34,5 @@ That is not a synchronous provider fetch inside the read. Manual and automatic
 Sync share the same connection-generation guard. Sync itself is read-only;
 initializing the artifact branch is a separate write.
 
-[Sync implementation](../../../src/server/repositories/sync.ts) ·
+[Sync implementation](../../../src/server/slices/repositories/sync.ts) ·
 [Artifact branch](../data-model.md#artifact-branch) · [Issue decisions](../../adr/issue-decisions.md#repositories-and-work-items)

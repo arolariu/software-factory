@@ -19,19 +19,19 @@ rg '"status":"error"|"level":"error"|"level":"warn"' data/telemetry/otel.ndjson
 
 Find a record near the failure, then search for its `traceId` to follow the
 request across `browser` and `server`. `spanId` and `parentSpanId` identify
-individual operations. Each [record](../src/shared/api/telemetry-schemas.ts)
+individual operations. Each [record](../src/shared/core/telemetry-schemas.ts)
 has `seq`, `ts`, `signal`, `source` and `service`. Traces include duration and
 status, metrics carry values or histogram summaries, and logs carry event codes.
 
-The [sink](../src/server/telemetry/sink.ts) rotates `otel.ndjson` at 10 MiB
+The [sink](../src/server/core/telemetry/sink.ts) rotates `otel.ndjson` at 10 MiB
 and keeps `otel.1.ndjson`. Output queues are bounded and can drop records under
-pressure. This is not an audit log. The [sanitizer](../src/server/telemetry/sanitize.ts)
+pressure. This is not an audit log. The [sanitizer](../src/server/core/telemetry/sanitize.ts)
 filters sensitive fields, but files can still contain operational identifiers.
 Protect them and review excerpts before sharing.
 
 ## Inspect recent events in the browser
 
-These [endpoints](../src/server/http/telemetry-routes.ts) require an owner
+These [endpoints](../src/server/core/telemetry/routes.ts) require an owner
 session. Use the signed-in browser; do not export cookies for a bug report.
 
 - `GET /api/telemetry/recent?signal=trace&limit=100` reads the in-memory ring
@@ -56,13 +56,13 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 npm start
 To disable the telemetry SDK and browser collection instead, use
 `OTEL_SDK_DISABLED=true npm start`.
 
-| [Setting](../src/server/telemetry/config.ts) | Behavior |
+| [Setting](../src/server/core/telemetry/config.ts) | Behavior |
 |---|---|
 | `OTEL_SDK_DISABLED` | `true` or `1` disables telemetry. Default: enabled. |
 | `OTEL_SERVICE_NAME` | Defaults to `software-factory`; the browser adds `-web`. |
 | `OTEL_RESOURCE_ATTRIBUTES` | Comma-separated `key=value` pairs, including `deployment.environment.name`. Never include secrets. |
 | `OTEL_TRACES_SAMPLER` | `always_on`, `always_off`, `traceidratio` or their `parentbased_` forms. Default: `parentbased_always_on`. |
-| `OTEL_TRACES_SAMPLER_ARG` | Ratio from 0 to 1 for ratio samplers. The [server sampler](../src/server/telemetry/sdk.ts) defaults to 1. |
+| `OTEL_TRACES_SAMPLER_ARG` | Ratio from 0 to 1 for ratio samplers. The [server sampler](../src/server/core/telemetry/sdk.ts) defaults to 1. |
 | `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` (default) adds export when an endpoint is configured, `console` keeps local output, `none` disables that SDK exporter. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No remote endpoint by default. For HTTP, the SDK appends `/v1/traces`, `/v1/metrics` or `/v1/logs`. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` (default), `http/json` or `grpc`. |

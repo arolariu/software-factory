@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { Value } from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { TelemetryRecordSchema } from '../shared/api/telemetry-schemas.js';
+import { TelemetryRecordSchema } from '../shared/core/telemetry-schemas.js';
 import { classifyStartupFailureCode, DataDirectoryUnavailableError, runCli, startServer, StartupAssetsError } from './main.js';
-import { InstanceLockError, lockDataDirectory } from './persistence/instance-lock.js';
-import { ManagementVaultError, OwnerAppError } from './management/runtime.js';
-import { openDatabase } from './persistence/open.js';
-import { startBackendTelemetry } from './telemetry/sdk.js';
+import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
+import { ManagementVaultError, OwnerAppError } from './slices/settings/types.js';
+import { openDatabase } from './core/persistence/open.js';
+import { startBackendTelemetry } from './core/telemetry/sdk.js';
 
 let root: string;
 let dataDir: string;
@@ -171,7 +171,7 @@ it('assigns distinct bounded startup failure codes and writes stderr even when O
 });
 
 it('writes ONLY the bare setup code to stdout for setup-code (zero NDJSON lines)', async () => {
-  const { migrate } = await import('./persistence/migrations.js');
+  const { migrate } = await import('./core/persistence/migrations.js');
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
     migrate(db);
@@ -257,11 +257,11 @@ it('attaches stdout NDJSON and rolling file sink in normal HTTP server mode and 
 
 it('emits db.pre_migration_backup span when upgrading an older database schema', async () => {
   const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
-  const { migrate } = await import('./persistence/migrations.js');
+  const { migrate } = await import('./core/persistence/migrations.js');
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   migrate(db, [{
     version: 1,
-    sql: readFileSync(new URL('./persistence/001-foundation.sql', import.meta.url), 'utf8'),
+    sql: readFileSync(new URL('./core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8'),
   }]);
   db.close();
 
@@ -284,7 +284,7 @@ it('emits db.pre_migration_backup span when upgrading an older database schema',
 });
 
 it('exposes deferred attach helpers from bootstrap.ts without eagerly attaching stdout', async () => {
-  const bootstrap = await import('./bootstrap.js');
+  const bootstrap = await import('./core/bootstrap.js');
   const stdoutSpy = vi.spyOn(bootstrap.backendTelemetry, 'attachStdout').mockImplementation(() => undefined);
   const fileSpy = vi.spyOn(bootstrap.backendTelemetry, 'attachFileSink').mockImplementation(() => undefined);
   const shutdownSpy = vi.spyOn(bootstrap.backendTelemetry, 'shutdown').mockResolvedValue(undefined);
@@ -339,7 +339,7 @@ it('exposes deferred attach helpers from bootstrap.ts without eagerly attaching 
 
   // Also verify bounded stderr output works even when OTEL_SDK_DISABLED=true
   const { EventEmitter } = await import('node:events');
-  const { installProcessErrorLogging } = await import('./telemetry/errors.js');
+  const { installProcessErrorLogging } = await import('./core/telemetry/errors.js');
   const disabledTelemetry = startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' }, { instrumentations: [] });
   const disabledEvents = new EventEmitter();
   const disabledStderr: string[] = [];

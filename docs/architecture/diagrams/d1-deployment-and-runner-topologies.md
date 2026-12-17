@@ -25,5 +25,5 @@ relay is optional. A loopback address in a container is not the host's loopback;
 publish the intended UDP port and advertise an address reachable from the runner.
 This does not expose the gateway's process-control channel.
 
-[Deployment](../README.md#deployment) · [Gateway supervisor](../../../src/server/byoc/gateway-supervisor.ts) ·
+[Deployment](../README.md#deployment) · [Gateway supervisor](../../../src/server/slices/runners/gateway-supervisor.ts) ·
 [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)

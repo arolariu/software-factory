@@ -1,0 +1,509 @@
+<script module lang="ts">
+  import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
+  import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+  import { defineQueue } from '../../shell/context.js';
+
+  type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
+  const usePullQueue = defineQueue<{
+    stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRow['origin']; draftOnly: boolean;
+    filtersOpen: boolean; repository: string; runFilter: string; checkFilter: string; prFilter: string; expandedKey: string | null;
+  }>();
+</script>
+
+<script lang="ts">
+  import {
+    formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
+  } from '../runs/control-room-client.js';
+  import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import { useShell } from '../../shell/context.js';
+  import { readPortal, requestVersion } from '../../shell/http/client.js';
+  import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
+  import { trackAction } from '../../shell/telemetry/actions.js';
+  import Coverage from '../../shell/ui/Coverage.svelte';
+  import { icons } from '../../shell/ui/icons.js';
+  import { listKeys } from '../../shell/ui/keys.js';
+  import StatusChip from '../../shell/ui/StatusChip.svelte';
+  import { runStatus, type Status } from '../../shell/ui/status-families.js';
+  import When from '../../shell/ui/When.svelte';
+  import {
+    loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
+    type Connection, type TruncatedSnapshot,
+  } from '../workbench/scope-sync.js';
+  import {
+    ACTIVE_PULL_REQUEST_STATUS_FILTERS,
+    CLOSED_PULL_REQUEST_STATUS_FILTERS,
+    PULL_REQUEST_CHECK_FILTERS,
+    PULL_REQUEST_ORIGIN_LABELS,
+    PULL_REQUEST_RUNS_OVERVIEW_RANGE,
+    PULL_REQUESTS_POLL_MS,
+  } from './constants.js';
+
+  interface ScopedPull { connection: Connection; item: PullRow }
+  interface PullsData {
+    connections: Connection[];
+    rows: ScopedPull[];
+    runs: ControlRoomRun[];
+    unsynced: Connection[];
+    syncing: Connection[];
+    failed: Connection[];
+    truncated: TruncatedSnapshot[];
+  }
+
+  const shell = useShell();
+  const uid = $props.id();
+  const runReads = requestVersion();
+  const origins = PULL_REQUEST_ORIGIN_LABELS;
+
+  const { saved, remember } = usePullQueue(() => ({
+    stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey,
+  }));
+  let stateFilter = $state<'active' | 'closed'>(saved?.stateFilter ?? 'active');
+  let query = $state(saved?.query ?? '');
+  let originFilter = $state<'all' | PullRow['origin']>(saved?.originFilter ?? 'all');
+  let draftOnly = $state(saved?.draftOnly ?? false);
+  let filtersOpen = $state(saved?.filtersOpen ?? false);
+  let repository = $state(saved?.repository ?? '');
+  let runFilter = $state(saved?.runFilter ?? '');
+  let checkFilter = $state(saved?.checkFilter ?? '');
+  let prFilter = $state(saved?.prFilter ?? '');
+  let runRead = $state<'Loading' | 'Unavailable' | 'No run'>('Loading');
+  const filtering = $derived(!!(repository || runFilter || checkFilter || prFilter || query || draftOnly || originFilter !== 'all'));
+  let syncing = $state(false);
+  let syncNote = $state('');
+  let loadingMore = $state(false);
+  let rowsOverride = $state<ScopedPull[] | null>(null);
+  let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
+  let runs = $state<ControlRoomRun[]>([]);
+  let runsRead: Promise<void> | null = null;
+  const pages = requestVersion();
+
+  let expandedKey = $state<string | null>(null);
+  let reopen = saved?.expandedKey;
+
+  function loadRuns(signal: AbortSignal) {
+    if (runsRead !== null) return;
+    const ticket = runReads.next();
+    runs.length = 0;
+    runRead = 'Loading';
+    runsRead = readRunsOverview(PULL_REQUEST_RUNS_OVERVIEW_RANGE, signal).then((overview) => {
+      if (runReads.current(ticket) && !signal.aborted) {
+        runs.splice(0, runs.length, ...overview.runs);
+        runRead = 'No run';
+      }
+    }).catch(() => {
+      if (runReads.current(ticket) && !signal.aborted) runRead = 'Unavailable';
+    }).finally(() => {
+      runsRead = null;
+    });
+  }
+
+  const loader = createPageLoader<PullsData>(
+    async (signal) => {
+      const connections = readPortal<ConnectionsDto>('/api/connections', signal);
+      loadRuns(signal);
+      const { items } = await connections;
+      const targets = splitScopeConnections(items, shell.scope).checked;
+      if (targets.length === 0) return { data: { connections: items, rows: [], runs, unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
+      const loaded = await loadScopedSnapshots<PullRow>(
+        targets,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
+        signal,
+      );
+      rowsOverride = null;
+      remainingTruncated = null;
+      return {
+        data: { connections: items, rows: loaded.entries, runs, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
+        freshness: loaded.freshness,
+      };
+    },
+    'Pull requests could not be loaded. Try again.',
+    {
+      watchScope: true,
+      pollMs: PULL_REQUESTS_POLL_MS,
+      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
+      onBeforeLoad: () => {
+        expandedKey = reopen ?? null;
+        reopen = null;
+        pages.next();
+        loadingMore = false;
+        rowsOverride = null;
+        remainingTruncated = null;
+      },
+    },
+  );
+
+  const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
+  const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
+  const rows = $derived(rowsOverride ?? loader.data?.rows ?? []);
+  const linked = $derived(rows.map((entry) => {
+    const run = resolvePullRequestRun(entry.connection.id, entry.item, runs);
+    const pieces = run?.pieces ?? [];
+    const checks = !run ? runRead : run.hasFailedChecks || pieces.some((p) => p.checks === 'failed') ? 'Failed'
+      : pieces.some((p) => p.checks === 'pending' || p.checks === 'awaiting_approval') ? 'Pending'
+      : pieces.length && pieces.every((p) => p.checks === 'passed') ? 'Passed' : 'Unknown';
+    return { ...entry, run, checks, pieces };
+  }));
+  const filtered = $derived(linked.filter(({ connection, item, checks, run }) => {
+    if (repository && connection.id !== repository) return false;
+    if (originFilter !== 'all' && item.origin !== originFilter) return false;
+    if (draftOnly && !item.draft) return false;
+    if (prFilter && prChip(item).label !== prFilter) return false;
+    if (checkFilter && checks !== checkFilter) return false;
+    if (runFilter === 'linked' && !run) return false;
+    if (runFilter === 'none' && (run || runRead !== 'No run')) return false;
+    if (runFilter === 'pending' && !run?.pendingItems?.length) return false;
+    const q = query.trim().toLowerCase();
+    return !q || `#${item.key} ${item.title} ${item.sourceBranch} ${item.targetBranch} ${connection.name}`.toLowerCase().includes(q);
+  }));
+  $effect(() => {
+    if (loader.data && repository && !scopeParts.checked.some((connection) => connection.id === repository)) repository = '';
+  });
+
+  async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedPull[]) {
+    const ticket = pages.next();
+    loadingMore = true;
+    try {
+      const more = await loadMoreSnapshotPages<PullRow>(
+        list,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
+        loader.signal,
+      );
+      if (!pages.current(ticket) || loader.signal.aborted) return;
+      rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
+      remainingTruncated = more.truncated;
+    } finally {
+      if (pages.current(ticket)) loadingMore = false;
+    }
+  }
+
+  function clearFilters() {
+    repository = runFilter = checkFilter = prFilter = query = '';
+    draftOnly = false;
+    originFilter = 'all';
+  }
+
+  function prChip(pull: PullRow): Status {
+    if (pull.state === 'merged') return { family: 'done', label: 'Merged' };
+    if (pull.state === 'closed') return { family: 'stopped', label: 'Closed' };
+    return pull.draft ? { family: 'waiting', label: 'Draft' } : { family: 'ready', label: 'Open' };
+  }
+
+  function togglePull(entry: ScopedPull) {
+    const id = rowId(entry.connection.id, entry.item.key);
+    expandedKey = expandedKey === id ? null : id;
+  }
+
+  async function syncScope() {
+    if (syncing || scopeParts.checked.length === 0) return;
+    syncing = true;
+    syncNote = '';
+    try {
+      const targets = scopeParts.checked;
+      syncNote = await trackAction('ui.action.work.repo_sync', {
+        'ui.component': 'PullRequestsPage',
+        count: targets.length,
+        ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
+      }, () => syncConnections(targets, loader.signal));
+      await loader.load();
+    } catch {
+      syncNote = 'Sync could not be started. Try again.';
+    } finally {
+      syncing = false;
+    }
+  }
+
+  function switchState(next: 'active' | 'closed') {
+    if (stateFilter === next) return;
+    prFilter = '';
+    rowsOverride = null;
+    stateFilter = next;
+    void trackAction('ui.action.work.filter_change', {
+      'ui.component': 'PullRequestsPage',
+      'operation.name': next,
+    }, () => loader.load(true));
+  }
+</script>
+
+<div class="work-page">
+  <div class="query-bar">
+      <h1 title={context}>Pull requests</h1>
+      {#if loader.data}<span class="muted count-meta" data-numeric>{plural(filtered.length, 'PR', 'PRs')}</span>{/if}
+      <div class="seg-toggle" role="group" aria-label="Pull request state">
+        <button type="button" aria-pressed={stateFilter === 'active'} onclick={() => switchState('active')}>Active</button>
+        <button type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
+      </div>
+      {#if loader.data?.connections.length}
+        <input class="search-input" aria-label="Search pull requests" type="search" bind:value={query} placeholder="Filter by #number, title, branch, or repository…" />
+        <div class="facets" role="group" aria-label="Pull request filters">
+          <button type="button" class="facet" aria-pressed={originFilter === 'factory'}
+            onclick={() => { originFilter = originFilter === 'factory' ? 'all' : 'factory'; }}>Factory</button>
+          <button type="button" class="facet" aria-pressed={originFilter === 'mine'}
+            onclick={() => { originFilter = originFilter === 'mine' ? 'all' : 'mine'; }}>Mine</button>
+          <button type="button" class="facet" aria-pressed={draftOnly} onclick={() => { draftOnly = !draftOnly; }}>Draft</button>
+          <button type="button" class="facet" aria-expanded={filtersOpen} aria-controls={`${uid}-filters`}
+            onclick={() => { filtersOpen = !filtersOpen; }}>
+            Filters
+            <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.chevron}/></svg>
+          </button>
+        </div>
+      {/if}
+      {#if !loader.signedOut && scopeParts.checked.length > 0}
+        <button type="button" onclick={() => void syncScope()} disabled={syncing}>
+          {syncing ? 'Syncing…' : 'Sync'}
+        </button>
+      {/if}
+  </div>
+
+  {#if loader.signedOut}
+    <SignedOutPanel
+      heading="Sign in to track pull requests"
+      detail="Sign in with GitHub in Settings to inspect pull requests and factory provenance across repositories."
+    />
+  {:else if loader.errorText && !loader.data}
+    <div class="sheet state-panel">
+      <p class="state-heading">Pull requests are unavailable</p>
+      <p class="muted">{loader.errorText}</p>
+      <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
+    </div>
+  {:else if !loader.data}
+    <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading pull requests…</p></div>
+  {:else if loader.data.connections.length === 0}
+    <div class="sheet state-panel">
+      <p class="state-heading">No repositories connected</p>
+      <p class="muted">Connect a repository in Settings to inspect its pull requests and runs.</p>
+      <a class="primary" href="/settings/repository">Connect a repository</a>
+    </div>
+  {:else}
+    {@const notSyncedRepos = loader.data.unsynced}
+    {@const syncingRepos = loader.data.syncing}
+    {@const failedRepos = loader.data.failed}
+    {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
+    {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+    <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
+
+    {#if failedRepos.length > 0}
+      <p class="sheet notice" role="alert">
+        {`Could not load pull requests for ${failedRepos.map((c) => c.name).join(', ')}.`}
+      </p>
+    {/if}
+
+    {#if truncatedRepos.length > 0}
+      <p class="sheet notice sync-banner" role="status">
+        {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}
+        <button type="button" class="quiet-action" onclick={() => void loadMore(truncatedRepos, rows)} disabled={loadingMore}>
+          {loadingMore ? 'Loading…' : 'Load more'}
+        </button>
+      </p>
+    {/if}
+
+    {#if notSyncedRepos.length > 0}
+      <p class="sheet notice sync-banner">
+        {`${notSyncedRepos.map((c) => c.name).join(', ')} ${notSyncedRepos.length === 1 ? 'has' : 'have'} not synced yet.`}
+        <button type="button" class="quiet-action" onclick={() => void syncScope()} disabled={syncing}>Sync now</button>
+      </p>
+    {/if}
+
+    {#if syncingRepos.length > 0}
+      <p class="sheet notice sync-banner" role="status">
+        {`Syncing ${syncingRepos.map((c) => c.name).join(', ')} in the background…`}
+      </p>
+    {/if}
+
+    <div class="controls-bar" id={`${uid}-filters`} hidden={!filtersOpen && !filtering}>
+      {#if filtersOpen || originFilter === 'other' || originFilter === 'unknown'}
+        <select aria-label="Origin" bind:value={originFilter}>
+          <option value="all">Any origin</option>
+          {#each Object.entries(origins) as [key, name]}<option value={key}>{name}</option>{/each}
+        </select>
+      {/if}
+      {#if filtersOpen || repository}
+        <select aria-label="Repository" bind:value={repository}>
+          <option value="">All repositories</option>
+          {#each scopeParts.checked as connection (connection.id)}<option value={connection.id}>{connection.name}</option>{/each}
+        </select>
+      {/if}
+      {#if filtersOpen || prFilter}
+        <select aria-label="PR status" bind:value={prFilter}>
+          <option value="">Any PR status</option>
+          {#each stateFilter === 'active' ? ACTIVE_PULL_REQUEST_STATUS_FILTERS : CLOSED_PULL_REQUEST_STATUS_FILTERS as status}
+            <option>{status}</option>
+          {/each}
+        </select>
+      {/if}
+      {#if filtersOpen || runFilter}
+        <select aria-label="Run association" bind:value={runFilter}>
+          <option value="">Any run</option><option value="linked">Linked</option>
+          <option value="pending">Needs you</option><option value="none">No run</option>
+        </select>
+      {/if}
+      {#if filtersOpen || checkFilter}
+        <select aria-label="Recorded checks" bind:value={checkFilter}>
+          <option value="">Any checks</option>
+          {#each PULL_REQUEST_CHECK_FILTERS as check}<option>{check}</option>{/each}
+        </select>
+      {/if}
+      {#if filtering}<button class="quiet-action" type="button" onclick={clearFilters}>Clear filters</button>{/if}
+    </div>
+
+    {#if filtered.length === 0}
+      <div class="sheet state-panel">
+        <p class="state-heading">{`No ${stateFilter} pull requests match`}</p>
+        <p class="muted">{filtering ? 'Adjust or clear the filters to see more pull requests.' : `No ${stateFilter} pull requests found in the synced snapshots.`}</p>
+      </div>
+    {:else}
+      <section class="sheet" aria-label="Pull requests list">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Pull requests table">
+          <table class="work-table" data-numeric>
+            <thead>
+              <tr>
+                <th scope="col" class="number">PR</th>
+                <th scope="col">Title</th>
+                {#if shell.scope === null}<th scope="col" class="repo">Repository</th>{/if}
+                <th scope="col" class="origin">Origin</th>
+                <th scope="col" class="state">State</th>
+                <th scope="col" class="run">Run</th>
+                <th scope="col" class="pieces">Pieces</th>
+                <th scope="col" class="checks" aria-label="Recorded checks" title="Recorded piece checks, not live PR checks">Checks</th>
+                <th scope="col" class="credits">Credits</th>
+                <th scope="col" class="age" title="Last run update">Run age</th>
+              </tr>
+            </thead>
+            <tbody use:listKeys>
+              {#each filtered as entry (rowId(entry.connection.id, entry.item.key))}
+                {@const pull = entry.item}
+                {@const key = rowId(entry.connection.id, pull.key)}
+                {@const isOpen = expandedKey === key}
+                {@const { run, checks, pieces } = entry}
+                {@const missing = runRead === 'No run' ? 'No Software Factory run is associated with this pull request'
+                  : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Refresh to try again'}
+                {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
+                <tr class:open-row={isOpen}>
+                  <td class="mono"><a href={pull.url} target="_blank" rel="noreferrer" title="Review PR">{`#${pull.key}`}</a></td>
+                  <td class="title-cell">
+                    <button type="button" class="row-toggle" data-row-primary aria-expanded={isOpen}
+                      aria-controls={isOpen ? `${uid}-pr-${key}` : undefined} onclick={() => togglePull(entry)}>
+                      <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
+                      {pull.title}
+                    </button>
+                  </td>
+                  {#if shell.scope === null}<td class="muted repo-cell">{entry.connection.name}</td>{/if}
+                  <td class="muted">{origins[pull.origin]}</td>
+                  <td><StatusChip status={prChip(pull)} /></td>
+                  <td>
+                    {#if run}
+                      <a use:remember={key} href={`/runs/${encodeURIComponent(run.runId)}`} aria-label={runLabel} title="Open Software Factory run">
+                        <StatusChip status={run.pendingItems?.[0] ? { family: pendingFamily(run.pendingItems[0].kind), label: run.pendingItems[0].label } : runStatus(run.state)} />
+                      </a>
+                      {#if isMirroredRun(run.ownership, run.state)}
+                        <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
+                      {/if}
+                    {:else}
+                      <button type="button" class="run-unavailable" disabled aria-label={runLabel} aria-describedby={`${uid}-no-run-${key}`} title={missing}>{runRead}</button>
+                      <span class="sr-only" id={`${uid}-no-run-${key}`}>{missing}.</span>
+                    {/if}
+                  </td>
+                  <td data-label="Pieces">{pieces.length ? `${pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length}/${pieces.length}` : '—'}</td>
+                  <td data-label="Checks" class:failed={checks === 'Failed'} title="Recorded piece checks">{run ? checks : '—'}</td>
+                  <td data-label="Credits" title={run?.usage?.measured === null ? 'Not yet measured' : undefined}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
+                  <td data-label="Run age" class="muted">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
+                </tr>
+                {#if isOpen}
+                  <tr class="detail-row">
+                    <td colspan={shell.scope === null ? 10 : 9}>
+                      <div class="detail-panel roomy" id={`${uid}-pr-${key}`}>
+                        <div class="detail-meta">
+                          <span><strong>Author:</strong>{` ${pull.author?.displayName ?? 'Unknown'}`}</span>
+                          <span><strong>Branch:</strong> <span class="mono">{`${pull.sourceBranch} → ${pull.targetBranch}`}</span></span>
+                          {#if pull.session?.kind === 'github_cloud'}
+                            <a href={pull.session.url} target="_blank" rel="noreferrer">Open Copilot session</a>
+                          {/if}
+                        </div>
+                        <div class="detail-meta">
+                          <a class="control-link" href={pull.url} target="_blank" rel="noreferrer">Review PR</a>
+                          {#if run}
+                            <a class="primary" use:remember={`detail:${key}`} href={`/runs/${encodeURIComponent(run.runId)}`}>Open run</a>
+                            <span>Recorded piece checks: {checks}</span>
+                            {#each run.pendingItems ?? [] as item (item.id)}<span>{item.label}: {item.detail}</span>{/each}
+                          {:else}<span class="muted">{missing}.</span>{/if}
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                {/if}
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .work-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); overflow-wrap: anywhere; }
+  h1 { margin: 0; font-size: var(--text-title); line-height: 1.25; letter-spacing: -.02em; }
+  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .seg-toggle { display: inline-flex; }
+  .seg-toggle button { border-radius: 0; border-color: var(--line); }
+  .seg-toggle button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .seg-toggle button:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-inline-start: -1px; }
+  .seg-toggle button[aria-pressed='true'] { position: relative; z-index: 1; border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+
+  .sync-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .controls-bar:not([hidden]), .query-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .query-bar button, .controls-bar select, .search-input { padding: 3px var(--space-3); }
+  .search-input { flex: 1 1 132px; min-inline-size: 0; }
+  .facets { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .facet { display: inline-flex; align-items: center; gap: var(--space-1); border-color: var(--line); font-size: var(--text-label); }
+  .facet:is([aria-pressed='true'], [aria-expanded='true']) { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+  .count-meta { font-size: var(--text-label); margin-inline-end: var(--space-2); }
+
+  .table-wrap { container-type: inline-size; }
+  .work-table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; text-align: start; font-size: var(--text-label); }
+  .work-table th, .work-table td { text-align: start; padding: 2px 5px; border-block-start: 1px solid var(--line); vertical-align: middle; block-size: 30px; }
+  .number, .pieces { width: 50px; }
+  .repo { width: 16%; }
+  .origin, .state, .credits { width: 58px; }
+  .checks { width: 65px; }
+  .run { width: 108px; }
+  .age { width: 80px; }
+  .failed { color: var(--red-ink); font-weight: 650; }
+  .work-table :global(.status) { padding-inline: 5px; }
+  .work-table a { text-decoration: none; }
+  .work-table a:hover { text-decoration: underline; }
+  .work-table thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
+  .work-table tbody tr:not(.open-row):hover { background: var(--quiet); }
+  .open-row { background: var(--selection); }
+  .work-table .detail-row td { padding: 0; background: var(--canvas); }
+  .detail-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: var(--space-4); }
+  .detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-5); font-size: var(--text-body); }
+  .mono { font: var(--text-label)/1.4 var(--mono); }
+  .title-cell { font-size: var(--text-body); }
+  .row-toggle { border: 0; padding: 0; background: transparent; color: var(--ink); font-weight: 600; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .row-toggle:hover { background: transparent; color: var(--link); text-decoration: underline; }
+  .repo-cell { overflow-wrap: anywhere; }
+  .ext-icon { inline-size: 13px; block-size: 13px; }
+  .run-unavailable { border: 0; padding: 0; background: transparent; color: var(--muted); font: inherit; }
+  @container (min-width: 796px) and (max-width: 980px) {
+    .work-table th, .work-table td { padding-inline: 4px; }
+    .number { width: 40px; }
+    .repo { width: 14%; }
+    .origin, .credits { width: 49px; }
+    .pieces { width: 46px; }
+    .checks { width: 62px; }
+    .run { width: 98px; }
+    .age { width: 74px; }
+    .title-cell { font-size: var(--text-label); }
+  }
+  @container (max-width: 795px) {
+    .work-table, tbody { display: block; }
+    thead { position: absolute; inline-size: 1px; overflow: hidden; clip-path: inset(50%); }
+    tr { display: flex; flex-wrap: wrap; align-items: center; border-block-start: 1px solid var(--line); padding: 3px; }
+    .work-table td { border: 0; block-size: auto; min-width: 0; }
+    .title-cell { flex: 1 1 calc(100% - 56px); }
+    td[data-label]::before { content: attr(data-label) ' '; color: var(--muted); }
+    .detail-row td { width: 100%; }
+  }
+</style>

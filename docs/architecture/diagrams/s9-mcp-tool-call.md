@@ -1,6 +1,6 @@
 # S9 · MCP tool call
 
-> **Live for remote HTTPS MCP servers** (`src/server/mcp-gateway/`). Local stdio MCP servers return `SANDBOX_UNAVAILABLE` until the ADR 0023 OS-sandbox proof passes.
+> **Live for remote HTTPS MCP servers** (`src/server/slices/mcp-gateway/`). Local stdio MCP servers return `SANDBOX_UNAVAILABLE` until the ADR 0023 OS-sandbox proof passes.
 
 **Question it answers:** how does a BYOC session's tool call travel through the runner's MCP shim, the runner link and the factory MCP gateway to a remote HTTPS MCP server and back, and where is it refused?
 
@@ -52,10 +52,10 @@ sequenceDiagram
 
 ## Notes
 
-- **Implemented for remote HTTPS MCP servers (`src/server/mcp-gateway/` &amp; `src-byoc/runner/src/session/adapter.rs`):** `factory-runner` registers every pinned MCP tool from `loadout.get` as an SDK tool via `copilot-sdk =2.0.4` (`mcp.shim.v1`) and passes zero MCP server configs or secrets into the session container.
-- **Transport &amp; authz:** `factory-gateway` exchanges NDJSON frames with Fastify over private stdio pipes ([ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)). `src/server/byoc/` validates lease/epoch (`LEASE_NOT_CURRENT` with detail `LAPSED`, `REVOKED`, `MOVED`, or `EPOCH_STALE`), and `src/server/mcp-gateway/` enforces run activity, 10-minute `callId` deduplication (`DUPLICATE_CALL`), pinned `run_loadout_items` lookup (never parsing `<server>__<tool>`), concurrency (`<= 4` per session) and rate (`<= 60/min` per run) limits, and confirmed vault secrets (`SECRET_UNSET` / `SECRET_UNCONFIRMED`).
+- **Implemented for remote HTTPS MCP servers (`src/server/slices/mcp-gateway/` &amp; `src-byoc/runner/src/session/adapter.rs`):** `factory-runner` registers every pinned MCP tool from `loadout.get` as an SDK tool via `copilot-sdk =2.0.4` (`mcp.shim.v1`) and passes zero MCP server configs or secrets into the session container.
+- **Transport &amp; authz:** `factory-gateway` exchanges NDJSON frames with Fastify over private stdio pipes ([ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)). `src/server/slices/runners/` validates lease/epoch (`LEASE_NOT_CURRENT` with detail `LAPSED`, `REVOKED`, `MOVED`, or `EPOCH_STALE`), and `src/server/slices/mcp-gateway/` enforces run activity, 10-minute `callId` deduplication (`DUPLICATE_CALL`), pinned `run_loadout_items` lookup (never parsing `<server>__<tool>`), concurrency (`<= 4` per session) and rate (`<= 60/min` per run) limits, and confirmed vault secrets (`SECRET_UNSET` / `SECRET_UNCONFIRMED`).
 - **Large results &amp; audit:** Inline results cap at 768 KiB; results up to 1 MiB spill to a 60-second in-memory result blob fetched via `blob.get`, and larger results fail with `RESULT_TOO_LARGE`. Every call writes metadata only (`id`, `run_id`, `session_row_id`, `role`, `server_id`, `tool_name`, `outcome`, `error_code`, `duration_ms`, `request_bytes`, `response_bytes`, `occurred_at`) to `byoc_tool_audit` — never arguments, results, or secret values.
-- **Built-in tools:** Non-namespaced built-in tools (`get_run_context`, `report_progress`, `report_finding`) are handled by `src/server/byoc/tools.ts`; `ask_owner` (renamed from `ask_requester` per ADR 0017 rule 7) uses `question.ask` / `question.answer`.
+- **Built-in tools:** Non-namespaced built-in tools (`get_run_context`, `report_progress`, `report_finding`) are handled by `src/server/slices/runners/tools.ts`; `ask_owner` (renamed from `ask_requester` per ADR 0017 rule 7) uses `question.ask` / `question.answer`.
 - **Local stdio MCP servers:** Refused with `SANDBOX_UNAVAILABLE` at gateway runtime and rejected during BYOC loadout preview (`BYOC_LOCAL_MCP_UNSUPPORTED`) until ADR 0023's OS-level process-sandbox proof passes (ADR 0017 rule 11).
 
 ## Sources

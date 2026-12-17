@@ -2,4 +2,4 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-exec node "$root/dist/server/identity/copilot-access.js"
+exec node "$root/dist/server/slices/identity/copilot-access.js"

@@ -1,0 +1,440 @@
+import type { MaybePromise, Requester } from '../../../shared/core/types.js';
+import type {
+  CloseIssueDto,
+  CreateIssueDto,
+  IssueClosedDto,
+  IssueCreatedDto,
+  IssueRowDto,
+  IssueUpdatedDto,
+  UpdateIssueDto,
+} from '../../../shared/slices/issues/schemas.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { createGitHubRest } from '../../core/provider/github-rest.js';
+import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
+import { recordSafeFailure } from '../../core/telemetry/errors.js';
+import { appendVisualEvidenceBonus as defaultAppendVisualEvidenceBonus } from '../runs/module.js';
+import {
+  validateIssueAttachments,
+  type ArtifactEffect,
+  type WorkItemMetadataRecord,
+} from '../artifacts/module.js';
+import {
+  DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES,
+  RECONCILE_RECENT_ISSUES_PER_PAGE,
+} from './constants.js';
+import type {
+  IssueAttachmentEffectsPort,
+  IssueIdentityPort,
+  IssueMetadataSyncPort,
+  RepositoryAccess,
+  RepositoryIssuesPort,
+} from './types.js';
+
+function sameConnection(first: RepositoryAccess, current: RepositoryAccess): boolean {
+  return (
+    first.id === current.id &&
+    first.repoId === current.repoId &&
+    first.repositoryId === current.repositoryId &&
+    first.generation === current.generation &&
+    first.grantId === current.grantId &&
+    first.provider === current.provider &&
+    first.target.host === current.target.host &&
+    first.target.scope === current.target.scope &&
+    first.target.name === current.target.name &&
+    first.target.project === current.target.project
+  );
+}
+
+/** Creates an in-memory per-key promise mutex serializing concurrent attachment-batch publications. */
+export function createBatchPublishLock(): <T>(
+  key: string,
+  operation: () => Promise<T>,
+) => Promise<T> {
+  const locks = new Map<string, Promise<void>>();
+  return async function withBatchPublishLock<T>(
+    key: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const previous = locks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    locks.set(key, next);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (locks.get(key) === next) locks.delete(key);
+    }
+  };
+}
+
+/** Dependencies required to construct {@link createIssueMutations}. */
+export interface IssueMutationsDeps {
+  readonly identity: Pick<IssueIdentityPort, 'repositoryContext' | 'readGrant' | 'readTokens'>;
+  readonly repositories: Pick<RepositoryIssuesPort, 'updateIssue' | 'sync'>;
+  readonly artifactEffects: IssueAttachmentEffectsPort;
+  readonly metadataSync: IssueMetadataSyncPort;
+  readonly fetcher?: typeof fetch | undefined;
+  readonly isVisualEvidenceEnabled?: (() => boolean) | undefined;
+  readonly appendVisualEvidenceBonus?: typeof defaultAppendVisualEvidenceBonus | undefined;
+  readonly decorateCreatedRow?:
+    | ((requester: Requester, connectionId: string, row: IssueRowDto) => IssueRowDto)
+    | undefined;
+  readonly closeIssue?:
+    | ((
+        requester: Requester,
+        connectionId: string,
+        workItemKey: string,
+        input: CloseIssueDto,
+      ) => MaybePromise<IssueClosedDto>)
+    | undefined;
+}
+
+/** Mutation command surface returned by {@link createIssueMutations}. */
+export interface IssueMutations {
+  createIssue(
+    requester: Requester,
+    connectionId: string,
+    input: CreateIssueDto,
+  ): Promise<IssueCreatedDto>;
+  updateIssue(
+    requester: Requester,
+    connectionId: string,
+    workItemKey: string,
+    input: UpdateIssueDto,
+  ): Promise<IssueUpdatedDto>;
+  closeIssue(
+    requester: Requester,
+    connectionId: string,
+    workItemKey: string,
+    input: CloseIssueDto,
+  ): MaybePromise<IssueClosedDto>;
+  withBatchPublishLock<T>(key: string, operation: () => Promise<T>): Promise<T>;
+}
+
+interface RawGitHubIssue {
+  number?: number;
+  title?: string;
+  body?: string | null;
+  html_url?: string;
+  created_at?: string;
+  updated_at?: string;
+  pull_request?: unknown;
+  user?: { id?: number | string; login?: string } | null;
+  assignees?: { id?: number | string; login?: string }[];
+}
+
+/**
+ * Constructs work-item mutation handlers (`createIssue` with attachment-batch reconciliation,
+ * `updateIssue`, and `closeIssue`).
+ */
+export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
+  const {
+    identity,
+    repositories,
+    artifactEffects,
+    metadataSync,
+    fetcher: request = fetch,
+    appendVisualEvidenceBonus = defaultAppendVisualEvidenceBonus,
+  } = deps;
+  const withBatchPublishLock = createBatchPublishLock();
+
+  async function createIssue(
+    requester: Requester,
+    connectionId: string,
+    input: CreateIssueDto,
+  ): Promise<IssueCreatedDto> {
+    const run = async (): Promise<IssueCreatedDto> => {
+      const connection = identity.repositoryContext(connectionId, requester);
+      if (!connection) throw new ApiFailure('NOT_FOUND');
+      if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const access = identity.readGrant(connectionId, requester);
+      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+      const capturedConnection: RepositoryAccess = {
+        ...connection,
+        target: { ...connection.target },
+      };
+      const rawTitle = input.title.trim();
+      const neutralizedBody =
+        input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
+      const withBonus =
+        deps.isVisualEvidenceEnabled?.() === true
+          ? appendVisualEvidenceBonus({
+              title: rawTitle,
+              body: neutralizedBody,
+              labels: input.labels ?? [],
+            })
+          : neutralizedBody;
+      const title = neutralizeGitHubText(rawTitle);
+      const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
+      const batchId = input.attachmentBatchId;
+      const existingBatch =
+        batchId !== undefined
+          ? artifactEffects.getAttachmentBatch(requester.id, connectionId, batchId)
+          : undefined;
+      if (
+        batchId !== undefined &&
+        (!existingBatch ||
+          existingBatch.state === 'published' ||
+          existingBatch.state === 'abandoned')
+      ) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      if (batchId === undefined || existingBatch?.state === 'active') {
+        validateIssueAttachments({
+          store: artifactEffects,
+          requester,
+          connectionId,
+          target: capturedConnection.target,
+          body: neutralizedBody,
+          batchId,
+          receiptIds: input.attachmentReceiptIds,
+        });
+      }
+      const { accessToken } = await identity.readTokens(capturedConnection.grantId, requester);
+      const origin =
+        capturedConnection.target.host === 'github.com'
+          ? 'https://api.github.com'
+          : `https://api.${capturedConnection.target.host}`;
+      const owner = encodeURIComponent(capturedConnection.target.scope);
+      const repo = encodeURIComponent(capturedConnection.target.name);
+      let dispatchGuardError: ApiFailure | undefined;
+      const guardedFetcher: typeof fetch = async (url, init) => {
+        if (init?.method && init.method !== 'GET') {
+          const latest = identity.repositoryContext(connectionId, requester);
+          if (!latest || !sameConnection(capturedConnection, latest)) {
+            dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
+            throw dispatchGuardError;
+          }
+          const latestAccess = identity.readGrant(connectionId, requester);
+          if (latestAccess === 'denied') {
+            dispatchGuardError = new ApiFailure('ACCESS_DENIED');
+            throw dispatchGuardError;
+          }
+          if (latestAccess !== 'valid') {
+            dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
+            throw dispatchGuardError;
+          }
+          try {
+            const latestTokens = await identity.readTokens(capturedConnection.grantId, requester);
+            if (latestTokens.accessToken !== accessToken) {
+              dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
+              throw dispatchGuardError;
+            }
+          } catch (error) {
+            dispatchGuardError =
+              error instanceof ApiFailure ? error : new ApiFailure('ACCESS_UNVERIFIED');
+            throw dispatchGuardError;
+          }
+        }
+        return request(url, init);
+      };
+      const rest = createGitHubRest({ token: accessToken, fetcher: guardedFetcher, origin });
+      const { data: repository } = await rest.request<{ id?: number | string }>(
+        'GET',
+        `/repos/${owner}/${repo}`,
+      );
+      if (!repository || String(repository.id) !== capturedConnection.repositoryId) {
+        throw new ApiFailure('NOT_FOUND');
+      }
+
+      const toIssueResult = (raw: RawGitHubIssue): IssueCreatedDto => {
+        if (
+          !raw ||
+          typeof raw.number !== 'number' ||
+          typeof raw.title !== 'string' ||
+          typeof raw.created_at !== 'string'
+        ) {
+          throw new ApiFailure('PROVIDER_ERROR');
+        }
+        const key = String(raw.number);
+        const issueUrl = `https://${capturedConnection.target.host}/${owner}/${repo}/issues/${key}`;
+        let confirmedAttachments: WorkItemMetadataRecord['attachments'] = [];
+        if (batchId !== undefined) {
+          artifactEffects.completeAttachmentBatchPublish(
+            requester.id,
+            connectionId,
+            batchId,
+            issueUrl,
+          );
+          confirmedAttachments = (input.attachmentReceiptIds ?? [])
+            .map((receiptId) => artifactEffects.get(receiptId))
+            .filter(
+              (effect): effect is ArtifactEffect =>
+                effect !== undefined &&
+                effect.userId === requester.id &&
+                effect.connectionId === connectionId &&
+                effect.scopeId === batchId &&
+                effect.namespace === 'attachments' &&
+                effect.state === 'confirmed' &&
+                effect.commitSha !== null,
+            )
+            .map((effect) => ({
+              repositoryPath: effect.repositoryPath,
+              commitSha: effect.commitSha!,
+              mimeType: effect.mimeType,
+              displayName: effect.displayName,
+            }));
+        }
+        const createdAtMs = Number.isFinite(Date.parse(raw.created_at))
+          ? Date.parse(raw.created_at)
+          : Date.now();
+        try {
+          metadataSync.recordCreatedWorkItem(requester, capturedConnection, {
+            workItemKey: key,
+            issueUrl,
+            title: raw.title,
+            origin: 'composer',
+            createdAt: createdAtMs,
+            ...(confirmedAttachments.length > 0 && { attachments: confirmedAttachments }),
+          });
+        } catch {
+          recordSafeFailure('WORK_ITEM_PROVENANCE_CAPTURE_FAILED');
+        }
+        const baseRow: IssueRowDto = {
+          key,
+          title: raw.title,
+          url: issueUrl,
+          state: 'open',
+          author:
+            raw.user && raw.user.id !== undefined && raw.user.login
+              ? { id: String(raw.user.id), displayName: raw.user.login }
+              : null,
+          createdAt: raw.created_at,
+          assignees: (raw.assignees ?? [])
+            .filter((a) => a.id !== undefined && typeof a.login === 'string')
+            .map((a) => ({ id: String(a.id), displayName: a.login as string })),
+          revision: typeof raw.updated_at === 'string' ? raw.updated_at : raw.created_at,
+          taskId: null,
+          linkedPr: null,
+          launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+          createdInFactory: true,
+        };
+        const issue = deps.decorateCreatedRow
+          ? deps.decorateCreatedRow(requester, connectionId, baseRow)
+          : baseRow;
+        void Promise.resolve()
+          .then(() => repositories.sync(requester, connectionId, { provisionArtifactBranch: false }))
+          .catch(() => {});
+        const description = raw.body === undefined ? (body ?? '') : (raw.body ?? '');
+        return { issue, description: { format: 'markdown', content: description } };
+      };
+
+      if (batchId !== undefined && existingBatch?.state === 'publishing') {
+        const expectedBody = body ?? '';
+        let recent: RawGitHubIssue[];
+        try {
+          const listed = await rest.request<RawGitHubIssue[]>(
+            'GET',
+            `/repos/${owner}/${repo}/issues`,
+            {
+              query: {
+                state: 'all',
+                sort: 'created',
+                direction: 'desc',
+                per_page: RECONCILE_RECENT_ISSUES_PER_PAGE,
+              },
+            },
+          );
+          if (!Array.isArray(listed.data)) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+          recent = listed.data;
+        } catch (error) {
+          if (
+            error instanceof ApiFailure &&
+            ['AUTH_REQUIRED', 'ACCESS_DENIED', 'RATE_LIMITED'].includes(error.code)
+          ) {
+            throw error;
+          }
+          throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+        }
+        const existing = recent.find(
+          (item) =>
+            item &&
+            !('pull_request' in item && item.pull_request !== undefined) &&
+            item.title === title &&
+            (item.body ?? '') === expectedBody,
+        );
+        if (existing) {
+          return toIssueResult(existing);
+        }
+        if (recent.length >= RECONCILE_RECENT_ISSUES_PER_PAGE) {
+          throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+        }
+        artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
+        validateIssueAttachments({
+          store: artifactEffects,
+          requester,
+          connectionId,
+          target: capturedConnection.target,
+          body: neutralizedBody,
+          batchId,
+          receiptIds: input.attachmentReceiptIds,
+        });
+      }
+
+      if (
+        batchId !== undefined &&
+        !artifactEffects.beginAttachmentBatchPublish(requester.id, connectionId, batchId)
+      ) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      let raw: RawGitHubIssue;
+      try {
+        ({ data: raw } = await rest.request<RawGitHubIssue>('POST', `/repos/${owner}/${repo}/issues`, {
+          body: {
+            title,
+            ...(body !== undefined && { body }),
+            ...(input.labels && input.labels.length > 0 && { labels: input.labels }),
+          },
+        }));
+      } catch (error) {
+        const failure = dispatchGuardError ?? error;
+        if (batchId !== undefined) {
+          const definitive =
+            dispatchGuardError !== undefined ||
+            (failure instanceof ApiFailure &&
+              (DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES as readonly string[]).includes(failure.code));
+          if (definitive) {
+            artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
+          }
+        }
+        throw failure;
+      }
+      return toIssueResult(raw);
+    };
+
+    return input.attachmentBatchId !== undefined
+      ? withBatchPublishLock(
+          `${requester.id}\0${connectionId}\0${input.attachmentBatchId}`,
+          run,
+        )
+      : run();
+  }
+
+  async function updateIssue(
+    requester: Requester,
+    connectionId: string,
+    workItemKey: string,
+    input: UpdateIssueDto,
+  ): Promise<IssueUpdatedDto> {
+    if (!repositories.updateIssue) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return repositories.updateIssue(requester, connectionId, workItemKey, input);
+  }
+
+  const closeIssue =
+    deps.closeIssue ??
+    ((): never => {
+      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    });
+
+  return {
+    createIssue,
+    updateIssue,
+    closeIssue,
+    withBatchPublishLock,
+  };
+}

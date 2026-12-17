@@ -16,7 +16,7 @@ flowchart TD
   Evidence -->|Missing or invalid| Recover["Wait, correct or hold as the phase permits"]
 ```
 
-These are [provider states](../../../src/server/runs/types.ts), not a second copy
+These are [provider states](../../../src/server/slices/runs/types.ts), not a second copy
 of [run states](m1-run-states.md). A completed task is not proof that its plan
-or verdict is valid, or that the pull request merged. See the [GitHub phases](../../../src/server/runs/github-managed/)
+or verdict is valid, or that the pull request merged. See the [GitHub phases](../../../src/server/slices/runs/runtimes/github-managed/)
 and [ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md).

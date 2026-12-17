@@ -1,0 +1,174 @@
+import { KEYBOARD_SCROLL_MIN_STEP_PX, SHORTCUT_SEQUENCE_TIMEOUT_MS } from '../constants.js';
+import type { RailId } from '../routing/routes.js';
+import type { ShortcutMode } from './preferences.svelte.js';
+
+/** High-level shell action decoded from a global keyboard shortcut or `G` chord. */
+export type KeyIntent =
+  | { kind: 'palette' }
+  | { kind: 'scope' }
+  | { kind: 'shortcuts' }
+  | { kind: 'go'; rail: RailId };
+
+/** Minimal keyboard event shape inspected by {@link createKeyReader}. */
+export interface KeyInput {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  repeat: boolean;
+  target: EventTarget | null;
+}
+
+/** Maximum milliseconds allowed between pressing `G` and the target navigation key. */
+export const sequenceTimeout = SHORTCUT_SEQUENCE_TIMEOUT_MS;
+
+const modifierKeys = new Set(['Shift', 'Alt', 'Control', 'Meta']);
+const goTargets: Readonly<Record<string, RailId>> = {
+  KeyO: 'overview',
+  KeyR: 'runs',
+  KeyI: 'issues',
+  KeyP: 'pull-requests',
+  KeyN: 'insights',
+};
+
+/** Returns `true` when `target` is inside a form control or `contenteditable` element. */
+export function isEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest('input, textarea, select')) return true;
+  return target instanceof HTMLElement && target.isContentEditable;
+}
+
+function insideDialog(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const dialog = target.closest('dialog[open], [role="dialog"]');
+  return dialog !== null && !dialog.hasAttribute('hidden');
+}
+
+/** Creates a stateful keyboard shortcut reader honoring the active {@link ShortcutMode} and `G` chord timeout. */
+export function createKeyReader(mode: () => ShortcutMode, now: () => number = Date.now): (input: KeyInput) => KeyIntent | null {
+  let pendingAt: number | null = null;
+
+  return (input) => {
+    if (input.repeat || modifierKeys.has(input.key)) return null;
+    if ((input.ctrlKey || input.metaKey) && !input.altKey && (input.code === 'KeyK' || input.key.toLowerCase() === 'k')) {
+      pendingAt = null;
+      return { kind: 'palette' };
+    }
+    if (isEditable(input.target) || insideDialog(input.target)) {
+      pendingAt = null;
+      return null;
+    }
+    const current = mode();
+    if (current === 'off') {
+      pendingAt = null;
+      return null;
+    }
+    const modsOk = current === 'on'
+      ? !input.ctrlKey && !input.metaKey && !input.altKey
+      : input.altKey && !input.ctrlKey && !input.metaKey;
+    if (!modsOk) return null;
+
+    const time = now();
+    if (pendingAt !== null && time - pendingAt < sequenceTimeout) {
+      pendingAt = null;
+      const rail = goTargets[input.code];
+      if (rail) return { kind: 'go', rail };
+    } else {
+      pendingAt = null;
+    }
+
+    if (input.code === 'KeyG') {
+      pendingAt = time;
+      return null;
+    }
+    if (input.key === '?' || (input.code === 'Slash' && input.shiftKey)) return { kind: 'shortcuts' };
+    if (input.code === 'Slash') return { kind: 'palette' };
+    if (input.code === 'KeyR') return { kind: 'scope' };
+    return null;
+  };
+}
+
+/** Formats the visible keybinding hint for `key` under `mode`, or `null` when single-key shortcuts are disabled. */
+export function shortcutLabel(key: '/' | 'R' | 'G' | '?', mode: ShortcutMode): string | null {
+  if (mode === 'off') return null;
+  return mode === 'modifier' ? `Alt ${key}` : key;
+}
+
+function available(control: HTMLElement) {
+  return !control.matches(':disabled, [aria-disabled="true"]') && control.checkVisibility({ visibilityProperty: true });
+}
+
+/** Svelte action enabling Left/Right arrow horizontal scrolling on a focusable overflow container. */
+export function keyboardScroll(node: HTMLElement) {
+  function onKeydown(event: KeyboardEvent) {
+    if (event.target !== node || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(KEYBOARD_SCROLL_MIN_STEP_PX, node.clientWidth / 4);
+    event.preventDefault();
+  }
+  node.addEventListener('keydown', onKeydown);
+  return { destroy: () => node.removeEventListener('keydown', onKeydown) };
+}
+
+/** Svelte action implementing roving WAI-ARIA tablist arrow, `Home`, and `End` navigation. */
+export function tabKeys(node: HTMLElement, choose: (index: number) => void) {
+  function onKeydown(event: KeyboardEvent) {
+    const { target, key } = event;
+    if (!(target instanceof Element) || isEditable(target) || event.altKey || event.metaKey || event.ctrlKey ||
+        target.closest('[role="tablist"]') !== node) return;
+    const vertical = node.getAttribute('aria-orientation') === 'vertical';
+    const forward = key === (vertical ? 'ArrowDown' : 'ArrowRight');
+    if (!forward && key !== (vertical ? 'ArrowUp' : 'ArrowLeft') && key !== 'Home' && key !== 'End') return;
+    const tabs = [...node.querySelectorAll<HTMLElement>('[role="tab"]')]
+      .filter((tab) => tab.closest('[role="tablist"]') === node);
+    const enabled = tabs.filter(available);
+    const current = enabled.findIndex((tab) => tab.contains(target));
+    if (current < 0) return;
+    const next = key === 'Home' ? 0 : key === 'End' ? enabled.length - 1
+      : (current + (forward ? 1 : -1) + enabled.length) % enabled.length;
+    const tab = enabled[next]!;
+    event.preventDefault();
+    tab.focus();
+    choose(tabs.indexOf(tab));
+  }
+  node.addEventListener('keydown', onKeydown);
+  return {
+    update(next: typeof choose) { choose = next; },
+    destroy() { node.removeEventListener('keydown', onKeydown); },
+  };
+}
+
+/** Svelte action enabling `J`/`K` row focus movement and `Escape` disclosure collapse on list and table bodies. */
+export function listKeys(node: HTMLElement): { destroy(): void } {
+  function onKeydown(event: KeyboardEvent) {
+    const { target } = event;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || isEditable(target)) return;
+    const key = event.key.toLowerCase();
+    if (!['j', 'k', 'escape'].includes(key)) return;
+    const rows = [...node.querySelectorAll<HTMLElement>('[data-row-primary]')]
+      .filter((control) => control.closest('li, tr')?.parentElement === node && available(control));
+    if (!rows.length) return;
+    const row = target instanceof Element ? target.closest('li, tr') : null;
+    if (row && row.parentElement !== node) return;
+    const index = rows.findIndex((control) => {
+      const owner = control.closest('li, tr');
+      return owner === row || (row?.tagName === 'TR' && owner === row.previousElementSibling &&
+        !row.querySelector('[data-row-primary]') && control.getAttribute('aria-expanded') === 'true');
+    });
+    if (key === 'j' || key === 'k') {
+      event.preventDefault();
+      const next = index === -1
+        ? (key === 'j' ? 0 : rows.length - 1)
+        : Math.min(rows.length - 1, Math.max(0, index + (key === 'j' ? 1 : -1)));
+      rows[next]!.focus();
+    } else if (rows[index]?.getAttribute('aria-expanded') === 'true') {
+      event.preventDefault();
+      rows[index]!.click();
+      rows[index]!.focus();
+    }
+  }
+  node.addEventListener('keydown', onKeydown);
+  return { destroy() { node.removeEventListener('keydown', onKeydown); } };
+}

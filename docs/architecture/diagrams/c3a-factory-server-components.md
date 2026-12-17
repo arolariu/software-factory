@@ -4,33 +4,34 @@ Which server modules handle an owner action, and where do their effects go?
 
 ```mermaid
 flowchart TB
-  portal["Portal"] --> http
-  subgraph factory["Node process"]
-    http["Fastify routes"] --> management["Setup and settings"]
-    http --> identity["Sessions and grants"]
-    http --> repos["Repository sync and edits"]
-    http --> stores["Customization stores & run loadouts"]
-    http --> runs["Run engine"]
-    http --> jobs["Job scheduler"]
-    http --> byoc["BYOC registry, leases, scheduler & token broker"]
-    http --> telemetry["Telemetry"]
+  portal["Portal (web/shell + web/slices/*)"] --> http
+  subgraph factory["Node process (server/core + server/slices/*)"]
+    http["Composition & slice routes (core/composition/*)"] --> management["settings slice"]
+    http --> identity["identity slice"]
+    http --> repos["repositories, issues & pull-requests slices"]
+    http --> stores["agents, skills, plugins, mcp-servers & loadouts slices"]
+    http --> runs["runs slice (engine & commands)"]
+    http --> jobs["jobs slice (scheduler)"]
+    http --> byoc["runners slice (leases, scheduler & token broker)"]
+    http --> telemetry["core/telemetry"]
     management --> identity
-    identity --> drafts["Drafting and catalog"]
+    repos --> drafts["issues/drafting"]
+    identity --> drafts
     runs --> cloud["GitHub-managed phases"]
     runs --> local["Factory-managed phases"]
-    runs --> byocPhases["BYOC single-PR phases (runs/byoc/)"]
-    runs --> ledger["Run requests and effects"]
-    runs --> activity["Unified run_activity_events & costs"]
-    activity --> insights["Insights · selection / range / whole run"]
+    runs --> byocPhases["BYOC single-PR phases (runs/runtimes/byoc/)"]
+    runs --> ledger["runs/store (requests & effects)"]
+    runs --> activity["runs/activity & costs"]
+    activity --> insights["insights slice · selection / range / whole run"]
     runs --> evidence["Reviewed PR file · read only"]
     runs --> stores
     byocPhases --> byoc
     byoc --> identity
     byoc --> stores
     byoc --> activity
-    byoc --> mcpGw["Factory MCP gateway (mcp-gateway/)"]
+    byoc --> mcpGw["Factory MCP gateway (slices/mcp-gateway/)"]
     mcpGw --> stores
-    repos --> artifacts["Artifact store and metadata sync"]
+    repos --> artifacts["artifacts slice (branch & metadata sync)"]
     jobs --> artifacts
     byoc --> artifacts
     runs --> artifacts
@@ -67,15 +68,17 @@ flowchart TB
 Blue denotes factory components and storage; grey denotes execution and output destinations.
 Arrows show principal dependencies, not every call. The local SDK uses a repository
 workspace for factory-managed issue runs, not for drafting. `factory-gateway` handles
-the `iroh 1.5.0` QUIC runner link over private stdio NDJSON pipes, while `mcp-gateway/`
+the `iroh 1.5.0` QUIC runner link over private stdio NDJSON pipes, while `slices/mcp-gateway/`
 inside Node authorizes and calls remote HTTPS MCP servers with vault secrets (local stdio
 servers return `SANDBOX_UNAVAILABLE`). BYOC sessions forward 158 SDK event types into
 unified `run_activity_events` (`runtime_source = 'byoc'`).
 
-Sources: [composition](../../../src/server/management/runtime.ts),
-[portal workers](../../../src/server/identity/portal.ts), [module map](../README.md#building-blocks),
+Sources: [management runtime](../../../src/server/core/composition/management-runtime.ts),
+[portal composition](../../../src/server/core/composition/portal.ts),
+[portal workers](../../../src/server/core/composition/workers.ts), [module map](../README.md#building-blocks),
 [ADR 0003](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md),
 [ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md),
 [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md),
 [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md),
-[ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md).
+[ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md),
+[ADR 0032](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).

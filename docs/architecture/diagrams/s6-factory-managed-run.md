@@ -40,5 +40,5 @@ and can be configured for one to eight. Local shell commands run as the factory 
 user; the workspace is **not** a sandbox. The resolver cannot authorize the final
 merge. The [runtime matrix](../runtime-capability-matrix.md) covers limits and recovery.
 
-[Local phases](../../../src/server/runs/factory-managed/) · [Bundled packages](../../../agents/) ·
+[Local phases](../../../src/server/slices/runs/runtimes/factory-managed/) · [Bundled packages](../../../agents/) ·
 [ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [Stop and restart](s11-stop-and-recovery.md)

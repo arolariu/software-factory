@@ -34,7 +34,7 @@ json_optional() {
   if [[ -n $1 ]]; then printf '"%s"' "$1"; else printf null; fi
 }
 
-cp src/server/persistence/*.sql dist/server/persistence/
+mkdir -p dist/server/core/persistence/migrations && cp src/server/core/persistence/migrations/*.sql dist/server/core/persistence/migrations/
 rm -rf dist/agents
 cp -R agents dist/agents
 printf '{"revision":%s,"builtAt":%s,"runUrl":%s}\n' \

@@ -14,7 +14,7 @@ across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Ow
 3. For runs, read the [capability matrix](docs/architecture/runtime-capability-matrix.md),
    [runtime contract](docs/superpowers/specs/2026-11-29-runtime-contract-design.md) and
    [run engine design](docs/superpowers/specs/2026-11-29-run-engine-design.md).
-   Confirm wire values, states and limits against [runs/types.ts](src/server/runs/types.ts).
+   Confirm wire values, states and limits against [runs/types.ts](src/server/slices/runs/types.ts).
 4. Before changing storage, read the [data model](docs/architecture/data-model.md).
    Before moving credentials, agent text or any data across a boundary, read the
    [threat model](docs/architecture/threat-model.md).
@@ -23,14 +23,14 @@ across three managed runtimes (GitHub-managed, factory-managed and Bring-Your-Ow
 
 - One owner per instance. No sharing, tenants, new feature flags or preview gates.
   Check actual preconditions and give an actionable reason for unavailable operations.
-- Use capabilities, not new runtime-name branches outside adapters (`src/server/runs/github-managed/`,
-  `src/server/runs/factory-managed/`, `src/server/runs/byoc/`). Never silently change
+- Use capabilities, not new runtime-name branches outside adapters (`src/server/slices/runs/runtimes/github-managed/`,
+  `src/server/slices/runs/runtimes/factory-managed/`, `src/server/slices/runs/runtimes/byoc/`). Never silently change
   runtime. All three runtimes (`github_managed`, `factory_managed`, `byoc`) can start
   GitHub.com issue runs behind one contract; BYOC v1 uses single-PR parity with parallel
   runs across issues (multi-PR per-piece swarm, session parking and BYOC scheduled jobs
   remain deferred).
 - Keep owner customizations out of GitHub-managed and factory-managed runs. Pinned owner
-  skills, ADR 0016 plugins and remote HTTPS MCP tools (`src/server/mcp-gateway/`) reach
+  skills, ADR 0016 plugins and remote HTTPS MCP tools (`src/server/slices/mcp-gateway/`) reach
   BYOC sessions only; local stdio MCP returns `SANDBOX_UNAVAILABLE`. The factory's
   bundled local phase packages are distinct. Drafting sessions have no tools.
 - External writes require owner intent. Persist before notifying. Use request receipts

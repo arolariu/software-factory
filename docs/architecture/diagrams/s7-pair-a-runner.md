@@ -34,6 +34,6 @@ A runner can stay connected while awaiting approval. Its heartbeat interval is
 Unpairing removes access; do not reuse a revoked runner key. This sequence does
 not schedule a session.
 
-[Runner API](../../../src/server/http/byoc-routes.ts) · [Protocol](../../../src/server/byoc/protocol.ts) ·
+[Runner API](../../../src/server/slices/runners/routes.ts) · [Protocol](../../../src/server/slices/runners/protocol/protocol.ts) ·
 [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) ·
 [Deployment paths](d1-deployment-and-runner-topologies.md)

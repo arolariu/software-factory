@@ -1,0 +1,144 @@
+import type { IssueDetailDto, IssueUpdatedDto, IssuesSnapshotDto, UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
+import type { Requester } from '../../../shared/core/types.js';
+import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
+import type { ApiFailure } from '../../core/http/problems.js';
+import type { IdentityProvider, RepoTarget } from '../identity/types.js';
+
+/** Resolved connection context and grant metadata authorizing provider operations on one repository. */
+export interface RepositoryAccess {
+  id: string;
+  repoId: string;
+  generation: number;
+  grantId: string;
+  provider: IdentityProvider;
+  repositoryId: string;
+  scope: string;
+  target: RepoTarget;
+  subject?: string;
+}
+
+/** Normalized work-item snapshot row returned by repository providers. */
+export type IssueRow = NonNullable<IssuesSnapshotDto['items']>[number];
+
+/** Normalized pull-request snapshot row returned by repository providers. */
+export type PullRequestRow = PullRequestRowDto;
+
+/** Editable work-item capability and field metadata returned by `GET /api/connections/:id/issues/:key`. */
+export type IssueEdit = IssueDetailDto['edit'];
+
+/** Sparse work-item field patch accepted by `PATCH /api/connections/:id/issues/:key`. */
+export type IssueChanges = UpdateIssueDto['changes'];
+
+/** Derived work-item view bucket indexed into `repository_rows.view_state`. */
+export type IssueView = 'open' | 'closed' | 'archived';
+
+/** Platform-agnostic repository read/edit provider contract implemented for GitHub and Azure DevOps. */
+export interface RepositoryProvider {
+  issues(): Promise<IssueRow[]>;
+  pullRequests(): Promise<PullRequestRow[]>;
+  issue(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto>;
+  editWorkItem?(key: string): Promise<IssueEdit>;
+  normalizeWorkItemChanges?(changes: IssueChanges): IssueChanges;
+  updateWorkItem?(key: string, expectedRevision: string, changes: IssueChanges): Promise<IssueRow>;
+  findUpdatedWorkItem?(key: string, changes: IssueChanges): Promise<IssueRow | null>;
+}
+
+/** Synchronous and asynchronous access-verification callbacks supplied by `slices/identity`. */
+export interface RepositoryAccessPorts {
+  resolve(id: string, requester: Requester): RepositoryAccess | undefined;
+  readGrant(id: string, requester: Requester): 'valid' | 'denied' | 'unverified';
+  verify(connection: RepositoryAccess, requester: Requester): Promise<void>;
+  deny(id: string, requester: Requester, generation: number): void;
+  recordVerification(id: string, requester: Requester, generation: number): void;
+}
+
+/** Optional artifact-branch inspection/provisioning hooks triggered after successful repository Sync. */
+export interface ArtifactBranchSyncHooks {
+  hasBranch?(requester: Requester, connectionId: string): boolean;
+  inspect(requester: Requester, connectionId: string): Promise<void>;
+  ensure(requester: Requester, connectionId: string): Promise<void>;
+}
+
+/** Automatic Sync recovery policy for `unavailable` repository snapshots. */
+export interface RepositoryAutoSyncPolicy {
+  enabled: boolean;
+  cooldownMs: number;
+}
+
+/** Idempotent reservation/replay state returned by {@link IssueUpdatesPort.begin}. */
+export type StartedIssueUpdate =
+  | { state: 'perform'; id: string }
+  | { state: 'confirmed'; result: IssueUpdatedDto }
+  | { state: 'failed'; code: ApiFailure['code'] }
+  | { state: 'uncertain' }
+  | { state: 'pending' };
+
+/** Narrow synchronous ledger port decoupling `repository_issue_updates` ownership from `slices/repositories`. */
+export interface IssueUpdatesPort {
+  begin(
+    requester: Requester,
+    input: {
+      connectionId: string;
+      connectionGeneration: number;
+      workItemKey: string;
+      requestId: string;
+      fingerprint: string;
+    },
+  ): StartedIssueUpdate;
+  existing(
+    requester: Requester,
+    requestId: string,
+    fingerprint: string,
+  ): { id: string; state: StartedIssueUpdate['state']; result: StartedIssueUpdate } | undefined;
+  confirm(id: string, providerRef: string, value: IssueUpdatedDto): void;
+  fail(id: string, code: ApiFailure['code']): void;
+  uncertain(id: string, code: ApiFailure['code']): void;
+  recoverInterrupted(): number;
+}
+
+/** Indexed documentation or ADR file excerpt retrieved from a GitHub repository tree. */
+export interface RepositoryDocumentationEntry {
+  path: string;
+  kind: 'docs' | 'adr';
+  title: string | null;
+  excerpt: string;
+  fingerprint: string;
+  depth: number;
+}
+
+/** Budget overrides for {@link selectRepositoryDocumentation}. */
+export interface RepositoryDocumentationSelectionOptions {
+  maxFiles?: number;
+  maxCharacters?: number;
+  maxExcerptCharacters?: number;
+}
+
+/** Result returned by `createGitHubDocumentation().index(...)`. */
+export interface RepositoryDocumentationIndex {
+  entries: readonly RepositoryDocumentationEntry[];
+  cache: 'hit' | 'miss' | 'unavailable';
+  durationMs: number;
+}
+
+/** Target GitHub repository coordinate passed to `createGitHubDocumentation().index(...)`. */
+export interface GitHubDocumentationSource {
+  connectionId: string;
+  repositoryId: string;
+  host: string;
+  ref?: string;
+}
+
+/** Resource and timeout bounds configuring `createGitHubDocumentation`. */
+export interface GitHubDocumentationOptions {
+  fetcher?: typeof fetch;
+  deadlineMs?: number;
+  maxFiles?: number;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  maxDepth?: number;
+  maxTreeEntries?: number;
+  maxRequests?: number;
+  maxResponseBytes?: number;
+  maxNetworkBytes?: number;
+  maxExcerptCharacters?: number;
+}

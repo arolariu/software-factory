@@ -1,7 +1,8 @@
 import { mount } from 'svelte';
-import AppShell from './AppShell.svelte';
-import { initBrowserTelemetry, type BrowserTelemetryOptions } from './telemetry/bootstrap.js';
+import AppShell from './shell/AppShell.svelte';
+import { initBrowserTelemetry, type BrowserTelemetryOptions } from './shell/telemetry/bootstrap/bootstrap.js';
 
+/** Mounts the Software Factory SPA shell onto `target`, optionally initializing browser OpenTelemetry. */
 export function mountPortal(
   target: HTMLElement | null,
   options?: { telemetry?: boolean | BrowserTelemetryOptions },
