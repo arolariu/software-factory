@@ -48,6 +48,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0030](0030-factory-managed-local-sdk-orchestrator.md) | Local planning, implementation, review, conflict handling and activity | Replaces the 0013 proposal; amends 0004, 0010 and the retry design in 0018 |
 | [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output | Replaces the issue 122 proposal; extends 0023 |
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
+| [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Design](../superpowers/specs/2026-12-17-classic-git-connector-design.md); factory-managed only |
 
 ## Superseded
 
@@ -60,6 +61,8 @@ The original numbers and paths remain as signposts, not competing instructions.
 | [0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) | 0030 replaces the file-only local proposal with multi-phase execution. |
 
 ## Reserved numbers
+
+**0033** is reserved for the parallel enterprise repository connector decision.
 
 **0025** is reserved for CI and quality gates. The existing [desktop](../../.github/workflows/desktop-ci.yml)
 and [BYOC](../../.github/workflows/byoc-runner-ci.yml) workflows run on pushes to `main`;

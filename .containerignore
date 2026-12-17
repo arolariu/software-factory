@@ -352,6 +352,13 @@ src/server/slices/pull-requests/**
 !src/server/slices/pull-requests/module.ts
 !src/server/slices/pull-requests/routes.test.ts
 !src/server/slices/pull-requests/routes.ts
+!src/server/slices/repo-connectors/
+src/server/slices/repo-connectors/**
+!src/server/slices/repo-connectors/local-git/
+src/server/slices/repo-connectors/local-git/**
+!src/server/slices/repo-connectors/local-git/git.ts
+!src/server/slices/repo-connectors/local-git/repository.test.ts
+!src/server/slices/repo-connectors/local-git/repository.ts
 !src/server/slices/repositories/
 src/server/slices/repositories/**
 !src/server/slices/repositories/access-checks.test.ts

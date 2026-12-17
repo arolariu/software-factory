@@ -68,6 +68,15 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |
 | B11 | Telemetry ingest and export | Browser telemetry batches (`POST /api/telemetry/ingest`), telemetry snapshots/SSE (`GET /api/telemetry/{recent,stream}`), rolling NDJSON files, `stdout`, optional OTLP fan-out | Uniform same-origin + `X-CSRF-Token` + auth on ingest; owner auth on read/stream; centralized `sanitize.ts` key/pattern redaction and allow-list; rate/size/disk bounds; `0o700`/`0o600` file permissions ([ADR 0031][a0031]; [T2][tf]) |
 
+The proposed [Classic Git connector](../adr/0034-classic-git-local-repositories.md)
+adds a filesystem grant from the host to the server, not from the portal to
+the filesystem. A trusted native selection or operator registration names one
+repository. Validate its exact root, common directory, identity and refs.
+Never accept a path from a web client, follow upstream configuration, or
+write behind a checked-out branch. Treat imported records as untrusted data:
+an unsigned Git history is not authority to dispatch work. Separate clones
+protect Git state but do not sandbox builds running as the factory OS user.
+
 Reviewed file previews cross B1 and B6. The browser provides the run, head
 SHA, `baseSnapshot`, `fileId` and `fileProof`, not a repository path or ref.
 The [run module](../../src/server/slices/runs/module.ts) verifies the row signature

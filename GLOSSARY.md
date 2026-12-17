@@ -29,6 +29,8 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Connector** | Platform-specific integration. A shared read/write connector port is the design in [ADR 0015](docs/adr/0015-one-connector-per-platform-and-azure-devops-writes.md). |
 | **Connector profile** | Public connector kind, hostname and App/client registration metadata, distinct from an identity-owned grant. Its [input schema](src/shared/slices/repo-connectors/schemas.ts) exists; profile authorization and lifecycle wiring are not yet available. |
 | **Connection** | The binding between an instance, a repository and authorized access. Its generation distinguishes reconnects. |
+| **Classic Git** | A Git repository on the **factory** host. Its **artifact branch** holds the issue tracker and run history without a hosting service. |
+| **Local pull request** | A review record comparing a **run** branch with a target branch in a **Classic Git** repository. |
 | **Sync** | Refreshing local snapshots of repository data. An unavailable source, a source still syncing and an empty current result are different. |
 | **Work item** | A unit of work on a platform, such as a GitHub issue. |
 | **Draft** | Editable work-item content before publication. Generating text is not publishing. A draft pull request is a separate GitHub object. |
