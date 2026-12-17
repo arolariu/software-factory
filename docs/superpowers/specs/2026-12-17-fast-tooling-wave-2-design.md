@@ -1,7 +1,7 @@
 # Fast Tooling Pipeline (Wave 2): Sub-30s Server Tests, Sub-20s UI Tests, and Sub-7s Builds
 
 **Date:** 2026-12-17  
-**Status:** Draft (pending owner approval)  
+**Status:** Approved (2026-12-17)  
 **Base branch:** `agents/codebase-refactor-analysis-tools` ([PR #156](https://github.com/arolariu/software-factory/pull/156))  
 **Relates to:** [`2026-12-17-fast-tooling-pipeline-design.md`](2026-12-17-fast-tooling-pipeline-design.md), ADRs [`0000`](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md), [`0002`](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md), [`0003`](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md), [`0024`](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md), [`0031`](../../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md), [`0032`](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)
 
