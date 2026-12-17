@@ -1,4 +1,5 @@
 import type SQLite from 'better-sqlite3';
+import { ApiFailure } from '../../../core/http/problems.js';
 import type { LocalRepository } from './repository.js';
 
 /** The host-specific portion of a connection. Never serialize it into the tracker or a portal DTO. */
@@ -13,6 +14,17 @@ export interface LocalBinding extends Pick<LocalRepository, 'root' | 'gitDir' | 
 }
 
 type BindingRow = Omit<LocalBinding, 'bare'> & { bare: number };
+export interface LocalOperation {
+  ownerId: string;
+  requestId: string;
+  repositoryId: string;
+  generation: number;
+  fingerprint: string;
+  oldHead: string | null;
+  intendedHead: string;
+  result: string;
+  state: 'prepared' | 'confirmed' | 'failed';
+}
 
 export function createLocalGitStore(db: SQLite.Database) {
   const find = db.prepare<[string, string], BindingRow>(`
@@ -33,14 +45,38 @@ export function createLocalGitStore(db: SQLite.Database) {
     WHERE user_id=excluded.user_id AND repository_id=excluded.repository_id
       AND artifact_branch=excluded.artifact_branch AND generation<excluded.generation`);
 
+  const operation = db.prepare<[string, string], LocalOperation>(`
+    SELECT user_id AS ownerId,request_id AS requestId,repository_id AS repositoryId,generation,
+      fingerprint,old_head AS oldHead,intended_head AS intendedHead,result,state
+    FROM local_git_operations WHERE user_id=? AND request_id=?`);
+  const pending = db.prepare<[string, string], { requestId: string }>(
+    "SELECT request_id AS requestId FROM local_git_operations WHERE user_id=? AND repository_id=? AND state='prepared'",
+  );
+  const prepare = db.prepare(`INSERT INTO local_git_operations
+    (user_id,request_id,repository_id,generation,fingerprint,old_head,intended_head,result,state)
+    VALUES (@ownerId,@requestId,@repositoryId,@generation,@fingerprint,@oldHead,@intendedHead,@result,'prepared')`);
+  const confirm = db.transaction((op: LocalOperation) => {
+    if (!db.prepare(`UPDATE local_git_operations SET state='confirmed'
+      WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`)
+      .run(op.ownerId, op.requestId, op.intendedHead).changes) throw new ApiFailure('LOCAL_GIT_CHANGED');
+    if (op.oldHead !== null && !db.prepare(`UPDATE local_git_bindings SET head=?
+      WHERE user_id=? AND repository_id=? AND generation=? AND head=?`)
+      .run(op.intendedHead, op.ownerId, op.repositoryId, op.generation, op.oldHead).changes) {
+      throw new ApiFailure('LOCAL_GIT_CHANGED');
+    }
+  });
   return {
+    operation: (ownerId: string, requestId: string) => operation.get(ownerId, requestId),
+    pending: (ownerId: string, repositoryId: string) => pending.get(ownerId, repositoryId)?.requestId,
+    prepare: (op: LocalOperation) => prepare.run(op),
+    confirm: confirm.immediate,
     binding(ownerId: string, connectionId: string): LocalBinding | undefined {
       const row = find.get(ownerId, connectionId);
       return row && { ...row, bare: row.bare === 1 };
     },
     bind(binding: LocalBinding): void {
       if (!save.run({ ...binding, bare: Number(binding.bare) }).changes) {
-        throw new Error('Local repository binding conflict.');
+        throw new ApiFailure('LOCAL_GIT_CHANGED');
       }
     },
   };

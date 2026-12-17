@@ -1,0 +1,38 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
+import { onTestFinished } from 'vitest';
+import { migrate } from '../../../core/persistence/migrations.js';
+import { inspectLocalRepository } from './repository.js';
+
+export async function localFixture() {
+  const base = mkdtempSync(join(tmpdir(), 'factory-repo-'));
+  const root = join(base, 'project');
+  const data = join(base, 'data');
+  mkdirSync(root);
+  mkdirSync(data);
+  const db = new SQLite(':memory:');
+  onTestFinished(() => {
+    db.close();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+  db.exec(`INSERT INTO users VALUES ('owner');
+    INSERT INTO identities(id,user_id,provider,issuer,subject,login)
+    VALUES ('actor','owner','github','portal:github.com','42','fixture');
+    INSERT INTO management_owner VALUES(1,'github','github.com','42','fixture');`);
+  const git = (...args: string[]) => execFileSync('git', [
+    '-c', `core.hooksPath=${data}`, '-c', 'commit.gpgSign=false',
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
+  ], { cwd: root, windowsHide: true, encoding: 'utf8' }).trim();
+  git('init', '-qb', 'main');
+  writeFileSync(join(root, 'README.md'), 'initial\n');
+  git('add', 'README.md');
+  git('commit', '-qm', 'seed');
+  const initial = git('rev-parse', 'HEAD');
+  const repo = await inspectLocalRepository(root, data);
+  return { db, base, root, data, git, initial, repo };
+}

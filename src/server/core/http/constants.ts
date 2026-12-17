@@ -54,6 +54,8 @@ export const API_PROBLEMS = {
   LOCAL_GIT_EMPTY: [409, 'Create a commit on a local branch before connecting'],
   LOCAL_GIT_UNSAFE: [422, 'Choose an independent repository on the factory host outside factory storage'],
   LOCAL_GIT_CHANGED: [409, 'The local repository changed or moved. Inspect it again.'],
+  LOCAL_GIT_DRIFT: [409, 'Local Git history changed. Review the repository before continuing.'],
+  LOCAL_GIT_CHECKED_OUT: [409, 'Branch checked out. Merge in Git or switch away from the target branch, then recheck.'],
   LOCAL_GIT_UNAVAILABLE: [503, 'Check Git and repository permissions on the factory host'],
   COPILOT_REAUTH_REQUIRED: [409, 'Copilot reauthorization required'],
   GRANT_REAUTH_REQUIRED: [409, 'Repository or Copilot reauthorization required'],

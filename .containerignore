@@ -358,6 +358,10 @@ src/server/slices/repo-connectors/**
 !src/server/slices/repo-connectors/local-git/
 src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/git.ts
+!src/server/slices/repo-connectors/local-git/fixtures.ts
+!src/server/slices/repo-connectors/local-git/refs.ts
+!src/server/slices/repo-connectors/local-git/tracker.ts
+!src/server/slices/repo-connectors/local-git/tracker.test.ts
 !src/server/slices/repo-connectors/local-git/repository.test.ts
 !src/server/slices/repo-connectors/local-git/repository.ts
 !src/server/slices/repo-connectors/local-git/selection.ts
@@ -746,6 +750,8 @@ src/shared/slices/artifacts/**
 !src/shared/slices/artifacts/constants.ts
 !src/shared/slices/artifacts/manifest.test.ts
 !src/shared/slices/artifacts/manifest.ts
+!src/shared/slices/artifacts/local-records.ts
+!src/shared/slices/artifacts/local-records.test.ts
 !src/shared/slices/artifacts/schemas.test.ts
 !src/shared/slices/artifacts/schemas.ts
 !src/shared/slices/identity/
