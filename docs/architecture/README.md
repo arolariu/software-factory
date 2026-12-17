@@ -29,6 +29,12 @@ shared schema does not by itself make a capability available.
   Losing repository access retires that connection's drafts and shared
   queue snapshots without remounting unrelated settings editors.
   See the [portal map](diagrams/x1-portal-sitemap.md).
+- The shell owns [confirmation and notifications](../../src/web/shell/feedback/),
+  [tooltips, copy controls and view recovery](../../src/web/shell/ui/).
+  [Display preferences](../../src/web/shell/ui/preferences.svelte.ts) persist locally.
+  Search terms, draft text, scroll positions and selected file paths do not.
+  Run links can name a tab by fragment. Information links use a published
+  `record` identifier and optional `short=1`, not the text used to find it.
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
@@ -155,6 +161,10 @@ separately. Provider flows sum credits, not overlapping counts of runs or
 sessions. For **Exclude Unknown**, the summary groups known allocations
 by stage within each run before counting runs or calculating averages.
 The evidence grid totals only loaded rows. Missing usage is not zero.
+The [portal](../../src/web/slices/insights/InsightsPage.svelte) defers background
+refresh during inspection. **Apply refresh** retains the filters and reloads
+the first page. CSV and JSON downloads contain either the summary attribution
+tables or the loaded run rows; a nonfinal page is marked `loaded_rows_only`.
 
 ### Share state across the owner's installations
 

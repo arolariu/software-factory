@@ -16,4 +16,7 @@ it('never shows line zero and restarts the gutters for every hunk', () => {
   expect(lines[2]).toMatchObject({ oldLine: null, newLine: 2 });
   expect(lines[4]).toMatchObject({ oldLine: 7, newLine: null });
   expect(parseDiffLines('@@ invalid\n+partial')[1]).toMatchObject({ kind: 'add', newLine: null });
+  const short = parseDiffLines('@@ -5 +7 @@\n-before\n+after\n@@ -0 +0 @@\n unnumbered');
+  expect(short[2]).toMatchObject({ newLine: 7, oldLine: null });
+  expect(short[4]).toMatchObject({ oldLine: null, newLine: null });
 });

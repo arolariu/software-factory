@@ -94,6 +94,23 @@ it('offers both local and exact UTC time to keyboard users', async () => {
   });
 });
 
+it('copies the unrounded wire timestamp and does not append an age to a calendar date', async () => {
+  const at = '2025-11-28T09:00:00.450Z';
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  try {
+    apps.push(mount(Tooltip, { target }), mount(When, { target, props: { at, now, copyable: true } }));
+    await tick();
+    target.querySelector('time')!.focus();
+    await vi.waitFor(() => {
+      const detail = target.querySelector('[role=tooltip]')?.textContent;
+      expect(detail).toContain('2025-11-28 09:00:00 UTC');
+      expect(detail).not.toContain('ago');
+    });
+    target.querySelector('button')!.click();
+    expect(copy).toHaveBeenCalledWith(at);
+  } finally { copy.mockRestore(); }
+});
+
 it('reads the clock when it is not given now', () => {
   vi.setSystemTime(now);
   expect(show({ at: '2026-11-28T12:51:15Z', ago: true })[2]).toBe('45 s ago');

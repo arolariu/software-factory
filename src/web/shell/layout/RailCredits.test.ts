@@ -38,6 +38,11 @@ it('shows true finite values beside a labeled progressbar while clamping over-li
   await expect.element(progress).toHaveAttribute('aria-valuetext', '125 of 100 AI credits used');
   await expect.element(page.getByText('125 / 100 AI credits', { exact: true })).toBeVisible();
   expect(target.scrollWidth).toBeLessThanOrEqual(target.clientWidth);
+  await page.getByRole('button', { name: '125 / 100 AI credits' }).click();
+  const details = page.getByRole('dialog');
+  await expect.element(details).toMatchTextContent('0 remaining');
+  await expect.element(details.getByRole('link', { name: 'Open Insights' })).toHaveAttribute('href', '/insights');
+  expect(details.element().getBoundingClientRect().right).toBeLessThanOrEqual(320);
 });
 
 it('renders loading, unavailable, zero-limit, missing-limit, and unlimited states without a bar', async () => {
@@ -65,6 +70,8 @@ it('renders loading, unavailable, zero-limit, missing-limit, and unlimited state
   show({ unit: 'ai_credits', used: 5, limit: null, unlimited: true, resetsAt: null });
   await expect.element(page.getByText('5 AI credits used · Unlimited', { exact: true })).toBeVisible();
   expect(target.querySelector('[role="progressbar"]')).toBeNull();
+  await page.getByRole('button', { name: /Unlimited/ }).click();
+  await expect.element(page.getByRole('dialog')).not.toMatchTextContent('remaining');
 });
 
 it('shows the reset date tooltip on progressbar hover and focus and dismisses it with Escape', async () => {
@@ -75,6 +82,9 @@ it('shows the reset date tooltip on progressbar hover and focus and dismisses it
 
   await expect.element(progress).toHaveAccessibleDescription(tooltipText);
   await expect.element(tooltipEl()).not.toBeInTheDocument();
+  await page.getByRole('button', { name: /AI credits/ }).click();
+  await expect.element(page.getByRole('dialog')).toMatchTextContent(tooltipText);
+  await userEvent.keyboard('{Escape}');
 
   await progress.hover();
   await expect.element(page.getByRole('tooltip')).toBeVisible();

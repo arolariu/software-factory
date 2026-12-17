@@ -46,6 +46,18 @@ it('keeps the full build revision available without navigating away', async () =
   expect(panel.element().querySelectorAll('a[target=_blank][rel="noopener noreferrer"]')).toHaveLength(2);
 });
 
+it('does not invent GitHub provenance links for a local build', async () => {
+  app = mount(Rail, { target, props: {
+    route, hrefs, build: { revision: 'a'.repeat(40), builtAt: null, runUrl: null }, summary: '3 repositories',
+    open: false, onClose: vi.fn(), onShortcuts: vi.fn(),
+  } });
+  await page.getByRole('button', { name: 'Build provenance' }).click();
+  const panel = page.getByRole('dialog', { name: 'Build provenance' });
+  await expect.element(panel).toMatchTextContent('3 repositories');
+  await expect.element(panel.getByRole('link')).not.toBeInTheDocument();
+  await expect.element(panel.getByRole('button', { name: 'Copy revision' })).toBeVisible();
+});
+
 it('uses default badges when omitted and defaults badge tone to muted when unspecified', async () => {
   app = mount(Rail, { target, props: { route, hrefs, build: null, open: false, onClose: vi.fn(), onShortcuts: vi.fn() } });
   await expect.element(page.getByRole('navigation', { name: 'Factory' })).toBeVisible();

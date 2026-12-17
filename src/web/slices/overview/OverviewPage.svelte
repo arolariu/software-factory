@@ -19,6 +19,7 @@
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { useShell } from '../../shell/context.js';
+  import { narrowed } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import ShareRing from '../../shell/ui/ShareRing.svelte';
@@ -451,7 +452,7 @@
           </div>
         </section>
         <CreditsChart days={overview.summary.dailyCredits} totalUnmeasured={overview.summary.credits.unmeasuredSessions}
-          title={range === '7d' ? 'Weekly usage' : `Credits · ${timeRangeLabel(range)}`} moreHref="/insights" />
+          title={range === '7d' ? 'Weekly usage' : `Credits · ${timeRangeLabel(range)}`} moreHref={narrowed('/insights', shell.scope)} />
 
         <section class="sheet side-card" aria-labelledby={`${uid}-models`}>
           <div class="section-head">

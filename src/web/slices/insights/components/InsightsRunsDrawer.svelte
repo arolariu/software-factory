@@ -3,6 +3,8 @@
   import { modelProvider, type CostBucketId } from '../../../../shared/slices/insights/analytics.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
+  import { triggerDownload } from '../../../shell/ui/download.js';
+  import { exportCoverage, runsToCsv } from '../export-data.js';
   import { plural } from '../../workbench/scope-sync.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import {
@@ -321,6 +323,17 @@
             }
           }}>Load more runs</button>
         {#if nextCursor === null}<span class="muted">No more runs.</span>{/if}
+        {#if orderedItems.length}
+          <div class="exports" role="group" aria-label="Export matching runs">
+            {#if nextCursor !== null}<span class="muted" data-numeric>Loaded rows ({orderedItems.length})</span>{/if}
+            <button type="button" disabled={loading} onclick={() =>
+              triggerDownload('matching-runs.csv', 'text/csv;charset=utf-8', runsToCsv(orderedItems, nextCursor !== null))}>Export CSV</button>
+            <button type="button" disabled={loading} onclick={() =>
+              triggerDownload('matching-runs.json', 'application/json', JSON.stringify({
+                coverage: exportCoverage(nextCursor !== null), range: summary.range, filter, runs: orderedItems,
+              }, null, 2))}>Export JSON</button>
+          </div>
+        {/if}
       </footer>
     {/if}
     {/if}
@@ -416,7 +429,9 @@
   .pill-slate { background: var(--slate-fill); color: var(--slate-ink); }
   .pill-amber { background: var(--amber-fill); color: var(--amber-ink); }
   .pill-red { background: var(--red-fill); color: var(--red-ink); }
-  .drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }
+  .drawer-foot, .exports { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .drawer-foot { padding: var(--space-2) var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }
+  .exports { margin-inline-start: auto; font-size: var(--text-label); }
   .drawer-foot button[aria-disabled='true'] { color: var(--muted); background: var(--quiet); cursor: not-allowed; }
   @media (max-width: 680px), (max-height: 510px) {
     .filter-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }

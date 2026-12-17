@@ -43,6 +43,18 @@ it('cancels safely, restores focus, and only accepts the explicit destructive ch
   expect(await interrupted).toBe(false);
 });
 
+it('rejects a second request rather than applying one owner confirmation to two actions', async () => {
+  document.body.append(target);
+  const controller = createConfirmController();
+  app = mount(ConfirmDialog, { target, props: { controller } });
+  const first = controller.ask({ title: 'Reload?', message: 'The view will reload.' });
+  expect(await controller.ask({ title: 'Leave?', message: 'Discard the edit.', tone: 'danger' })).toBe(false);
+  const choice = page.getByRole('dialog', { name: 'Reload?' }).getByRole('button', { name: 'Confirm' });
+  await expect.element(choice).not.toHaveClass('danger-solid');
+  await choice.click();
+  expect(await first).toBe(true);
+});
+
 it('locks Escape and backdrop while a dialog is busy', async () => {
   document.body.append(target);
   app = mount(DialogShell, { target, props: {

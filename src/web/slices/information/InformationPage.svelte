@@ -1,36 +1,77 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { useShell } from '../../shell/context.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
+  import HighlightText from '../../shell/ui/HighlightText.svelte';
   import { DEFAULT_INFORMATION_RECORD, EVIDENCE_CHAIN_STEPS } from './constants.js';
   import InformationReport from './InformationReport.svelte';
   import RuntimeSwitchyard from './RuntimeSwitchyard.svelte';
-  import type { InformationRecordId, InformationSectionId } from './information-content.js';
+  import { informationRecords, type InformationRecordId, type InformationSectionId } from './information-content.js';
   import {
     defaultRecordForSection,
     evidenceStepForRecord,
+    informationHref,
     recordForEvidenceStep,
     runtimeForRecord,
     selectionForRecord,
     type EvidenceChainStepId,
   } from './information-model.js';
 
-  let selectedRecord = $state<InformationRecordId>(DEFAULT_INFORMATION_RECORD);
-  let short = $state(false);
+  const shell = useShell();
+  const records = Object.values(informationRecords);
+  const topics = records.map((record) => ({
+    record,
+    terms: [record.label, record.title, record.summary, ...record.evidence,
+      ...record.fields.flatMap(({ label, value }) => [label, value])].join(' ').toLowerCase(),
+  }));
+  let query = $state('');
+  const term = $derived(query.trim().toLowerCase());
+  const matches = $derived(topics.filter(({ terms }) => terms.includes(term)));
+
+  function readAddress() {
+    const params = new URLSearchParams(location.search);
+    return {
+      record: records.find(({ id }) => id === params.get('record'))?.id ?? DEFAULT_INFORMATION_RECORD,
+      short: params.get('short') === '1',
+    };
+  }
+
+  const initial = readAddress();
+  let selectedRecord = $state<InformationRecordId>(initial.record);
+  let short = $state(initial.short);
   const selection = $derived(selectionForRecord(selectedRecord));
   const selectedRuntime = $derived(runtimeForRecord(selectedRecord));
   const activeStep = $derived(evidenceStepForRecord(selectedRecord));
 
   const evidenceChain = EVIDENCE_CHAIN_STEPS;
 
+  function focusRecord() {
+    void tick().then(() => document.querySelector<HTMLElement>('#information-report article:not([inert]) h2')?.focus());
+  }
+
+  onMount(() => {
+    if (location.hash === '#information-report' && new URLSearchParams(location.search).has('record')) focusRecord();
+    const restore = () => {
+      const next = readAddress();
+      selectedRecord = next.record;
+      short = next.short;
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  });
+
   function selectRecord(record: InformationRecordId): void {
     selectedRecord = record;
+    history.replaceState(history.state, '', informationHref(record, short) + location.hash);
+    shell.locationChanged();
   }
 
   function selectSection(section: InformationSectionId): void {
-    selectedRecord = defaultRecordForSection(section);
+    selectRecord(defaultRecordForSection(section));
   }
 
   function selectStep(step: EvidenceChainStepId): void {
-    selectedRecord = recordForEvidenceStep(step, selectedRuntime);
+    selectRecord(recordForEvidenceStep(step, selectedRuntime));
   }
 </script>
 
@@ -39,10 +80,28 @@
     title="Information"
     context="How Software Factory turns a GitHub issue into a reviewed pull request."
   >
+    {#snippet controls()}
+      <input type="search" aria-label="Search information" placeholder="Search information" bind:value={query} />
+    {/snippet}
     {#snippet actions()}
-      <button type="button" onclick={() => { short = !short; }}>{short ? 'Full descriptions' : 'Short descriptions'}</button>
+      <button type="button" onclick={() => { short = !short; selectRecord(selectedRecord); }}>{short ? 'Full descriptions' : 'Short descriptions'}</button>
     {/snippet}
   </PageHeader>
+
+  {#if term}
+    <ul class="matches sheet" aria-label="Matching records">
+      {#each matches as { record } (record.id)}
+        <li>
+          <button type="button" class="quiet-action" onclick={() => { selectRecord(record.id); query = ''; focusRecord(); }}>
+            <strong><HighlightText text={record.label} {query} /></strong>
+            <span><HighlightText text={record.title} {query} /></span>
+          </button>
+        </li>
+      {:else}
+        <li class="muted">No records match. Try a runtime or a stage.</li>
+      {/each}
+    </ul>
+  {/if}
 
   <section class="sheet thesis" aria-labelledby="information-thesis">
     <div class="thesis-copy">
@@ -81,6 +140,11 @@
 </div>
 
 <style>
+  input { max-inline-size: 100%; min-inline-size: 0; }
+  .matches { list-style: none; margin: 0; padding: var(--space-2); max-block-size: 40dvh; overflow: auto; }
+  .matches li + li { border-block-start: 1px solid var(--line); }
+  .matches button { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); width: 100%; text-align: start; }
+  .matches span { color: var(--ink); font-weight: 400; }
   .information-page {
     container-type: inline-size;
     container-name: information;

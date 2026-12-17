@@ -46,6 +46,24 @@ it('steps between mapped screenshots by keyboard, with an unscaled zoom option',
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it('uses a fallback image name, keeps modified arrows native and wraps image navigation across code blocks', async () => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  const markdown = '![](a)\n\n```\nfirst\nsecond\n```\n\n![Second](b)';
+  instance = mount(MarkdownPreview, { target, props: { markdown, images } });
+  await expect.element(page.getByText('text · 2 lines')).toBeVisible();
+  await page.getByRole('button', { name: 'Enlarge screenshot' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Previous image' }).click();
+  await expect.element(dialog.getByRole('status')).toMatchTextContent('2 of 2 · Second');
+  await userEvent.keyboard('{Control>}{ArrowRight}{/Control}');
+  await expect.element(dialog.getByRole('img', { name: 'Second' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Next image' }).click();
+  await dialog.getByRole('button', { name: '100%' }).click();
+  await dialog.getByRole('button', { name: 'Fit' }).click();
+  await expect.element(dialog.getByRole('button', { name: 'Fit' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(dialog.getByRole('status')).toMatchTextContent('1 of 2');
+});
+
 it('renders Mermaid diagrams as SVG with view toggle, zoom controls, copy, and source fallback on syntax error', async () => {
   const writeText = vi.fn(async () => undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -77,8 +95,23 @@ it('renders Mermaid diagrams as SVG with view toggle, zoom controls, copy, and s
   await userEvent.keyboard('{Escape}');
 
   // Zoom controls adjust scale and reset
+  const stage = page.getByRole('img', { name: 'Rendered Mermaid diagram' }).element();
+  const capture = vi.spyOn(stage, 'setPointerCapture').mockImplementation(() => {});
+  const hasCapture = vi.spyOn(stage, 'hasPointerCapture').mockReturnValue(true);
+  const drag = (type: string, x: number, button = 0) =>
+    stage.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: x, button, bubbles: true }));
+  drag('pointerdown', 50);
+  expect(capture).not.toHaveBeenCalled();
   await page.getByRole('button', { name: 'Zoom in' }).click();
   await expect.element(page.getByRole('button', { name: 'Reset zoom' })).toHaveTextContent('120%');
+  drag('pointerdown', 50, 2);
+  expect(capture).not.toHaveBeenCalled();
+  drag('pointerdown', 50);
+  drag('pointermove', 30);
+  expect(stage.scrollLeft).toBe(20);
+  hasCapture.mockReturnValue(false);
+  drag('pointermove', 10);
+  expect(stage.scrollLeft).toBe(20);
   await page.getByRole('button', { name: 'Zoom out' }).click();
   await expect.element(page.getByRole('button', { name: 'Reset zoom' })).toHaveTextContent('100%');
   await page.getByRole('button', { name: 'Zoom in' }).click();

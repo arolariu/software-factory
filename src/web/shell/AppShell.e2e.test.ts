@@ -318,9 +318,10 @@ test('generates and edits a skill before explicitly saving it', async ({ page })
   await expect(page.getByLabel('SKILL.md')).toHaveValue(proposal);
   expect(writes).toEqual([{ path: '/api/settings/skills/generate', body: { description: 'Help review changes.' } }]);
   await page.getByLabel('SKILL.md').fill(edited);
-  const stay = page.waitForEvent('dialog').then((dialog) => dialog.dismiss());
   await page.getByRole('link', { name: 'Information' }).click();
-  await stay;
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(discard).toBeHidden();
   await expect(page.getByLabel('SKILL.md')).toHaveValue(edited);
   expect(writes).toHaveLength(1);
   await page.getByRole('button', { name: 'Save', exact: true }).click();

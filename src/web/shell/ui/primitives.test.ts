@@ -4,6 +4,8 @@ import CrossScopeNotice from './CrossScopeNotice.svelte';
 import ErrorBoundary from './ErrorBoundary.svelte';
 import MiddleTruncate from './MiddleTruncate.svelte';
 import NoticeBanner from './NoticeBanner.svelte';
+import OpenFileTabs from './OpenFileTabs.svelte';
+import { fileDrop } from './file-drop.js';
 import '../../portal.css';
 
 const target = document.createElement('div');
@@ -50,6 +52,64 @@ it('offers to widen scope for real attention only and reserves amber for decisio
   expect(getComputedStyle(notices[1]!).backgroundColor).not.toBe('rgb(255, 240, 215)');
   target.querySelector('button')!.click();
   expect(onShowAll).toHaveBeenCalledOnce();
+});
+
+it('keeps overflowing file tabs scrollable and closes the selected tab without losing its neighbors', async () => {
+  document.body.append(target);
+  const host = document.createElement('div');
+  host.style.width = '380px';
+  target.append(host);
+  const onClose = vi.fn();
+  const files = Array.from({ length: 6 }, (_, i) => ({
+    id: String(i), label: `custom-agent-${i}.agent.md`, path: `agents/custom-agent-${i}.agent.md`, dirty: i === 4,
+  }));
+  apps.push(mount(OpenFileTabs, { target: host, props: { files, selected: '4', onSelect: vi.fn(), onClose } }));
+  const tabs = host.querySelectorAll<HTMLButtonElement>('[role=tab]');
+  const strip = host.querySelector('[role=tablist]')!.parentElement!;
+  await vi.waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(0));
+  const original = strip.scrollLeft;
+  host.querySelector<HTMLButtonElement>('[aria-label="Scroll files left"]')!.click();
+  expect(strip.scrollLeft).toBeLessThan(original);
+  host.querySelector<HTMLButtonElement>('[aria-label="Scroll files right"]')!.click();
+  expect(strip.scrollLeft).toBeGreaterThan(0);
+  tabs[4]!.focus();
+  tabs[4]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+  expect(onClose).toHaveBeenCalledWith(['0', '1', '2', '3', '5'], '5');
+  tabs[0]!.dispatchEvent(new MouseEvent('auxclick', { button: 2 }));
+  expect(onClose).toHaveBeenCalledOnce();
+  tabs[0]!.dispatchEvent(new MouseEvent('auxclick', { button: 1 }));
+  expect(onClose).toHaveBeenLastCalledWith(['1', '2', '3', '4', '5'], '4');
+});
+
+it('reserves drops for one supported file, without stealing text or leaving a stale drag highlight', () => {
+  const host = document.createElement('div');
+  const child = host.appendChild(document.createElement('input'));
+  const onFile = vi.fn(), onReject = vi.fn();
+  const options = { extension: '.json', onFile, onReject };
+  const detach = fileDrop({ ...options, disabled: false })(host);
+  const dataTransfer = new DataTransfer();
+  dataTransfer.setData('text/plain', 'configuration');
+  const send = (type: string, relatedTarget?: Node) =>
+    host.dispatchEvent(new DragEvent(type, { dataTransfer, relatedTarget: relatedTarget ?? null, cancelable: true }));
+  expect(send('dragover')).toBe(true);
+  expect(send('drop')).toBe(true);
+  dataTransfer.items.add(new File(['{}'], 'server.JSON'));
+  expect(send('dragover')).toBe(false);
+  send('dragleave', child);
+  expect(host.hasAttribute('data-file-over')).toBe(true);
+  send('dragleave', document.body);
+  expect(host.hasAttribute('data-file-over')).toBe(false);
+  dataTransfer.items.add(new File(['{}'], 'more.json'));
+  send('drop');
+  expect(onReject).toHaveBeenCalledWith('Drop one .json file.');
+  detach?.();
+  const release = fileDrop({ ...options, disabled: true })(host);
+  dataTransfer.items.remove(2);
+  expect(send('dragover')).toBe(false);
+  expect(send('drop')).toBe(false);
+  expect(host.hasAttribute('data-file-over')).toBe(false);
+  expect(onFile).not.toHaveBeenCalled();
+  release?.();
 });
 
 it('isolates a broken renderer and retries it without displaying exception details', async () => {

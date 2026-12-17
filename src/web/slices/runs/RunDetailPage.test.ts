@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { openRunActivityStream } from './activity-client.js';
@@ -129,6 +130,26 @@ const sampleDetail: RunDetail = {
   ],
   observedAt: '2026-12-03T11:55:00.000Z',
 };
+
+it('steps through active runs separately from decisions and wraps to the oldest decision', async () => {
+  const pulse = createShellPulse((state) => state === 'completed');
+  const item = (id: string, kind: string) => ({
+    runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working',
+    pendingItems: kind ? [{ kind, id: 'plan', label: 'Review', since: `2026-12-${id === '41' ? '01' : '02'}` }] : [],
+  });
+  pulse.recordOverview({ runs: [item('41', 'decision'), item('42', 'action'), item('43', 'decision'), item('44', '')] });
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
+  try {
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse }) });
+    await expect.element(page.getByText('Decision 2 of 2')).toBeVisible();
+    await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toHaveAttribute('href', '/runs/run-41#pending-plan');
+    await expect.element(page.getByRole('link', { name: 'Previous run' })).toHaveAttribute('href', '/runs/run-42#pending-plan');
+    await expect.element(page.getByRole('link', { name: 'Next run' })).toHaveAttribute('href', '/runs/run-44');
+    pulse.recordOverview({ runs: [item('43', 'decision')] });
+    await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
+    await expect.element(page.getByRole('link', { name: 'Previous run' })).not.toBeInTheDocument();
+  } finally { pulse.dispose(); }
+});
 
 it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {
   let detail = sampleDetail;
@@ -992,6 +1013,11 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await explorer.getByRole('button', { name: 'Copy path' }).click();
   expect(write).toHaveBeenCalledWith('src/long.ts');
   const filter = explorer.getByRole('searchbox', { name: 'Filter changed files' });
+  await filter.fill('nothing here');
+  await expect.element(explorer.getByText('No files match.')).toBeVisible();
+  await userEvent.keyboard(']');
+  await expect.element(filter).toHaveValue('nothing here]');
+  await expect.element(preview.getByText('+addition')).toBeVisible();
   await filter.fill('logo');
   await expect.element(explorer.getByRole('button', { name: 'src/long.ts' })).not.toBeInTheDocument();
   await filter.fill('');
@@ -1004,6 +1030,8 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await explorer.getByRole('button', { name: 'Previous lines' }).click();
   await explorer.getByRole('button', { name: 'Diff', exact: true }).click();
   await expect.element(preview.getByText('+addition')).toBeVisible();
+  expect(attempts).toBe(4);
+  await userEvent.keyboard('[[a');
   expect(attempts).toBe(4);
   await userEvent.keyboard(']');
   await expect.element(explorer.getByText('Empty patch.')).toBeVisible();
@@ -1079,6 +1107,12 @@ it('opens the exact file and rejects late evidence on selection and head changes
   expect(signals).toHaveLength(0);
   await page.getByRole('button', { name: 'b/item.ts' }).click();
   await expect.element(page.getByText(/Renamed from old.ts/)).toBeVisible();
+  const divider = page.getByRole('separator', { name: 'File tree width' });
+  await page.viewport(1300, 800);
+  await expect.element(divider).toBeVisible();
+  await page.viewport(390, 740);
+  await expect.element(divider).not.toBeInTheDocument();
+  await page.viewport(1280, 720);
   await expect.element(page.getByText(/Partial file list/)).toBeVisible();
   await page.getByRole('button', { name: 'Previous file' }).click();
   await vi.waitFor(() => expect(signals).toHaveLength(2));
@@ -1409,7 +1443,14 @@ it('supports retrying a failed piece with additional context, skipping a failed 
     .toHaveTextContent('Pull request checks (2/6 passed · 2 skipped or neutral)');
 
   // Retry piece with additional guidance
+  const guidance = page.getByLabelText(/Additional context for Copilot/);
+  await guidance.fill('x'.repeat(3999));
+  await page.getByRole('button', { name: 'Insert piece 1' }).first().click();
+  expect((guidance.element() as HTMLTextAreaElement).validationMessage).toMatch(/Shorten/);
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  expect(posts).toHaveLength(0);
   await page.getByLabelText(/Additional context for Copilot/).fill('Skip code signing and only update docs/desktop.md');
+  expect((guidance.element() as HTMLTextAreaElement).validationMessage).toBe('');
   await page.getByRole('button', { name: 'Retry piece', exact: true }).first().click();
   await vi.waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]?.body).toMatchObject({

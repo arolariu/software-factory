@@ -23,6 +23,20 @@ it('keeps code inert and adds only trusted callout and checklist chrome after sa
   expect(html).not.toMatch(/javascript:|<script|<input|onerror/);
 });
 
+it('leaves ordinary quotes, lists and internal links intact beside a checklist', () => {
+  const [prose, code] = splitMarkdownSegments([
+    '> **Important** text', '', '> [!OTHER] Not a callout', '',
+    '- **Bold**', '- Normal', '- [x] First', '- [ ] Second', '',
+    `[Local](${location.origin}/settings)`, '', '```', 'first', 'second', '```',
+  ].join('\n'));
+  if (prose?.kind !== 'html') throw new Error('Missing prose');
+  expect(prose.html).toContain('1/2 completed');
+  expect(prose.html).toContain('[!OTHER] Not a callout');
+  expect(prose.html).not.toContain('data-callout');
+  expect(prose.html).not.toContain('target="_blank"');
+  expect(code).toEqual({ kind: 'code', lang: 'text', code: 'first\nsecond', lineCount: 2 });
+});
+
 it('renders only explicitly mapped receipt images through same-origin preview routes', () => {
   const pinned = 'https://github.com/o/r/raw/abc/image.png';
   const proxy = '/api/connections/c/attachments/a/preview';

@@ -54,6 +54,7 @@ it('explains a blocked action without letting Enter or a click execute it', asyn
   button.focus();
   await tick();
   expect(tip()?.textContent).toContain('Choose a runtime');
+  expect(button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))).toBe(true);
   await userEvent.keyboard('{Enter}');
   button.click();
   expect(save).not.toHaveBeenCalled();
@@ -73,6 +74,27 @@ it('only describes clipped labels', async () => {
   button.focus();
   await tick();
   expect(tip()?.textContent).toContain('Save');
+});
+
+it('preserves field guidance when right-aligned help opens, is hovered and closes', async () => {
+  const hint = document.createElement('span');
+  hint.textContent = 'Unsaved changes';
+  hint.id = 'dirty-hint';
+  dialog.append(hint);
+  button.setAttribute('aria-describedby', hint.id);
+  try {
+    detach = tooltip({ text: 'File details', detail: 'Draft', placement: 'right' })(button);
+    button.focus();
+    await tick();
+    expect(button.getAttribute('aria-describedby')?.split(' ')).toEqual([hint.id, tip()?.id]);
+    expect(tip()!.getBoundingClientRect().left).toBeGreaterThan(button.getBoundingClientRect().right);
+    button.blur();
+    await tick();
+    expect(button.getAttribute('aria-describedby')).toBe(hint.id);
+  } finally {
+    button.removeAttribute('aria-describedby');
+    hint.remove();
+  }
 });
 
 it('dismisses a glossary popover before the parent dialog', async () => {

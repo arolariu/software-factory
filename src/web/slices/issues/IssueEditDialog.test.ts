@@ -45,6 +45,34 @@ it('previews Markdown side by side, counts nearing limits and compares only edit
   await expect.element(page.getByText('- Original body')).toBeVisible();
   await expect.element(page.getByText('+ feature')).toBeVisible();
   expect(target.querySelector('[aria-label="Assignee changes"]')).toBeNull();
+  await page.getByRole('checkbox', { name: 'Alice' }).click();
+  await page.getByRole('checkbox', { name: 'bug' }).click();
+  await expect.element(page.getByRole('group', { name: 'Assignee changes' })).toMatchTextContent('+ Alice');
+  await expect.element(page.getByRole('group', { name: 'Label changes' })).toMatchTextContent('- bug');
+  await page.getByLabelText('Description (markdown)').fill('Original body\nNew ending');
+  await expect.element(page.getByRole('region', { name: 'description changes' })).toMatchTextContent('Original body');
+  await page.getByLabelText('Description (markdown)').fill('body line\n'.repeat(2100));
+  await expect.element(page.getByText(/description changes is too long/)).toBeVisible();
+  await expect.element(page.getByText('AI context: 20000 / 20000')).toBeVisible();
+});
+
+it('links selected Markdown on paste and blocks a shortcut save when the required title is blank', async () => {
+  const { onSaved } = start(async () => json(detail));
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('A'.repeat(256));
+  await expect.element(page.getByText('256 / 256')).toBeVisible();
+  await title.fill('');
+  const field = page.getByLabelText('Description (markdown)');
+  await field.click();
+  const textarea = field.element() as HTMLTextAreaElement;
+  textarea.select();
+  const data = new DataTransfer();
+  data.setData('text/plain', 'https://example.com/guide(2)');
+  textarea.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData: data }));
+  await expect.element(field).toHaveValue('[Original body](https://example.com/guide%282%29)');
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await expect.element(page.getByText('Title is required.')).toBeVisible();
+  expect(onSaved).not.toHaveBeenCalled();
 });
 
 it('prefills capability fields, validates, and saves a sparse patch', async () => {

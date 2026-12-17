@@ -1,7 +1,10 @@
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import ShellBanners from './layout/ShellBanners.svelte';
 import { createShellPulse } from './shell-pulse.svelte.js';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('counts actionable runs once per repository and separates decisions from actions', () => {
   const pulse = createShellPulse((state) => state === 'completed');
@@ -50,4 +53,96 @@ it('distinguishes offline, draining, recovery and a real build revision change',
   await pulse.checkBuildNow();
   expect(pulse.buildUpdateAvailable).toBe(false);
   pulse.dispose();
+});
+
+it('keeps rescue text out of the markup, offers explicit copying and removes it on session loss', async () => {
+  const pulse = createShellPulse(() => false);
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const target = document.createElement('div');
+  document.body.append(target);
+  const refresh = vi.fn();
+  const banners = mount(ShellBanners, { target, props: { pulse, refresh, reload: vi.fn() } });
+  try {
+    pulse.reportAuthWriteBlocked();
+    await page.getByRole('button', { name: 'Check session' }).click();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(target.textContent).not.toContain('Copy unsaved text');
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    expect(pulse.authRescue).toBeNull();
+    pulse.reportAuthWriteBlocked('In-memory edit');
+    await tick();
+    expect(target.innerHTML).not.toContain('In-memory edit');
+    expect(copy).not.toHaveBeenCalled();
+    await page.getByRole('button', { name: 'Copy unsaved text' }).click();
+    expect(copy).toHaveBeenCalledWith('In-memory edit');
+    pulse.clearSession();
+    await expect.element(page.getByRole('link', { name: /Open sign-in/ })).not.toBeInTheDocument();
+  } finally { await unmount(banners); pulse.dispose(); target.remove(); }
+});
+
+it('recovers health on visibility and shows only a changed, undismissed build', async () => {
+  const pulse = createShellPulse(() => false);
+  const target = document.createElement('div');
+  document.body.append(target);
+  const reload = vi.fn();
+  const banners = mount(ShellBanners, { target, props: { pulse, reload, refresh: vi.fn() } });
+  const fetch = vi.fn(async (url: string) => Response.json(url === '/healthz' ? { status: 'ok' } : { revision: 'new' }));
+  vi.stubGlobal('fetch', fetch);
+  try {
+    pulse.recordInitialBuild('old');
+    window.dispatchEvent(new Event('offline'));
+    await expect.element(page.getByText(/Browser is offline/)).toBeVisible();
+    fetch.mockRejectedValueOnce(new TypeError('Offline'));
+    window.dispatchEvent(new Event('online'));
+    await expect.element(page.getByText(/factory is restarting/)).toBeVisible();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.element(page.getByText(/factory is restarting/)).not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Reload when ready' }).click();
+    expect(reload).toHaveBeenCalledOnce();
+    fetch.mockResolvedValueOnce(Response.json({ revision: 'old' }));
+    await pulse.checkBuildNow();
+    await expect.element(page.getByRole('button', { name: 'Reload when ready' })).not.toBeInTheDocument();
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await pulse.checkBuildNow();
+    expect(pulse.buildUpdateAvailable).toBe(false);
+    fetch.mockRejectedValueOnce(new TypeError('Unavailable')).mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await pulse.checkBuildNow();
+    await page.getByRole('button', { name: 'Retry now' }).click();
+    await expect.element(page.getByText(/factory is restarting/)).not.toBeInTheDocument();
+  } finally { await unmount(banners); pulse.dispose(); target.remove(); }
+});
+
+it('discards stale summary and runner reads and orders same-priority decisions oldest first', async () => {
+  const pulse = createShellPulse(() => false);
+  const stale = Promise.withResolvers<Response>();
+  const session = new AbortController();
+  const record = (id: string, since: string) => ({
+    runId: id, state: 'working', repoId: 'repo', pendingItems: [{ id: 'plan', kind: 'decision', label: 'Review', since }],
+  });
+  const fetch = vi.fn(async (url: string) => url.startsWith('/api/runs')
+    ? Response.json({ summary: {}, runs: [record('new', '2026-12-02'), record('old', '2026-12-01')] })
+    : Response.json({ runners: [{ online: true }] }));
+  vi.stubGlobal('fetch', fetch);
+  try {
+    fetch.mockImplementationOnce(() => stale.promise).mockImplementationOnce(() => stale.promise);
+    const pending = Promise.all([pulse.loadSummary(session.signal), pulse.loadRunners(session.signal)]);
+    await pulse.loadSummary(session.signal);
+    await pulse.loadRunners(session.signal);
+    stale.resolve(new Response(null, { status: 401 }));
+    await pending;
+    expect(pulse.needsYouQueue.map(({ runId }) => runId)).toEqual(['old', 'new']);
+    expect(pulse.runnersOnline).toBe(1);
+    fetch.mockRejectedValueOnce(new TypeError('Unavailable')).mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await pulse.loadRunners(session.signal);
+    await vi.waitFor(() => expect(pulse.serverUnreachable).toBe(true));
+    fetch.mockImplementationOnce(async () => Response.json({ summary: {}, runs: [{ runId: 'active', state: 'working' }] }))
+      .mockResolvedValueOnce(Response.json({ status: 'ok' }));
+    await pulse.loadSummary(session.signal);
+    await vi.waitFor(() => expect(pulse.serverUnreachable).toBe(false));
+    expect(pulse.needsYouQueue).toEqual([]);
+    session.abort();
+    fetch.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+    await pulse.loadRunners(session.signal);
+    expect(pulse.serverUnreachable).toBe(false);
+  } finally { pulse.dispose(); }
 });

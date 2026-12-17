@@ -7,6 +7,7 @@ import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../../shared/slices/artifacts/attachments.js';
 import { shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import AppShell from '../../shell/AppShell.svelte';
 import {
   BROWSER_TRACER_NAME,
@@ -813,6 +814,35 @@ it('retains a closed overlay when the open snapshot is truncated and live reads 
   await expect.element(page.getByText('No open issues match')).toBeVisible();
 });
 
+it('selectively restores description and labels before undoing the rest of an AI edit', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Revised', body: 'New content', labels: ['enhanced'] });
+    return Response.json({ freshness: 'current', items: [], nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  const title = page.getByLabelText('Title');
+  const body = page.getByLabelText('Description (Markdown)');
+  await title.fill('First');
+  await body.fill('Initial content');
+  await page.getByRole('checkbox', { name: 'original' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to labels' })).toMatchTextContent('+ enhanced');
+  await page.getByRole('button', { name: 'Revert labels' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'original' })).toBeChecked();
+  await expect.element(body).toHaveValue('New content');
+  await page.getByRole('button', { name: 'Revert description' }).click();
+  await expect.element(body).toHaveValue('Initial content');
+  await expect.element(title).toHaveValue('Revised');
+  await page.getByRole('button', { name: 'Undo all AI changes' }).click();
+  await expect.element(title).toHaveValue('First');
+  await expect.element(page.getByRole('button', { name: 'Show what AI changed' })).not.toBeInTheDocument();
+});
+
 it('preserves exact label choices across field generation, enhancement, undo and creation', async () => {
   const choices = ['bug, urgent', ...Array.from({ length: 19 }, (_, i) => `label-${i}`)];
   const calls: { url: string; body: Record<string, unknown> }[] = [];
@@ -1078,6 +1108,8 @@ it('sorts issues in place, highlights literal matches and supports keyboard labe
   await page.getByLabelText('Sort issues').selectOptions('oldest');
   expect(target.querySelector('tbody tr')?.textContent).toContain('older');
   await expect.element(page.getByText('Expanded')).toBeVisible();
+  await page.getByLabelText('Sort issues').selectOptions('title');
+  expect(target.querySelector('tbody tr')?.textContent).toContain('older');
   await page.getByLabelText('Sort issues').selectOptions('active_run');
   expect(target.querySelector('tbody tr')?.textContent).toContain(sampleIssue.title);
   await page.getByLabelText('Search issues').fill('[foo');
@@ -1092,6 +1124,44 @@ it('sorts issues in place, highlights literal matches and supports keyboard labe
   await filter.click();
   await userEvent.keyboard('{Backspace}');
   await expect.element(page.getByRole('checkbox', { name: 'frontend' })).not.toBeChecked();
+  await filter.fill('front');
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
+  await userEvent.keyboard('{ArrowUp}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toHaveFocus();
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.element(filter).toHaveFocus();
+  await userEvent.keyboard('{Control>}{Backspace}{/Control}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
+});
+
+it('puts PRs awaiting the owner ahead of active work and leaves completed or unrelated rows last', async () => {
+  const items = ['Unlinked', 'Completed', 'Active', 'Review'].map((title, i) => ({
+    ...samplePull, title, key: String(i + 80), url: `https://github.com/contoso/catalog-api/pull/${i + 80}`,
+  }));
+  const runs = items.slice(1).map((row, i) => ({
+    runId: `run-${row.key}`, connectionId: 'c1', state: i ? 'working' : 'completed',
+    pull: { number: Number(row.key), url: row.url }, createdAt: '2026-11-30', updatedAt: '2026-12-02',
+    pendingItems: i === 2 ? [{ kind: 'decision', label: 'Review' }] : [],
+    pieces: [{ id: 'p', ordinal: 1, title: 'Request', state: 'implementing', checks: 'pending' }],
+  }));
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs')) return Response.json({ runs });
+    return Response.json({ items, freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('link', { name: /Open run for PR .*#83/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters' }).click();
+  const sort = page.getByLabelText('Sort pull requests');
+  await sort.selectOptions('title');
+  expect(target.querySelector('tbody tr')?.textContent).toContain('Active');
+  await sort.selectOptions('active_run');
+  const rows = target.querySelectorAll('tbody tr');
+  expect(rows[0]?.textContent).toContain('Review');
+  expect(rows[1]?.textContent).toContain('Active');
+  (rows[0]!.querySelector<HTMLElement>('td[data-label=Checks]')!).focus();
+  expect(document.activeElement?.textContent).toContain('Pending');
 });
 
 it('sorts ready pull requests before drafts and copies the full source branch of a disclosure', async () => {
@@ -2251,6 +2321,31 @@ it('publishes a frontend work item without requiring Before and after fields in 
   expect(sentPayload).toEqual({
     title: 'Add a settings panel', body: '## Summary\nAdd a panel.', labels: ['ui'],
   });
+});
+
+it('offers the unsaved work item, not the AI prompt, after an interrupted publish without retrying', async () => {
+  const pulse = createShellPulse(() => false);
+  let posts = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issues') && init?.method === 'POST') { posts++; throw new TypeError('Offline'); }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(IssuesPage, { target, context: shellContext({ pulse }) });
+    await page.getByRole('button', { name: 'New work item' }).click();
+    await page.getByLabelText(/Idea or enhancement prompt/).fill('Prompt only');
+    await page.getByLabelText('Title').fill('Improve notes');
+    await page.getByLabelText('Description (Markdown)').fill('Use plain language.');
+    await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+    await expect.element(page.getByText(/Creation was not confirmed/)).toBeVisible();
+    expect(pulse.authRescue?.unsavedText).toBe('Improve notes\n\nUse plain language.');
+    await expect.element(page.getByLabelText('Title')).toHaveValue('Improve notes');
+    expect(posts).toBe(1);
+  } finally { pulse.dispose(); }
 });
 
 it('creates a new GitHub work item inline and surfaces creation errors', async () => {

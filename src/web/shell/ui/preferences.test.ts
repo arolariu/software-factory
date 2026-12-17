@@ -20,6 +20,8 @@ it('restores presentation options, bounds a saved split and isolates repository 
   first.setListDensity('comfortable');
   first.setPaneSize('jobs.output', 400);
   first.setRunFiles({ wrap: true });
+  first.setMergeMethod(null, 'merge');
+  expect(localStorage.getItem('sf.mergeMethod')).toBeNull();
   first.setMergeMethod('r1', 'rebase');
   const second = createPreferences();
   expect(second.railCollapsed).toBe(true);

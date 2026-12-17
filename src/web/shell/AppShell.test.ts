@@ -164,7 +164,13 @@ it('opens Information as a read-only page with active navigation', async () => {
   }
   await expect.element(page.getByRole('group', { name: 'Comparison fields' })).toBeVisible();
   expect(main()?.querySelectorAll('button[data-record]')).toHaveLength(15);
-  expect(main()?.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
+  expect(main()?.querySelectorAll('input:not([type=search]), select, textarea, a')).toHaveLength(0);
+  await page.getByRole('searchbox', { name: 'Search information' }).fill('BYOC plan');
+  expect(location.search).toBe('');
+  await page.getByRole('list', { name: 'Matching records' }).getByRole('button', { name: /^BYOC plan / }).click();
+  await expect.element(page.getByRole('heading', { name: /BYOC plans inside/ })).toBeVisible();
+  expect(location.search).toBe('?record=byoc-plan');
+  expect(current()).toEqual(['Information']);
 });
 
 it("follows the workbench's own view links", async () => {
@@ -1282,6 +1288,28 @@ it('shows an alert when signing out fails', async () => {
   await expect.element(page.getByRole('alert')).toHaveTextContent("Sign out didn't go through. Try again.");
 });
 
+it('switches density on the live workspace and expands the rail from the palette', async () => {
+  const reply = connected([catalog]);
+  show('/information', undefined, (url) => url === '/api/me'
+    ? Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] }) : reply(url));
+  const account = page.getByRole('button', { name: /^Account:/ });
+  await account.click();
+  const density = page.getByRole('combobox', { name: 'List density' });
+  const shell = target.querySelector('.shell')!;
+  await density.selectOptions('comfortable');
+  expect(shell.getAttribute('data-density')).toBe('comfortable');
+  await density.selectOptions('compact');
+  expect(shell.getAttribute('data-density')).toBe('compact');
+  await userEvent.keyboard('{Escape}');
+  for (const state of [true, false]) {
+    await userEvent.keyboard('{Control>}k{/Control}');
+    await page.getByRole('combobox', { name: 'Go to a page or repository' }).fill('sidebar');
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(() => shell.classList.contains('collapsed')).toBe(state);
+  }
+  expect(location.pathname).toBe('/information');
+});
+
 it('keeps a long repository name inside 320 CSS px', async () => {
   await page.viewport(320, 640);
   const name = 'catalog'.repeat(9).slice(0, 60);
@@ -1348,6 +1376,20 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await expect.element(page.getByRole('tooltip')).toBeVisible();
   await page.getByRole('tooltip').hover();
   await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  const details = page.getByRole('button', { name: 'Weekly credit details' });
+  await details.click();
+  const panel = page.getByRole('dialog', { name: 'Weekly credit details' });
+  await expect.element(panel).toMatchTextContent(tooltipText);
+  await expect.element(panel).toMatchTextContent('Unmeasured sessions: 1');
+  await userEvent.keyboard('{Tab}');
+  await expect.element(panel.getByRole('link', { name: 'Open Insights' })).toHaveFocus();
+  await expect.element(panel.getByRole('link')).toHaveAttribute('href', '/insights?repo=rb');
+  await details.click();
+  await expect.element(panel).not.toBeInTheDocument();
+  await details.click();
+  (creditsLink.element() as HTMLElement).focus();
+  await expect.element(panel).not.toBeInTheDocument();
   await expect.element(rail().getByText('2', { exact: true }).first()).toBeVisible();
   await expect.element(railLink('Skills 20+')).toBeVisible();
   await expect.element(railLink('MCP servers 1')).toBeVisible();

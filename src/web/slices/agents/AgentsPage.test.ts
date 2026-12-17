@@ -184,7 +184,9 @@ it('switches open files without overwriting an edit or making defaults editable'
   await page.getByRole('button', { name: auditor.name, exact: true }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const body = page.getByLabelText('System instructions (Markdown)');
-  await body.fill('Keep my edit.');
+  await body.fill('Keep my\u200B edit.');
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(body).toHaveValue('Keep my edit.');
   const tabs = page.getByRole('tablist', { name: 'Open files' });
   await tabs.getByRole('tab', { name: 'reviewer.agent.md', exact: true }).click();
   await page.getByRole('button', { name: 'Raw .agent.md' }).click();
@@ -203,6 +205,10 @@ it('switches open files without overwriting an edit or making defaults editable'
   await expect.element(body).toHaveValue('Keep my edit.');
   await page.getByRole('button', { name: 'Close others' }).click();
   await expect.element(tabs.getByRole('tab', { name: 'reviewer.agent.md' })).not.toBeInTheDocument();
+  await dirty.click();
+  await userEvent.keyboard('{Delete}');
+  await expect.element(tabs).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Select an agent to inspect/)).toBeVisible();
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 

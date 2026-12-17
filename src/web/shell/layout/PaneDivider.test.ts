@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import PaneDivider from './PaneDivider.svelte';
 
-async function divider(axis: 'x' | 'y', storageKey?: string) {
+async function divider(axis: 'x' | 'y', storageKey?: string, endPane?: string) {
   const target = document.createElement('div');
   target.style.cssText = 'display:flex;width:700px;height:500px';
   target.innerHTML = '<div id="records"></div>';
@@ -15,6 +15,7 @@ async function divider(axis: 'x' | 'y', storageKey?: string) {
   const app = mount(PaneDivider, { target, props: {
     axis, label: 'Records', initial: 240, min: 200,
     ...(storageKey && { storageKey }),
+    ...(endPane && { endPane }),
     get value() { return value.current; },
     get max() { return max.current; },
     onResize(px: number) { sizes.push(px); value.current = px; },
@@ -71,5 +72,27 @@ it('uses up/down for horizontal separators and clamps when the container shrinks
     await tick();
     expect(sizes).toEqual([248, 240, 400, 220]);
     expect(bar.getAttribute('aria-valuenow')).toBe('220');
+  } finally { await dispose(); }
+});
+
+it('grows an end drawer upward and ignores competing pointers during a drag', async () => {
+  const { bar, dispose } = await divider('y', 'test.drawer', 'evidence');
+  try {
+    const capture = vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+    const pointer = (type: string, pointerId: number, clientY: number) =>
+      bar.dispatchEvent(new PointerEvent(type, { pointerId, clientY, bubbles: true }));
+    pointer('pointerdown', 1, 300);
+    pointer('pointerdown', 2, 250);
+    pointer('pointermove', 2, 120);
+    pointer('pointermove', 1, 260);
+    pointer('lostpointercapture', 1, 260);
+    await tick();
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
+    expect(bar.getAttribute('aria-valuenow')).toBe('280');
+    bar.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(bar.getAttribute('aria-valuenow')).toBe('272');
+    await userEvent.keyboard('{Enter}');
+    expect(bar.getAttribute('aria-valuenow')).toBe('240');
   } finally { await dispose(); }
 });

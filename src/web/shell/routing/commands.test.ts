@@ -57,6 +57,18 @@ it('navigates to the next decision and settings without running any writes', () 
   expect(matchCommands(commands, 'pair a byoc')[0]?.action).toEqual({ kind: 'navigate', href: '/settings/runners' });
 });
 
+it('distinguishes work in progress from owner actions and respects disabled key hints', () => {
+  const active = { runId: 'abc', workItemKey: '5', repoId: 'ra', repoName: 'catalog', title: 'Compile', state: 'working',
+    decisionLabel: null, href: '/runs/abc' };
+  const commands = buildCommands({ hrefs, connections: [catalog], scope: 'ra', railCollapsed: true, mode: 'off',
+    activeRuns: [active, { ...active, runId: 'def', title: 'Reconnect', since: '2026-12-01', href: '/runs/def' }] });
+  expect(matchCommands(commands, 'compile')[0]?.group).toBe('Runs');
+  expect(matchCommands(commands, 'reconnect')[0]?.group).toBe('Needs You');
+  expect(matchCommands(commands, 'sidebar')[0]?.detail).toBe('Expand');
+  expect(matchCommands(commands, 'new work item')[0]?.action).toEqual({ kind: 'navigate', href: '/issues?new=1&repo=ra' });
+  expect(commands.some((item) => item.shortcut)).toBe(false);
+});
+
 it('matches and ranks commands by prefix, word prefix, keywords, and order', () => {
   const commands = buildCommands({ hrefs, connections: [catalog, portal], scope: null });
   expect(matchCommands(commands, '   ')).toEqual(commands);

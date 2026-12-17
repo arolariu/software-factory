@@ -977,10 +977,13 @@ src/web/slices/information/**
 !src/web/slices/insights/
 src/web/slices/insights/**
 !src/web/slices/insights/constants.ts
+!src/web/slices/insights/export-data.test.ts
+!src/web/slices/insights/export-data.ts
 !src/web/slices/insights/InsightsPage.svelte
 !src/web/slices/insights/InsightsPage.test.ts
 !src/web/slices/insights/model.test.ts
 !src/web/slices/insights/model.ts
+!src/web/slices/insights/usage-tooltip.ts
 !src/web/slices/insights/components/
 src/web/slices/insights/components/**
 !src/web/slices/insights/components/InsightsAnalytics.svelte
@@ -1082,6 +1085,7 @@ src/web/slices/runners/**
 !src/web/slices/runners/api.ts
 !src/web/slices/runners/constants.ts
 !src/web/slices/runners/RelaySettings.svelte
+!src/web/slices/runners/RunnerPairingPanel.svelte
 !src/web/slices/runners/RunnersPage.svelte
 !src/web/slices/runners/RunnersPage.test.ts
 !src/web/slices/runs/

@@ -3,6 +3,7 @@ import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas
 import { initBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
 import { createNavigation, type Navigation } from './navigation.svelte.js';
 import { routeTemplateOf } from './routes.js';
+import { createDrafts } from '../context.js';
 
 let originalUrl: string;
 let navigation: Navigation;
@@ -27,6 +28,47 @@ beforeEach(() => {
 afterEach(() => {
   navigation.dispose();
   history.replaceState(null, '', originalUrl);
+});
+
+it('does not count scroll bookmarks as edits and retires both on lost repository access', async () => {
+  navigation.dispose();
+  let signedIn = true;
+  const drafts = createDrafts(() => signedIn);
+  navigation = createNavigation(confirm, () => drafts.queues);
+  const scroll = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(420);
+  try {
+    navigation.go('/queue');
+    scroll.mockReturnValue(0);
+    await back();
+    expect(navigation.scrollTarget).toBe(420);
+    expect(JSON.stringify(history.state)).not.toContain('420');
+    expect(drafts.hasAny()).toBe(false);
+    const editor = drafts.forConnection('a');
+    editor.put('file', 'draft');
+    expect(drafts.hasAny()).toBe(true);
+    signedIn = false;
+    expect(drafts.hasAny()).toBe(false);
+    signedIn = true;
+    drafts.retireConnection('a');
+    editor.put('file', 'late edit');
+    expect(editor.hasAny()).toBe(false);
+    expect(drafts.hasAny()).toBe(false);
+    await traverse(1);
+    expect(navigation.scrollTarget).toBeNull();
+    drafts.put('job', 'edit');
+    expect(drafts.hasAny()).toBe(true);
+    drafts.retire();
+    expect(drafts.hasAny()).toBe(false);
+  } finally { scroll.mockRestore(); }
+});
+
+it('does not discard an edit when no confirmation host is available', async () => {
+  navigation.dispose();
+  navigation = createNavigation();
+  navigation.guardLeave(() => 'unsaved work');
+  await navigation.go('/leave');
+  expect(where()).toBe('/start');
+  expect(navigation.visit).toBe(0);
 });
 
 it('pushes an entry, and remounts the page', async () => {

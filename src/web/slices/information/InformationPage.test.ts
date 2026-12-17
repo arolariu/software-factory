@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import { shellContext } from '../../shell/context.js';
 import InformationPage from './InformationPage.svelte';
 import '../../portal.css';
 
@@ -30,6 +31,32 @@ function clickImmediately(name: string): void {
   flushSync(() => button.click());
 }
 
+it('opens an exact record, searches local evidence and copies only the chosen record and reading mode', async () => {
+  history.replaceState({ factoryPosition: 7 }, '', '/information?record=byoc-plan&short=1#information-report');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const locationChanged = vi.fn();
+  app = mount(InformationPage, { target, context: shellContext({ locationChanged }) });
+  await expect.element(page.getByRole('heading', { name: /BYOC plans inside/ })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Full descriptions' })).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Search information' });
+  await search.fill('no match [');
+  await expect.element(page.getByText(/No records match/)).toBeVisible();
+  await search.fill('bounded review/fix');
+  const results = page.getByRole('list', { name: 'Matching records' });
+  await results.getByRole('button', { name: /BYOC review/ }).click();
+  await expect.element(page.getByRole('heading', { name: /Runner review, conflict resolution/ })).toBeVisible();
+  expect(location.search).toBe('?record=byoc-review&short=1');
+  expect(history.state).toEqual({ factoryPosition: 7 });
+  expect(locationChanged).toHaveBeenCalled();
+  await page.getByRole('button', { name: 'Copy link to BYOC review' }).click();
+  expect(write).toHaveBeenLastCalledWith(`${location.origin}/information?record=byoc-review&short=1#information-report`);
+  await page.getByRole('button', { name: 'Full descriptions' }).click();
+  expect(location.search).toBe('?record=byoc-review');
+  history.replaceState(null, '', '/information?record=constructor&short=no');
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+});
+
 it('renders the field report from local data without changing product state', async () => {
   const fetchMock = vi.fn();
   const href = location.href;
@@ -47,7 +74,8 @@ it('renders the field report from local data without changing product state', as
   expect(switchyard?.querySelectorAll('button')).toHaveLength(15);
   expect(report?.querySelectorAll('.report-headers button')).toHaveLength(3);
   expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
-  expect(target.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
+  await expect.element(page.getByRole('searchbox', { name: 'Search information' })).toBeVisible();
+  expect(target.querySelectorAll('input:not([type=search]), select, textarea, a')).toHaveLength(0);
 
   const table = page.getByRole('table', { name: 'Runtime comparison' });
   await expect.element(table).toBeVisible();
@@ -152,7 +180,7 @@ it('reflows the report and keeps the wide switchyard in a local scroll region', 
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   expect(scroll!.scrollWidth).toBeGreaterThan(scroll!.clientWidth);
   expect(getComputedStyle(scroll!).overflowX).toBe('auto');
-  expect(target.querySelectorAll('input, select, textarea')).toHaveLength(0);
+  expect(target.querySelectorAll('input:not([type=search]), select, textarea')).toHaveLength(0);
 });
 
 it('reveals records without blanking or resizing the report', async () => {

@@ -89,6 +89,33 @@ it('shares only safe facets, removes individual empty-result filters and highlig
   await expect.element(search).toHaveValue('manifest');
 });
 
+it('round-trips scoped facets while keeping search private and allows undo without a fresh request', async () => {
+  const facets = 'repo=r1&stage=approve&needs=1&checks=failed&rounds=max&mirrored=1&runtime=byoc&sort=newest&finished=1';
+  history.replaceState(null, '', `/runs?${facets}`);
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  let undo: (() => void) | undefined;
+  const fetch = vi.fn(async () => Response.json(overview));
+  vi.stubGlobal('fetch', fetch);
+  instance = mount(RunsPage, { target, context: shellContext({
+    scope: 'r1', scopeName: 'contoso/catalog-api', pushToast: ({ action }) => { undo = action?.onAction; return 1; },
+  }) });
+  const search = page.getByLabelText('Search runs');
+  await search.fill('private filter');
+  await page.getByRole('button', { name: 'Copy view link' }).click();
+  const link = new URL(write.mock.calls[0]![0]);
+  expect(Object.fromEntries(link.searchParams)).toEqual(Object.fromEntries(new URLSearchParams(facets)));
+  await page.getByRole('button', { name: 'Clear filters' }).first().click();
+  await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
+  undo!();
+  await expect.element(search).toHaveValue('private filter');
+  for (const name of [/^Remove stage:/, /Remove Needs you/, /Remove Failed checks/, /Remove All review rounds/,
+    /Remove Mirrored/, /^Remove search:/, /Remove BYOC/]) {
+    await page.getByRole('button', { name }).click();
+  }
+  await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
 it('selects a visible range, toggles the focused row with X and clears with Escape', async () => {
   const runs = ['42', '43', '44'].map((key) => ({ ...overview.runs[0]!, runId: key, workItemKey: key }));
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs }));
@@ -100,8 +127,42 @@ it('selects a visible range, toggles the focused row with X and clears with Esca
   target.querySelector<HTMLAnchorElement>('[data-row-primary]')!.focus();
   await userEvent.keyboard('x');
   await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
+  await page.getByRole('button', { name: 'Stop runs' }).click();
+  await expect.element(page.getByRole('button', { name: 'Confirm stop (2)' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(page.getByRole('button', { name: 'Stop runs' })).toHaveFocus();
+  await expect.element(page.getByLabelText('Select run #43')).toBeChecked();
+  const primary = target.querySelector<HTMLAnchorElement>('[data-row-primary]')!;
+  primary.focus();
+  primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', repeat: true, bubbles: true }));
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
   await userEvent.keyboard('{Escape}');
   await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+});
+
+it('filters by BYOC and keeps recorded checks separate from live PR state on retry', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const run = { ...overview.runs[0]!, runId: 'runner', workItemKey: '58', workMode: 'byoc', title: 'Build on runner',
+    pieces: ['failed', 'pending', 'awaiting_approval', 'passed'].map((checks, i) => ({
+      ...overview.runs[1]!.pieces[0], id: `part-${i}`, ordinal: i + 1, checks,
+      checkCounts: i === 0 ? null : { passed: 1, total: 3 },
+    })) };
+  let failed = false;
+  vi.stubGlobal('fetch', async () => failed ? new Response(null, { status: 503 }) : Response.json({ ...overview, runs: [...overview.runs, run] }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: /^BYOC/ }).click();
+  await expect.element(page.getByText('Validate manifest schema')).not.toBeInTheDocument();
+  const checks = page.getByText(/^Checks /).first();
+  await expect.element(checks).toHaveAccessibleDescription(/No count reported.*Failed.*1\/3 passed.*Pending.*Awaiting approval/s);
+  failed = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  await expect.element(page.getByText('Build on runner')).toBeVisible();
+  failed = false;
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: /^BYOC/ })).toHaveAttribute('aria-pressed', 'true');
 });
 
 it('holds polling updates under the pointer and releases them on exit', async () => {

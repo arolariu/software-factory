@@ -32,3 +32,37 @@ it('uses an HTTP URL as a selected label link but leaves ordinary paste and IME 
   field.value = '- task';
   expect(applyMarkdownKeydown(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }), field, () => {})).toBe(false);
 });
+
+it('places the caret in an empty link and refuses an over-limit expansion without losing the selection', () => {
+  const field = document.createElement('textarea');
+  field.maxLength = 10;
+  const key = (key: string) => new KeyboardEvent('keydown', { key, ctrlKey: true, cancelable: true });
+  expect(applyMarkdownKeydown(key('k'), field, () => {})).toBe(true);
+  expect(field.value).toBe('[](url)');
+  expect([field.selectionStart, field.selectionEnd]).toEqual([1, 1]);
+  field.select();
+  const bold = key('b');
+  expect(applyMarkdownKeydown(bold, field, () => {})).toBe(true);
+  expect(bold.defaultPrevented).toBe(true);
+  expect(field.value).toBe('[](url)');
+  expect(field.validationMessage).toMatch(/exceeds/);
+  field.value = 'short';
+  field.dispatchEvent(new InputEvent('input'));
+  expect(field.validationMessage).toBe('');
+});
+
+it('leaves ordinary line breaks and selections to the browser, exiting a list only on an empty item', () => {
+  const field = document.createElement('textarea');
+  const enter = () => applyMarkdownKeydown(new KeyboardEvent('keydown', { key: 'Enter' }), field, () => {});
+  field.value = 'Paragraph';
+  expect(enter()).toBe(false);
+  field.value = '- item';
+  field.setSelectionRange(2, 4);
+  expect(enter()).toBe(false);
+  field.setSelectionRange(2, 2);
+  expect(enter()).toBe(false);
+  field.value = '- \nNext paragraph';
+  field.setSelectionRange(2, 2);
+  expect(enter()).toBe(true);
+  expect(field.value).toBe('\nNext paragraph');
+});

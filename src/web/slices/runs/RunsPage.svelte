@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+  import { tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { useShell } from '../../shell/context.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
@@ -88,6 +89,8 @@
   let finishedOpen = $state(saved?.finishedOpen ?? initial.get('finished') === '1');
   const selectedIds = new SvelteSet<string>(saved?.selected);
   let confirmingStop = $state(false);
+  let stopTrigger = $state<HTMLButtonElement>();
+  let cancelStop = $state<HTMLButtonElement>();
   let stopping = $state(false);
   let bulkNote = $state('');
   let anchor: string | undefined;
@@ -223,11 +226,17 @@
     pruneSelection(loader.data);
   }
 
+  async function setStopConfirmation(show: boolean) {
+    confirmingStop = show;
+    await tick();
+    (show ? cancelStop : stopTrigger)?.focus();
+  }
+
   function rowKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || stopping || event.repeat || !(event.target instanceof Element)) return;
     if (!event.target.closest('.runs-page') || event.target.closest('input:not([type=checkbox]),select,textarea,dialog')) return;
     if (event.key === 'Escape') {
-      if (confirmingStop) confirmingStop = false;
+      if (confirmingStop) void setStopConfirmation(false);
       else { selectedIds.clear(); anchor = undefined; }
     }
     if (event.key.toLowerCase() !== 'x' || shortcuts.mode === 'off' || event.ctrlKey || event.metaKey ||
@@ -402,7 +411,7 @@
             {`Stop ${plural(selectedIds.size, 'run', 'runs')}? Software Factory will post no further requests to Copilot and leave existing pull requests open.`}
           </p>
           <div class="bulk-actions">
-            <button type="button" onclick={() => { confirmingStop = false; }} disabled={stopping}>Cancel</button>
+            <button type="button" bind:this={cancelStop} onclick={() => void setStopConfirmation(false)} disabled={stopping}>Cancel</button>
             <button type="button" class="danger-solid" onclick={() => void stopSelected()} disabled={stopping}>
               {stopping ? 'Stopping…' : `Confirm stop (${selectedIds.size})`}
             </button>
@@ -411,7 +420,7 @@
           <span data-numeric><strong>{selectedIds.size}</strong> selected</span>
           <div class="bulk-actions">
             <button type="button" class="quiet-action" onclick={() => { selectedIds.clear(); anchor = undefined; }}>Clear</button>
-            <button type="button" class="danger-action" onclick={() => { confirmingStop = true; }}>Stop runs</button>
+            <button type="button" class="danger-action" bind:this={stopTrigger} onclick={() => void setStopConfirmation(true)}>Stop runs</button>
           </div>
         {/if}
       </div>

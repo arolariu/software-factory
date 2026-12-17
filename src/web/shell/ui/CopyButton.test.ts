@@ -27,6 +27,21 @@ it('copies the current value and clears its confirmation after 1.6 seconds', asy
   expect(button.textContent).toContain('Copy path');
 });
 
+it('ignores a late clipboard denial after a newer copy succeeded', async () => {
+  const earlier = Promise.withResolvers<void>();
+  vi.spyOn(navigator.clipboard, 'writeText').mockReturnValueOnce(earlier.promise).mockResolvedValue(undefined);
+  const notifyToast = vi.fn();
+  app = mount(CopyButton, { target, context: shellContext({ notifyToast }), props: { text: 'item' } });
+  const button = target.querySelector('button')!;
+  button.click();
+  button.click();
+  await vi.waitFor(() => expect(button.textContent).toContain('Copied'));
+  earlier.reject(new DOMException('Denied'));
+  await tick();
+  expect(button.textContent).toContain('Copied');
+  expect(notifyToast).not.toHaveBeenCalled();
+});
+
 it('reports clipboard rejection without announcing success', async () => {
   vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new DOMException('Denied'));
   const onError = vi.fn();
