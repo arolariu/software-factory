@@ -23,6 +23,7 @@ src/server/core/**
 !src/server/core/architecture-rules.ts
 !src/server/core/bootstrap.ts
 !src/server/core/constants.ts
+!src/server/core/test-timers.test-helper.ts
 !src/server/core/tooling-scripts.test.ts
 !src/server/core/composition/
 src/server/core/composition/**
@@ -1168,6 +1169,7 @@ src-byoc/**
 !src-byoc/launcher/**
 !scripts/
 scripts/**
+!scripts/build-artifacts.mjs
 !scripts/build-artifacts.sh
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh

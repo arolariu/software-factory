@@ -312,4 +312,64 @@ setInterval(() => {}, 10000);
     writeFileSync(join(fakeRoot, 'dist/build.json'), '{"revision":null,"builtAt":null,"runUrl":null}\n');
     expect(hasCompleteDistArtifacts(fakeRoot)).toBe(true);
   });
+
+  it('copies SQL migrations, replaces stale dist/agents, normalizes timestamps, and rejects invalid stamps in buildArtifacts', async () => {
+    const { existsSync, readFileSync } = await import('node:fs');
+    const buildArtifactsScript = resolve(repoRoot, 'scripts/build-artifacts.mjs');
+    const { buildArtifacts } = (await import(pathToFileURL(buildArtifactsScript).href)) as {
+      buildArtifacts: (options?: {
+        rootDir?: string;
+        env?: NodeJS.ProcessEnv;
+      }) => { revision: string | null; builtAt: string | null; runUrl: string | null };
+    };
+
+    const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-artifacts-'));
+    tempDirs.push(fakeRoot);
+    mkdirSync(join(fakeRoot, 'src/server/core/persistence/migrations'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'src/server/core/persistence/migrations/001-init.sql'), 'CREATE TABLE t (x INT);\n');
+    mkdirSync(join(fakeRoot, 'agents/factory-planner'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'agents/factory-planner/SKILL.md'), '# Planner\n');
+    mkdirSync(join(fakeRoot, 'dist/agents/stale-dir'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'dist/agents/stale-dir/old.txt'), 'stale\n');
+
+    const sha = 'a'.repeat(40);
+    const runUrl = 'https://github.com/arolariu/software-factory/actions/runs/42/attempts/2';
+    const stamp = buildArtifacts({
+      rootDir: fakeRoot,
+      env: {
+        BUILD_REVISION: sha,
+        BUILD_TIMESTAMP: '2026-12-17T10:00:00Z',
+        BUILD_RUN_URL: runUrl,
+      },
+    });
+    expect(stamp).toEqual({
+      revision: sha,
+      builtAt: '2026-12-17T10:00:00.000Z',
+      runUrl,
+    });
+    expect(JSON.parse(readFileSync(join(fakeRoot, 'dist/build.json'), 'utf8'))).toEqual(stamp);
+    expect(existsSync(join(fakeRoot, 'dist/server/core/persistence/migrations/001-init.sql'))).toBe(true);
+    expect(existsSync(join(fakeRoot, 'dist/agents/factory-planner/SKILL.md'))).toBe(true);
+    expect(existsSync(join(fakeRoot, 'dist/agents/stale-dir/old.txt'))).toBe(false);
+
+    expect(() =>
+      buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: 'not-a-sha' } }),
+    ).toThrow('Invalid BUILD_REVISION');
+    expect(() =>
+      buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha, BUILD_TIMESTAMP: '2026-02-30T00:00:00.000Z' } }),
+    ).toThrow('Invalid BUILD_TIMESTAMP');
+    expect(() =>
+      buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha, BUILD_RUN_URL: 'https://evil.example/runs/1' } }),
+    ).toThrow('Invalid BUILD_RUN_URL');
+  });
+
+  it('resolves node:timers/promises setTimeout immediately in Vitest while rejecting aborted signals', async () => {
+    const { setTimeout: delay } = await import('node:timers/promises');
+    const t0 = performance.now();
+    const val = await delay(2_500, 'fast-value');
+    expect(val).toBe('fast-value');
+    expect(performance.now() - t0).toBeLessThan(250);
+
+    await expect(delay(2_500, 'never', { signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
+  });
 });

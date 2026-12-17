@@ -6,6 +6,7 @@ export default defineConfig({
     maxWorkers: 8,
     testTimeout: 15_000,
     maxConcurrency: 4,
+    setupFiles: ['./src/server/core/test-timers.test-helper.ts'],
     include: ['src/{server,shared}/**/*.test.ts'],
     exclude: ['**/*.image.test.ts'],
     coverage: {
