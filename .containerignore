@@ -1172,6 +1172,7 @@ scripts/**
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh
 !scripts/package-desktop-sidecar.sh
+!scripts/playwright-webserver.mjs
 !scripts/prove-team-runs.sh
 !scripts/run-parallel.mjs
 !scripts/run-svelte-check.mjs

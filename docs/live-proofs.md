@@ -12,8 +12,11 @@ Keep receipts, keys, addresses and device codes private. The examples use
 
 ## Factory-managed workspace
 
-Build with `npm run build`. For the offline Git workspace, permission and
-change-validation checks, explicitly clear both optional credentials:
+In a source checkout on Node 24, the script executes `src/server/` TypeScript
+modules directly without requiring `npm run build` (pass `--dist` or set
+`FACTORY_USE_DIST=1` to verify compiled `dist/` artifacts instead). For the
+offline Git workspace, permission and change-validation checks, explicitly
+clear both optional credentials:
 
 ```bash
 env -u COPILOT_TOKEN -u GITHUB_TOKEN bash scripts/prove-factory-managed.sh
@@ -26,8 +29,10 @@ the model. A live turn can run commands on this host.
 ## GitHub and Copilot trials
 
 Use an interactive development terminal and set `FACTORY_GITHUB_CLIENT_ID` to
-the public client ID of a GitHub App with device flow enabled. Build first.
-For model discovery without a prompt, use the [access check](../README.md#check-copilot-access).
+the public client ID of a GitHub App with device flow enabled. The trial and
+team-run proof wrappers execute TypeScript entrypoints directly from `src/` by
+default (pass `--dist` or set `FACTORY_USE_DIST=1` to run compiled `dist/`
+files). For model discovery without a prompt, use the [access check](../README.md#check-copilot-access).
 For the following checks, install the app on the disposable repository and
 replace the example owner, name and immutable numeric IDs.
 

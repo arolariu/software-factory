@@ -2,4 +2,4 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-exec node "$root/dist/server/slices/tasks/trials/copilot-portal-trial.js" "$@"
+exec node "$root/scripts/run-ts-entry.mjs" "server/slices/tasks/trials/copilot-portal-trial" "$@"

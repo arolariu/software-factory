@@ -143,4 +143,33 @@ describe('tooling scripts', () => {
       '--noErrorTruncation',
     ]);
   });
+
+  it('starts an isolated unclaimed server on the requested port and cleans up its temp data directory on shutdown', async () => {
+    const webserverScript = resolve(repoRoot, 'scripts/playwright-webserver.mjs');
+    const { startPlaywrightWebServer } = (await import(pathToFileURL(webserverScript).href)) as {
+      startPlaywrightWebServer: (port: number) => Promise<{
+        dataDir: string;
+        origin: string;
+        stop: () => Promise<void>;
+      }>;
+    };
+    const probePort = Number(
+      execFileSync(
+        process.execPath,
+        ['-e', 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();});'],
+        { encoding: 'utf8' },
+      ).trim(),
+    );
+    const handle = await startPlaywrightWebServer(probePort);
+    try {
+      const health = await fetch(`${handle.origin}/healthz`);
+      expect(health.status).toBe(200);
+      const setup = (await (await fetch(`${handle.origin}/api/setup/status`)).json()) as { state: string };
+      expect(setup.state).toBe('unclaimed');
+    } finally {
+      await handle.stop();
+    }
+    const { existsSync } = await import('node:fs');
+    expect(existsSync(handle.dataDir)).toBe(false);
+  });
 });

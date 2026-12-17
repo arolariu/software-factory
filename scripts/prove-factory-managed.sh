@@ -19,19 +19,37 @@ if [[ ! "$node_version" =~ ^v24\. ]]; then
   exit 1
 fi
 
-if [[ ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/workspace/workspace.js" || \
-      ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/git-exec.js" || \
-      ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/permission-guard/guard.js" || \
-      ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/sessions/supervisor.js" ]]; then
-  printf 'dist/ build output missing; running npm run build...\n'
-  if command -v npm >/dev/null 2>&1; then
-    npm run build
-  elif command -v npm.cmd >/dev/null 2>&1; then
-    npm.cmd run build
-  else
-    printf 'npm is required to build dist/\n' >&2
-    exit 1
+use_dist=false
+if [[ "${1:-}" == "--dist" ]]; then
+  use_dist=true
+  shift
+elif [[ "${FACTORY_USE_DIST:-}" == "1" || ! -d "$root/src/server" ]]; then
+  use_dist=true
+fi
+
+if [[ "$use_dist" == "true" ]]; then
+  if [[ ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/workspace/workspace.js" || \
+        ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/git-exec.js" || \
+        ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/permission-guard/guard.js" || \
+        ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/sessions/supervisor.js" ]]; then
+    printf 'dist/ build output missing; running npm run build...\n'
+    if command -v npm >/dev/null 2>&1; then
+      npm run build
+    elif command -v npm.cmd >/dev/null 2>&1; then
+      npm.cmd run build
+    else
+      printf 'npm is required to build dist/\n' >&2
+      exit 1
+    fi
   fi
+  mode_dir="dist"
+  mode_ext=".js"
+  node_import_args=()
+else
+  mode_dir="src"
+  mode_ext=".ts"
+  ts_loader_url="$("$node_bin" --input-type=commonjs -e 'const { resolve } = require("node:path"); const { pathToFileURL } = require("node:url"); process.stdout.write(pathToFileURL(resolve("scripts/ts-loader.mjs")).href);')"
+  node_import_args=(--import "$ts_loader_url")
 fi
 
 scratch="$(mktemp -d "$root/.prove-factory-managed.XXXXXX")"
@@ -45,7 +63,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"$node_bin" --input-type=module - "$scratch_name" <<'EOF'
+"$node_bin" "${node_import_args[@]}" --input-type=module - "$scratch_name" "$mode_dir" "$mode_ext" <<'EOF'
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -56,20 +74,22 @@ import SQLite from 'better-sqlite3';
 
 const repoRoot = process.cwd();
 const scratchName = process.argv[2];
+const modeDir = process.argv[3];
+const modeExt = process.argv[4];
 assert.ok(scratchName && !scratchName.includes('/') && !scratchName.includes('\\'), 'Invalid scratch directory name.');
 const scratchRoot = resolve(repoRoot, scratchName);
 
-function importDist(relativePath) {
-  return import(pathToFileURL(resolve(repoRoot, 'dist', relativePath)).href);
+function importModule(relativeStem) {
+  return import(pathToFileURL(resolve(repoRoot, modeDir, `${relativeStem}${modeExt}`)).href);
 }
 
-const { probeGit } = await importDist('server/slices/runs/runtimes/factory-managed/git-exec.js');
-const { createGitWorkspacePort, runBranchName } = await importDist('server/slices/runs/runtimes/factory-managed/workspace/workspace.js');
-const { createPermissionGuard } = await importDist('server/slices/runs/runtimes/factory-managed/permission-guard/guard.js');
-const { createLocalSessionSupervisor } = await importDist('server/slices/runs/runtimes/factory-managed/sessions/supervisor.js');
-const { migrate } = await importDist('server/core/persistence/migrations.js');
-const { createRunStore } = await importDist('server/slices/runs/store/store.js');
-const { inspectCatalogWithSdk } = await importDist('server/slices/identity/copilot-catalog.js');
+const { probeGit } = await importModule('server/slices/runs/runtimes/factory-managed/git-exec');
+const { createGitWorkspacePort, runBranchName } = await importModule('server/slices/runs/runtimes/factory-managed/workspace/workspace');
+const { createPermissionGuard } = await importModule('server/slices/runs/runtimes/factory-managed/permission-guard/guard');
+const { createLocalSessionSupervisor } = await importModule('server/slices/runs/runtimes/factory-managed/sessions/supervisor');
+const { migrate } = await importModule('server/core/persistence/migrations');
+const { createRunStore } = await importModule('server/slices/runs/store/store');
+const { inspectCatalogWithSdk } = await importModule('server/slices/identity/copilot-catalog');
 
 function runBareGit(cwd, args, extraEnv = {}) {
   return execFileSync('git', args, {
@@ -309,8 +329,10 @@ try {
   });
 
   const deadline = Date.now() + 130_000;
+  let pollDelayMs = 100;
   while (supervisor.isLive(sessionRow.id) && Date.now() < deadline) {
-    await delay(500);
+    await delay(pollDelayMs);
+    pollDelayMs = Math.min(500, Math.round(pollDelayMs * 1.5));
   }
   if (supervisor.isLive(sessionRow.id)) {
     await supervisor.abortAll();
