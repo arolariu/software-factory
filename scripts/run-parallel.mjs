@@ -54,6 +54,8 @@ export async function runParallelTasks(tasks, options = {}) {
   const cwd = options.cwd ?? process.cwd();
   const env = withLocalBinPath(options.env ?? process.env, cwd);
   const write = options.write ?? ((chunk) => process.stdout.write(chunk));
+  const spawnChild = options.spawnFn ?? spawn;
+  const signal = options.signal;
 
   const children = new Set();
   let firstFailureCode = 0;
@@ -66,56 +68,74 @@ export async function runParallelTasks(tasks, options = {}) {
     }
   };
 
-  const runs = tasks.map(
-    ({ label, command }) =>
-      new Promise((resolveTask) => {
-        const startedAt = performance.now();
-        const chunks = [];
-        const child = spawn(command, {
-          cwd,
-          env,
-          shell: true,
-          detached: process.platform !== 'win32',
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true,
-        });
-        children.add(child);
+  const onAbort = () => {
+    if (firstFailureCode === 0) firstFailureCode = 130;
+    stopAll();
+  };
 
-        child.stdout?.setEncoding('utf8');
-        child.stderr?.setEncoding('utf8');
-        child.stdout?.on('data', (chunk) => chunks.push(chunk));
-        child.stderr?.on('data', (chunk) => chunks.push(chunk));
+  if (signal?.aborted) {
+    onAbort();
+    return { exitCode: firstFailureCode };
+  }
+  signal?.addEventListener('abort', onAbort, { once: true });
 
-        let settled = false;
-        const finish = (code) => {
-          if (settled) return;
-          settled = true;
-          children.delete(child);
-          const elapsedSec = ((performance.now() - startedAt) / 1_000).toFixed(2);
-          const body = chunks.join('');
-          const suffix = body.length === 0 ? '' : body.endsWith('\n') ? body : `${body}\n`;
-          if (!aborted || code !== 0) {
-            write(`=== [${label}] (${elapsedSec}s) ===\n${suffix}`);
-          }
-          if (code !== 0 && firstFailureCode === 0) {
-            firstFailureCode = code;
-            stopAll();
-          }
-          resolveTask(code);
-        };
+  try {
+    const runs = tasks.map(
+      ({ label, command }) =>
+        new Promise((resolveTask) => {
+          const startedAt = performance.now();
+          const chunks = [];
+          const child = spawnChild(command, {
+            cwd,
+            env,
+            shell: true,
+            detached: process.platform !== 'win32',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          children.add(child);
 
-        child.on('error', (err) => {
-          chunks.push(`${err.message}\n`);
-          finish(1);
-        });
-        child.on('close', (code) => {
-          finish(code ?? (aborted ? 1 : 0));
-        });
-      }),
-  );
+          child.stdout?.setEncoding('utf8');
+          child.stderr?.setEncoding('utf8');
+          child.stdout?.on('data', (chunk) => chunks.push(chunk));
+          child.stderr?.on('data', (chunk) => chunks.push(chunk));
 
-  await Promise.all(runs);
-  return { exitCode: firstFailureCode };
+          let settled = false;
+          const finish = (code) => {
+            if (settled) return;
+            settled = true;
+            children.delete(child);
+            const elapsedSec = ((performance.now() - startedAt) / 1_000).toFixed(2);
+            const body = chunks.join('');
+            const suffix = body.length === 0 ? '' : body.endsWith('\n') ? body : `${body}\n`;
+            if (!aborted || code !== 0) {
+              write(`=== [${label}] (${elapsedSec}s) ===\n${suffix}`);
+            }
+            if (code !== 0 && firstFailureCode === 0) {
+              firstFailureCode = code;
+              stopAll();
+            }
+            resolveTask(code);
+          };
+
+          child.on('error', (err) => {
+            chunks.push(`${err.message}\n`);
+            finish(1);
+          });
+          child.on('close', (code, termSignal) => {
+            if (code === null && !aborted && termSignal) {
+              chunks.push(`Process terminated by signal ${termSignal}\n`);
+            }
+            finish(code ?? 1);
+          });
+        }),
+    );
+
+    await Promise.all(runs);
+    return { exitCode: firstFailureCode };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 const isMain =
@@ -136,6 +156,20 @@ if (isMain) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(2);
   }
-  const { exitCode } = await runParallelTasks(tasks);
-  process.exit(exitCode);
+  const controller = new AbortController();
+  let signalExitCode = 0;
+  const onSigInt = () => {
+    signalExitCode = 130;
+    controller.abort();
+  };
+  const onSigTerm = () => {
+    signalExitCode = 143;
+    controller.abort();
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+  const { exitCode } = await runParallelTasks(tasks, { signal: controller.signal });
+  process.off('SIGINT', onSigInt);
+  process.off('SIGTERM', onSigTerm);
+  process.exit(signalExitCode || exitCode);
 }

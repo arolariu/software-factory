@@ -1,4 +1,6 @@
-import { trace } from '@opentelemetry/api';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,8 +53,15 @@ it('clones an isolated migrated v45 in-memory database with foreign_keys enabled
   }
 
   const spans = new InMemorySpanExporter();
+  const logExporter = new InMemoryLogRecordExporter();
+  const metricReader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
   const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
     spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+    metricReaders: [metricReader],
     instrumentations: [],
   });
   const instrumented = openMigratedTestDb({ instrument: 'factory' });
@@ -63,7 +72,14 @@ it('clones an isolated migrated v45 in-memory database with foreign_keys enabled
     instrumented.close();
     await telemetry.shutdown();
     trace.disable();
+    metrics.disable();
+    logs.disable();
+    propagation.disable();
+    context.disable();
   }
+  expect(logs.getLogger('software-factory.sqlite').enabled()).toBe(false);
+  expect(metrics.getMeter('software-factory.sqlite').createCounter('probe').constructor.name).toBe('NoopCounterMetric');
+  expect(propagation.fields()).toEqual([]);
 
   const dir = mkdtempSync(join(tmpdir(), 'factory-file-snapshot-'));
   const fileDb = openMigratedFileTestDb(join(dir, 'factory.sqlite'));

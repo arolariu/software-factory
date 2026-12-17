@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
@@ -10,10 +10,24 @@ import { fileURLToPath } from 'node:url';
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..');
 
+export function hasCompleteDistArtifacts(rootDir = repoRoot) {
+  const serverEntry = resolve(rootDir, 'dist', 'server', 'main.js');
+  const webIndex = resolve(rootDir, 'dist', 'web', 'index.html');
+  const webAssets = resolve(rootDir, 'dist', 'web', 'assets');
+  const buildJson = resolve(rootDir, 'dist', 'build.json');
+  if (!existsSync(serverEntry) || !existsSync(webIndex) || !existsSync(buildJson) || !existsSync(webAssets)) {
+    return false;
+  }
+  try {
+    return statSync(webAssets).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function ensureBuiltArtifacts() {
   const serverEntry = resolve(repoRoot, 'dist', 'server', 'main.js');
-  const webIndex = resolve(repoRoot, 'dist', 'web', 'index.html');
-  if (existsSync(serverEntry) && existsSync(webIndex)) {
+  if (hasCompleteDistArtifacts(repoRoot)) {
     return serverEntry;
   }
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -117,14 +131,18 @@ if (isMain) {
     process.exit(2);
   }
   const handle = await startPlaywrightWebServer(port);
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     await handle.stop();
     process.exit(0);
   };
   process.once('SIGINT', () => void shutdown());
   process.once('SIGTERM', () => void shutdown());
   handle.child.once('close', (code) => {
+    if (shuttingDown) return;
     rmSync(handle.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    process.exit(code ?? 0);
+    process.exit(code ?? 1);
   });
 }

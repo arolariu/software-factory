@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
@@ -13,26 +13,26 @@ const tsLoaderUrl = pathToFileURL(resolve(scriptDir, 'ts-loader.mjs')).href;
 
 const rawArgs = process.argv.slice(2);
 let useDist = process.env['FACTORY_USE_DIST'] === '1';
-let idx = 0;
 
-if (rawArgs[idx] === '--dist') {
-  useDist = true;
-  idx += 1;
+const dashDashIdx = rawArgs.indexOf('--');
+const headArgs = dashDashIdx === -1 ? rawArgs : rawArgs.slice(0, dashDashIdx);
+const tailArgs = dashDashIdx === -1 ? [] : rawArgs.slice(dashDashIdx);
+const filteredHead = [];
+for (const token of headArgs) {
+  if (token === '--dist') {
+    useDist = true;
+  } else {
+    filteredHead.push(token);
+  }
 }
 
-const entryRel = rawArgs[idx];
+const entryRel = filteredHead[0];
 if (!entryRel) {
   process.stderr.write('Usage: node scripts/run-ts-entry.mjs [--dist] <entry-without-ext> [...args]\n');
   process.exit(2);
 }
-idx += 1;
 
-if (rawArgs[idx] === '--dist') {
-  useDist = true;
-  idx += 1;
-}
-
-const forwardArgs = rawArgs.slice(idx);
+const forwardArgs = [...filteredHead.slice(1), ...tailArgs];
 const normalizedEntry = entryRel.replace(/\.(?:ts|js)$/, '');
 const srcTarget = resolve(repoRoot, 'src', `${normalizedEntry}.ts`);
 const distTarget = resolve(repoRoot, 'dist', `${normalizedEntry}.js`);
@@ -42,13 +42,23 @@ const nodeArgs = runFromSrc
   ? ['--import', tsLoaderUrl, srcTarget, ...forwardArgs]
   : [distTarget, ...forwardArgs];
 
-const result = spawnSync(process.execPath, nodeArgs, {
+const child = spawn(process.execPath, nodeArgs, {
   stdio: 'inherit',
   env: process.env,
 });
 
-if (result.error) {
-  process.stderr.write(`${result.error.message}\n`);
+const forwardSignal = (sig) => {
+  if (child.exitCode === null) {
+    child.kill(sig);
+  }
+};
+process.on('SIGINT', () => forwardSignal('SIGINT'));
+process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+
+child.on('error', (err) => {
+  process.stderr.write(`${err.message}\n`);
   process.exit(1);
-}
-process.exit(result.status ?? 1);
+});
+child.on('close', (code) => {
+  process.exit(code ?? 1);
+});

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -171,5 +172,144 @@ describe('tooling scripts', () => {
     }
     const { existsSync } = await import('node:fs');
     expect(existsSync(handle.dataDir)).toBe(false);
+  });
+
+  it('reports non-zero exit code when a child task in run-parallel.mjs closes with code === null from a signal', async () => {
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { write?: (text: string) => void; spawnFn?: () => unknown },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const fakeSpawn = () => {
+      const ee = new EventEmitter() as EventEmitter & {
+        exitCode: number | null;
+        pid: number;
+        stdout: EventEmitter & { setEncoding: () => void; destroy: () => void };
+        stderr: EventEmitter & { setEncoding: () => void; destroy: () => void };
+        kill: () => void;
+      };
+      ee.exitCode = null;
+      ee.pid = 999999;
+      ee.stdout = Object.assign(new EventEmitter(), { setEncoding() {}, destroy() {} });
+      ee.stderr = Object.assign(new EventEmitter(), { setEncoding() {}, destroy() {} });
+      ee.kill = () => {};
+      setImmediate(() => ee.emit('close', null, 'SIGKILL'));
+      return ee;
+    };
+    const chunks: string[] = [];
+    const res = await runParallelTasks([{ label: 'oom-killed', command: 'tsc --noEmit' }], {
+      write: (t) => chunks.push(t),
+      spawnFn: fakeSpawn,
+    });
+    expect(res.exitCode).not.toBe(0);
+    expect(chunks.join('')).toContain('SIGKILL');
+  });
+
+  it('cleans up children and exits non-zero when run-parallel.mjs abort signal or SIGTERM fires', async () => {
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { write?: (text: string) => void; signal?: AbortSignal },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const markerDir = mkdtempSync(join(tmpdir(), 'sf-parallel-sigterm-'));
+    tempDirs.push(markerDir);
+    const pidFile = join(markerDir, 'child.pid');
+    const sleeperScript = join(markerDir, 'sleeper.mjs');
+    writeFileSync(
+      sleeperScript,
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 10000);\n`,
+    );
+    const childCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(sleeperScript)}`;
+    const controller = new AbortController();
+    const pending = runParallelTasks([{ label: 'sleeper', command: childCmd }], {
+      write: () => {},
+      signal: controller.signal,
+    });
+    const waitStart = Date.now();
+    while (!existsSync(pidFile) && Date.now() - waitStart < 5_000) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(existsSync(pidFile)).toBe(true);
+    const grandchildPid = Number(readFileSync(pidFile, 'utf8').trim());
+
+    controller.abort();
+    const res = await pending;
+    expect(res.exitCode).not.toBe(0);
+
+    await new Promise((r) => setTimeout(r, 150));
+    let stillAlive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch {
+      stillAlive = false;
+    }
+    expect(stillAlive).toBe(false);
+  });
+
+  it('strips trailing --dist before -- and forwards SIGTERM to child in run-ts-entry.mjs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-entry-sig-'));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'dist'), { recursive: true });
+    writeFileSync(join(root, 'src/tool.ts'), 'console.log("from-src", process.argv.slice(2).join(","));\n');
+    writeFileSync(join(root, 'dist/tool.js'), 'console.log("from-dist", process.argv.slice(2).join(","));\n');
+
+    const trailingDistOut = execFileSync(
+      process.execPath,
+      [runTsEntryPath, 'tool', '--flag', '1', '--dist'],
+      { cwd: root, env: { ...process.env, FACTORY_REPO_ROOT: root }, encoding: 'utf8' },
+    );
+    expect(trailingDistOut.trim()).toBe('from-dist --flag,1');
+
+    // Verify SIGTERM forwarding to child process
+    const sigMarker = join(root, 'sigterm.txt');
+    writeFileSync(
+      join(root, 'src/daemon.ts'),
+      `import { writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(sigMarker)}, 'caught-sigterm'); process.exit(0); });
+console.log('daemon-ready');
+setInterval(() => {}, 10000);
+`,
+    );
+    const { spawn } = await import('node:child_process');
+    const wrapper = spawn(process.execPath, [runTsEntryPath, 'daemon'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    await new Promise<void>((resolveReady) => {
+      wrapper.stdout?.on('data', (chunk: Buffer) => {
+        if (chunk.toString('utf8').includes('daemon-ready')) resolveReady();
+      });
+    });
+    const exited = new Promise<void>((resolveExit) => wrapper.once('close', () => resolveExit()));
+    wrapper.kill('SIGTERM');
+    await exited;
+    if (process.platform !== 'win32') {
+      const { readFileSync } = await import('node:fs');
+      expect(readFileSync(sigMarker, 'utf8')).toBe('caught-sigterm');
+    }
+  });
+
+  it('requires dist/build.json alongside main.js and web/index.html in hasCompleteDistArtifacts', async () => {
+    const webserverScript = resolve(repoRoot, 'scripts/playwright-webserver.mjs');
+    const { hasCompleteDistArtifacts } = (await import(pathToFileURL(webserverScript).href)) as {
+      hasCompleteDistArtifacts: (rootDir: string) => boolean;
+    };
+    const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-pw-artifacts-'));
+    tempDirs.push(fakeRoot);
+    mkdirSync(join(fakeRoot, 'dist/server'), { recursive: true });
+    mkdirSync(join(fakeRoot, 'dist/web/assets'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'dist/server/main.js'), '// main\n');
+    writeFileSync(join(fakeRoot, 'dist/web/index.html'), '<html></html>\n');
+
+    expect(hasCompleteDistArtifacts(fakeRoot)).toBe(false);
+    writeFileSync(join(fakeRoot, 'dist/build.json'), '{"revision":null,"builtAt":null,"runUrl":null}\n');
+    expect(hasCompleteDistArtifacts(fakeRoot)).toBe(true);
   });
 });

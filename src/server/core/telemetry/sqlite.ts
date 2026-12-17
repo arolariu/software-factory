@@ -1,5 +1,6 @@
 import {
   context,
+  logs,
   metrics,
   SpanKind,
   trace,
@@ -401,7 +402,11 @@ export function instrumentDatabase(
     const span = trace
       .getTracer(SQLITE_TELEMETRY_SCOPE)
       .startSpan(spanName, { kind: SpanKind.CLIENT, attributes: attrs });
-    if (!span.isRecording() && instruments.isNoop) {
+    if (
+      !span.isRecording() &&
+      instruments.isNoop &&
+      !logs.getLogger(SQLITE_TELEMETRY_SCOPE).enabled()
+    ) {
       return work();
     }
     const spanCtx = trace.setSpan(context.active(), span);
@@ -465,7 +470,11 @@ export function instrumentDatabase(
             const span = trace
               .getTracer(SQLITE_TELEMETRY_SCOPE)
               .startSpan(spanName, { kind: SpanKind.CLIENT, attributes: baseAttrs });
-            if (!span.isRecording() && instruments.isNoop) {
+            if (
+              !span.isRecording() &&
+              instruments.isNoop &&
+              !logs.getLogger(SQLITE_TELEMETRY_SCOPE).enabled()
+            ) {
               yield* target.iterate(...params);
               return;
             }

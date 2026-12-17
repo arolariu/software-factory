@@ -465,4 +465,30 @@ describe('instrumentDatabase', () => {
       db.close();
     }
   });
+
+  it('emits DB_SLOW_QUERY and OPERATION_FAILED logs even when traces are always_off and metrics are none', async () => {
+    const logExporter = new InMemoryLogRecordExporter();
+    const telemetry = startBackendTelemetry(
+      { OTEL_TRACES_SAMPLER: 'always_off', OTEL_METRICS_EXPORTER: 'none' },
+      {
+        logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+        metricReaders: [],
+        instrumentations: [],
+      },
+    );
+
+    const db = instrumentDatabase(new SQLite(':memory:'), 'factory', { slowQueryMs: 0 });
+    try {
+      db.exec('CREATE TABLE log_only_items (id TEXT PRIMARY KEY)');
+      db.prepare('INSERT INTO log_only_items (id) VALUES (?)').run('a');
+      expect(() => db.prepare('INSERT INTO log_only_items (id) VALUES (?)').run('a')).toThrow(/UNIQUE/);
+
+      const bodies = logExporter.getFinishedLogRecords().map((r) => r.body);
+      expect(bodies).toContain('DB_SLOW_QUERY');
+      expect(bodies).toContain('OPERATION_FAILED');
+    } finally {
+      db.close();
+      await telemetry.shutdown();
+    }
+  });
 });
