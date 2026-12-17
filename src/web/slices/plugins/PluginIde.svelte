@@ -312,7 +312,7 @@
   </div>
 
   {#if width >= 510}
-    <PaneDivider label="Package tree width" axis="x" value={treeWidth} initial={198} min={150}
+    <PaneDivider storageKey="plugins.tree" label="Package tree width" axis="x" value={treeWidth} initial={198} min={150}
       max={Math.min(440, width - 318)} onResize={(n) => { treeWidth = n; }} />
   {/if}
   <div class="editor-pane">

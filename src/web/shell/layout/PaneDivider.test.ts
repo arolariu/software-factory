@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import PaneDivider from './PaneDivider.svelte';
 
-async function divider(axis: 'x' | 'y') {
+async function divider(axis: 'x' | 'y', storageKey?: string) {
   const target = document.createElement('div');
   target.style.cssText = 'display:flex;width:700px;height:500px';
   target.innerHTML = '<div id="records"></div>';
@@ -14,6 +14,7 @@ async function divider(axis: 'x' | 'y') {
   const max = fromStore(writable(400));
   const app = mount(PaneDivider, { target, props: {
     axis, label: 'Records', initial: 240, min: 200,
+    ...(storageKey && { storageKey }),
     get value() { return value.current; },
     get max() { return max.current; },
     onResize(px: number) { sizes.push(px); value.current = px; },
@@ -22,6 +23,22 @@ async function divider(axis: 'x' | 'y') {
   const bar = target.querySelector<HTMLElement>('[role="separator"]')!;
   return { bar, sizes, max, async dispose() { await unmount(app); target.remove(); } };
 }
+
+it('restores user sizes across mounts but never persists automatic viewport clamps', async () => {
+  const first = await divider('x', 'test.register');
+  first.bar.focus();
+  await userEvent.keyboard('{End}');
+  first.max.current = 280;
+  await tick();
+  await first.dispose();
+  const second = await divider('x', 'test.register');
+  expect(second.bar.getAttribute('aria-valuenow')).toBe('400');
+  second.bar.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  await second.dispose();
+  const third = await divider('x', 'test.register');
+  expect(third.bar.getAttribute('aria-valuenow')).toBe('240');
+  await third.dispose();
+});
 
 it('resizes and resets a bounded pane and stops moving on lost capture', async () => {
   const { bar, sizes, dispose } = await divider('x');

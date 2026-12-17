@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createKeyReader, listKeys, sequenceTimeout, shortcutLabel, tabKeys, type KeyInput } from './keys.js';
+import { createKeyReader, isApplePlatform, listKeys, paletteShortcutLabel, sequenceTimeout, shortcutLabel, tabKeys, type KeyInput } from './keys.js';
 import type { ShortcutMode } from './preferences.svelte.js';
 
 const press = (code: string, overrides: Partial<KeyInput> = {}): KeyInput => ({
@@ -81,6 +81,11 @@ it('moves the active tab by orientation and skips disabled and nested tabs', () 
   }
 });
 
+it('labels the actual palette modifier on each platform', () => {
+  expect(paletteShortcutLabel(isApplePlatform('MacIntel'))).toBe('⌘K');
+  expect(paletteShortcutLabel(isApplePlatform('Win32'))).toBe('Ctrl K');
+});
+
 it.each(['on', 'modifier', 'off'] as const)('handles global keys in %s mode', (mode) => {
   let time = 1000;
   const read = createKeyReader(() => mode, () => time);
@@ -96,6 +101,8 @@ it.each(['on', 'modifier', 'off'] as const)('handles global keys in %s mode', (m
     ['KeyI', 'issues'],
     ['KeyP', 'pull-requests'],
     ['KeyN', 'insights'],
+    ['KeyF', 'information'], ['KeyJ', 'jobs'], ['KeyA', 'agents'], ['KeyL', 'plugins'],
+    ['KeyK', 'skills'], ['KeyM', 'mcp-servers'], ['KeyU', 'runners'], ['KeyS', 'settings'],
   ] as const;
   for (const [code, rail] of targets) {
     expect(read(press('KeyG', { key: 'g', ...mod }))).toBeNull();

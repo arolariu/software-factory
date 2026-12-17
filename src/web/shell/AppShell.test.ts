@@ -103,6 +103,25 @@ it.each([
   await expect.poll(() => document.title).toBe(`${title} · Software Factory`);
 });
 
+it('restores scroll on return and keeps it out of history and web storage', async () => {
+  const previous = history.scrollRestoration;
+  history.scrollRestoration = 'manual';
+  const filler = document.createElement('div');
+  filler.style.height = '2500px';
+  document.body.append(filler);
+  try {
+    show('/information', undefined, (url) => url === '/api/me'
+      ? Response.json({ user: { id: 'u', displayName: 'Owner' }, accounts: [] }) : signedOut(url));
+    await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
+    window.scrollTo(0, 739);
+    (railLink('Overview').element() as HTMLAnchorElement).click();
+    await expect.poll(() => scrollY).toBe(0);
+    history.back();
+    await expect.poll(() => scrollY).toBe(739);
+    expect(JSON.stringify([history.state, localStorage, sessionStorage])).not.toContain('739');
+  } finally { history.scrollRestoration = previous; filler.remove(); window.scrollTo(0, 0); }
+});
+
 it('moves between pages without reloading', async () => {
   const wire = show('/active-sessions');
   await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();

@@ -62,6 +62,8 @@ export interface ShellPorts {
   readonly drafts: ReturnType<typeof createDrafts>;
   /** Current owner attention from the shared summary read. */
   readonly pulse?: ShellPulse;
+  /** Report the last confirmed host label without fetching Settings again. */
+  reportDeviceLabel?(label: string): void;
   /** Registers an unsaved-work predicate checked before route transitions; returns an unregister callback. */
   guardLeave?(unsafe: () => boolean | string): () => void;
   /** Ask before abandoning local changes or performing a destructive action. */

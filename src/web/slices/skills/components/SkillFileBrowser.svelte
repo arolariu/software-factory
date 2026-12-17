@@ -135,7 +135,7 @@
     {#if working.fileCount > 1 && !focused}
       <FileTree paths={workingFiles.map((f) => f.path)} selected={selectedFileObj?.path ?? null} {flat} onSelect={onOpenFile} />
       {#if explorerWidth >= 440}
-        <PaneDivider
+        <PaneDivider storageKey="skills.tree"
           axis="x"
           label="Bundle tree width"
           min={148}

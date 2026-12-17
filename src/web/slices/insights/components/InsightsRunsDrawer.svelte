@@ -133,7 +133,7 @@
   <aside class="drawer" class:folded aria-labelledby={`${uid}-runs`} aria-busy={loading}
     style:block-size={folded ? 'auto' : `${height}px`}>
     {#if !folded}
-      <PaneDivider label="Resize evidence" axis="y" value={height} initial={306} min={Math.min(196, viewport / 2)}
+      <PaneDivider storageKey="insights.drawer" label="Resize evidence" axis="y" value={height} initial={306} min={Math.min(196, viewport / 2)}
         max={Math.floor(viewport * .68)} endPane={`${uid}-grid`} onResize={(size) => { height = size; }} />
     {/if}
     <header class="drawer-head">

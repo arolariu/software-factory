@@ -287,7 +287,7 @@
     </aside>
 
     {#if width >= 708}
-      <PaneDivider label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
+      <PaneDivider storageKey="skills.index" label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
         initial={246} value={indexWidth} onResize={(n) => { indexWidth = n; }} />
     {/if}
     <div class="plate-workspace">

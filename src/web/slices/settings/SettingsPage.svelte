@@ -197,6 +197,7 @@
     visualEvidenceEnabled = current.visualEvidenceEnabled;
     factoryManagedMaxConcurrent = current.factoryManagedMaxConcurrent ?? DEFAULT_FACTORY_MANAGED_CONCURRENT;
     deviceLabel = current.deviceLabel;
+    shell.reportDeviceLabel?.(current.deviceLabel);
   }
 
   function showRunDefaults(defaults: RunDefaults) {

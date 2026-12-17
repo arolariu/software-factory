@@ -15,11 +15,13 @@
   import RailCredits from './RailCredits.svelte';
   import type { CopilotCredits } from './rail-credits.js';
 
-  const { route, hrefs, build, open, onClose, onShortcuts, summary = null, badges = {}, credits = null, creditsLoading = false }: {
+  const { route, hrefs, build, open, onClose, onShortcuts, summary = null, badges = {}, credits = null, creditsLoading = false,
+    collapsed = false, onToggleCollapse }: {
     route: Route; hrefs: Record<RailId, string>; build: BuildDto | null; open: boolean; onClose: () => void;
     summary?: string | null; badges?: Partial<Record<RailId, RailBadge>>;
     credits?: CopilotCredits | null; creditsLoading?: boolean;
     onShortcuts: () => void;
+    collapsed?: boolean; onToggleCollapse?: () => void;
   } = $props();
   const uid = $props.id();
   const work = railEntries.filter((entry) => entry.group === 'work');
@@ -37,7 +39,7 @@
   {@const badge = badges[id]}
   <li>
     <a href={hrefs[id]} aria-current={route.rail === id ? 'page' : undefined}
-      {@attach badge?.label ? tooltip(`${label}: ${badge.text} ${badge.label}`) : overflowTooltip(() => label)}>
+      {@attach collapsed || badge?.label ? tooltip({ text: badge ? `${label}: ${badge.text} ${badge.label ?? ''}` : label, placement: 'right' }) : overflowTooltip(() => label)}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons[icon]} vector-effect="non-scaling-stroke" /></svg>
       <span class="nav-label" data-overflow>{label}</span>
       {#if badge}
@@ -51,14 +53,20 @@
   </li>
 {/snippet}
 
-<div id="rail" class="rail" class:open bind:this={rail}>
+<div id="rail" class="rail" class:open class:collapsed bind:this={rail}>
   <div class="brand">
     <svg viewBox="0 0 32 32" class="mark" aria-hidden="true">
       <path fill="currentColor" d="M2 9 16 1l14 8-14 8zM2 12l6 3.5V28l-6-3.5zM10 17l6 3.5V31l-6-3.5z" />
       <path fill="var(--blue-ink)" d="M18 19l12-7v6l-12 7z" />
       <circle cx="26" cy="24.5" r="3" fill="currentColor" />
     </svg>
-    Software Factory
+    <span>Software Factory</span>
+    {#if onToggleCollapse}
+      <button type="button" class="collapse" aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+        aria-expanded={!collapsed} onclick={onToggleCollapse} {@attach tooltip(collapsed ? 'Expand navigation' : 'Collapse navigation')}>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d={collapsed ? icons.expand : icons.collapse} /></svg>
+      </button>
+    {/if}
   </div>
   <nav aria-label="Factory">
     <ul>
@@ -102,9 +110,10 @@
     </div>
     {#if summary}<p class="summary">{summary}</p>{/if}
     <RailCredits balance={credits} loading={creditsLoading} insightsHref={hrefs.insights} />
-    <button class="quiet-action shortcuts" type="button" aria-haspopup="dialog" onclick={onShortcuts}>
+    <button class="quiet-action shortcuts" type="button" aria-haspopup="dialog" onclick={onShortcuts}
+      {@attach collapsed ? tooltip('Keyboard shortcuts') : undefined}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d={icons.keyboard} /></svg>
-      Keyboard shortcuts
+      <span>Keyboard shortcuts</span>
     </button>
   </footer>
 </div>
@@ -125,6 +134,20 @@
   }
   .brand { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; margin-block-end: 10px; padding-inline: var(--space-2); font-size: var(--text-section); font-weight: 700; }
   .mark { inline-size: 28px; block-size: 28px; color: var(--action); }
+  .collapse { display: none; margin-inline-start: auto; padding: 0; min-inline-size: 24px; background: transparent; border: 0; }
+  @media (min-width: 768px) {
+    .collapse { display: inline-grid; place-content: center; }
+    .rail.collapsed { inline-size: 48px; padding-inline: var(--space-2); }
+    .collapsed .brand, .collapsed footer { display: flex; justify-content: center; padding-inline: 0; }
+    .collapsed .collapse { margin: 0; }
+    .collapsed .brand > :not(button), .collapsed footer > :global(:not(button)), .collapsed .group { display: none; }
+    .collapsed .nav-label, .collapsed .badge span, .collapsed .shortcuts span { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; }
+    .collapsed nav a { position: relative; justify-content: center; }
+    .collapsed nav ul + p + ul { border-top: 1px solid var(--line); margin-top: var(--space-3); padding-top: var(--space-3); }
+    .collapsed .badge { position: absolute; inset: 1px 1px auto auto; padding: 0; inline-size: 7px; block-size: 7px; background: var(--slate-mark); border-radius: 50%; }
+    .collapsed .badge[data-tone=decision] { background: var(--amber-mark); }
+    .collapsed .badge[data-tone=action] { background: var(--surface); border-color: var(--ink); }
+  }
   .shortcuts { border-radius: 0; border-block-start: 1px solid var(--line); justify-content: start; padding-inline: 0; color: var(--muted); font-size: var(--text-label); }
   ul { margin: 0; padding: 0; list-style: none; }
   nav a { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }

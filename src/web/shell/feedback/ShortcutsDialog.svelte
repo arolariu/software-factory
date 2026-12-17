@@ -2,12 +2,14 @@
   import { shortcuts } from '../ui/preferences.svelte.js';
   import ShortcutSetting from './ShortcutSetting.svelte';
   import DialogShell from './DialogShell.svelte';
+  import { goTargets, paletteShortcutLabel, singleKeyLabel } from '../ui/keys.js';
+  import { railEntries } from '../routing/routes.js';
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
 
   const mode = $derived(shortcuts.mode);
-  const key = (ch: string) => mode === 'modifier' ? `Alt ${ch}` : ch;
-  const goKey = $derived(mode === 'modifier' ? 'Alt G then Alt O, R, I, P or N' : 'G then O, R, I, P or N');
+  const key = (ch: string) => singleKeyLabel(ch, mode);
+  const goKey = $derived(`${key('G')} then ${key('O')}, R, I, P or N`);
 
 </script>
 
@@ -17,7 +19,7 @@
     <section>
     <h3>In the portal</h3>
     <dl>
-      <div><dt>Open the command palette</dt><dd><kbd>Ctrl K</kbd></dd></div>
+      <div><dt>Open the command palette</dt><dd><kbd>{paletteShortcutLabel()}</kbd></dd></div>
       {#if mode === 'off'}
         <div><dt class="muted">Single-key shortcuts are off.</dt><dd></dd></div>
       {:else}
@@ -42,8 +44,8 @@
       <h3>Go to a page</h3>
       <span class="key-sequence">{goKey}</span>
       <dl>
-        {#each [['Overview', 'O'], ['Runs', 'R'], ['Issues', 'I'], ['Pull requests', 'P'], ['Insights', 'N']] as [name, letter]}
-          <div><dt>{name}</dt><dd><kbd>{key('G')}</kbd> then <kbd>{key(letter!)}</kbd></dd></div>
+        {#each Object.entries(goTargets) as [code, rail]}
+          <div><dt>{railEntries.find((item) => item.id === rail)?.label}</dt><dd><kbd>{key('G')}</kbd> then <kbd>{key(code.slice(3))}</kbd></dd></div>
         {/each}
       </dl>
     </section>
@@ -58,6 +60,9 @@
   .mode { background: var(--canvas); border-bottom: 1px solid var(--line); }
   .body section + section { border-inline-start: 1px solid var(--line); }
   .pages { border-top: 1px solid var(--line); }
+  @media (min-width: 621px) {
+    .pages dl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-5); }
+  }
   .key-sequence { color: var(--muted); font-size: var(--text-label); }
   dl { display: grid; margin: 0; }
   dl div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); padding-block: var(--space-2); }

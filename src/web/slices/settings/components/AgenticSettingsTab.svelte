@@ -124,7 +124,7 @@
       {/each}
     </div>
     {#if split}
-      <PaneDivider axis="x" label="Phase index width" value={phaseWidth} min={MIN_PHASE_PANE_WIDTH_PX}
+      <PaneDivider storageKey="settings.phase" axis="x" label="Phase index width" value={phaseWidth} min={MIN_PHASE_PANE_WIDTH_PX}
         max={Math.min(MAX_PHASE_PANE_WIDTH_PX, width - PHASE_CONTENT_MIN_REMAINDER_PX)} initial={DEFAULT_PHASE_PANE_WIDTH_PX}
         onResize={(value) => { phaseWidth = value; }} />
     {/if}

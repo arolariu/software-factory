@@ -47,6 +47,16 @@ it('builds pages, repositories, and actions in order, marking the current scope 
   expect(underAll.filter(({ group }) => group === 'Actions').map(({ id }) => id)).toEqual(['connect', 'shortcuts']);
 });
 
+it('navigates to the next decision and settings without running any writes', () => {
+  const run = { runId: 'run1', repoId: 'ra', repoName: 'catalog', title: 'Sync data', state: 'working',
+    workItemKey: '24', decisionLabel: 'Review', href: '/runs/run1#pending-1' };
+  const commands = buildCommands({ hrefs, connections: [catalog], scope: null, activeRuns: [run], nextDecision: run });
+  expect(matchCommands(commands, '#24')[0]?.group).toBe('Needs You');
+  expect(matchCommands(commands, 'next decision')[0]?.action).toEqual({ kind: 'navigate', href: run.href });
+  expect(matchCommands(commands, 'agentic runs')[0]?.action).toEqual({ kind: 'navigate', href: '/settings#agentic' });
+  expect(matchCommands(commands, 'pair a byoc')[0]?.action).toEqual({ kind: 'navigate', href: '/settings/runners' });
+});
+
 it('matches and ranks commands by prefix, word prefix, keywords, and order', () => {
   const commands = buildCommands({ hrefs, connections: [catalog, portal], scope: null });
   expect(matchCommands(commands, '   ')).toEqual(commands);

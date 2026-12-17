@@ -25,13 +25,31 @@ export interface KeyInput {
 export const sequenceTimeout = SHORTCUT_SEQUENCE_TIMEOUT_MS;
 
 const modifierKeys = new Set(['Shift', 'Alt', 'Control', 'Meta']);
-const goTargets: Readonly<Record<string, RailId>> = {
+/** Shared between keyboard routing, shortcut hints, and palette results. */
+export const goTargets: Readonly<Record<string, RailId>> = {
   KeyO: 'overview',
   KeyR: 'runs',
   KeyI: 'issues',
   KeyP: 'pull-requests',
   KeyN: 'insights',
+  KeyF: 'information', KeyJ: 'jobs', KeyA: 'agents', KeyL: 'plugins',
+  KeyK: 'skills', KeyM: 'mcp-servers', KeyU: 'runners', KeyS: 'settings',
 };
+
+/** Choose the labels used on the host keyboard, not the accepted event modifiers. */
+export function isApplePlatform(platform = navigator.platform) {
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+/** Palette keycap for this device. */
+export function paletteShortcutLabel(apple = isApplePlatform()) {
+  return apple ? '⌘K' : 'Ctrl K';
+}
+
+/** Label one key according to the active shortcut policy. */
+export function singleKeyLabel(key: string, mode: ShortcutMode): string {
+  return mode === 'modifier' ? `${isApplePlatform() ? '⌥' : 'Alt '}${key}` : key;
+}
 
 /** Returns `true` when `target` is inside a form control or `contenteditable` element. */
 export function isEditable(target: EventTarget | null): boolean {
@@ -93,7 +111,7 @@ export function createKeyReader(mode: () => ShortcutMode, now: () => number = Da
 /** Formats the visible keybinding hint for `key` under `mode`, or `null` when single-key shortcuts are disabled. */
 export function shortcutLabel(key: '/' | 'R' | 'G' | '?', mode: ShortcutMode): string | null {
   if (mode === 'off') return null;
-  return mode === 'modifier' ? `Alt ${key}` : key;
+  return singleKeyLabel(key, mode);
 }
 
 function available(control: HTMLElement) {

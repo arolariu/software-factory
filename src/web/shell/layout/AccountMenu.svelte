@@ -2,11 +2,15 @@
   import type { CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import { trackAction } from '../telemetry/actions.js';
   import { pinPanel } from '../ui/tooltip.svelte.js';
+  import { preferences } from '../ui/preferences.svelte.js';
+  import ShortcutSetting from '../feedback/ShortcutSetting.svelte';
+  import StatusChip from '../ui/StatusChip.svelte';
 
-  const { me, copilot, onSignOut }: {
+  const { me, copilot, onSignOut, deviceLabel }: {
     me: MeDto | null;
     copilot: CopilotAccountsDto | null;
     onSignOut: () => void;
+    deviceLabel?: string;
   } = $props();
 
   const uid = $props.id();
@@ -23,11 +27,7 @@
     return (words[0] ?? '?').slice(0, 2).toUpperCase();
   }
 
-  const copilotLine = $derived.by(() => {
-    if (copilot === null) return null;
-    const account = copilot.items.find((item) => item.id === copilot.defaultAccountId) ?? copilot.items[0];
-    return account ? `Copilot: ${account.accountLabel}` : 'Copilot: not linked';
-  });
+  const account = $derived(copilot?.items.find((item) => item.id === copilot.defaultAccountId) ?? copilot?.items[0]);
 
   $effect(() => {
     if (!open || !panel || !trigger) return;
@@ -81,11 +81,24 @@
         {/if}
         <div>
           <p class="signed-in">{`Signed in as ${me.user.displayName}`}</p>
-          {#if copilotLine}<p class="copilot muted">{copilotLine}</p>{/if}
+          {#if deviceLabel}<p class="muted">{deviceLabel}</p>{/if}
+          {#if copilot}<p class="copilot muted">Copilot: {account?.accountLabel ?? 'not linked'}</p>{/if}
+          {#if account}<StatusChip status={account.state === 'connected'
+            ? { family: 'ready', label: 'Connected' } : { family: 'action', label: 'Reconnect Copilot' }} />{/if}
         </div>
       </div>
       <div class="actions">
         <a class="item" href="/settings" onclick={() => { open = false; }}>Settings</a>
+        {#each [['connections', 'Connections'], ['agentic', 'Agentic Runs'], ['runtimes', 'Managed Runtimes']] as [hash, label]}
+          <a class="item" href={`/settings#${hash}`} onclick={() => { open = false; }}>{label}</a>
+        {/each}
+        <label>List density
+          <select value={preferences.listDensity} onchange={(event) => preferences.setListDensity(event.currentTarget.value === 'comfortable' ? 'comfortable' : 'compact')}>
+            <option value="compact">Compact</option>
+            <option value="comfortable">Comfortable</option>
+          </select>
+        </label>
+        <ShortcutSetting compact />
         <button class="item" type="button" onclick={() => { open = false; onSignOut(); }}>Sign out</button>
       </div>
     </div>
@@ -115,8 +128,9 @@
   .avatar-img { inline-size: 100%; block-size: 100%; object-fit: cover; display: block; }
   .profile-head { display: flex; align-items: center; gap: var(--space-3); }
   .panel-avatar { inline-size: 32px; block-size: 32px; border-radius: 50%; object-fit: cover; flex: none; border: 1px solid var(--line); }
+  label { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; padding: var(--space-2); }
   .panel {
-    --panel-width: 260px;
+    --panel-width: 328px;
     max-block-size: 75dvh;
     overflow: auto;
     position: absolute;
@@ -153,7 +167,7 @@
   .sign-in { white-space: nowrap; }
   @media (min-width: 768px) {
     .account { position: relative; }
-    .panel { inset-inline: auto 0; inline-size: 240px; }
+    .panel { inset-inline: auto 0; inline-size: var(--panel-width); }
   }
   @media (prefers-reduced-motion: reduce) { .item { transition: none; } }
 </style>

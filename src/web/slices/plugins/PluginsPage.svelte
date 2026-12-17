@@ -573,7 +573,7 @@
         {/if}
       </section>
       {#if width >= 760}
-        <PaneDivider label="Plugin register width" axis="x" min={198} max={Math.min(420, width - 548)}
+        <PaneDivider storageKey="plugins.list" label="Plugin register width" axis="x" min={198} max={Math.min(420, width - 548)}
           initial={244} value={listWidth} onResize={(n) => { listWidth = n; }} />
       {/if}
     {/if}

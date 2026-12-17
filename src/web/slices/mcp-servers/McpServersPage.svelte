@@ -415,7 +415,7 @@
 
       {#if selected}
         {#if width >= MCP_SPLIT_MIN_WIDTH_PX}
-          <PaneDivider label="Server index width" axis="x" min={MIN_SERVER_REGISTER_WIDTH_PX}
+          <PaneDivider storageKey="mcp.register" label="Server index width" axis="x" min={MIN_SERVER_REGISTER_WIDTH_PX}
             max={Math.min(width - SERVER_REGISTER_REMAINDER_PX, MAX_SERVER_REGISTER_WIDTH_PX)} value={registerWidth}
             initial={DEFAULT_SERVER_REGISTER_WIDTH_PX} onResize={(n) => { registerWidth = n; }} />
         {/if}

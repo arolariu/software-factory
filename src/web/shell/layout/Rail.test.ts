@@ -23,6 +23,16 @@ afterEach(async () => {
   target.remove();
 });
 
+it('keeps named destinations and a way to expand the compact desktop rail', async () => {
+  const onToggleCollapse = vi.fn();
+  app = mount(Rail, { target, props: { route, hrefs, build: null, open: false, onClose: vi.fn(), onShortcuts: vi.fn(),
+    collapsed: true, onToggleCollapse } });
+  expect(target.querySelector('#rail')!.getBoundingClientRect().width).toBe(48);
+  await expect.element(page.getByRole('link', { name: 'Runs', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Expand navigation' }).click();
+  expect(onToggleCollapse).toHaveBeenCalledOnce();
+});
+
 it('keeps the full build revision available without navigating away', async () => {
   const revision = 'd'.repeat(40);
   app = mount(Rail, { target, props: {

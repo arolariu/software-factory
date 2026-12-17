@@ -2,8 +2,9 @@
   import { repositoryLabel, type Connection } from '../routing/scope.js';
   import { icons } from '../ui/icons.js';
   import { overflowTooltip, pinPanel } from '../ui/tooltip.svelte.js';
+  import type { RepoPulseCount } from '../shell-pulse.svelte.js';
 
-  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null }: {
+  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null, repoCounts }: {
     connections: readonly Connection[] | null;
     scope: string | null;
     open?: boolean;
@@ -11,6 +12,7 @@
     checking?: ReadonlySet<string>;
     onCheckAccess?: (connectionId: string) => void;
     shortcut?: string | null;
+    repoCounts?: ReadonlyMap<string, RepoPulseCount>;
   } = $props();
   const uid = $props.id();
   const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps' };
@@ -19,11 +21,16 @@
   let root: HTMLDivElement;
   let trigger: HTMLButtonElement;
   let popover: HTMLDivElement;
+  let filter = $state<HTMLInputElement>();
+  let query = $state('');
+  const searchable = $derived((connections?.length ?? 0) >= 6);
+  const term = $derived(searchable && open ? query.trim().toLowerCase() : '');
+  const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)));
 
   $effect(() => {
-    if (!open) return;
+    if (!open) { query = ''; return; }
     const release = pinPanel(popover, trigger);
-    popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+    (filter ?? popover.querySelector<HTMLElement>('[aria-current="true"]'))?.focus();
     return release;
   });
 
@@ -75,6 +82,12 @@
     {#if connection}
       <span class="mark" class:square={connection.provider === 'azure_devops'} aria-hidden="true"></span>
       <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
+      {@const count = repoCounts?.get(connection.repoId)}
+      {#if count?.inFlight}
+        <span class="badge" data-attention={count.needsYou > 0} data-decision={count.hasDecision}>
+          {count.needsYou || count.inFlight}<span class="provider">{count.needsYou ? ' needing you' : ' in flight'}</span>
+        </span>
+      {/if}
     {:else}
       <span class="name">All repositories</span>
     {/if}
@@ -93,9 +106,11 @@
       <p class="heading">Show work from</p>
       {#if shortcut}<kbd class="hint">{shortcut}</kbd>{/if}
     </div>
+    {#if searchable}<input bind:this={filter} type="search" aria-label="Filter repositories" placeholder="Filter repositories" bind:value={query} />{/if}
+    {#if term && !visible.length}<p class="muted" role="status">No repositories match.</p>{/if}
     <ul>
-      <li>{@render option(null)}</li>
-      {#each connections ?? [] as connection (connection.id)}
+      {#if !term}<li>{@render option(null)}</li>{/if}
+      {#each visible as connection (connection.id)}
         <li>
           {@render option(connection)}
           {#if connection.state === 'needs_auth'}
@@ -122,6 +137,10 @@
 
 <style>
   .picker { min-inline-size: 0; max-inline-size: 240px; }
+  input { inline-size: 100%; margin-block: var(--space-1); }
+  .badge { margin-inline-start: auto; padding-inline: var(--space-2); border-radius: var(--radius); color: var(--muted); }
+  .badge[data-attention=true] { border: 1px solid var(--stroke); color: var(--ink); }
+  .badge[data-decision=true] { background: var(--amber-fill); border-color: transparent; color: var(--amber-ink); }
   .trigger { display: flex; align-items: center; gap: var(--space-2); max-inline-size: 100%; transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
   .trigger.narrowed { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
   .label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

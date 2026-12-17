@@ -481,7 +481,7 @@
     </div>
 
     {#if split}
-      <PaneDivider axis="x" label="Agent explorer width" initial={264} min={206} max={Math.min(460, width - 420)}
+      <PaneDivider storageKey="agents.explorer" axis="x" label="Agent explorer width" initial={264} min={206} max={Math.min(460, width - 420)}
         value={explorerWidth} onResize={(n) => { explorerWidth = n; }} />
     {/if}
     <div class="files">

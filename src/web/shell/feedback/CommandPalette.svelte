@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { matchCommands, type Command } from '../routing/commands.js';
   import { trackAction } from '../telemetry/actions.js';
   import { icons } from '../ui/icons.js';
@@ -10,7 +11,7 @@
   } = $props();
 
   const uid = $props.id();
-  const groupOrder: readonly Command['group'][] = ['Pages', 'Repositories', 'Actions'];
+  const groupOrder: readonly Command['group'][] = ['Pages', 'Needs You', 'Runs', 'Repositories', 'Actions', 'Settings sections'];
   let dialog: HTMLDialogElement;
   let input: HTMLInputElement;
   let query = $state('');
@@ -65,13 +66,16 @@
     }, () => onRun(command));
   }
 
-  function onInputKey(event: KeyboardEvent) {
-    if (event.key === 'ArrowDown') {
+  async function onInputKey(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (['Home', 'End', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
       event.preventDefault();
-      if (ordered.length) activeIndex = (activeIndex + 1) % ordered.length;
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (ordered.length) activeIndex = (activeIndex - 1 + ordered.length) % ordered.length;
+      if (!ordered.length) return;
+      if (event.key === 'Home') activeIndex = 0;
+      else if (event.key === 'End') activeIndex = ordered.length - 1;
+      else activeIndex = (activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + ordered.length) % ordered.length;
+      await tick();
+      document.getElementById(optionId(activeIndex))?.scrollIntoView({ block: 'nearest' });
     } else if (event.key === 'Enter' && activeCommand) {
       event.preventDefault();
       run(activeCommand);
@@ -99,14 +103,15 @@
     <p class="status muted" role="status">{statusText}</p>
     <div class="list" id={`${uid}-list`} role="listbox" aria-label="Commands">
       {#each grouped as { name, items } (name)}
-        <div class="group" role="group" aria-labelledby={`${uid}-group-${name}`}>
-          <p class="group-label" id={`${uid}-group-${name}`}>{name}</p>
+        <div class="group" role="group" aria-label={name}>
+          <p class="group-label">{name}</p>
           {#each items as { command, index } (command.id)}
             <button type="button" class="item" id={optionId(index)} role="option" tabindex="-1"
               aria-selected={index === activeIndex}
               onmousemove={() => { activeIndex = index; }}
               onclick={() => run(command)}>
               <span class="label">{command.label}</span>
+              {#if command.shortcut}<kbd aria-hidden="true">{command.shortcut}</kbd>{/if}
               {#if command.detail}<span class="detail muted">{command.detail}</span>{/if}
             </button>
           {/each}
@@ -141,5 +146,5 @@
   .item:hover { background: var(--selection); }
   .item[aria-selected='true'] { background: var(--selection); color: var(--action-hover); font-weight: 600; }
   .label { min-inline-size: 0; overflow-wrap: anywhere; }
-  .detail { flex: none; font-size: var(--text-label); }
+  .detail, kbd { max-inline-size: 45%; overflow-wrap: anywhere; font-size: var(--text-label); }
 </style>

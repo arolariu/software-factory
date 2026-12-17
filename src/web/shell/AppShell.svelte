@@ -33,7 +33,7 @@
   import TopBar from './layout/TopBar.svelte';
   import { requestAccessCheck, startAccessChecks } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
-  import { createNavigation } from './routing/navigation.svelte.js';
+  import { createNavigation, restoreScroll } from './routing/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, type Connection } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
@@ -44,15 +44,15 @@
   import ShellActivity from './layout/ShellActivity.svelte';
   import ShellBanners from './layout/ShellBanners.svelte';
   import ErrorBoundary from './ui/ErrorBoundary.svelte';
-  import { createKeyReader, shortcutLabel } from './ui/keys.js';
-  import { shortcuts } from './ui/preferences.svelte.js';
+  import { createKeyReader, paletteShortcutLabel, shortcutLabel } from './ui/keys.js';
+  import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
   const confirmation = createConfirmController();
   const navigation = createNavigation((reasons) => confirmation.ask({
     title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
     detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
-  }));
+  }), () => drafts.queues);
   const toasts = createToastQueue();
   const pulse = createShellPulse(isRunTerminal);
   const route = $derived(routeOf(navigation.url));
@@ -79,8 +79,10 @@
   });
   let build = $state<BuildDto | null>(null);
   let me = $state<MeDto | null>(null);
+  let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
   function retireDrafts() {
+    deviceLabel = '';
     pulse.clearSession();
     toasts.dispose();
     confirmation.resolve(false);
@@ -129,7 +131,9 @@
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
-  const commands = $derived(buildCommands({ hrefs, connections, scope }));
+  const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
+    nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed }));
+  const toggleRail = () => preferences.setRailCollapsed(!preferences.railCollapsed);
   const summary = $derived.by(() => {
     if (connections === null) return null;
     const repos = connections.length === 1 ? '1 repository' : `${connections.length} repositories`;
@@ -272,6 +276,7 @@
 
   provideShell({
     pulse,
+    reportDeviceLabel(label) { deviceLabel = label; },
     get drafts() { return drafts; },
     guardLeave: navigation.guardLeave,
     locationChanged: navigation.sync,
@@ -416,10 +421,12 @@
       case 'scope': applyScope(command.action.repoId); break;
       case 'check-access': return performCheckAccess(command.action.connectionId);
       case 'shortcuts': shortcutsOpen = true; break;
+      case 'toggle-rail': toggleRail(); break;
     }
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || confirmation.active) return;
     const intent = readKey(event);
     if (!intent) return;
     event.preventDefault();
@@ -463,20 +470,35 @@
     }
   });
 
+  let loadingView = $state(false), viewFailed = $state(false), retryView = $state(0);
+  function loadView() {
+    if (route.page === 'runs' && !RunsPage) return import('../slices/runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
+    if (route.page === 'run-detail' && !RunDetailPage) return import('../slices/runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
+    if (route.page === 'issues' && !IssuesPage) return import('../slices/issues/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
+    if (route.page === 'pull-requests' && !PullRequestsPage) return import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
+    if (route.page === 'insights' && !InsightsPage) return import('../slices/insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
+    if (route.page === 'information' && !InformationPage) return import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
+    if (route.page === 'jobs' && !JobsPage) return import('../slices/jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
+    if (route.page === 'plugins' && !PluginsPage) return import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
+    if (route.page === 'settings' && !SettingsPage) return import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
+    if (route.page === 'agents' && !AgentsPage) return import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
+    if (route.page === 'skills' && !SkillsPage) return import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
+    if (route.page === 'mcp-servers' && !McpServersPage) return import('../slices/mcp-servers/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
+    if (route.page === 'runners' && !RunnersPage) return import('../slices/runners/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
+    return undefined;
+  }
   $effect(() => {
-    if (route.page === 'runs' && !RunsPage) void import('../slices/runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
-    if (route.page === 'run-detail' && !RunDetailPage) void import('../slices/runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
-    if (route.page === 'issues' && !IssuesPage) void import('../slices/issues/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
-    if (route.page === 'pull-requests' && !PullRequestsPage) void import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
-    if (route.page === 'insights' && !InsightsPage) void import('../slices/insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
-    if (route.page === 'information' && !InformationPage) void import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
-    if (route.page === 'jobs' && !JobsPage) void import('../slices/jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
-    if (route.page === 'plugins' && !PluginsPage) void import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
-    if (route.page === 'settings' && !SettingsPage) void import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
-    if (route.page === 'agents' && !AgentsPage) void import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
-    if (route.page === 'skills' && !SkillsPage) void import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
-    if (route.page === 'mcp-servers' && !McpServersPage) void import('../slices/mcp-servers/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
-    if (route.page === 'runners' && !RunnersPage) void import('../slices/runners/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
+    void retryView;
+    loadingView = viewFailed = false;
+    const pending = loadView();
+    if (!pending) return;
+    let current = true;
+    const delay = setTimeout(() => { loadingView = true; }, 150);
+    void pending.catch(() => {
+      clearTimeout(delay);
+      if (current) { loadingView = false; viewFailed = true; }
+    });
+    return () => { clearTimeout(delay); current = false; };
   });
 
   $effect(() => {
@@ -502,15 +524,17 @@
   });
 
   $effect(() => {
+    let stop: (() => void) | undefined;
     if (shownKey !== undefined && shownKey !== pageKey) {
       pulse.dismissAuthRescue();
-      scrollTo(0, 0);
+      stop = restoreScroll(main, navigation.scrollTarget ?? 0);
       main.focus({ preventScroll: true });
       scopeOpen = false;
       unknownRepository = false;
       signOutError = false;
     }
     shownKey = pageKey;
+    return stop;
   });
 
   // After the effect above, so a remounting link to an unknown repository still says so.
@@ -562,19 +586,20 @@
   onhashchange={() => { if (route.page === 'settings' && settingsSection(location.hash) === 'shortcuts') shortcutsOpen = true; }} />
 <svelte:document onclick={intercept} onfocusin={followFocus} />
 
-<div class="shell">
+<div class="shell" class:collapsed={preferences.railCollapsed} data-density={preferences.listDensity}>
   <a class="skip" href="#workspace">Skip to workspace</a>
   <Rail {route} {hrefs} {build} {summary} {badges} {credits} {creditsLoading} open={railOpen} onClose={closeRail}
+    collapsed={preferences.railCollapsed} onToggleCollapse={toggleRail}
     onShortcuts={() => { if (railOpen) closeRail(); shortcutsOpen = true; }} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
-      <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
+      <ScopePicker {connections} {scope} repoCounts={pulse.repoCounts} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
         shortcut={shortcutLabel('R', shortcuts.mode)} />
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-label="Go to a page or repository" aria-keyshortcuts="Control+K Meta+K"
         onclick={() => { paletteOpen = true; }}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
         <span class="search-label">Go to a page or repository…</span>
-        <kbd>Ctrl K</kbd>
+        <kbd>{paletteShortcutLabel()}</kbd>
       </button>
     {/snippet}
     {#snippet end()}
@@ -583,7 +608,7 @@
         <ShellActivity summary={runsSummary} unchecked={pulse.unchecked} insights={hrefs.insights}
           creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits this week`} onAttention={openNeedsYou} />
       {/if}
-      <AccountMenu {me} {copilot} onSignOut={signOut} />
+      <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
     {/snippet}
   </TopBar>
   <ConfirmDialog controller={confirmation} />
@@ -591,6 +616,8 @@
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} refresh={loadSession} reload={async () => { if (await navigation.confirmLeave()) location.reload(); }} />
+    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>
+    {:else if viewFailed}<div class="sheet state-panel" role="alert">This view could not load. <button type="button" onclick={() => retryView++}>Retry</button></div>{/if}
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -643,6 +670,7 @@
 
 <style>
   .shell { display: grid; grid-template: auto 1fr / 208px minmax(0, 1fr); min-block-size: 100dvh; }
+  @media (min-width: 768px) { .shell.collapsed { grid-template-columns: 48px minmax(0, 1fr); } }
   .skip { position: absolute; z-index: 4; inset: var(--space-3) auto auto var(--space-3); padding: var(--space-3) var(--space-5); background: var(--surface); transform: translateY(-200%); }
   .skip:focus { transform: none; }
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
