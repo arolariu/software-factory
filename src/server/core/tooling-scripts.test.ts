@@ -1,0 +1,113 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
+const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
+const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
+
+describe('tooling scripts', () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  it('runs multiple tasks concurrently without interleaving output and exits 0 when all pass', async () => {
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { cwd?: string; env?: NodeJS.ProcessEnv; write?: (text: string) => void },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const chunks: string[] = [];
+    const res = await runParallelTasks(
+      [
+        { label: 'a', command: `${JSON.stringify(process.execPath)} -e "console.log('alpha-1\\nalpha-2')"` },
+        { label: 'b', command: `${JSON.stringify(process.execPath)} -e "console.log('beta-1\\nbeta-2')"` },
+      ],
+      { write: (t) => chunks.push(t) },
+    );
+    expect(res.exitCode).toBe(0);
+    const full = chunks.join('');
+    expect(full).toContain('[a]');
+    expect(full).toContain('alpha-1\nalpha-2');
+    expect(full).toContain('[b]');
+    expect(full).toContain('beta-1\nbeta-2');
+  });
+
+  it('terminates sibling tasks, prints failing output, and returns non-zero when a task fails', async () => {
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { write?: (text: string) => void },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const chunks: string[] = [];
+    const start = Date.now();
+    const res = await runParallelTasks(
+      [
+        { label: 'fail-fast', command: `${JSON.stringify(process.execPath)} -e "console.error('boom-msg'); process.exit(2)"` },
+        { label: 'slow-sibling', command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => {}, 30000)"` },
+      ],
+      { write: (t) => chunks.push(t) },
+    );
+    expect(res.exitCode).toBe(2);
+    expect(Date.now() - start).toBeLessThan(10_000);
+    expect(chunks.join('')).toContain('boom-msg');
+  });
+
+  it('rewrites relative .js imports to .ts in source files without rewriting node_modules imports, including paths with spaces', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf loader space '));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(root, 'dep.ts'), 'export interface Item { readonly n: number }\nexport const item: Item = { n: 99 };\n');
+    mkdirSync(join(root, 'node_modules/fake-pkg'), { recursive: true });
+    writeFileSync(join(root, 'node_modules/fake-pkg/package.json'), '{"name":"fake-pkg","type":"module","main":"index.js"}\n');
+    writeFileSync(join(root, 'node_modules/fake-pkg/missing.ts'), 'export const wrong = true;\n');
+    writeFileSync(
+      join(root, 'node_modules/fake-pkg/index.js'),
+      "export async function probe() { try { await import('./missing.js'); return 'rewrote-node-modules'; } catch (e) { return e.code; } }\n",
+    );
+    writeFileSync(
+      join(root, 'entry.ts'),
+      "import { item } from './dep.js';\nimport { probe } from 'fake-pkg';\nconsole.log(JSON.stringify({ n: item.n, nm: await probe() }));\n",
+    );
+    const out = execFileSync(process.execPath, ['--import', tsLoaderUrl, join(root, 'entry.ts')], { encoding: 'utf8' });
+    expect(JSON.parse(out.trim())).toEqual({ n: 99, nm: 'ERR_MODULE_NOT_FOUND' });
+  });
+
+  it('dispatches src/<entry>.ts by default and dist/<entry>.js when --dist is passed in run-ts-entry.mjs', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-entry-'));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'dist'), { recursive: true });
+    writeFileSync(join(root, 'src/tool.ts'), 'const label: string = "from-src"; console.log(label, process.argv.slice(2).join(","));\n');
+    writeFileSync(join(root, 'dist/tool.js'), 'console.log("from-dist", process.argv.slice(2).join(","));\n');
+
+    const srcOut = execFileSync(process.execPath, [runTsEntryPath, 'tool', '--flag', '1'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      encoding: 'utf8',
+    });
+    expect(srcOut.trim()).toBe('from-src --flag,1');
+
+    const distBeforeOut = execFileSync(process.execPath, [runTsEntryPath, '--dist', 'tool', '--flag', '2'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      encoding: 'utf8',
+    });
+    expect(distBeforeOut.trim()).toBe('from-dist --flag,2');
+
+    const distAfterOut = execFileSync(process.execPath, [runTsEntryPath, 'tool', '--dist', '--flag', '3'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      encoding: 'utf8',
+    });
+    expect(distAfterOut.trim()).toBe('from-dist --flag,3');
+  });
+});
