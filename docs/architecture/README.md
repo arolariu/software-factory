@@ -52,6 +52,14 @@ GitHub approval. Sign-in, repository access and Copilot linking have **separate 
 The desktop supervisor supplies the native setup and vault-key channel. The normal CLI
 rejects legacy file-configured identity.
 
+The shared [repository URL inspector](../../src/shared/slices/repo-connectors/url-parser.ts)
+recognizes GitHub.com, single-label GHE cloud hosts and complete Azure DevOps Services
+repository URLs, including supported legacy aliases. It validates raw input before
+normalization and returns possible connector kinds, never a selected authorization profile.
+The [profile input schema](../../src/shared/slices/repo-connectors/schemas.ts) accepts only
+public registration metadata. These are local foundations, not registered enterprise
+connections or authorization flows; managed setup still registers GitHub.com only.
+
 Connecting can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)
 and a **write**: initialization of the owner-scoped artifact branch on a writable repository.
 Sync publishes a source snapshot only after the fetch succeeds. An unavailable source can

@@ -15,6 +15,7 @@ flowchart TB
     http --> byoc["runners slice (leases, scheduler & token broker)"]
     http --> telemetry["core/telemetry"]
     management --> identity
+    identity -->|Host and name validation constants| connectorContract["shared repo-connectors<br/>URL inspection & non-secret DTOs"]
     repos --> drafts["issues/drafting"]
     identity --> drafts
     runs --> cloud["GitHub-managed phases"]
@@ -61,7 +62,7 @@ flowchart TB
   telemetry --> sink["NDJSON and optional OTLP"]
   classDef internal fill:#1168bd,color:#fff,stroke:#08427b
   classDef external fill:#6b6b6b,color:#fff
-  class portal,http,management,identity,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
+  class portal,http,management,identity,connectorContract,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
   class github,sdk,remoteMcp,sink external
 ```
 
@@ -72,8 +73,11 @@ the `iroh 1.5.0` QUIC runner link over private stdio NDJSON pipes, while `slices
 inside Node authorizes and calls remote HTTPS MCP servers with vault secrets (local stdio
 servers return `SANDBOX_UNAVAILABLE`). BYOC sessions forward 158 SDK event types into
 unified `run_activity_events` (`runtime_source = 'byoc'`).
+The shared connector contract provides local URL inspection and public registration
+schemas; it does not register enterprise authorization or make outbound requests.
 
 Sources: [management runtime](../../../src/server/core/composition/management-runtime.ts),
+[shared connector contract](../../../src/shared/slices/repo-connectors/),
 [portal composition](../../../src/server/core/composition/portal.ts),
 [portal workers](../../../src/server/core/composition/workers.ts), [module map](../README.md#building-blocks),
 [ADR 0003](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md),

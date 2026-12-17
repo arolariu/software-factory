@@ -782,6 +782,13 @@ src/shared/slices/pull-requests/**
 !src/shared/slices/pull-requests/constants.ts
 !src/shared/slices/pull-requests/schemas.test.ts
 !src/shared/slices/pull-requests/schemas.ts
+!src/shared/slices/repo-connectors/
+src/shared/slices/repo-connectors/**
+!src/shared/slices/repo-connectors/constants.ts
+!src/shared/slices/repo-connectors/schemas.test.ts
+!src/shared/slices/repo-connectors/schemas.ts
+!src/shared/slices/repo-connectors/url-parser.test.ts
+!src/shared/slices/repo-connectors/url-parser.ts
 !src/shared/slices/repositories/
 src/shared/slices/repositories/**
 !src/shared/slices/repositories/constants.ts
