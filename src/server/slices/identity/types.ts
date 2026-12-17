@@ -19,6 +19,21 @@ export interface GrantBinding {
   principalFingerprint: string;
 }
 
+export interface GitHubAuthorizationProfile {
+  id: string;
+  ownerId: string;
+  generation: number;
+  hostname: string;
+  clientId: string;
+}
+
+export interface ProfileRegistration {
+  profileId: string;
+  profileGeneration: number;
+  ownerId: string;
+  registration: Registration;
+}
+
 /** Delegated OAuth or device-flow token bundle stored encrypted inside `credentials.sqlite`. */
 export interface Tokens {
   accessToken: string;

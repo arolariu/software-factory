@@ -1,5 +1,5 @@
 import Type, { type Static } from 'typebox';
-import { names, nullable, strictObject, urlSchema } from '../../core/schemas.js';
+import { id, names, nullable, reasonCodeSchema, strictObject, urlSchema } from '../../core/schemas.js';
 import { IDENTITY_PROVIDERS } from '../identity/constants.js';
 import {
   AZURE_DEVOPS_HOSTNAME,
@@ -53,6 +53,24 @@ export const RepositoryUrlInspectionSchema = strictObject({
   candidateKinds: Type.Array(names(...HOSTED_CONNECTOR_KINDS), { minItems: 1, uniqueItems: true }),
 });
 
+export const LinkedAuthorizationInputSchema = strictObject({
+  profileId: id,
+  purpose: Type.Union([Type.Literal('repository'), Type.Literal('copilot')]),
+  connectionId: Type.Optional(id),
+});
+
+export const LinkedFlowSchema = Type.Union([
+  strictObject({
+    state: Type.Literal('pending'), flowId: id, verificationUrl: urlSchema,
+    userCode: Type.String({ pattern: '^[A-Z0-9-]{4,32}$' }),
+    expiresAt: Type.Integer({ minimum: 1 }),
+  }),
+  strictObject({ state: Type.Literal('authorized'), flowId: id, grantId: id }),
+  strictObject({ state: Type.Literal('failed'), flowId: id, reasonCode: reasonCodeSchema }),
+]);
+
+export type LinkedAuthorizationInput = Static<typeof LinkedAuthorizationInputSchema>;
+export type LinkedFlowDto = Static<typeof LinkedFlowSchema>;
 export type ConnectorKind = (typeof CONNECTOR_KINDS)[number];
 export type ProfileInput = Static<typeof ProfileInputSchema>;
 export type RepositoryUrlInspection = Static<typeof RepositoryUrlInspectionSchema>;

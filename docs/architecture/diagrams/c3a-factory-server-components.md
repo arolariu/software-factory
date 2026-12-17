@@ -15,6 +15,8 @@ flowchart TB
     http --> byoc["runners slice (leases, scheduler & token broker)"]
     http --> telemetry["core/telemetry"]
     management --> identity
+    http --> profiles["repo-connectors profile metadata"]
+    profiles -->|Injected public descriptors| identity
     identity -->|Host and name validation constants| connectorContract["shared repo-connectors<br/>URL inspection & non-secret DTOs"]
     repos --> drafts["issues/drafting"]
     identity --> drafts
@@ -40,7 +42,9 @@ flowchart TB
   identity --> vault[("Credential vault")]
   stores --> vault
   mcpGw --> vault
-  repos --> db[("Application SQLite (v48)<br/>run_loadout_blobs, byoc_leases,<br/>byoc_questions, byoc_tool_audit")]
+  repos --> db[("Application SQLite (v49)<br/>run_loadout_blobs, byoc_leases,<br/>byoc_questions, byoc_tool_audit")]
+  identity --> db
+  profiles --> db
   stores --> db
   byoc --> db
   mcpGw --> db
@@ -52,6 +56,7 @@ flowchart TB
   drafts --> sdk
   jobs --> sdk
   cloud --> github["GitHub.com"]
+  identity -->|Pinned linked device flow and identity proof| githubAuth["GitHub.com or configured GHE cloud"]
   byocPhases -->|Compare & PR API| github
   evidence -->|Check base and head, read listed file at immutable head| github
   repos --> github
@@ -62,8 +67,8 @@ flowchart TB
   telemetry --> sink["NDJSON and optional OTLP"]
   classDef internal fill:#1168bd,color:#fff,stroke:#08427b
   classDef external fill:#6b6b6b,color:#fff
-  class portal,http,management,identity,connectorContract,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
-  class github,sdk,remoteMcp,sink external
+  class portal,http,management,identity,profiles,connectorContract,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
+  class github,githubAuth,sdk,remoteMcp,sink external
 ```
 
 Blue denotes factory components and storage; grey denotes execution and output destinations.
@@ -75,6 +80,8 @@ servers return `SANDBOX_UNAVAILABLE`). BYOC sessions forward 158 SDK event types
 unified `run_activity_events` (`runtime_source = 'byoc'`).
 The shared connector contract provides local URL inspection and public registration
 schemas; it does not register enterprise authorization or make outbound requests.
+Identity consumes public profile descriptors for its durable linked-device operations;
+connector routes and the portal do not expose those operations yet.
 
 Sources: [management runtime](../../../src/server/core/composition/management-runtime.ts),
 [shared connector contract](../../../src/shared/slices/repo-connectors/),

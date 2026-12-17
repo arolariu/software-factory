@@ -123,7 +123,7 @@ export function createConfiguredPortal(
   const workerContext = createPortalWorkerContext(fetcher);
   const { request } = workerContext;
   const transport = createOAuthTransport(request);
-  const identity = createIdentity({ db, vault, ...setup, ...transport });
+  const identity = createIdentity({ db, vault, ...setup, ...transport, fetcher: request });
   const localGit = setup.localSelections && createLocalGitConnector(db, setup.localSelections);
   const resolveRepository = (id: string, requester: Requester) =>
     localGit?.resolve(id, requester) ?? identity.repositoryContext(id, requester);

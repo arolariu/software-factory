@@ -15,6 +15,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Portal** | The Svelte application the owner uses in a browser or desktop window. |
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
+| **Linked authorization** | Authorizing another repository or Copilot principal without changing the portal owner. |
 | **Grant** | Delegated access for a purpose. The same GitHub App supports separate sign-in, repository and Copilot grants. Runner Copilot grants are separate again. |
 | **Owner grant** | **Proposed:** one grant serving the first three purposes ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). |
 | **Organization grant** | **Proposed:** delegated Entra access to an Azure DevOps organization. |

@@ -6,7 +6,7 @@ import SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
 import { createIdentity, createRegistry, openCredentialVault } from '../identity/module.js';
-import { createProfilesStore } from './profiles-store.js';
+import { createGitHubAuthorizationProfileSource, createProfilesStore } from './profiles-store.js';
 
 const input = {
   kind: 'github',
@@ -48,6 +48,7 @@ function fixture() {
     redeem: async () => { throw new Error('Unexpected network authorization'); },
     refresh: async () => { throw new Error('Unexpected credential refresh'); },
     fetchProfileLogin: async () => ({ login: null }),
+    verifyIdentity: async () => { throw new Error('Unexpected identity verification'); },
   });
   const anonymous = identity.csrf(undefined);
   if (!anonymous.sessionId) throw new Error('Expected a pre-session');
@@ -150,6 +151,23 @@ it('requires an explicit update target and current generation while keeping prof
   expect(store.readProfile(owner, profile.id)).toMatchObject({ generation: 2, label: 'Renamed' });
   const unsupported = { ...input, clientSecret: true };
   expect(() => store.saveProfile(owner, unsupported)).toThrow('INVALID_REQUEST');
+});
+
+it('supplies only current non-secret GitHub registration descriptors to identity', () => {
+  const { store, owner } = fixture();
+  const source = createGitHubAuthorizationProfileSource(db);
+  const profile = store.saveProfile(owner, input);
+  store.saveProfile(owner, { ...input, clientId: 'updated-app', expectedGeneration: 1 }, profile.id);
+  store.saveProfile(owner, {
+    kind: 'azure_devops', label: 'Azure', hostname: 'dev.azure.com',
+    clientId: '22222222-2222-4222-8222-222222222222',
+    tenantId: '11111111-1111-4111-8111-111111111111', expectedGeneration: null,
+  });
+  expect(source()).toEqual([{
+    id: profile.id, ownerId: owner.id, generation: 2, hostname: 'github.com', clientId: 'updated-app',
+  }]);
+  db.prepare('UPDATE connector_profiles SET retired=1 WHERE id=? AND generation=2').run(profile.id);
+  expect(source()).toEqual([]);
 });
 
 it('does not authorize another App, owner or connection generation', () => {

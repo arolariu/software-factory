@@ -130,16 +130,16 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 4: Make linked GitHub device authorization host/profile aware
 
-**Files:** Modify identity `{github-hosts,device-flow,module,oauth,types}.ts` and their existing tests; settings `authorization.ts`/`authorization.test.ts`; composition `management-runtime.ts`/`management-runtime.test.ts`. Add identity `linked-authorization.ts`/`linked-authorization.test.ts`.
+**Files:** Modify identity `{github-hosts,device-flow,module,oauth,types}.ts` and their existing tests; settings authorization consumers; composition `management-runtime.ts`/`portal.ts`. Add identity `linked-authorization.ts`/`linked-authorization.test.ts`, strict shared flow schemas and migration `20261217100200-identity-linked-authorization.sql` (v49), registry/readiness/upgrade coverage and `.containerignore`.
 
-**Interfaces:** Identity adds `beginLinkedAuthorization(requester: Requester, sessionId: string, input: { profileId: string; purpose: 'repository' | 'copilot'; connectionId?: string }): Promise<LinkedFlowDto>` and `pollLinkedAuthorization(requester: Requester, flowId: string): Promise<LinkedFlowDto>`. `LinkedFlowDto` is a strict shared discriminated DTO: pending with validated verification URL/code/expiry, authorized with a grant ID, or failed with a sanitized reason; never tokens. Consume profile configuration through injected registration descriptors, not connector internals.
+**Interfaces:** Identity adds `beginLinkedAuthorization(requester: Requester, sessionId: string, input: { profileId: string; purpose: 'repository' | 'copilot'; connectionId?: string }): Promise<LinkedFlowDto>`, `pollLinkedAuthorization(requester: Requester, flowId: string): Promise<LinkedFlowDto>` and `cancelLinkedAuthorization(requester: Requester, flowId: string): LinkedFlowDto`. `LinkedFlowDto` is a strict shared discriminated DTO: pending with validated verification URL/code/expiry, authorized with a grant ID, or failed with a sanitized reason; never tokens. Consume current public profile descriptors through composition, not connector internals. Identity owns durable intents and vault cleanup; grant persistence confirms an intent in the same application transaction. Connector routes and portal exposure belong to later tasks.
 
-- [ ] Add `links corporate subject without creating portal session`, `separates same-host App registrations` and `refreshes device-origin grants on the configured host`:
+- [x] Add `links corporate subject without creating portal session`, `separates same-host App registrations` and `refreshes device-origin grants on the configured host`:
   `expect(portalOwnerAfter).toEqual(portalOwnerBefore)`; `expect(newPortalSessions).toHaveLength(0)`; `expect(tokenRequestUrl.host).toBe(expectedHost)`; `expect(refreshBody.has('client_secret')).toBe(false)`.
-- [ ] Run `npm test -- src/server/slices/identity src/server/slices/settings/authorization.test.ts src/server/core/composition/management-runtime.test.ts`; expect the new linked-host cases to fail.
-- [ ] Key registrations by profile, purpose and immutable registration fingerprint; keep bootstrap portal behavior unchanged. Extend the registration flow discriminator for device/native PKCE without enabling secretless GitHub browser exchange. Validate `/user` identity and actual App/repository permissions. Remove touched EMU username heuristics; do not require a customer-owned App universally. Reuse refresh single-flight keyed by the full grant binding.
-- [ ] Rerun tests and `npm run check`; verify cancellation, expiry, SSO/policy refusals, account-mismatch renewal and device-origin refresh proof cases.
-- [ ] Commit: `feat: authorize linked enterprise GitHub profiles`.
+- [x] Run `npm test -- src/server/slices/identity src/server/slices/settings/authorization.test.ts src/server/core/composition/management-runtime.test.ts`; expect the new linked-host cases to fail.
+- [x] Key registrations by profile, purpose and immutable registration fingerprint; keep bootstrap portal behavior unchanged. Keep native PKCE's discriminator and implementation together in Task 6; do not enable secretless GitHub browser exchange. Validate `/user` identity and actual App/repository permissions. Remove touched EMU username heuristics; do not require a customer-owned App universally. Reuse refresh single-flight keyed by the full grant binding.
+- [x] Rerun tests and `npm run check`; verify cancellation, expiry, SSO/policy refusals, account-mismatch renewal and device-origin refresh proof cases.
+- [x] Commit: `feat: authorize linked enterprise GitHub profiles`.
 
 ## Task 5: Add Entra device grants and bounded claims handling
 
@@ -208,7 +208,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 10: Preserve native work items across partial and overlapping discovery
 
-**Files:** Create repositories `native-work-items.ts`/`native-work-items.test.ts`; modify `sync.ts`/`sync.test.ts`, `cursors.ts`, repository/issue shared schemas and constants. Append `20261217100200-repositories-native-work-item-discovery.sql` (v49), registry/tests/allowlist.
+**Files:** Create repositories `native-work-items.ts`/`native-work-items.test.ts`; modify `sync.ts`/`sync.test.ts`, `cursors.ts`, repository/issue shared schemas and constants. Append `20261217100300-repositories-native-work-item-discovery.sql` (v51), registry/tests/allowlist. v49 is linked authorization; v50 is reserved for the concurrent Classic Git run-history migration. Check the live registry before each append.
 
 **Interfaces:** Repository sync consumes `DiscoveryBatch<IssueRow>`. Produce `upsertNativeWorkItem(ref: NativeWorkItemRef, row: IssueRow): void` and `recordDiscoveryMembership(connectionId: string, ref: NativeWorkItemRef, coverage: DiscoveryCoverage): void` through the repository module. Add coverage to source/snapshot DTOs; cursors bind query version, scope and observation window.
 
@@ -221,7 +221,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 11: Implement native work-item writes with uncertain-outcome reconciliation
 
-**Files:** Create connector `azure-devops/writes.ts`/tests and `shared-github/writes.ts`/tests; modify issues `{mutations,types,updates-store,module,options}.ts`, existing routes tests and shared issue schemas. Append `20261217100300-issues-connector-effects.sql` (v50), registry/tests/allowlist.
+**Files:** Create connector `azure-devops/writes.ts`/tests and `shared-github/writes.ts`/tests; modify issues `{mutations,types,updates-store,module,options}.ts`, existing routes tests and shared issue schemas. Append `20261217100400-issues-connector-effects.sql` (v52), registry/tests/allowlist.
 
 **Interfaces:** `ConnectorWritesPort` produces `mutateWorkItem(command: WorkItemCommand): Promise<WorkItemMutationResult>` and `reconcileWorkItem(effect: WorkItemEffect): Promise<Reconciliation<WorkItemMutationResult>>`. Define `WorkItemCommand` as create/update/comment/close discriminated cases with request marker; update/close include native ref and expected revision. Create includes title/body/type/Area/Iteration/required field values; reuse existing change DTOs for supported edits. `WorkItemMutationResult` contains native ref, resulting revision and provider reference. `WorkItemEffect` is the immutable persisted command/actor context, without credentials.
 
@@ -247,7 +247,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 13: Separate artifact policy from GitHub storage without weakening signatures
 
-**Files:** Move artifact GitHub `git-data-client.ts`/`commit-writer.ts` protocol implementation into connector `shared-github/artifacts.ts` and focused helpers; create artifact `service.ts`/`service.test.ts`; modify artifact `module.ts`, current GitHub lifecycle/provenance/reconciler/types and tests. Append `20261217100400-artifacts-provenance-context.sql` (v51), registry/tests/allowlist.
+**Files:** Move artifact GitHub `git-data-client.ts`/`commit-writer.ts` protocol implementation into connector `shared-github/artifacts.ts` and focused helpers; create artifact `service.ts`/`service.test.ts`; modify artifact `module.ts`, current GitHub lifecycle/provenance/reconciler/types and tests. Append `20261217100500-artifacts-provenance-context.sql` (v53), registry/tests/allowlist.
 
 **Interfaces:** `ArtifactGitPort` produces `readRef(ref: string): Promise<string | null>`, `readTree(sha: string): Promise<readonly ArtifactTreeEntry[]>`, `readBlob(sha: string, maxBytes: number): Promise<Uint8Array>`, `commit(input: ArtifactCommitInput): Promise<ArtifactCommitResult>` and `provenance(sha: string): Promise<ArtifactProvenance>`. Commit input has ref, nullable expected head, message and bounded file entries; result has commit/blob SHAs. Provenance is verified/unknown/invalid with immutable actor fingerprint, parent/commit membership evidence and completeness; artifact policy, not the DTO label alone, decides trust.
 
@@ -286,7 +286,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 16: Version snapshots and preserve cross-device authority
 
-**Files:** Modify shared artifacts `{manifest,branch-metadata,schemas}.ts`/tests; runs `{snapshot-codec,snapshot-hydrator}.ts`/tests; artifact metadata-sync service/tests. Append `20261217100500-runs-connector-bindings.sql` (v52), registry/tests/allowlist.
+**Files:** Modify shared artifacts `{manifest,branch-metadata,schemas}.ts`/tests; runs `{snapshot-codec,snapshot-hydrator}.ts`/tests; artifact metadata-sync service/tests. Append `20261217100600-runs-connector-bindings.sql` (v54), registry/tests/allowlist.
 
 **Interfaces:** Add explicit v2 execution-bearing run/work-item metadata formats with `authorityFingerprint` and native target identity; retain v1 readers for proven legacy dotcom records. Keep manifest v1/v2 formats unless their own contract changes; new ADO provider values and v2 execution documents must be rejected by old readers, never partially interpreted. Run store gains immutable binding/native target fields while retaining legacy requester fields until old readers are retired.
 
@@ -299,7 +299,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 17: Extend artifact-backed scheduled jobs to connectors
 
-**Files:** Modify jobs `{module,types,sync,draft-publisher}.ts`/tests, `scheduler/`, `runtimes/{factory-managed,github-managed}.ts`/tests and shared job YAML schemas/tests. Append `20261217100600-jobs-authorization-bindings.sql` (v53), registry/tests/allowlist.
+**Files:** Modify jobs `{module,types,sync,draft-publisher}.ts`/tests, `scheduler/`, `runtimes/{factory-managed,github-managed}.ts`/tests and shared job YAML schemas/tests. Append `20261217100700-jobs-authorization-bindings.sql` (v55), registry/tests/allowlist.
 
 **Interfaces:** Jobs consume the connector reads/writes and provider-neutral artifact module. Persist pinned `AuthorizationBinding` references locally and portable authority in execution-bearing branch formats. Keep current runtime/output policy values and slot-claim interface.
 

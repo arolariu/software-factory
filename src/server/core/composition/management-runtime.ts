@@ -15,7 +15,7 @@ import { createMcpGateway, type McpGateway } from '../../slices/mcp-gateway/modu
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
 import { createPluginsModule } from '../../slices/plugins/module.js';
 import { defaultRepositoryAutoSyncPolicy } from '../../slices/repositories/module.js';
-import { createLocalSelections } from '../../slices/repo-connectors/module.js';
+import { createGitHubAuthorizationProfileSource, createLocalSelections } from '../../slices/repo-connectors/module.js';
 import {
   createRunnersModule,
   parseAdvertiseAddresses,
@@ -91,6 +91,8 @@ export function openManagementRuntime(
           },
         ]
       : [],
+    undefined,
+    createGitHubAuthorizationProfileSource(db),
   );
   const owner = setup.owner();
   if (owner && !registry.bound(owner.host, 'portal', owner.registrationId)) {

@@ -37,6 +37,7 @@ export const REQUIRED_SCHEMA_TABLES = [
   'byoc_leases', 'byoc_questions', 'byoc_tool_audit',
   'local_git_selections', 'local_git_bindings', 'local_git_operations',
   'identity_grant_bindings', 'connector_profiles', 'repo_connector_bindings',
+  'identity_linked_flows',
 ] as const;
 
 /** Ordered list of required indexes verified by `hasCurrentSchema`. */
@@ -61,4 +62,5 @@ export const REQUIRED_SCHEMA_INDEXES = [
   'byoc_leases_active_by_runner', 'byoc_leases_by_run', 'byoc_questions_open_by_run', 'byoc_tool_audit_by_run',
   'local_git_prepared',
   'connector_profiles_by_owner', 'repo_connector_bindings_by_profile',
+  'identity_linked_flows_pending',
 ] as const;

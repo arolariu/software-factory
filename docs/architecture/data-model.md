@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v48`**) and registered SQL are the source of truth for columns, constraints and
+**`v49`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -18,6 +18,7 @@ directly.
 | [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims`, `runner_copilot_grants` |
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
 | [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
+| [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
 | [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
 | [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
 | [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
@@ -43,6 +44,14 @@ profile generation, grant, principal and native repository for each connection g
 plus optional Azure Boards scope/defaults. Replacement does not overwrite that history.
 Foreign keys do not cascade away historical authority. SQL alone creates no inferred
 authorization: identity can backfill only proven public-device GitHub.com grants.
+
+Migration v49 adds identity-owned linked authorization intents. Each pins the original
+owner/session, profile generation, App registration and purpose. Confirmation and grant
+persistence share one application transaction. Device codes and checkpointed tokens
+are vault values, never application columns. Superseded and terminal vault references
+remain tracked until deletion succeeds; reconstruction retries cleanup. Poll reservations,
+expiry and terminal receipt retention are bounded. The table deliberately has no
+cascading session foreign key that could orphan its vault references on logout.
 
 The legacy `task_controls` table remains part of the schema. The portal does not
 queue new answer or stop commands there, but [task outcome recording](../../src/server/slices/tasks/store/outcomes.ts)

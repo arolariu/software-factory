@@ -116,6 +116,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261217210000-repo-connectors-local-git.sql
 !src/server/core/persistence/migrations/20261217100000-identity-grant-bindings.sql
 !src/server/core/persistence/migrations/20261217100100-repo-connectors-profiles-bindings.sql
+!src/server/core/persistence/migrations/20261217100200-identity-linked-authorization.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -240,6 +241,8 @@ src/server/slices/identity/**
 !src/server/slices/identity/github-hosts.ts
 !src/server/slices/identity/grant-bindings.test.ts
 !src/server/slices/identity/grant-bindings.ts
+!src/server/slices/identity/linked-authorization.test.ts
+!src/server/slices/identity/linked-authorization.ts
 !src/server/slices/identity/module.test.ts
 !src/server/slices/identity/module.ts
 !src/server/slices/identity/local-connections.ts

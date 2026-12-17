@@ -62,8 +62,14 @@ keeps generation-checked profile versions and immutable connection authorization
 [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) pin the
 registration and principal, with automatic backfill limited to proven public-device
 GitHub.com grants. Legacy Azure grants lack validated Entra object mapping and do not
-become connector bindings. These remain foundations, not registered enterprise
-authorization flows; managed setup still registers GitHub.com only. See
+become connector bindings. Identity's [linked-device operations](../../src/server/slices/identity/linked-authorization.ts)
+authorize a selected GitHub profile without changing the portal owner, pin device
+requests and refresh to its host/App, and verify the immutable principal. Durable
+intents fence cancellation, expiry, logout and profile changes; device codes and
+tokens stay in the vault. Composition supplies current public profile descriptors.
+These operations are not yet exposed through connector routes or the portal;
+Entra authorization and required live proofs remain outstanding. Managed bootstrap
+still registers GitHub.com only. See
 [ADR 0033](../adr/0033-enterprise-repository-connectors.md).
 
 Connecting can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)

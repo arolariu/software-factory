@@ -5,7 +5,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import { ProfileInputSchema, type ProfileInput } from '../../../shared/slices/repo-connectors/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { IdentityModule } from '../identity/module.js';
-import type { IdentityRepositoryContext } from '../identity/types.js';
+import type { GitHubAuthorizationProfile, IdentityRepositoryContext } from '../identity/types.js';
 import type {
   AuthorizationBinding, BindConnectionInput, ConnectionMetadata, ConnectorProfile, ConnectorRegistration,
 } from './types.js';
@@ -18,6 +18,16 @@ interface ProfilesStoreOptions {
 
 interface BindingRow extends AuthorizationBinding, ConnectionMetadata {
   profileGeneration: number;
+}
+
+export function createGitHubAuthorizationProfileSource(db: SQLite.Database) {
+  const select = db.prepare<[], GitHubAuthorizationProfile>(`
+    SELECT id,user_id AS ownerId,generation,hostname,client_id AS clientId
+    FROM connector_profiles p WHERE kind IN ('github','github_enterprise') AND retired=0
+      AND generation=(SELECT max(generation) FROM connector_profiles WHERE id=p.id)
+    ORDER BY id
+  `);
+  return () => select.all();
 }
 
 export function createProfilesStore({ db, identity, now = Date.now }: ProfilesStoreOptions) {

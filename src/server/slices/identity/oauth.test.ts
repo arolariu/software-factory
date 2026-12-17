@@ -15,6 +15,16 @@ const basic = { registration, callback, code: 'authorization-code', verifier: 'v
 const token = { access_token: 'ghu_delegated_fixture', token_type: 'BEARER', expires_in: 100, refresh_token: 'refresh-one' };
 const tokens = { accessToken: 'ghu_delegated_fixture', refreshToken: 'refresh-one', expiresAt: 101_000 };
 
+it('does not promote a generic OAuth device token into repository App authority', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json({ id: 42, login: 'fixture' }),
+  );
+  await expect(createOAuthTransport(fetcher).verifyIdentity(
+    registration, { ...tokens, accessToken: 'gho_repository_fixture' }, null,
+  )).rejects.toThrow('PROVIDER_ERROR');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it('redeems only through the selected GHE.com app and verifies the exact repository using a delegated token', async () => {
   const fetcher = vi.fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json(token))
@@ -54,7 +64,9 @@ it('does not treat publicly readable GitHub repo metadata as proof of app instal
     .mockResolvedValueOnce(Response.json({ id: 234, name: 'Repo', owner: { id: 41, login: 'Org' } }))
     .mockResolvedValueOnce(Response.json({ installations: [{ id: 990, account: { id: 99 } }] }));
   const target = registry.repository('https://tenant.ghe.com/org/repo', 'github').target;
-  await expect(createOAuthTransport(fetcher).redeem({ ...basic, target })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(createOAuthTransport(fetcher).redeem({ ...basic, target })).rejects.toMatchObject({
+    code: 'ACCESS_DENIED', reasonCode: 'GITHUB_APP_INSTALLATION_ACCESS_REQUIRED',
+  });
 });
 
 it('redeems Azure DevOps delegated authorization for the configured Entra tenant and Git project', async () => {
@@ -162,7 +174,9 @@ it('denies an installation without the permissions needed by the repository gran
     .mockResolvedValueOnce(Response.json({ id: 234, name: 'Repo', owner: { id: 41, login: 'Org' } }))
     .mockResolvedValueOnce(Response.json({ installations: [{ id: 901, account: { id: 41 }, permissions: { metadata: 'read' } }] }));
   const target = registry.repository('https://tenant.ghe.com/org/repo', 'github').target;
-  await expect(createOAuthTransport(fetcher).redeem({ ...basic, target })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(createOAuthTransport(fetcher).redeem({ ...basic, target })).rejects.toMatchObject({
+    code: 'ACCESS_DENIED', reasonCode: 'GITHUB_APP_PERMISSIONS_REQUIRED',
+  });
 });
 
 it.each([{ id: 'invalid id', login: 'user' }, { id: 0, login: 'user' }, { id: 1, login: '' }])(
@@ -188,7 +202,9 @@ it('rejects malformed GitHub repository names, missing installation repo access,
       id: 901, account: { id: 41 }, permissions: { issues: 'read', pull_requests: 'write' },
     }] }))
     .mockResolvedValueOnce(Response.json({ repositories: [{ id: 999 }] }));
-  await expect(createOAuthTransport(notInInstallation).redeem({ ...basic, target })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(createOAuthTransport(notInInstallation).redeem({ ...basic, target })).rejects.toMatchObject({
+    code: 'ACCESS_DENIED', reasonCode: 'GITHUB_APP_REPOSITORY_ACCESS_REQUIRED',
+  });
 
   const { secret: _omitted, ...secretless } = registration;
   await expect(createOAuthTransport(vi.fn<typeof fetch>()).redeem({ ...basic, registration: secretless }))

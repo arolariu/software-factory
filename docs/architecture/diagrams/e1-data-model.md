@@ -8,6 +8,8 @@ erDiagram
   users ||--o{ repo_connections : owns
   repositories ||--o{ repo_connections : identifies
   users ||--o{ connector_profiles : configures
+  users ||--o{ identity_linked_flows : starts
+  delegated_grants |o--o{ identity_linked_flows : confirms
   delegated_grants ||--o| identity_grant_bindings : pins
   repo_connections ||--o{ repo_connector_bindings : authorizes
   connector_profiles ||--o{ repo_connector_bindings : versions
@@ -33,11 +35,13 @@ erDiagram
   runs ||--o{ byoc_tool_audit : audits
 ```
 
-This is a subset of `factory.sqlite` (schema `v48`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v49`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
 Hosted connector bindings retain profile and connection generations; replacing a
 profile or grant does not transfer historical work to its replacement.
+Linked intents pin the original session and profile generation without a cascading
+session foreign key; their device codes and checkpointed tokens remain in the vault.
 The [data model](../data-model.md) lists the other tables, branch namespaces and
 backup requirements. [Registered migrations](../../../src/server/core/persistence/migrations.ts)
 define constraints; [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)

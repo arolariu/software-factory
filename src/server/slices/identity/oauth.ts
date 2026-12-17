@@ -45,12 +45,29 @@ export interface Redemption {
   target: RepoTarget | null;
 }
 
+type AuthorizationDenialReason =
+  | 'ACCESS_DENIED'
+  | 'GITHUB_SSO_REQUIRED'
+  | 'PROVIDER_POLICY_OR_ACCESS_DENIED'
+  | 'GITHUB_APP_INSTALLATION_ACCESS_REQUIRED'
+  | 'GITHUB_APP_PERMISSIONS_REQUIRED'
+  | 'GITHUB_APP_REPOSITORY_ACCESS_REQUIRED';
+
+export class AuthorizationDenied extends ApiFailure {
+  readonly reasonCode: AuthorizationDenialReason;
+
+  constructor(reasonCode: AuthorizationDenialReason) {
+    super('ACCESS_DENIED');
+    this.reasonCode = reasonCode;
+  }
+}
+
 /** Raised when an authenticated provider account lacks installation/repository access to the target repo. */
-export class RepositoryAuthorizationDenied extends ApiFailure {
+export class RepositoryAuthorizationDenied extends AuthorizationDenied {
   readonly subject: string;
 
-  constructor(subject: string) {
-    super('ACCESS_DENIED');
+  constructor(subject: string, reasonCode: AuthorizationDenialReason = 'ACCESS_DENIED') {
+    super(reasonCode);
     this.subject = subject;
   }
 }
@@ -119,6 +136,10 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
     }
     const limited = rateLimitFailure(response);
     if (limited) throw limited;
+    if (response.status === 403 && !isToken) {
+      throw new AuthorizationDenied(response.headers.get('x-github-sso')?.split(';', 1)[0]?.trim() === 'required'
+        ? 'GITHUB_SSO_REQUIRED' : 'PROVIDER_POLICY_OR_ACCESS_DENIED');
+    }
     if (response.status === 401 || response.status === 403) {
       throw new ApiFailure(isToken ? 'PROVIDER_ERROR' : 'ACCESS_DENIED');
     }
@@ -230,7 +251,7 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
       headers,
       (value) => subject(record(record(value)['account'])['id']) === ownerId,
     );
-    if (installation === undefined) throw new ApiFailure('ACCESS_DENIED');
+    if (installation === undefined) throw new AuthorizationDenied('GITHUB_APP_INSTALLATION_ACCESS_REQUIRED');
     const installationRecord = record(installation);
     const installedPermissions = record(installationRecord['permissions']);
     if (
@@ -240,7 +261,7 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
           installedPermissions[permission] === 'write',
       )
     ) {
-      throw new ApiFailure('ACCESS_DENIED');
+      throw new AuthorizationDenied('GITHUB_APP_PERMISSIONS_REQUIRED');
     }
     const installationId = subject(installationRecord['id']);
     const accessible = await findInPages(
@@ -250,7 +271,7 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
       headers,
       (value) => subject(record(value)['id']) === repoId,
     );
-    if (accessible === undefined) throw new ApiFailure('ACCESS_DENIED');
+    if (accessible === undefined) throw new AuthorizationDenied('GITHUB_APP_REPOSITORY_ACCESS_REQUIRED');
     return {
       id: repoId,
       scope: ownerId,
@@ -292,6 +313,13 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
     tokens: Tokens,
     target: RepoTarget | null,
   ): Promise<VerifiedAuthorization> {
+    if (
+      registration.provider === 'github' &&
+      !tokens.accessToken.startsWith('ghu_') &&
+      !(registration.purpose === 'copilot' && tokens.accessToken.startsWith('gho_'))
+    ) {
+      throw new ApiFailure('PROVIDER_ERROR');
+    }
     const headers = bearerHeaders(tokens.accessToken);
     const person = await request(registration.profileUrl, { headers });
     const label =
@@ -307,7 +335,7 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
           error instanceof ApiFailure &&
           (error.code === 'ACCESS_DENIED' || error.code === 'NOT_FOUND')
         ) {
-          throw new RepositoryAuthorizationDenied(account);
+          throw new RepositoryAuthorizationDenied(account, error instanceof AuthorizationDenied ? error.reasonCode : 'ACCESS_DENIED');
         }
         throw error;
       }));
