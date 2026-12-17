@@ -595,8 +595,7 @@ it('guards dirty issue edits before a palette scope change but never delays acce
   const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other', repositoryUrl: 'https://github.com/contoso/other' };
   let items = [...connections, other];
   const access = Promise.withResolvers<Response>();
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-  vi.stubGlobal('confirm', confirm);
+  const keep = page.getByRole('button', { name: 'Keep editing' });
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return Response.json({ items });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
@@ -619,13 +618,14 @@ it('guards dirty issue edits before a palette scope change but never delays acce
     await edit.click();
     await title.fill('Keep these edits');
     await select('contoso/catalog-api');
-    expect(confirm).not.toHaveBeenCalled();
+    await expect.element(keep).not.toBeInTheDocument();
     await select('contoso/other');
-    expect(confirm).toHaveBeenCalledOnce();
+    await keep.click();
     expect(location.search).toBe('?repo=r1');
     expect(sessionStorage.getItem('factory.scope')).toBe('r1');
     await expect.element(title).toHaveValue('Keep these edits');
     await select('contoso/other');
+    await page.getByRole('button', { name: 'Discard changes' }).click();
     await expect.poll(() => location.search).toBe('?repo=r2');
     await expect.element(title).not.toBeInTheDocument();
     await edit.click();
@@ -633,7 +633,7 @@ it('guards dirty issue edits before a palette scope change but never delays acce
     items = connections;
     access.resolve(Response.json({ items }));
     await expect.element(title).not.toBeInTheDocument();
-    expect(confirm).toHaveBeenCalledTimes(2);
+    await expect.element(keep).not.toBeInTheDocument();
   } finally {
     history.replaceState(null, '', old);
     sessionStorage.removeItem('factory.scope');
@@ -644,8 +644,6 @@ it('lets the owner keep a dirty issue edit on Back, then explicitly leave', asyn
   const old = location.href;
   history.replaceState(null, '', '/information');
   history.pushState(null, '', '/issues?repo=r1');
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-  vi.stubGlobal('confirm', confirm);
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [sampleIssue], nextCursor: null });
@@ -661,9 +659,10 @@ it('lets the owner keep a dirty issue edit on Back, then explicitly leave', asyn
     const title = page.getByRole('dialog').getByLabelText('Title', { exact: true });
     await title.fill('Keep these edits');
     history.back();
-    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    await page.getByRole('button', { name: 'Keep editing' }).click();
     await expect.element(title).toHaveValue('Keep these edits');
     history.back();
+    await page.getByRole('button', { name: 'Discard changes' }).click();
     await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
     await expect.element(title).not.toBeInTheDocument();
     history.forward();
@@ -671,7 +670,7 @@ it('lets the owner keep a dirty issue edit on Back, then explicitly leave', asyn
     await expect.element(title).toHaveValue(sampleIssue.title);
     history.back();
     await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
-    expect(confirm).toHaveBeenCalledTimes(2);
+    await expect.element(page.getByRole('button', { name: 'Keep editing' })).not.toBeInTheDocument();
   } finally {
     history.replaceState(null, '', old);
     sessionStorage.removeItem('factory.scope');

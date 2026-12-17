@@ -69,15 +69,15 @@
   );
   const lifecycleStep = $derived(activeLifecycleStep(summarizeMcpFleet(servers)));
 
-  function openImport() {
-    if (inspector && !inspector.allowClose()) return;
+  async function openImport() {
+    if (inspector && !await inspector.allowClose()) return;
     selected = undefined;
     createTransport = undefined;
     panel = 'import';
   }
 
-  function openCreate(transport?: CreateServer['transport']) {
-    if (inspector && !inspector.allowClose()) return;
+  async function openCreate(transport?: CreateServer['transport']) {
+    if (inspector && !await inspector.allowClose()) return;
     selected = undefined;
     createTransport = transport;
     panel = 'create';
@@ -234,7 +234,7 @@
     {#snippet actions()}
       {#if !panel}
         {#if selected}
-          <button type="button" onclick={() => { if (!inspector || inspector.allowClose()) back(); }}>Setup guide</button>
+          <button type="button" onclick={async () => { if (!inspector || await inspector.allowClose()) back(); }}>Setup guide</button>
         {/if}
         <button type="button" disabled={busy} onclick={openImport}>Import JSON…</button>
         <button class="primary" type="button" disabled={busy} onclick={() => openCreate()}>New server</button>
@@ -355,9 +355,11 @@
       <section class="sheet server-rail" aria-label="Server index">
         <div class="pane-head">
           <span class="pane-title" data-numeric>{`Servers (${servers.length}${nextCursor ? '+' : ''})`}</span>
-          <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={(event) => {
-            if (inspector && !inspector.allowClose()) { event.currentTarget.checked = archived; return; }
-            archived = event.currentTarget.checked;
+          <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={async (event) => {
+            const next = event.currentTarget.checked;
+            event.currentTarget.checked = archived;
+            if (inspector && !await inspector.allowClose()) return;
+            archived = next;
             selected = undefined;
             void perform(() => load());
           }} /> Archived</label>
@@ -372,7 +374,7 @@
                   type="button"
                   class="server-name"
                   aria-pressed={selected === server.id}
-                  onclick={() => { if (server.id !== selected && (!inspector || inspector.allowClose())) selected = server.id; }}
+                  onclick={async () => { if (server.id !== selected && (!inspector || await inspector.allowClose())) selected = server.id; }}
                 >{server.name}</button>
                 {#if server.transport === 'builtin'}
                   <span class="chip">built-in</span>

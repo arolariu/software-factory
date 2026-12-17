@@ -393,7 +393,7 @@ export function runTracedIssueCreate(input: {
   launch: RunLaunchInput | undefined;
   shouldStart: boolean;
   signal: AbortSignal;
-  onCreateFailed: () => void;
+  onCreateFailed: (error: unknown) => void;
   onCreated: (created: IssueCreatedDto, ctx: Context) => Promise<void>;
 }): Promise<void> {
   const {
@@ -428,7 +428,7 @@ export function runTracedIssueCreate(input: {
       }
       created = await postCreateIssue(connectionId, payload, signal, ctx);
     } catch (error) {
-      onCreateFailed();
+      onCreateFailed(error);
       throw error;
     }
     await onCreated(created, ctx);

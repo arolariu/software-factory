@@ -1304,6 +1304,15 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await expect.element(pill).toBeVisible();
   await expect.element(rail().getByRole('link', { name: /Plugins.*2\+ needing secret/ })).toBeVisible();
   await expect.element(pill).toHaveAttribute('data-decision', 'true');
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.poll(() => document.title).toBe('(2) Overview · Software Factory');
+  const badge = 'link[rel=icon][href^="data:image/svg+xml"]';
+  expect(document.head.querySelector(badge)).not.toBeNull();
+  hidden.mockRestore();
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.poll(() => document.title).toBe('Overview · Software Factory');
+  expect(document.head.querySelector(badge)).toBeNull();
   const creditsLink = page.getByRole('link', { name: '≥ 46.2 AI credits this week', exact: true });
   const tooltipText = 'Estimated ≈ $0.46 USD (1 AI credit = $0.01)';
   await expect.element(creditsLink).toBeVisible();

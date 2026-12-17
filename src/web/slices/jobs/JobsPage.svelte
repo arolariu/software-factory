@@ -180,13 +180,16 @@
     return true;
   }
 
-  function leaveNewJob() {
-    if (creating && newJobEdited && !window.confirm('Discard the new job?')) return false;
+  async function leaveNewJob() {
+    if (creating && newJobEdited && !await shell.confirm?.({
+      title: 'Discard the new job?', message: `The unsaved instructions and schedule for ${newJob.name || 'this job'} will be lost.`,
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard job',
+    })) return false;
     creating = false; return true;
   }
-  const chooseRegister = (next: RailMode) => { if (next !== railMode && leaveNewJob()) railMode = next; };
-  function selectJob(key: string) {
-    if (!leaveNewJob()) return;
+  const chooseRegister = async (next: RailMode) => { if (next !== railMode && await leaveNewJob()) railMode = next; };
+  async function selectJob(key: string) {
+    if (!await leaveNewJob()) return;
     railMode = 'jobs'; selectedJobKey = key; studioTab = 'instructions'; statusNotice = ''; errorNotice = '';
   }
 

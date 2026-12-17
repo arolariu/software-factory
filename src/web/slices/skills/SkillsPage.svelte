@@ -172,11 +172,14 @@
   }
 
   function canSwitch() {
-    return !creating || window.confirm('Discard the new skill and switch views?');
+    return !creating || shell.confirm?.({
+      title: 'Discard the new skill?', message: 'Switching views will discard this unsaved skill and its files.',
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard skill',
+    });
   }
 
-  function selectSkill(id: string) {
-    if (!canSwitch()) return;
+  async function selectSkill(id: string) {
+    if (!await canSwitch()) return;
     creating = false;
     selected = id;
   }
@@ -236,9 +239,11 @@
           <button type="button" class="pill-filter" class:active={originFilter === 'owner'} aria-pressed={originFilter === 'owner'}
             onclick={() => (originFilter = 'owner')}>{`Custom (${store.owner})`}</button>
         </div>
-        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={(event) => {
-          if (!canSwitch()) { event.currentTarget.checked = archived; return; }
-          archived = event.currentTarget.checked;
+        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={async (event) => {
+          const next = event.currentTarget.checked;
+          event.currentTarget.checked = archived;
+          if (!await canSwitch()) return;
+          archived = next;
           selected = undefined;
           creating = false;
           void perform(() => load());

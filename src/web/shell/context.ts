@@ -1,6 +1,7 @@
 import { getContext, setContext } from 'svelte';
 import type { ToastInput, ToastNotification } from './feedback/toasts.svelte.js';
 import type { ConfirmRequest } from './feedback/confirm.svelte.js';
+import type { ShellPulse } from './shell-pulse.svelte.js';
 import type { Freshness } from './layout/freshness.js';
 
 function draftStore(canUse: () => boolean) {
@@ -59,6 +60,8 @@ export function createDrafts(canUse = () => true) {
 export interface ShellPorts {
   /** Ephemeral draft and queue-position cache retired on sign-out or connection loss. */
   readonly drafts: ReturnType<typeof createDrafts>;
+  /** Current owner attention from the shared summary read. */
+  readonly pulse?: ShellPulse;
   /** Registers an unsaved-work predicate checked before route transitions; returns an unregister callback. */
   guardLeave?(unsafe: () => boolean | string): () => void;
   /** Ask before abandoning local changes or performing a destructive action. */

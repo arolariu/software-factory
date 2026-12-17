@@ -552,9 +552,9 @@ it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync,
 it('protects instructions typed before a new job has a name, including when switching the register', async () => {
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
   let unsafe: () => boolean | string = () => false;
-  const context = shellContext({ guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
+  const confirm = vi.fn().mockResolvedValue(false);
+  const context = shellContext({ confirm, guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
   app = mount(JobsPage, { target, context });
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   await page.getByRole('button', { name: 'New job', exact: true }).click();
   const instructions = page.getByLabelText(/Session instructions \(Markdown/);
   await instructions.fill('Pending instructions');
@@ -564,7 +564,8 @@ it('protects instructions typed before a new job has a name, including when swit
   await expect.element(instructions).toHaveValue('Pending instructions');
   await page.getByRole('button', { name: /pr-digest/ }).click();
   await expect.element(instructions).toHaveValue('Pending instructions');
-  confirm.mockReturnValue(true);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  confirm.mockResolvedValue(true);
   await templates.click();
   await expect.element(templates).toHaveAttribute('aria-selected', 'true');
   expect(unsafe()).toBe(false);

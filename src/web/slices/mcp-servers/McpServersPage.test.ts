@@ -1101,31 +1101,35 @@ it('asks before the server register, import or setup guide replaces an unsaved s
   });
   const root = mountServers();
   await open(root, 'docs');
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  try {
+  const keep = page.getByRole('button', { name: 'Keep editing' });
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     const command = page.getByLabelText('Command');
     await command.fill('local-docs');
     await page.getByRole('button', { name: 'sentry', exact: true }).click();
+    await keep.click();
     await expect.element(command).toHaveValue('local-docs');
     await page.getByRole('button', { name: 'Import JSON…' }).click();
+    await keep.click();
     await page.getByRole('button', { name: 'New server' }).click();
+    await keep.click();
     await page.getByLabelText('Archived').click();
+    await keep.click();
     await expect.element(page.getByLabelText('Archived')).not.toBeChecked();
     const setup = page.getByRole('button', { name: 'Setup guide' });
     await setup.click();
+    await keep.click();
     await expect.element(command).toHaveValue('local-docs');
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
-    confirm.mockReturnValue(true);
     await setup.click();
+    await page.getByRole('button', { name: 'Discard changes' }).click();
     await expect.element(page.getByRole('button', { name: 'Add HTTPS server' })).toBeVisible();
     await expect.element(command).not.toBeInTheDocument();
     await open(root, 'docs');
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
-    await open(root, 'sentry');
+    await page.getByRole('button', { name: 'sentry', exact: true }).click();
+    await page.getByRole('button', { name: 'Discard changes' }).click();
     await expect.element(command).not.toBeInTheDocument();
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
-  } finally { confirm.mockRestore(); }
 });
 
 it('updates the telemetry ribbon and keeps the server index beside the detail inspector', async () => {

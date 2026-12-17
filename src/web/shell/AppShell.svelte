@@ -9,11 +9,10 @@
   import type { SkillPage } from '../../shared/slices/skills/schemas.js';
   import ActiveSessionsPage from '../slices/tasks/ActiveSessionsPage.svelte';
   import OverviewPage from '../slices/overview/OverviewPage.svelte';
-  import { formatCreditsCompact, type RunsOverview } from '../slices/runs/control-room-client.js';
+  import { formatCreditsCompact, isRunTerminal } from '../slices/runs/control-room-client.js';
   import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
-    RUNNERS_POLL_MS,
     SCOPE_STORAGE_KEY,
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
@@ -41,11 +40,12 @@
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
   import Tooltip from './ui/Tooltip.svelte';
-  import { tooltip } from './ui/tooltip.svelte.js';
-  import PopoverCard from './ui/PopoverCard.svelte';
+  import { createShellPulse } from './shell-pulse.svelte.js';
+  import ShellActivity from './layout/ShellActivity.svelte';
+  import ShellBanners from './layout/ShellBanners.svelte';
+  import ErrorBoundary from './ui/ErrorBoundary.svelte';
   import { createKeyReader, shortcutLabel } from './ui/keys.js';
   import { shortcuts } from './ui/preferences.svelte.js';
-  import { formatAiCreditsUsdEstimate } from './ui/units.js';
   import '../portal.css';
 
   const confirmation = createConfirmController();
@@ -54,6 +54,7 @@
     detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
   }));
   const toasts = createToastQueue();
+  const pulse = createShellPulse(isRunTerminal);
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
@@ -80,6 +81,9 @@
   let me = $state<MeDto | null>(null);
   let drafts = createDrafts(() => !!me);
   function retireDrafts() {
+    pulse.clearSession();
+    toasts.dispose();
+    confirmation.resolve(false);
     drafts.retire();
     drafts = createDrafts(() => !!me);
     workspaceVersion++;
@@ -89,6 +93,8 @@
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
     if (!lost?.length) return;
+    pulse.recordOverview({});
+    pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
         route.page === 'run-detail' || route.page === 'jobs' ||
@@ -99,10 +105,8 @@
   let copilot = $state<CopilotAccountsDto | null>(null);
   let credits = $state<CopilotCredits | null>(null);
   let creditsLoading = $state(false);
-  let runsSummary = $state<RunsOverview['summary'] | null>(null);
-  let runsUnchecked = $state(0);
+  const runsSummary = $derived(pulse.summary);
   let catalogs = $state<Partial<Record<RailId, RailBadge>>>({});
-  let runnersOnline = $state<number | null>(null);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
@@ -137,26 +141,15 @@
     const next = { ...catalogs };
     if (runsSummary && runsSummary.needsYouRuns > 0) {
       next.runs = {
-        text: `${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
+        text: `${pulse.unchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
         label: 'needing you',
         tone: runsSummary.needsYouHasDecision ? 'decision' : 'action',
       };
     } else if (runsSummary && runsSummary.runsInFlight > 0) {
       next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
     }
-    if (runnersOnline !== null && runnersOnline > 0) next.runners = { text: String(runnersOnline), tone: 'muted' };
+    if (pulse.runnersOnline) next.runners = { text: String(pulse.runnersOnline), tone: 'muted' };
     return next;
-  });
-  const weeklyCreditsLabel = $derived.by(() => {
-    if (!runsSummary) return null;
-    const { measured, unmeasuredSessions } = runsSummary.credits;
-    if (measured === null && unmeasuredSessions === 0) return null;
-    return `${formatCreditsCompact(runsSummary.credits)} AI credits this week`;
-  });
-  const weeklyCreditsEstimate = $derived.by(() => {
-    const estimate = formatAiCreditsUsdEstimate(runsSummary?.credits.measured);
-    if (estimate === null) return null;
-    return `Estimated ≈ ${estimate} USD (1 AI credit = ${formatAiCreditsUsdEstimate(1)})`;
   });
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
@@ -168,59 +161,12 @@
   const shellController = new AbortController();
   let sessionController = new AbortController();
   let stopAccessChecks: (() => void) | null = null;
-  let runnersTimer: ReturnType<typeof setInterval> | null = null;
   const creditLoads = requestVersion();
 
-  function stopRunnersPoll() {
-    if (runnersTimer !== null) {
-      clearInterval(runnersTimer);
-      runnersTimer = null;
-    }
-  }
-
-  function startRunnersPoll() {
-    if (runnersTimer !== null || shellController.signal.aborted) return;
-    runnersTimer = setInterval(() => {
-      if (!document.hidden) loadRunnersCount();
-    }, RUNNERS_POLL_MS);
-  }
-
-  function loadRunnersCount() {
-    const { signal } = sessionController;
-    tracedFetch('/api/runners', { signal })
-      .then(async (response) => {
-        if (signal.aborted) return;
-        if (response.status === 401) {
-          runnersOnline = null;
-          stopRunnersPoll();
-          return;
-        }
-        if (!response.ok) return;
-        const body = await response.json() as { runners?: { online?: boolean }[] };
-        if (!signal.aborted && Array.isArray(body?.runners)) {
-          runnersOnline = body.runners.filter((runner) => runner.online === true).length;
-        }
-      })
-      .catch(() => {});
-  }
-
-  function loadRunsSummary() {
-    const { signal } = sessionController;
-    tracedFetch('/api/runs?range=7d', { signal })
-      .then(async (response) => {
-        if (!response.ok || signal.aborted) return;
-        const body = await response.json() as Partial<RunsOverview>;
-        if (!signal.aborted && body.summary) {
-          runsSummary = body.summary;
-          runsUnchecked = Array.isArray(body.unchecked) ? body.unchecked.length : 0;
-        }
-      })
-      .catch(() => {});
-  }
-
   function loadShellSummary() {
-    if (connections && connections.length > 0) loadRunsSummary();
-    loadRunnersCount();
+    if (connections?.length) void pulse.loadSummary(sessionController.signal);
+    else pulse.recordOverview({});
+    void pulse.loadRunners(sessionController.signal);
   }
 
   async function loadCredits(accounts: CopilotAccountsDto) {
@@ -304,10 +250,7 @@
           if (!signal.aborted && response.status === 401) {
             if (connections) retireDrafts();
             connections = null;
-            runsSummary = null;
-            runsUnchecked = 0;
-            runnersOnline = null;
-            stopRunnersPoll();
+            pulse.clearSession();
             stopAccessChecks?.();
             stopAccessChecks = null;
           }
@@ -317,12 +260,10 @@
         if (!Array.isArray(items) || signal.aborted) return;
         retireLostConnections(items);
         connections = items;
-        startRunnersPoll();
+        pulse.startRunners(signal);
+        loadShellSummary();
         if (items.length > 0) {
-          loadShellSummary();
           for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
-        } else {
-          loadRunnersCount();
         }
         stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
       })
@@ -330,6 +271,7 @@
   }
 
   provideShell({
+    pulse,
     get drafts() { return drafts; },
     guardLeave: navigation.guardLeave,
     locationChanged: navigation.sync,
@@ -409,12 +351,8 @@
       creditLoads.next();
       credits = null;
       creditsLoading = false;
-      runsSummary = null;
-      runsUnchecked = 0;
       sessionController.abort();
       catalogs = {};
-      runnersOnline = null;
-      stopRunnersPoll();
       stopAccessChecks?.();
       stopAccessChecks = null;
       navigation.go('/settings', { remount: false });
@@ -542,7 +480,14 @@
   });
 
   $effect(() => {
-    document.title = `${route.title} · Software Factory`;
+    const count = pulse.backgroundAttention;
+    document.title = `${count ? `(${pulse.unchecked ? '≥' : ''}${count}) ` : ''}${route.title} · Software Factory`;
+    if (!count) return;
+    const icon = document.createElement('link');
+    icon.rel = 'icon';
+    icon.href = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#413a9d" d="M2 9 16 1l14 8-14 8zM2 12l6 3.5V28l-6-3.5zM10 17l6 3.5V31l-6-3.5zM18 19l12-7v6l-12 7z"/><circle cx="25" cy="24" r="7" fill="#c27a1a"/></svg>')}`;
+    document.head.append(icon);
+    return () => icon.remove();
   });
 
   // A navigation closes the narrow-window rail; recording the scope on the current entry isn't one.
@@ -558,6 +503,7 @@
 
   $effect(() => {
     if (shownKey !== undefined && shownKey !== pageKey) {
+      pulse.dismissAuthRescue();
       scrollTo(0, 0);
       main.focus({ preventScroll: true });
       scopeOpen = false;
@@ -585,15 +531,21 @@
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
     tracedFetch('/api/build', { signal: shellController.signal })
-      .then(async (response) => { if (response.ok && !shellController.signal.aborted) build = await response.json(); })
-      .catch(() => {});
+      .then(async (response) => {
+        if (!response.ok) return;
+        const loaded: BuildDto = await response.json();
+        if (shellController.signal.aborted) return;
+        build = loaded;
+        pulse.recordInitialBuild(loaded.revision);
+      })
+      .catch(() => { if (!shellController.signal.aborted) void pulse.checkHealth(); });
     loadSession();
     const summaryTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && connections && connections.length > 0) loadRunsSummary();
+      if (document.visibilityState === 'visible' && connections?.length) void pulse.loadSummary(sessionController.signal);
     }, SUMMARY_POLL_MS);
     return () => {
       clearInterval(summaryTimer);
-      stopRunnersPoll();
+      pulse.dispose();
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;
@@ -627,27 +579,9 @@
     {/snippet}
     {#snippet end()}
       <Freshness {freshness} />
-      {#if runsSummary && runsSummary.needsYouRuns > 0}
-        <button type="button" class="needs-pill" data-decision={runsSummary.needsYouHasDecision ? 'true' : 'false'}
-          data-numeric onclick={openNeedsYou}>
-          {`${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns} ${runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}`}
-        </button>
-      {/if}
-      {#if weeklyCreditsLabel}
-        <div class="credits-wrap">
-          <a class="credits-pill" href={hrefs.insights} data-numeric
-            {@attach tooltip(weeklyCreditsEstimate)}>{weeklyCreditsLabel}</a>
-          {#if runsSummary}
-            <PopoverCard label="Weekly credit details" iconOnly>
-              <strong>{weeklyCreditsLabel}</strong>
-              {#if weeklyCreditsEstimate}<span>{weeklyCreditsEstimate}</span>{/if}
-              {#if runsSummary.credits.unmeasuredSessions}
-                <span>Unmeasured sessions: {runsSummary.credits.unmeasuredSessions}</span>
-              {/if}
-              <a href={hrefs.insights}>Open Insights</a>
-            </PopoverCard>
-          {/if}
-        </div>
+      {#if runsSummary}
+        <ShellActivity summary={runsSummary} unchecked={pulse.unchecked} insights={hrefs.insights}
+          creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits this week`} onAttention={openNeedsYou} />
       {/if}
       <AccountMenu {me} {copilot} onSignOut={signOut} />
     {/snippet}
@@ -656,6 +590,7 @@
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
+    <ShellBanners {pulse} refresh={loadSession} reload={async () => { if (await navigation.confirmLeave()) location.reload(); }} />
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -663,6 +598,7 @@
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>
     {/if}
     {#key pageKey}
+      <ErrorBoundary label={route.title}>
       {#if route.page === 'overview'}
         <OverviewPage connectionsCount={connections?.length ?? null} copilotCount={copilot?.items.length ?? null} />
       {:else if route.page === 'runs'}
@@ -698,6 +634,7 @@
       {:else}
         <PlaceholderPage {hrefs} />
       {/if}
+      </ErrorBoundary>
     {/key}
   </main>
   <ToastHost {toasts} />
@@ -733,37 +670,6 @@
     color: var(--muted);
     font: var(--text-label)/1.2 var(--mono);
   }
-  .needs-pill {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--target);
-    padding: 0 var(--space-3);
-    border: 1px solid var(--stroke);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--ink);
-    font-size: var(--text-label);
-    font-weight: 650;
-    white-space: nowrap;
-  }
-  .needs-pill:hover { background: var(--quiet); }
-  .needs-pill[data-decision='true'] {
-    border-color: transparent;
-    background: var(--amber-fill);
-    color: var(--amber-ink);
-  }
-  .needs-pill[data-decision='true']:hover {
-    background: color-mix(in srgb, var(--amber-fill) 82%, var(--amber-mark) 18%);
-  }
-  .credits-pill {
-    color: var(--muted);
-    font-size: var(--text-label);
-    font-weight: 600;
-    text-decoration: none;
-    white-space: nowrap;
-  }
-  .credits-pill:hover { color: var(--link); text-decoration: underline; }
-  .credits-wrap { display: inline-flex; align-items: center; color: var(--muted); min-inline-size: 0; }
   @media (max-width: 1240px) {
     .palette-trigger kbd { display: none; }
     .palette-trigger { inline-size: min(16vw, 175px); }
@@ -775,6 +681,5 @@
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; padding: var(--space-3); }
-    .credits-pill { white-space: normal; }
   }
 </style>

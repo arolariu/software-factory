@@ -48,7 +48,10 @@
 
   const unsaved = () => !!editing || !!secretValue;
   export function allowClose() {
-    return !unsaved() || window.confirm('Discard unsaved changes to this MCP server?');
+    return !unsaved() || shell.confirm?.({
+      title: 'Discard MCP server changes?', message: `Unsaved changes to ${detail?.server.name ?? 'this server'} will be lost.`,
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
+    });
   }
 
   function explain(error: unknown, sentences: Readonly<Record<string, string>> = MCP_DETAIL_PROBLEMS): Explanation {
@@ -219,7 +222,7 @@
 <div class="detail-workbench" class:editing-mode={editing !== undefined}>
   <section class="sheet server-main" aria-labelledby="server-heading">
     <div class="server-head">
-      <button type="button" class="quiet-action" onclick={() => { if (allowClose()) onback(); }}>Back to MCP servers</button>
+      <button type="button" class="quiet-action" onclick={async () => { if (await allowClose()) onback(); }}>Back to MCP servers</button>
       <div class="title">
         <h2 class="sheet-title" id="server-heading">{detail?.server.name ?? 'MCP server'}</h2>
         {#if detail}

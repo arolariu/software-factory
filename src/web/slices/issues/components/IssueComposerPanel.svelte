@@ -4,7 +4,8 @@
   import type { DraftIssueFieldDto, IssueCreatedDto } from '../../../../shared/slices/issues/schemas.js';
   import { classifyDraftFailure, draftFailureMessage } from '../../../../shared/slices/issues/draft.js';
   import type { RunLaunch as RunLaunchInput } from '../../runs/api.js';
-  import { problemCode } from '../../../shell/http/client.js';
+  import { accessProblem, problemCode } from '../../../shell/http/client.js';
+  import { useShell } from '../../../shell/context.js';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import CustomRunDialog from '../../runs/components/CustomRunDialog.svelte';
   import type { Connection } from '../../workbench/scope-sync.js';
@@ -42,6 +43,7 @@
     ) => Promise<void>;
   } = $props();
 
+  const shell = useShell();
   let labelOptions = $state<string[] | null>(null);
   let labelOptionsError = $state(false);
   let labelOptionsLoading = $state(false);
@@ -114,6 +116,7 @@
 
   /** Resets transient composer UI banners, undo buffers, and preview toggles when restoring or discarding a draft. */
   export function resetTransientState(): void {
+    shell.pulse?.dismissAuthRescue();
     clearAiRequest();
     previousDraft = null; previousFields = {}; aiNote = ''; composer.createError = '';
     attachmentError = ''; attachmentStatus = ''; customRunOpen = false; bodyPreview = false;
@@ -276,11 +279,18 @@
           attachmentReceiptIds: referencedReceipts.map((r) => r.id),
         }),
         launch, shouldStart, signal: lifetime,
-        onCreateFailed: () => {
+        onCreateFailed: (error) => {
+          if (signedOut || lifetime.aborted) return;
+          if (accessProblem(error) === 'AUTH_REQUIRED' || error instanceof TypeError) {
+            shell.pulse?.reportAuthWriteBlocked(`${title}\n\n${composer.body}`);
+            composer.createError = 'Creation was not confirmed. Check the repository before publishing again.';
+            return;
+          }
           composer.createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
         },
         onCreated: async (created, ctx) => {
           if (signedOut || lifetime.aborted) return;
+          shell.pulse?.dismissAuthRescue();
           composer.prompt = ''; composer.title = ''; composer.body = ''; composer.receipts = [];
           composer.batch = crypto.randomUUID(); composer.connectionId = ''; composer.labels = [];
           previousDraft = null; previousFields = {}; aiNote = ''; bodyPreview = false; composer.creating = false;

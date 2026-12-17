@@ -828,6 +828,8 @@ src/web/shell/**
 !src/web/shell/AppShell.test.ts
 !src/web/shell/constants.ts
 !src/web/shell/context.ts
+!src/web/shell/shell-pulse.svelte.ts
+!src/web/shell/shell-pulse.test.ts
 !src/web/shell/feedback/
 src/web/shell/feedback/**
 !src/web/shell/feedback/CommandPalette.svelte
@@ -867,6 +869,8 @@ src/web/shell/layout/**
 !src/web/shell/layout/RailCredits.test.ts
 !src/web/shell/layout/ScopePicker.svelte
 !src/web/shell/layout/ScopePicker.test.ts
+!src/web/shell/layout/ShellBanners.svelte
+!src/web/shell/layout/ShellActivity.svelte
 !src/web/shell/layout/SignedOutPanel.svelte
 !src/web/shell/layout/TopBar.svelte
 !src/web/shell/routing/
