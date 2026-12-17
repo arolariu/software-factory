@@ -27,6 +27,7 @@ elif [[ "${FACTORY_USE_DIST:-}" == "1" || ! -d "$root/src/server" ]]; then
   use_dist=true
 fi
 
+node_args=(--input-type=module)
 if [[ "$use_dist" == "true" ]]; then
   if [[ ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/workspace/workspace.js" || \
         ! -f "$root/dist/server/slices/runs/runtimes/factory-managed/git-exec.js" || \
@@ -44,12 +45,11 @@ if [[ "$use_dist" == "true" ]]; then
   fi
   mode_dir="dist"
   mode_ext=".js"
-  node_import_args=()
 else
   mode_dir="src"
   mode_ext=".ts"
   ts_loader_url="$("$node_bin" --input-type=commonjs -e 'const { resolve } = require("node:path"); const { pathToFileURL } = require("node:url"); process.stdout.write(pathToFileURL(resolve("scripts/ts-loader.mjs")).href);')"
-  node_import_args=(--import "$ts_loader_url")
+  node_args+=(--import "$ts_loader_url")
 fi
 
 scratch="$(mktemp -d "$root/.prove-factory-managed.XXXXXX")"
@@ -63,7 +63,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"$node_bin" "${node_import_args[@]}" --input-type=module - "$scratch_name" "$mode_dir" "$mode_ext" <<'EOF'
+"$node_bin" "${node_args[@]}" - "$scratch_name" "$mode_dir" "$mode_ext" <<'EOF'
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';

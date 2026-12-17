@@ -148,13 +148,13 @@ const isMain =
     }
   })();
 
-if (isMain) {
+async function main() {
   let tasks;
   try {
     tasks = parseTaskSpecs(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(2);
+    return 2;
   }
   const controller = new AbortController();
   let signalExitCode = 0;
@@ -171,5 +171,7 @@ if (isMain) {
   const { exitCode } = await runParallelTasks(tasks, { signal: controller.signal });
   process.off('SIGINT', onSigInt);
   process.off('SIGTERM', onSigTerm);
-  process.exit(signalExitCode || exitCode);
+  return signalExitCode || exitCode;
 }
+
+if (isMain) process.exitCode = await main();
