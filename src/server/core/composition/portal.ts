@@ -28,10 +28,11 @@ import {
 } from '../../slices/issues/module.js';
 import { createJobsModule } from '../../slices/jobs/module.js';
 import { createPullRequestsModule } from '../../slices/pull-requests/module.js';
+import { createLocalGitConnector, type createLocalSelections } from '../../slices/repo-connectors/module.js';
+import type { BoundRepositoryAccess } from '../../slices/repositories/types.js';
 import {
   createRepositoriesModule,
   defaultRepositoryAutoSyncPolicy,
-  type RepositoryAccess,
   type RepositoryAutoSyncPolicy,
 } from '../../slices/repositories/module.js';
 import {
@@ -107,7 +108,7 @@ export function openIdentityPortal(
  */
 export function createConfiguredPortal(
   db: SQLite.Database,
-  setup: ReturnType<typeof parseIdentityConfig>,
+  setup: ReturnType<typeof parseIdentityConfig> & { localSelections?: ReturnType<typeof createLocalSelections> },
   vault: CredentialVault,
   cursorKey: Buffer,
   fetcher: typeof fetch = fetch,
@@ -122,8 +123,21 @@ export function createConfiguredPortal(
   const { request } = workerContext;
   const transport = createOAuthTransport(request);
   const identity = createIdentity({ db, vault, ...setup, ...transport });
+  const localGit = setup.localSelections && createLocalGitConnector(db, setup.localSelections);
+  const resolveRepository = (id: string, requester: Requester) =>
+    localGit?.resolve(id, requester) ?? identity.repositoryContext(id, requester);
+  const listRepositories = (requester: Requester) => ({
+    items: [...identity.connections(requester).items, ...(localGit?.list(requester) ?? [])],
+  });
+  const repositoryAccess = (id: string, requester: Requester) =>
+    localGit?.resolve(id, requester) ? 'valid' as const : identity.readGrant(id, requester);
 
-  async function verifyConnection(connection: RepositoryAccess, requester: Requester) {
+  async function verifyConnection(connection: BoundRepositoryAccess, requester: Requester) {
+    if (connection.grantId === null) {
+      if (!localGit) throw new ApiFailure('ACCESS_DENIED');
+      await localGit.verify(connection.id, requester);
+      return;
+    }
     const host = connection.provider === 'github' ? connection.target.host : 'azure-devops';
     const registration = setup.registry.registration(host, 'repository');
     const tokens = await identity.readTokens(connection.grantId, requester);
@@ -237,7 +251,7 @@ export function createConfiguredPortal(
     cursorKey,
     fetcher: request,
     automaticSync,
-    listIdentityConnections: identity.connections,
+    listIdentityConnections: listRepositories,
     readArtifactBranches: (requester) =>
       new Map(
         artifactBranches.listForUser(requester.id).map((record) => [
@@ -249,8 +263,8 @@ export function createConfiguredPortal(
         ]),
       ),
     access: {
-      resolve: identity.repositoryContext,
-      readGrant: identity.readGrant,
+      resolve: resolveRepository,
+      readGrant: repositoryAccess,
       checkedAt: identity.accessCheckedAt,
       deny: identity.markConnectionDenied,
       recordVerification: identity.markConnectionVerified,
@@ -262,6 +276,10 @@ export function createConfiguredPortal(
       hasBranch: (requester, connectionId) =>
         artifactBranches.getForUser(connectionId, requester.id) !== undefined,
       async inspect(requester, connectionId) {
+        if (localGit?.resolve(connectionId, requester)) {
+          await localGit.verify(connectionId, requester);
+          return;
+        }
         await metadataSync.refreshConnection(requester, connectionId);
       },
       async ensure(requester, connectionId) {
@@ -570,6 +588,11 @@ export function createConfiguredPortal(
   return {
     portal,
     identity,
+    localGit,
+    disconnectRepository(connectionId: string, requester: Requester) {
+      if (localGit?.resolve(connectionId, requester)) return localGit.disconnect(connectionId, requester);
+      identity.disconnectRepository(connectionId, requester);
+    },
     transport,
     initializeArtifactBranch: workers.initializeArtifactBranch,
     metadataSync,

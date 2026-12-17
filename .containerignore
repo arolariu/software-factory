@@ -237,6 +237,7 @@ src/server/slices/identity/**
 !src/server/slices/identity/github-hosts.ts
 !src/server/slices/identity/module.test.ts
 !src/server/slices/identity/module.ts
+!src/server/slices/identity/local-connections.ts
 !src/server/slices/identity/oauth.test.ts
 !src/server/slices/identity/oauth.ts
 !src/server/slices/identity/records.ts
@@ -357,6 +358,8 @@ src/server/slices/pull-requests/**
 src/server/slices/repo-connectors/**
 !src/server/slices/repo-connectors/local-git/
 src/server/slices/repo-connectors/local-git/**
+!src/server/slices/repo-connectors/local-git/connector.ts
+!src/server/slices/repo-connectors/local-git/connector.test.ts
 !src/server/slices/repo-connectors/local-git/git.ts
 !src/server/slices/repo-connectors/local-git/fixtures.ts
 !src/server/slices/repo-connectors/local-git/refs.ts

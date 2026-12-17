@@ -21,3 +21,14 @@ export const LocalInspection = strictObject({
 export type LocalSelectionsDto = Static<typeof LocalSelections>;
 export type InspectLocalDto = Static<typeof InspectLocal>;
 export type LocalInspectionDto = Static<typeof LocalInspection>;
+export const LocalConnect = strictObject({
+  requestId: id,
+  selectionId: id,
+  connectionId: Type.Optional(id),
+  targetBranch: branch,
+  expectedTargetSha: sha,
+  expectedArtifactHead: nullable(sha),
+  confirmed: Type.Literal(true),
+});
+export const LocalConnectionResult = strictObject({ connectionId: id });
+export type LocalConnectDto = Static<typeof LocalConnect>;

@@ -120,7 +120,7 @@ async function prepareCommit(repo: GitRoot, old: string | null, entries: readonl
 }
 
 /** A SQLite intent and a conditional Git ref update form one replayable local tracker operation. */
-export function createTracker(db: SQLite.Database, target: LocalTarget) {
+export function createTracker(db: SQLite.Database, target: LocalTarget, onConfirmed?: (head: string) => void) {
   const store = createLocalGitStore(db);
   const { ownerId, repositoryId, generation, artifactBranch, connectionId } = target;
   const readHead = () => branchHead(target, artifactBranch);
@@ -161,7 +161,10 @@ export function createTracker(db: SQLite.Database, target: LocalTarget) {
         await commitRefs(target, [{ ref: artifactBranch, expected: current, next: op.intendedHead }, ...result.refs]);
         if (await readHead() !== op.intendedHead) throw new ApiFailure('LOCAL_GIT_DRIFT');
       }
-      store.confirm(op);
+      db.transaction(() => {
+        store.confirm(op);
+        onConfirmed?.(op.intendedHead);
+      }).immediate();
     }
     return { head: op.intendedHead, value: result.value };
   }

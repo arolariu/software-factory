@@ -27,7 +27,7 @@ import type {
   IssueRow,
   IssueUpdatesPort,
   PullRequestRow,
-  RepositoryAccess,
+  BoundRepositoryAccess as RepositoryAccess,
   RepositoryAccessPorts,
   RepositoryAutoSyncPolicy,
   RepositoryProvider,

@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { createLocalSelections } from './local-git/selection.js';
+import { createLocalGitConnector } from './local-git/connector.js';
 import { registerLocalGitRoutes } from './routes.js';
 
 it('inspects only live owner selections, never client paths or a substituted directory', async () => {
@@ -32,10 +33,11 @@ it('inspects only live owner selections, never client paths or a substituted dir
     const guards = createSessionGuards({
       origin, resolveRequester: () => ({ id: 'owner' }), verifyCsrf: (_, value) => value === 'guard',
     });
-    registerLocalGitRoutes(app, { guards, selections, assertOwner: () => {}, native: false });
+    registerLocalGitRoutes(app, { guards, localGit: createLocalGitConnector(db, selections), assertOwner: () => {}, native: false });
     const post = (body: object, url = '/api/connectors/local/inspect') =>
       app.inject({ method: 'POST', url, payload: body, headers });
     expect((await post({ directory: dir })).statusCode).toBe(400);
+    expect((await post({ confirmed: false }, '/api/connectors/local/connect')).statusCode).toBe(400);
     expect((await post({ directory: dir }, '/api/connectors/local/selected')).statusCode).toBe(404);
     const selectionId = await selections.stageLocalSelection('owner', dir);
     expect(selections.list('other')).toEqual([]);

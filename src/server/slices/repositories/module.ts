@@ -7,7 +7,7 @@ import type {
   OperationDto,
 } from '../../../shared/slices/repositories/schemas.js';
 import type { MetadataStore } from '../artifacts/module.js';
-import type { IdentityConnectionSummary } from '../identity/types.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import { createAccessChecks, recentCheck, type AccessCheckPorts } from './access-checks.js';
 import { createRepositoryProvider } from './adapters.js';
 import { numeric } from './client.js';
@@ -95,7 +95,7 @@ export interface RepositoriesModuleOptions {
   readonly now?: (() => number) | undefined;
   readonly automaticSync?: RepositoryAutoSyncPolicy | undefined;
   readonly documentationDeadlineMs?: number | undefined;
-  listIdentityConnections(requester: Requester): { items: IdentityConnectionSummary[] };
+  listIdentityConnections(requester: Requester): ConnectionsDto;
   readArtifactBranches(requester: Requester): ReadonlyMap<string, ArtifactBranchStatus | null>;
   readonly access: RepositoryAccessPorts & {
     checkedAt(id: string, requester: Requester): number | null;
@@ -158,6 +158,7 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
     provider:
       options.provider ??
       (async (connection, requester) => {
+        if (connection.grantId === null) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
         const accessToken = await options.readAccessToken(connection.grantId, requester);
         return createRepositoryProvider(connection, accessToken, fetcher);
       }),

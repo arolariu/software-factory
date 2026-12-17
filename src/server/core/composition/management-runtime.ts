@@ -182,7 +182,7 @@ export function openManagementRuntime(
     const configured = githubClientId
       ? createConfiguredPortal(
           db,
-          { origin, registry },
+          { origin, registry, localSelections: createLocalSelections(db, dataDir) },
           vault,
           cursorKey,
           fetchWhileOpen,
@@ -310,13 +310,13 @@ export function openManagementRuntime(
       setup,
       authorization,
       portal: configured?.portal,
-      localSelections: configured && createLocalSelections(db, dataDir),
+      localGit: configured?.localGit,
       settings,
       stores,
       generateSkill,
       generateAgent,
       byoc,
-      disconnectRepository: configured?.identity.disconnectRepository,
+      disconnectRepository: configured?.disconnectRepository,
       syncConnection,
       initializeArtifactBranch: configured?.initializeArtifactBranch,
       start() {

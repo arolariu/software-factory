@@ -56,9 +56,10 @@ export function registerManagementRoutes(
   if (management.stores) {
     const { assertOwner, skills, agents, servers, plugins, loadouts, listTools } =
       management.stores;
-    if (management.localSelections) {
+    if (management.localGit) {
       registerLocalGitRoutes(app, {
-        guards, assertOwner, selections: management.localSelections, native: management.nativeSetup === true,
+        guards, assertOwner, localGit: management.localGit, native: management.nativeSetup === true,
+        syncConnection: management.syncConnection,
       });
     }
     registerSkillRoutes(app, {

@@ -2,19 +2,21 @@ import type { FastifyInstance } from 'fastify';
 import Type from 'typebox';
 import { EmptySchema, id, strictObject } from '../../../shared/core/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
-import { InspectLocal, LocalInspection, LocalSelections } from '../../../shared/slices/repo-connectors/local-git.js';
+import { InspectLocal, LocalConnect, LocalConnectionResult, LocalInspection, LocalSelections } from '../../../shared/slices/repo-connectors/local-git.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
-import type { createLocalSelections } from './local-git/selection.js';
+import type { LocalGitConnector } from './local-git/connector.js';
 
 export function registerLocalGitRoutes(app: FastifyInstance, options: {
   guards: HttpSessionGuards;
   assertOwner(requester: Requester): void;
-  selections: ReturnType<typeof createLocalSelections>;
+  localGit: LocalGitConnector;
+  syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
   native: boolean;
 }) {
-  const { guards, selections, native, assertOwner } = options;
+  const { guards, localGit, native, assertOwner } = options;
+  const { selections } = localGit;
   const { route, sendJson } = createRouteRegistrar(app);
   route('GET', '/api/connectors/local/selections', {}, async (req, reply) => {
     const { requester } = await guards.requireRead(req);
@@ -26,6 +28,13 @@ export function registerLocalGitRoutes(app: FastifyInstance, options: {
     assertOwner(requester);
     const { preview } = await selections.resolve(requester.id, req.body);
     return sendJson(reply, 200, LocalInspection, preview);
+  });
+  route('POST', '/api/connectors/local/connect', { body: LocalConnect }, async (req, reply) => {
+    const { requester } = await guards.requireWrite(req);
+    assertOwner(requester);
+    const connected = await localGit.connectLocal(requester, req.body);
+    options.syncConnection?.(requester, connected.connectionId);
+    return sendJson(reply, 200, LocalConnectionResult, connected);
   });
   if (!native) return;
   route('POST', '/api/connectors/local/pick', { body: EmptySchema }, async (req, reply) => {
