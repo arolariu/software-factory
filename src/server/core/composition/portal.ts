@@ -166,6 +166,7 @@ export function createConfiguredPortal(
 
   const artifactsModule = createArtifactsModule({
     db,
+    mediaFor: (owner, id) => localGit?.resolve(id, owner) ? localGit.media : undefined,
     instance: factoryInstance,
     resolveConnection: identity.repositoryContext,
     resolveOwnerAlias: identity.resolveOwnerAlias,
@@ -423,6 +424,7 @@ export function createConfiguredPortal(
     fetcher: request,
     identity: { ...identity, repositoryContext: resolveRepository, readGrant: repositoryAccess },
     localItems: (id, owner) => localGit?.resolve(id, owner) ? localGit.workItems(id, owner) : undefined,
+    localDocumentation: localGit?.documentation,
     repositories: {
       issues: repositories.issues,
       issue: repositories.issue,

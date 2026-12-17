@@ -373,8 +373,13 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/repository.test.ts
 !src/server/slices/repo-connectors/local-git/repository.ts
 !src/server/slices/repo-connectors/local-git/selection.ts
+!src/server/slices/repo-connectors/local-git/source.ts
+!src/server/slices/repo-connectors/local-git/media.ts
+!src/server/slices/repo-connectors/local-git/source.test.ts
 !src/server/slices/repo-connectors/local-git/store.test.ts
 !src/server/slices/repo-connectors/local-git/store.ts
+!src/server/slices/repo-connectors/local-git/work-items.ts
+!src/server/slices/repo-connectors/local-git/work-items.test.ts
 !src/server/slices/repo-connectors/module.ts
 !src/server/slices/repo-connectors/profiles-store.test.ts
 !src/server/slices/repo-connectors/profiles-store.ts
@@ -382,8 +387,6 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/routes.ts
 !src/server/slices/repo-connectors/routes.test.ts
 !src/server/slices/repositories/
-!src/server/slices/repo-connectors/local-git/work-items.ts
-!src/server/slices/repo-connectors/local-git/work-items.test.ts
 src/server/slices/repositories/**
 !src/server/slices/repositories/access-checks.test.ts
 !src/server/slices/repositories/access-checks.ts

@@ -12,6 +12,10 @@ import { createAccessChecks, recentCheck, type AccessCheckPorts } from './access
 import { createRepositoryProvider } from './adapters.js';
 import { numeric } from './client.js';
 import { PORTAL_DOC_DEADLINE_MS } from './constants.js';
+export {
+  DOC_MAX_DEPTH, DOC_MAX_EXCERPT_CHARACTERS, DOC_MAX_FILE_BYTES, DOC_MAX_FILES, DOC_MAX_TOTAL_BYTES,
+  DOC_MAX_TREE_ENTRIES, DOC_HEADING_MAX_LENGTH,
+} from './constants.js';
 import { createCursorCodec, type CursorCodec } from './cursors.js';
 import {
   createGitHubDocumentation,

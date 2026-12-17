@@ -4,6 +4,7 @@ import type { CreateIssueDto, IssueCommentDto, IssueDetailDto, UpdateIssueDto } 
 import { ApiFailure } from '../../../core/http/problems.js';
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { validateIssueChanges } from '../../repositories/module.js';
+import { validateIssueAttachments, type ArtifactEffectStore } from '../../artifacts/module.js';
 import type { IssueEdit, IssueRow, PullRequestRow } from '../../repositories/types.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, listRecords, readRecord, type LocalTracker } from './tracker.js';
@@ -28,7 +29,7 @@ function issueEntry(item: LocalIssue) {
   return jsonEntry(issuePath(item.key), item);
 }
 
-export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, repoId: string) {
+export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, repoId: string, effects: ArtifactEffectStore) {
   async function read(head: string, key: string) {
     if (!/^[1-9]\d{0,15}$/.test(key)) throw new ApiFailure('INVALID_REQUEST');
     const { counters } = await tracker.readTracker(head);
@@ -55,6 +56,11 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
 
   async function create(input: CreateIssueDto & { requestId: string }) {
     const result = await tracker.write(`issue:${input.requestId}`, ['create', input], async (head) => {
+      validateIssueAttachments({
+        store: effects, requester: { id: binding.ownerId }, connectionId: binding.connectionId,
+        repositoryId: binding.repositoryId, target: { host: 'local', scope: binding.repositoryId, name: 'local' },
+        body: input.body, batchId: input.attachmentBatchId, receiptIds: input.attachmentReceiptIds,
+      });
       const { counters } = await tracker.readTracker(head);
       const key = String(counters.nextIssue);
       const now = new Date().toISOString();
@@ -63,11 +69,17 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
         body: neutralizeGitHubText(input.body ?? ''), labels: (input.labels ?? []).map(neutralizeGitHubText),
         createdAt: now, updatedAt: now, closedAt: null, revision: 1, nextComment: 1,
       };
-      return { value: key, entries: [
-        issueEntry(item), jsonEntry('local/counters.json', { ...counters, nextIssue: counters.nextIssue + 1 }),
-      ] };
+      const entries = [issueEntry(item), jsonEntry('local/counters.json', { ...counters, nextIssue: counters.nextIssue + 1 })];
+      if (input.attachmentBatchId && !effects.beginAttachmentBatchPublish(binding.ownerId, binding.connectionId, input.attachmentBatchId)) {
+        throw new ApiFailure('ATTACHMENT_CONFLICT');
+      }
+      return { value: key, entries };
     });
-    return row(await read(result.head, result.value));
+    const created = row(await read(result.head, result.value));
+    if (input.attachmentBatchId) {
+      effects.completeAttachmentBatchPublish(binding.ownerId, binding.connectionId, input.attachmentBatchId, created.url);
+    }
+    return created;
   }
 
   async function change(key: string, requestId: string, expected: string, command:

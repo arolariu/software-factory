@@ -18,6 +18,19 @@ export function registerLocalGitRoutes(app: FastifyInstance, options: {
   const { guards, localGit, native, assertOwner } = options;
   const { selections } = localGit;
   const { route, sendJson } = createRouteRegistrar(app);
+  route('GET', '/api/connectors/local/attachments/:repo/:commit/:blob/:file', {
+    params: strictObject({
+      repo: Type.String({ pattern: '^[a-f0-9-]{36}$' }),
+      commit: Type.String({ pattern: '^[a-f0-9]{40}$' }), blob: Type.String({ pattern: '^[a-f0-9]{40}$' }),
+      file: Type.String({ pattern: '^[a-f0-9]{64}\\.(png|jpg|jpeg|gif|webp)$' }),
+    }),
+  }, async (req, reply) => {
+    const { requester } = await guards.requireRead(req);
+    assertOwner(requester);
+    const { repo, commit, blob, file } = req.params;
+    const { bytes, mime } = await localGit.image(requester, repo, commit, blob, file);
+    return reply.type(mime).header('X-Content-Type-Options', 'nosniff').header('Cross-Origin-Resource-Policy', 'same-origin').send(bytes);
+  });
   route('GET', '/api/connectors/local/selections', {}, async (req, reply) => {
     const { requester } = await guards.requireRead(req);
     assertOwner(requester);

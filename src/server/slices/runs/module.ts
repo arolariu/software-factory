@@ -36,6 +36,8 @@ import {
   classifyFrontendWorkItem,
 } from './instructions/visual-evidence-policy.js';
 import { createRunPullReads } from './pull-reads.js';
+export { fileIdFor, maxLiveFiles, previewBytes, reviewedFile } from './pull-file.js';
+export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
 import type { GitProbeResult } from './runtimes/factory-managed/git-exec.js';

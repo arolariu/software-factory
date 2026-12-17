@@ -14,6 +14,8 @@ import {
 } from './attachments/publication.js';
 import {
   createArtifactAttachmentService,
+  mediaUrl,
+  type ArtifactMediaPort,
   type ArtifactAttachmentService,
   type ArtifactAttachmentServiceOptions,
 } from './attachments/service.js';
@@ -105,6 +107,7 @@ export {
   type ArtifactAttachmentService,
   type ArtifactAttachmentServiceOptions,
   type ArtifactBranchRecord,
+  type ArtifactMediaPort,
   type ArtifactBranchStore,
   type ArtifactEffect,
   type ArtifactEffectNamespace,
@@ -160,7 +163,7 @@ export {
  * `jobs/<runId>/visual-evidence/<sha256-32>.<ext>` on the repository's artifact branch.
  */
 export function createArtifactVisualUploader(
-  artifacts: Pick<ArtifactGitHubService, 'putArtifact'>,
+  artifacts: Pick<ArtifactMediaPort, 'putArtifact'>,
 ): ArtifactVisualUploader {
   return {
     async upload({ requesterId, connectionId, runId, key, bytes, mimeType, displayName }) {
@@ -182,17 +185,14 @@ export function createArtifactVisualUploader(
       if (!effect.commitSha || !GIT_SHA_40_PATTERN.test(effect.commitSha)) {
         throw new ApiFailure('PROVIDER_ERROR');
       }
-      const { host, scope, name } = connection.target;
-      const encodedPath = effect.repositoryPath.split('/').map(encodeURIComponent).join('/');
-      return {
-        url: `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/raw/${effect.commitSha}/${encodedPath}`,
-      };
+      return { url: mediaUrl(effect, connection) };
     },
   };
 }
 
 /** Configuration dependencies required to construct {@link createArtifactsModule}. */
 export interface ArtifactsModuleOptions {
+  readonly mediaFor?: (owner: Requester, id: string) => ArtifactMediaPort | undefined;
   readonly db: SQLite.Database;
   readonly instance: FactoryInstanceStore;
   resolve: ArtifactGitHubOptions['resolve'];
@@ -272,12 +272,16 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     now,
   });
 
-  const attachments = createArtifactAttachmentService({
-    artifacts: github,
-    effects,
-  });
-
-  const visualUploader = createArtifactVisualUploader(github);
+  const media = (owner: Requester, id: string) => options.mediaFor?.(owner, id) ?? github;
+  const storage: ArtifactMediaPort = {
+    putArtifact: (owner, id, input) => media(owner, id).putArtifact(owner, id, input),
+    readArtifactBlob: (owner, id, effect) => media(owner, id).readArtifactBlob(owner, id, effect),
+    recheckEffect: (owner, id, key) => media(owner, id).recheckEffect(owner, id, key),
+    abandonEffect: (owner, id, key) => media(owner, id).abandonEffect(owner, id, key),
+    abandonAttachmentBatch: (owner, id, batch) => media(owner, id).abandonAttachmentBatch(owner, id, batch),
+  };
+  const attachments = createArtifactAttachmentService({ artifacts: storage, effects });
+  const visualUploader = createArtifactVisualUploader(storage);
 
   function withPendingMetadataCount(
     connectionId: string,

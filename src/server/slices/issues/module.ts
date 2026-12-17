@@ -128,6 +128,7 @@ export {
 /** Configuration dependencies required to construct {@link createIssuesModule}. */
 export interface IssuesModuleOptions {
   readonly localItems?: ((id: string, owner: Requester) => LocalWorkItems | undefined) | undefined;
+  readonly localDocumentation?: IssueDraftCoordinatorDeps['localDocumentation'];
   readonly db: SQLite.Database;
   readonly now?: (() => number) | undefined;
   readonly fetcher?: typeof fetch | undefined;
@@ -255,6 +256,7 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
 
   const draftCoordinator = createIssueDraftCoordinator({
     identity,
+    localDocumentation: options.localDocumentation,
     repositories,
     documentation,
     issueCreateOptions,
@@ -309,7 +311,6 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
     const local = options.localItems?.(id, requester);
     if (!local) return mutations.createIssue(requester, id, input);
     if (!input.requestId) throw new ApiFailure('INVALID_REQUEST');
-    if (input.attachmentBatchId || input.attachmentReceiptIds?.length) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     const created = await local.create({ ...input, requestId: input.requestId });
     repositories.sync(requester, id);
     const { description } = await local.issue(created.key, 1, null);
