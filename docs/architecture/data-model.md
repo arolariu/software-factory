@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v45`**) and registered SQL are the source of truth for columns, constraints and
+**`v48`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -17,6 +17,8 @@ directly.
 |---|---|
 | [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims`, `runner_copilot_grants` |
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
+| [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
+| [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
 | [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
 | [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
 | [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
@@ -33,6 +35,14 @@ The vault contains `credential_entries` and `vault_marker`, not application tabl
 AES-256-GCM binds each encrypted value to its reference and purpose. The marker checks
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
+
+Migrations v47-v48 append non-secret hosted connector metadata after Classic Git v46.
+`connector_profiles` keeps immutable versions under one profile ID; an update names
+both that ID and its expected generation. `repo_connector_bindings` retains the exact
+profile generation, grant, principal and native repository for each connection generation,
+plus optional Azure Boards scope/defaults. Replacement does not overwrite that history.
+Foreign keys do not cascade away historical authority. SQL alone creates no inferred
+authorization: identity can backfill only proven public-device GitHub.com grants.
 
 The legacy `task_controls` table remains part of the schema. The portal does not
 queue new answer or stop commands there, but [task outcome recording](../../src/server/slices/tasks/store/outcomes.ts)

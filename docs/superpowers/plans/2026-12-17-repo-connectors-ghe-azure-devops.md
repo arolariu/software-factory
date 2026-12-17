@@ -22,7 +22,7 @@
 - Keep identity as the sole vault/refresh owner. Preserve GitHub signed GraphQL artifact CAS, complete provenance validation and isolated host Git pushes.
 - Provider values remain `github` and `azure_devops`; connector kinds are `github`, `github_enterprise`, `azure_devops`.
 - Use Node `24.22.3`, npm `12.2.3`, TypeScript `6.0.3` and the existing exact dependency pins. No dependency installation unless a validation command reports a missing dependency or a manifest change requires it.
-- Baseline schema is v45. Append timestamped SQL and contiguous registry versions; never edit a merged migration. Version numbers below assume this baseline; rebase/renumber only unmerged additions if the base advances.
+- Planning baseline was v45. Parallel Classic Git work registered v46; enterprise storage now appends v47-v48. Append timestamped SQL and contiguous registry versions; never edit a merged migration. Recheck the live registry before each later migration; renumber only unmerged additions if the base advances.
 - Sibling imports use `module.js`/`types.js`; no `index.ts` barrels; implementation files stay below the existing size guard. Every new/moved build input needs the explicit `.containerignore` allowlist entries.
 - Keep server/shared and UI coverage gates at 95% for each metric. Repository automation is Bash; Rust validation uses `--locked`.
 - No secrets, raw provider payloads, private code, personal data or transcripts in receipts, fixtures, logs or proof output. Use synthetic identities and minimal sanitized observations.
@@ -117,16 +117,16 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 3: Persist profiles and immutable grant bindings
 
-**Files:** Create connector `types.ts`, `profiles-store.ts`, `profiles-store.test.ts`; identity `grant-bindings.ts`, `grant-bindings.test.ts`; migrations `20261217100000-identity-grant-bindings.sql` (v46) and `20261217100100-repo-connectors-profiles-bindings.sql` (v47) under `src/server/core/persistence/migrations/`. Modify identity `module.ts`/`types.ts`, migration registry/tests and `.containerignore`.
+**Files:** Create connector `types.ts`, `profiles-store.ts`, `profiles-store.test.ts`; identity `grant-bindings.ts`, `grant-bindings.test.ts`; migrations `20261217100000-identity-grant-bindings.sql` (v47) and `20261217100100-repo-connectors-profiles-bindings.sql` (v48) under `src/server/core/persistence/migrations/`. Modify identity `module.ts`/`types.ts`, migration registry/tests and `.containerignore`.
 
-**Interfaces:** Identity produces `readGrantBinding(requester: Requester, grantId: string): GrantBinding | undefined` and `assertGrantBinding(requester: Requester, expected: GrantBinding): void`; connectors produce `saveProfile(requester: Requester, input: ProfileInput): ConnectorProfile` and `readBinding(requester: Requester, connectionId: string): AuthorizationBinding | undefined`. `ConnectorProfile` is `ProfileInput` without `expectedGeneration`, plus `id` and `generation`. Identity owns grant fields; connector rows own profile/connection fields.
+**Interfaces:** Identity produces `readGrantBinding(requester: Requester, grantId: string): GrantBinding | undefined` and `assertGrantBinding(requester: Requester, expected: GrantBinding): void`; connectors produce `saveProfile(requester: Requester, input: ProfileInput, profileId?: string): ConnectorProfile` and `readBinding(requester: Requester, connectionId: string): AuthorizationBinding | undefined`. An update names its target profile ID outside the strict input body and supplies its expected generation; Task 7 passes the route target. `ConnectorProfile` is `ProfileInput` without `expectedGeneration`, plus `id` and `generation`. Identity owns grant fields; connector rows own profile/connection fields. Legacy Azure capture remains unavailable until Task 5 validates tenant/object/native-principal mapping.
 
-- [ ] Add `backfills only proven dotcom bindings`, `does not infer legacy principal from host` and `keeps original authorization after replacement`:
+- [x] Add `backfills only proven dotcom bindings`, `does not infer legacy principal from host` and `keeps original authorization after replacement`:
   `expect(proven.connectionGeneration).toBe(original.generation)`; `expect(ambiguous).toBeUndefined()`; `expect(originalReceipt.principalId).toBe(originalPrincipalId)`.
-- [ ] Run `npm test -- src/server/core/persistence/migrations.test.ts src/server/slices/identity/grant-bindings.test.ts src/server/slices/repo-connectors/profiles-store.test.ts`; expect new assertions to fail.
-- [ ] Reuse existing identities/delegated grants; add `identity_grant_bindings`, `connector_profiles` and `repo_connector_bindings` with immutable history, owner checks and generation CAS. Store ADO project ID, Area Path and default type in connection metadata. No token column or cascade deletion of historical effects. Registry backfills must prove registration/principal/repository, not just hostname.
-- [ ] Rerun the command and `npm run check`; expect v45 upgrades, restart and vault-compensation tests to pass. Add the new registered schema objects to readiness checks.
-- [ ] Commit: `feat: persist connector profiles and immutable grant bindings`.
+- [x] Run `npm test -- src/server/core/persistence/migrations.test.ts src/server/slices/identity/grant-bindings.test.ts src/server/slices/repo-connectors/profiles-store.test.ts`; expect new assertions to fail.
+- [x] Reuse existing identities/delegated grants; add `identity_grant_bindings`, `connector_profiles` and `repo_connector_bindings` with immutable history, owner checks and generation CAS. Store ADO project ID, Area Path and default type in connection metadata. No token column or cascade deletion of historical effects. Registry backfills must prove registration/principal/repository, not just hostname.
+- [x] Rerun the command and `npm run check`; expect v45 upgrades, restart and vault-compensation tests to pass. Add the new registered schema objects to readiness checks.
+- [x] Commit: `feat: persist connector profiles and immutable grant bindings`.
 
 ## Task 4: Make linked GitHub device authorization host/profile aware
 
@@ -208,7 +208,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 10: Preserve native work items across partial and overlapping discovery
 
-**Files:** Create repositories `native-work-items.ts`/`native-work-items.test.ts`; modify `sync.ts`/`sync.test.ts`, `cursors.ts`, repository/issue shared schemas and constants. Append `20261217100200-repositories-native-work-item-discovery.sql` (v48), registry/tests/allowlist.
+**Files:** Create repositories `native-work-items.ts`/`native-work-items.test.ts`; modify `sync.ts`/`sync.test.ts`, `cursors.ts`, repository/issue shared schemas and constants. Append `20261217100200-repositories-native-work-item-discovery.sql` (v49), registry/tests/allowlist.
 
 **Interfaces:** Repository sync consumes `DiscoveryBatch<IssueRow>`. Produce `upsertNativeWorkItem(ref: NativeWorkItemRef, row: IssueRow): void` and `recordDiscoveryMembership(connectionId: string, ref: NativeWorkItemRef, coverage: DiscoveryCoverage): void` through the repository module. Add coverage to source/snapshot DTOs; cursors bind query version, scope and observation window.
 
@@ -221,7 +221,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 11: Implement native work-item writes with uncertain-outcome reconciliation
 
-**Files:** Create connector `azure-devops/writes.ts`/tests and `shared-github/writes.ts`/tests; modify issues `{mutations,types,updates-store,module,options}.ts`, existing routes tests and shared issue schemas. Append `20261217100300-issues-connector-effects.sql` (v49), registry/tests/allowlist.
+**Files:** Create connector `azure-devops/writes.ts`/tests and `shared-github/writes.ts`/tests; modify issues `{mutations,types,updates-store,module,options}.ts`, existing routes tests and shared issue schemas. Append `20261217100300-issues-connector-effects.sql` (v50), registry/tests/allowlist.
 
 **Interfaces:** `ConnectorWritesPort` produces `mutateWorkItem(command: WorkItemCommand): Promise<WorkItemMutationResult>` and `reconcileWorkItem(effect: WorkItemEffect): Promise<Reconciliation<WorkItemMutationResult>>`. Define `WorkItemCommand` as create/update/comment/close discriminated cases with request marker; update/close include native ref and expected revision. Create includes title/body/type/Area/Iteration/required field values; reuse existing change DTOs for supported edits. `WorkItemMutationResult` contains native ref, resulting revision and provider reference. `WorkItemEffect` is the immutable persisted command/actor context, without credentials.
 
@@ -247,7 +247,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 13: Separate artifact policy from GitHub storage without weakening signatures
 
-**Files:** Move artifact GitHub `git-data-client.ts`/`commit-writer.ts` protocol implementation into connector `shared-github/artifacts.ts` and focused helpers; create artifact `service.ts`/`service.test.ts`; modify artifact `module.ts`, current GitHub lifecycle/provenance/reconciler/types and tests. Append `20261217100400-artifacts-provenance-context.sql` (v50), registry/tests/allowlist.
+**Files:** Move artifact GitHub `git-data-client.ts`/`commit-writer.ts` protocol implementation into connector `shared-github/artifacts.ts` and focused helpers; create artifact `service.ts`/`service.test.ts`; modify artifact `module.ts`, current GitHub lifecycle/provenance/reconciler/types and tests. Append `20261217100400-artifacts-provenance-context.sql` (v51), registry/tests/allowlist.
 
 **Interfaces:** `ArtifactGitPort` produces `readRef(ref: string): Promise<string | null>`, `readTree(sha: string): Promise<readonly ArtifactTreeEntry[]>`, `readBlob(sha: string, maxBytes: number): Promise<Uint8Array>`, `commit(input: ArtifactCommitInput): Promise<ArtifactCommitResult>` and `provenance(sha: string): Promise<ArtifactProvenance>`. Commit input has ref, nullable expected head, message and bounded file entries; result has commit/blob SHAs. Provenance is verified/unknown/invalid with immutable actor fingerprint, parent/commit membership evidence and completeness; artifact policy, not the DTO label alone, decides trust.
 
@@ -286,7 +286,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 16: Version snapshots and preserve cross-device authority
 
-**Files:** Modify shared artifacts `{manifest,branch-metadata,schemas}.ts`/tests; runs `{snapshot-codec,snapshot-hydrator}.ts`/tests; artifact metadata-sync service/tests. Append `20261217100500-runs-connector-bindings.sql` (v51), registry/tests/allowlist.
+**Files:** Modify shared artifacts `{manifest,branch-metadata,schemas}.ts`/tests; runs `{snapshot-codec,snapshot-hydrator}.ts`/tests; artifact metadata-sync service/tests. Append `20261217100500-runs-connector-bindings.sql` (v52), registry/tests/allowlist.
 
 **Interfaces:** Add explicit v2 execution-bearing run/work-item metadata formats with `authorityFingerprint` and native target identity; retain v1 readers for proven legacy dotcom records. Keep manifest v1/v2 formats unless their own contract changes; new ADO provider values and v2 execution documents must be rejected by old readers, never partially interpreted. Run store gains immutable binding/native target fields while retaining legacy requester fields until old readers are retired.
 
@@ -299,7 +299,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 17: Extend artifact-backed scheduled jobs to connectors
 
-**Files:** Modify jobs `{module,types,sync,draft-publisher}.ts`/tests, `scheduler/`, `runtimes/{factory-managed,github-managed}.ts`/tests and shared job YAML schemas/tests. Append `20261217100600-jobs-authorization-bindings.sql` (v52), registry/tests/allowlist.
+**Files:** Modify jobs `{module,types,sync,draft-publisher}.ts`/tests, `scheduler/`, `runtimes/{factory-managed,github-managed}.ts`/tests and shared job YAML schemas/tests. Append `20261217100600-jobs-authorization-bindings.sql` (v53), registry/tests/allowlist.
 
 **Interfaces:** Jobs consume the connector reads/writes and provider-neutral artifact module. Persist pinned `AuthorizationBinding` references locally and portable authority in execution-bearing branch formats. Keep current runtime/output policy values and slot-claim interface.
 

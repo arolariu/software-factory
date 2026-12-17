@@ -12,6 +12,13 @@ import type {
 
 export type { AuthorizationIntent, AuthorizationProvider, IdentityProvider };
 
+export interface GrantBinding {
+  grantId: string;
+  registrationFingerprint: string;
+  principalId: string;
+  principalFingerprint: string;
+}
+
 /** Delegated OAuth or device-flow token bundle stored encrypted inside `credentials.sqlite`. */
 export interface Tokens {
   accessToken: string;

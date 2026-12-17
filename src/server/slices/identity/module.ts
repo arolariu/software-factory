@@ -18,6 +18,7 @@ import {
 } from './constants.js';
 import { withVaultCompensation, type CredentialVault } from './credentials.js';
 import { apiProvider, type Registry } from './github-hosts.js';
+import { createGrantBindings } from './grant-bindings.js';
 import {
   authorizationUrl,
   RepositoryAuthorizationDenied,
@@ -37,6 +38,7 @@ import {
 import { createIdentitySessionPort, createIdentityStore } from './store.js';
 import type {
   CopilotLaunchAccount,
+  GrantBinding,
   IdentityConnectionSummary,
   IdentityPort,
   IdentityProvider,
@@ -120,6 +122,8 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
   setDefaultCopilotAccount(requester: Requester, accountId: string | null): void;
   readGrant(connectionId: string, requester: Requester, at?: number): 'valid' | 'denied' | 'unverified';
   readTokens(grantId: string, requester: Requester): Promise<Tokens>;
+  readGrantBinding(requester: Requester, grantId: string): GrantBinding | undefined;
+  assertGrantBinding(requester: Requester, expected: GrantBinding): void;
   resolveOwnerAlias(requester: Requester): Promise<OwnerAliasResolution>;
   copilotLaunchAccount(requester: Requester, explicitId?: string): CopilotLaunchAccount | undefined;
   readCopilotToken(accountId: string, requester: Requester): Promise<string>;
@@ -161,6 +165,7 @@ export function createIdentity({
   now = Date.now,
 }: IdentityOptions): IdentityModule {
   const inFlight = new Map<string, Promise<Tokens>>();
+  const grantBindings = createGrantBindings({ db, registry, now });
   const store = createIdentityStore({ db, registry, now });
   const { getSession, getGrant, getConnection, bound } = store;
   const callbackUrl = (provider: AuthorizationProvider) => `${origin}/auth/${provider}/callback`;
@@ -337,6 +342,9 @@ export function createIdentity({
           grant.registration_binding,
           newRef,
         );
+        if (purpose !== 'portal' && registration.provider === 'github') {
+          grantBindings.recordVerifiedGrant({ id: person.user_id }, grant.id);
+        }
         if (purpose === 'repository' && proof.repo && !old) {
           connectedId = store.persistConnection(person, registration, intent, proof.repo, grant.id);
         }
@@ -587,6 +595,8 @@ export function createIdentity({
       return tokens.accessToken;
     },
     selectAuthorization,
+    readGrantBinding: grantBindings.readGrantBinding,
+    assertGrantBinding: grantBindings.assertGrantBinding,
     persistAuthorization,
     isRequesterSession(sessionHash: string, requester: Requester): boolean {
       return store.getSessionByHash(sessionHash)?.user_id === requester.id;

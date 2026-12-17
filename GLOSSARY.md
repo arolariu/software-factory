@@ -27,7 +27,9 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 |---|---|
 | **Platform** | A repository host. Managed setup connects GitHub.com. There is also Azure DevOps provider code. |
 | **Connector** | Platform-specific integration. A shared read/write connector port is the design in [ADR 0015](docs/adr/0015-one-connector-per-platform-and-azure-devops-writes.md). |
-| **Connector profile** | Public connector kind, hostname and App/client registration metadata, distinct from an identity-owned grant. Its [input schema](src/shared/slices/repo-connectors/schemas.ts) exists; profile authorization and lifecycle wiring are not yet available. |
+| **Connector profile** | Public connector kind, allowed hostname and App/client registration metadata. It is not a principal or a grant. |
+| **Grant binding** | The immutable registration and authenticated principal associated with a purpose-specific grant. |
+| **Authorization binding** | A grant binding pinned to a repository connection generation and connector profile. |
 | **Connection** | The binding between an instance, a repository and authorized access. Its generation distinguishes reconnects. |
 | **Classic Git** | A Git repository on the **factory** host. Its **artifact branch** holds the issue tracker and run history without a hosting service. |
 | **Local pull request** | A review record comparing a **run** branch with a target branch in a **Classic Git** repository. |

@@ -57,8 +57,14 @@ recognizes GitHub.com, single-label GHE cloud hosts and complete Azure DevOps Se
 repository URLs, including supported legacy aliases. It validates raw input before
 normalization and returns possible connector kinds, never a selected authorization profile.
 The [profile input schema](../../src/shared/slices/repo-connectors/schemas.ts) accepts only
-public registration metadata. These are local foundations, not registered enterprise
-connections or authorization flows; managed setup still registers GitHub.com only.
+public registration metadata. [Profile storage](../../src/server/slices/repo-connectors/profiles-store.ts)
+keeps generation-checked profile versions and immutable connection authorization.
+[Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) pin the
+registration and principal, with automatic backfill limited to proven public-device
+GitHub.com grants. Legacy Azure grants lack validated Entra object mapping and do not
+become connector bindings. These remain foundations, not registered enterprise
+authorization flows; managed setup still registers GitHub.com only. See
+[ADR 0033](../adr/0033-enterprise-repository-connectors.md).
 
 Connecting can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)
 and a **write**: initialization of the owner-scoped artifact branch on a writable repository.

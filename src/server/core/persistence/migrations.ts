@@ -148,6 +148,8 @@ const migrations: readonly Migration[] = [
   { version: 44, sql: readMigration('20261214100100-capabilities-run-loadouts.sql') },
   { version: 45, sql: readMigration('20261214100200-byoc-leases-questions-audit.sql') },
   { version: 46, sql: readMigration('20261217210000-repo-connectors-local-git.sql') },
+  { version: 47, sql: readMigration('20261217100000-identity-grant-bindings.sql') },
+  { version: 48, sql: readMigration('20261217100100-repo-connectors-profiles-bindings.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

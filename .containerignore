@@ -114,6 +114,8 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261214100100-capabilities-run-loadouts.sql
 !src/server/core/persistence/migrations/20261214100200-byoc-leases-questions-audit.sql
 !src/server/core/persistence/migrations/20261217210000-repo-connectors-local-git.sql
+!src/server/core/persistence/migrations/20261217100000-identity-grant-bindings.sql
+!src/server/core/persistence/migrations/20261217100100-repo-connectors-profiles-bindings.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -236,6 +238,8 @@ src/server/slices/identity/**
 !src/server/slices/identity/device-flow.ts
 !src/server/slices/identity/github-hosts.test.ts
 !src/server/slices/identity/github-hosts.ts
+!src/server/slices/identity/grant-bindings.test.ts
+!src/server/slices/identity/grant-bindings.ts
 !src/server/slices/identity/module.test.ts
 !src/server/slices/identity/module.ts
 !src/server/slices/identity/local-connections.ts
@@ -372,6 +376,9 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/store.test.ts
 !src/server/slices/repo-connectors/local-git/store.ts
 !src/server/slices/repo-connectors/module.ts
+!src/server/slices/repo-connectors/profiles-store.test.ts
+!src/server/slices/repo-connectors/profiles-store.ts
+!src/server/slices/repo-connectors/types.ts
 !src/server/slices/repo-connectors/routes.ts
 !src/server/slices/repo-connectors/routes.test.ts
 !src/server/slices/repositories/
