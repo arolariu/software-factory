@@ -72,7 +72,9 @@
 <svelte:document onclick={clickOutside} onfocusin={focusOutside} />
 
 {#snippet option(connection: Connection | null)}
+  {@const count = connection && repoCounts?.get(connection.repoId)}
   <button class="option" type="button" aria-current={connection === current ? 'true' : undefined}
+    aria-describedby={count?.inFlight && connection ? `${uid}-${connection.id}` : undefined}
     onclick={() => choose(connection?.repoId ?? null)}>
     <span class="check">
       {#if connection === current}
@@ -82,11 +84,11 @@
     {#if connection}
       <span class="mark" class:square={connection.provider === 'azure_devops'} aria-hidden="true"></span>
       <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
-      {@const count = repoCounts?.get(connection.repoId)}
       {#if count?.inFlight}
-        <span class="badge" data-attention={count.needsYou > 0} data-decision={count.hasDecision}>
-          {count.needsYou || count.inFlight}<span class="provider">{count.needsYou ? ' needing you' : ' in flight'}</span>
+        <span class="badge" aria-hidden="true" data-attention={count.needsYou > 0} data-decision={count.hasDecision}>
+          {count.needsYou || count.inFlight}
         </span>
+        <span hidden id={`${uid}-${connection.id}`}>{count.needsYou ? `${count.needsYou} needing you` : `${count.inFlight} in flight`}</span>
       {/if}
     {:else}
       <span class="name">All repositories</span>

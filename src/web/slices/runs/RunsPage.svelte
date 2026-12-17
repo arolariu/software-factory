@@ -7,6 +7,8 @@
     stageFilter: RunStage | null;
     needsOnly: boolean;
     failedChecksOnly: boolean;
+    mirroredOnly: boolean;
+    byocOnly: boolean;
     maxRoundsOnly: boolean;
     query: string;
     sortBy: SortKey;
@@ -27,12 +29,19 @@
   import { runStatus } from '../../shell/ui/status-families.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import When from '../../shell/ui/When.svelte';
+  import HighlightText from '../../shell/ui/HighlightText.svelte';
+  import CopyButton from '../../shell/ui/CopyButton.svelte';
+  import { tooltip } from '../../shell/ui/tooltip.svelte.js';
+  import { shortcuts } from '../../shell/ui/preferences.svelte.js';
+  import { createBufferedData } from './stable-snapshot.svelte.js';
+  import { workModeText } from './labels.js';
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import { stopRun } from './api.js';
   import PiecesBar from './components/PiecesBar.svelte';
   import { RUNS_PAGE_POLL_MS } from './constants.js';
   import {
     activeStages,
+    checkBreakdown,
     conflictStageLabel,
     formatCreditsCompact,
     isMirroredRun,
@@ -46,6 +55,7 @@
     runProgressRank,
     scopeOverview,
     stageOccupancy,
+    stageLabel,
     type ControlRoomRun,
     type RunsOverview,
   } from './control-room-client.js';
@@ -59,29 +69,49 @@
     stageFilter,
     needsOnly,
     failedChecksOnly,
+    mirroredOnly, byocOnly,
     maxRoundsOnly,
     query,
     sortBy,
     finishedOpen,
     selected: [...selectedIds],
   }));
-  let stageFilter = $state<RunStage | null>(saved ? saved.stageFilter : (initial.get('stage') as RunStage | null));
+  let stageFilter = $state<RunStage | null>(saved ? saved.stageFilter : activeStages.find((stage) => stage.id === initial.get('stage'))?.id ?? null);
   let needsOnly = $state(saved?.needsOnly ?? initial.get('needs') === '1');
   let failedChecksOnly = $state(saved?.failedChecksOnly ?? initial.get('checks') === 'failed');
+  let mirroredOnly = $state(saved?.mirroredOnly ?? initial.get('mirrored') === '1');
+  let byocOnly = $state(saved?.byocOnly ?? initial.get('runtime') === 'byoc');
   let maxRoundsOnly = $state(saved?.maxRoundsOnly ?? initial.get('rounds') === 'max');
-  let query = $state(saved?.query ?? initial.get('q') ?? '');
-  let sortBy = $state<SortKey>(saved?.sortBy ?? 'progress');
+  let query = $state(saved?.query ?? '');
+  const sort = initial.get('sort');
+  let sortBy = $state<SortKey>(saved?.sortBy ?? (sort === 'updated' || sort === 'credits' || sort === 'newest' ? sort : 'progress'));
   let finishedOpen = $state(saved?.finishedOpen ?? initial.get('finished') === '1');
   const selectedIds = new SvelteSet<string>(saved?.selected);
   let confirmingStop = $state(false);
   let stopping = $state(false);
   let bulkNote = $state('');
+  let anchor: string | undefined;
+  function viewLink() {
+    const url = new URL('/runs', location.origin);
+    const params = url.searchParams;
+    if (shell.scope) params.set('repo', shell.scope);
+    if (stageFilter) params.set('stage', stageFilter);
+    if (needsOnly) params.set('needs', '1');
+    if (failedChecksOnly) params.set('checks', 'failed');
+    if (maxRoundsOnly) params.set('rounds', 'max');
+    if (mirroredOnly) params.set('mirrored', '1');
+    if (byocOnly) params.set('runtime', 'byoc');
+    if (sortBy !== 'progress') params.set('sort', sortBy);
+    if (finishedOpen) params.set('finished', '1');
+    return url.href;
+  }
 
   const loader = createPageLoader<RunsOverview>(
     async (signal) => ({ data: await readRunsOverview('30d', signal) }),
     'Runs could not be loaded. Try again.',
     { pollMs: RUNS_PAGE_POLL_MS },
   );
+  const buffered = createBufferedData(() => loader.data, () => confirmingStop || stopping);
 
   function pruneSelection(overview: RunsOverview | null) {
     if (!overview || selectedIds.size === 0) return;
@@ -112,7 +142,7 @@
   });
 
   const hasActiveFilter = $derived(
-    stageFilter !== null || needsOnly || failedChecksOnly || maxRoundsOnly || query.trim().length > 0,
+    stageFilter !== null || needsOnly || failedChecksOnly || maxRoundsOnly || byocOnly || mirroredOnly || query.trim().length > 0,
   );
 
   function filterAndSort(runs: readonly ControlRoomRun[]): ControlRoomRun[] {
@@ -120,6 +150,8 @@
     const list = runs.filter((run) => {
       if (stageFilter !== null && run.stage !== stageFilter) return false;
       if (needsOnly && run.pendingItems.length === 0) return false;
+      if (mirroredOnly && !isMirroredRun(run.ownership, run.state)) return false;
+      if (byocOnly && run.workMode !== 'byoc') return false;
       if (failedChecksOnly && !run.hasFailedChecks) return false;
       if (maxRoundsOnly && !run.usedAllReviewRounds) return false;
       if (q && !`#${run.workItemKey} ${run.title} ${run.repoName}`.toLowerCase().includes(q)) return false;
@@ -162,17 +194,46 @@
   }
 
   function clearFilters() {
+    const snapshot = { stageFilter, needsOnly, failedChecksOnly, maxRoundsOnly, mirroredOnly, byocOnly, query };
+    shell.pushToast?.({ message: 'Run filters cleared.', tone: 'info', action: {
+      label: 'Undo', onAction: () => {
+        if (!loader.signal.aborted) ({ stageFilter, needsOnly, failedChecksOnly, maxRoundsOnly, mirroredOnly, byocOnly, query } = snapshot);
+      },
+    } });
     stageFilter = null;
     needsOnly = false;
     failedChecksOnly = false;
     maxRoundsOnly = false;
+    byocOnly = mirroredOnly = false;
     query = '';
   }
 
-  function toggleSelect(runId: string) {
-    if (selectedIds.has(runId)) selectedIds.delete(runId);
-    else selectedIds.add(runId);
-    if (selectedIds.size === 0) confirmingStop = false;
+  function toggleSelect(runId: string, visible: readonly ControlRoomRun[], range = false) {
+    if (stopping || confirmingStop) return;
+    const ids = visible.filter((run) => !isMirroredRun(run.ownership, run.state)).map((run) => run.runId);
+    const end = ids.indexOf(runId);
+    if (end < 0) return;
+    const from = range && anchor ? ids.indexOf(anchor) : -1;
+    const remove = selectedIds.has(runId);
+    for (const id of from < 0 ? [runId] : ids.slice(Math.min(from, end), Math.max(from, end) + 1)) {
+      if (remove) selectedIds.delete(id);
+      else selectedIds.add(id);
+    }
+    anchor = runId;
+    pruneSelection(loader.data);
+  }
+
+  function rowKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented || stopping || event.repeat || !(event.target instanceof Element)) return;
+    if (!event.target.closest('.runs-page') || event.target.closest('input:not([type=checkbox]),select,textarea,dialog')) return;
+    if (event.key === 'Escape') {
+      if (confirmingStop) confirmingStop = false;
+      else { selectedIds.clear(); anchor = undefined; }
+    }
+    if (event.key.toLowerCase() !== 'x' || shortcuts.mode === 'off' || event.ctrlKey || event.metaKey ||
+      event.altKey !== (shortcuts.mode === 'modifier')) return;
+    const checkbox = event.target.closest('tr')?.querySelector<HTMLInputElement>('input[type=checkbox]');
+    if (checkbox && !checkbox.disabled) { event.preventDefault(); checkbox.click(); }
   }
 
   function checksSummary(run: ControlRoomRun): { text: string; failed: boolean } {
@@ -234,10 +295,13 @@
   }
 </script>
 
+<svelte:window onkeydown={rowKeys} />
 <div class="runs-page">
   <PageHeader title="Runs" {context}>
     {#snippet actions()}
-      <button type="button" onclick={() => void loader.load()} disabled={loader.loading}>Refresh</button>
+      {#if buffered.hasBufferedUpdate}<button type="button" onclick={buffered.flush}>Apply updates</button>{/if}
+      <CopyButton text={viewLink} label="Copy view link" />
+      <button type="button" onclick={async () => { await loader.load(); buffered.flush(); }} disabled={loader.loading}>Refresh</button>
       <a class="primary" href="/issues">Start a run</a>
     {/snippet}
   </PageHeader>
@@ -253,10 +317,10 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if !loader.data}
+  {:else if !buffered.current}
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading runs…</p></div>
   {:else}
-    {@const overview = loader.data}
+    {@const overview = buffered.current}
     {@const scoped = scopeOverview(overview, shell.scope)}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
@@ -264,6 +328,7 @@
     {@const filtered = filterAndSort(scoped.runs)}
     {@const grouped = partitionRuns(filtered)}
     {@const activeGroups = grouped.active}
+    {@const visibleRuns = activeGroups.flatMap((group) => group.runs)}
     {@const groups = { finished: grouped.finished }}
     {#if loader.errorText}
       <p class="notice" role="alert">{loader.errorText} <button type="button" class="quiet-action" onclick={() => void loader.load()}>Retry</button></p>
@@ -309,6 +374,12 @@
         <button type="button" class="facet" aria-pressed={maxRoundsOnly} onclick={() => { maxRoundsOnly = !maxRoundsOnly; }}>
           All review rounds <span data-numeric>{scoped.runs.filter((r) => r.usedAllReviewRounds).length}</span>
         </button>
+        <button type="button" class="facet" aria-pressed={mirroredOnly} onclick={() => { mirroredOnly = !mirroredOnly; }}>
+          Mirrored <span data-numeric>{scoped.inFlight.filter((r) => isMirroredRun(r.ownership, r.state)).length}</span>
+        </button>
+        <button type="button" class="facet" aria-pressed={byocOnly} onclick={() => { byocOnly = !byocOnly; }}>
+          BYOC <span data-numeric>{scoped.runs.filter((r) => r.workMode === 'byoc').length}</span>
+        </button>
         {#if hasActiveFilter}
           <button type="button" class="quiet-action" onclick={clearFilters}>Clear filters</button>
         {/if}
@@ -339,7 +410,7 @@
         {:else}
           <span data-numeric><strong>{selectedIds.size}</strong> selected</span>
           <div class="bulk-actions">
-            <button type="button" class="quiet-action" onclick={() => selectedIds.clear()}>Clear</button>
+            <button type="button" class="quiet-action" onclick={() => { selectedIds.clear(); anchor = undefined; }}>Clear</button>
             <button type="button" class="danger-action" onclick={() => { confirmingStop = true; }}>Stop runs</button>
           </div>
         {/if}
@@ -353,6 +424,15 @@
           {hasActiveFilter ? 'Adjust or clear the filters to see other runs.' : 'Pick an open issue to start a team run and track its plan, pieces, reviews, and pull request here.'}
         </p>
         {#if hasActiveFilter}
+          <div class="facets">
+            {#if query.trim()}<button type="button" onclick={() => { query = ''; }}>Remove search: {query}</button>{/if}
+            {#if stageFilter}<button type="button" onclick={() => { stageFilter = null; }}>Remove stage: {stageLabel(stageFilter)}</button>{/if}
+            {#if needsOnly}<button type="button" onclick={() => { needsOnly = false; }}>Remove Needs you</button>{/if}
+            {#if failedChecksOnly}<button type="button" onclick={() => { failedChecksOnly = false; }}>Remove Failed checks</button>{/if}
+            {#if maxRoundsOnly}<button type="button" onclick={() => { maxRoundsOnly = false; }}>Remove All review rounds</button>{/if}
+            {#if mirroredOnly}<button type="button" onclick={() => { mirroredOnly = false; }}>Remove Mirrored</button>{/if}
+            {#if byocOnly}<button type="button" onclick={() => { byocOnly = false; }}>Remove BYOC</button>{/if}
+          </div>
           <button type="button" class="control-link" onclick={clearFilters}>Clear filters</button>
         {:else}
           <a class="primary" href="/issues">Open Issues</a>
@@ -360,7 +440,7 @@
       </div>
     {:else}
       {#each activeGroups as group (group.id)}
-        <section class="sheet group-sheet" aria-labelledby={`${uid}-g-${group.id}`}>
+        <section class="sheet group-sheet" aria-labelledby={`${uid}-g-${group.id}`} {@attach buffered.track}>
           <div class="group-head">
             <h2 id={`${uid}-g-${group.id}`}>{group.title}</h2>
             <span class="group-count muted" data-numeric>{group.runs.length}</span>
@@ -390,21 +470,23 @@
                   <tr class:selected-row={selectedIds.has(run.runId)}>
                     <td class="sel-col">
                       <input type="checkbox" aria-label={`Select run #${run.workItemKey}`}
-                        disabled={mirroredActive}
-                        checked={!mirroredActive && selectedIds.has(run.runId)} onchange={() => toggleSelect(run.runId)} />
+                        disabled={mirroredActive || confirmingStop || stopping}
+                        checked={!mirroredActive && selectedIds.has(run.runId)}
+                        onclick={(event) => toggleSelect(run.runId, visibleRuns, event.shiftKey)} />
                     </td>
                     <td class="title-cell">
                       <a data-row-primary use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>
-                        <span class="mono">{`#${run.workItemKey}`}</span>
-                        <span>{run.title}</span>
+                        <span class="mono"><HighlightText text={`#${run.workItemKey}`} {query} /></span>
+                        <span><HighlightText text={run.title} {query} /></span>
                       </a>
                       <div class="facts muted">
-                        {#if shell.scope === null}<span>{run.repoName}</span>{/if}
+                        {#if shell.scope === null}<span><HighlightText text={run.repoName} {query} /></span>{/if}
+                        <span class="chip">{workModeText(run.workMode)}</span>
                         {#if run.pull}
                           <a href={run.pull.url} target="_blank" rel="noreferrer">{`#${run.pull.number}`}</a>
                           <span>{pullStatusChip(run.pull.status)}</span>
                         {/if}
-                        <When at={run.updatedAt} />
+                        <span>Updated <When at={run.updatedAt} ago /></span>
                       </div>
                     </td>
                     <td class="map-col">
@@ -415,7 +497,7 @@
                           class:decision={firstPending?.kind === 'decision'}>
                           {#each pipelineStages as stage, index (stage.id)}
                             <span class="station" class:reached={index < current}
-                              aria-current={index === current ? 'step' : undefined} title={stage.label}>
+                              aria-current={index === current ? 'step' : undefined} {@attach tooltip(stage.label)}>
                               <span class="node"></span>
                               <span class="stage-text">{stage.label}</span>
                             </span>
@@ -424,7 +506,7 @@
                       {/if}
                     </td>
                     <td>
-                      <StatusChip status={statusFor(run)} />
+                      <StatusChip status={statusFor(run)} explain />
                       {#if mirroredActive}
                         <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
                       {/if}
@@ -433,10 +515,11 @@
                       {/if}
                       <div class="facts muted">
                         {#if run.pieces.length}<PiecesBar pieces={run.pieces} />{/if}
-                        <span class:failed-checks={checks.failed}>Checks {checks.text}</span>
+                        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Check detail on keyboard focus.) -->
+                        <span tabindex="0" {@attach tooltip(checkBreakdown(run))} class:failed-checks={checks.failed}>Checks {checks.text}</span>
                       </div>
                     </td>
-                    <td class="cost-col" title={run.usage.measured === null ? 'Not yet measured' : undefined}>
+                    <td class="cost-col" {@attach tooltip(run.usage.measured === null ? 'Not yet measured' : undefined)}>
                       <span class="cost-label">Credits </span>{formatCreditsCompact(run.usage)}
                     </td>
                     <td>
@@ -491,11 +574,11 @@
                     <tr>
                       <td class="title-cell">
                         <a data-row-primary use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>
-                          <span class="mono">{`#${run.workItemKey}`}</span>
-                          <span>{run.title}</span>
+                          <span class="mono"><HighlightText text={`#${run.workItemKey}`} {query} /></span>
+                          <span><HighlightText text={run.title} {query} /></span>
                         </a>
                       </td>
-                      {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
+                      {#if shell.scope === null}<td class="muted repo-cell"><HighlightText text={run.repoName} {query} /></td>{/if}
                       <td><StatusChip status={statusFor(run)} /></td>
                       <td><PiecesBar pieces={run.pieces} /></td>
                       <td>
@@ -562,6 +645,7 @@
   .sort-wrap { display: inline-flex; align-items: center; gap: var(--space-2); margin-inline-start: auto; font-size: var(--text-label); }
 
   .bulk-bar {
+    position: sticky; top: var(--space-1); z-index: 2;
     display: flex;
     flex-wrap: wrap;
     align-items: center;

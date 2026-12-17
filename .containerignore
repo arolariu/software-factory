@@ -1049,6 +1049,8 @@ src/web/slices/mcp-servers/components/**
 src/web/slices/overview/**
 !src/web/slices/overview/constants.ts
 !src/web/slices/overview/CreditsChart.svelte
+!src/web/slices/overview/OnboardingChecklist.svelte
+!src/web/slices/overview/TriageStepperBar.svelte
 !src/web/slices/overview/OverviewPage.svelte
 !src/web/slices/overview/OverviewPage.test.ts
 !src/web/slices/plugins/
@@ -1091,6 +1093,7 @@ src/web/slices/runs/**
 !src/web/slices/runs/RunDetailPage.test.ts
 !src/web/slices/runs/RunsPage.svelte
 !src/web/slices/runs/RunsPage.test.ts
+!src/web/slices/runs/stable-snapshot.svelte.ts
 !src/web/slices/runs/types.ts
 !src/web/slices/runs/components/
 src/web/slices/runs/components/**

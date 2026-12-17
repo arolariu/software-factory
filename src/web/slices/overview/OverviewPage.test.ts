@@ -393,6 +393,15 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
   expect(authRow?.textContent).not.toContain('Conflicts resolved');
 });
 
+it('steps to another decision rather than treating a recovery action as approval', async () => {
+  const first = sampleOverview.runs[0]!;
+  const next = { ...first, runId: 'next', workItemKey: '86' };
+  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs: [first, next] }));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Decision 1 of 2')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: /Next decision/ })).toHaveAttribute('href', `/runs/next#pending-${first.pendingItems[0]!.id}`);
+});
+
 it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
   instance = mount(OverviewPage, { target, context: shellContext({}) });
@@ -408,6 +417,10 @@ it('shows signed-out panel on 401 and onboarding checklist across partial setup 
     },
   })));
   instance = mount(OverviewPage, { target, props: { connectionsCount: 1, copilotCount: 0 }, context: shellContext({}) });
+  await expect.element(page.getByText('Connected')).toBeVisible();
+  await page.getByRole('button', { name: 'Collapse setup steps' }).click();
+  await expect.element(page.getByText('Connected')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: /Expand setup steps.*1\/3/ }).click();
   await expect.element(page.getByText('Connected')).toBeVisible();
   await expect.element(page.getByText('nothing waiting')).toBeVisible();
   await expect.element(page.getByText('not measured yet').first()).toBeVisible();

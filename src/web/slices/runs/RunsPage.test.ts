@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
@@ -24,6 +24,8 @@ afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   target.remove();
 });
 
@@ -67,6 +69,56 @@ const overview: RunsOverview = {
     friction: { usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
   },
 };
+
+it('shares only safe facets, removes individual empty-result filters and highlights literal matches', async () => {
+  history.replaceState(null, '', '/runs?sort=credits&needs=1');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  vi.stubGlobal('fetch', async () => Response.json(overview));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByLabelText('Sort')).toHaveValue('credits');
+  const search = page.getByLabelText('Search runs');
+  await search.fill('manifest');
+  expect(target.querySelector('mark')?.textContent).toBe('manifest');
+  await page.getByRole('button', { name: 'Copy view link' }).click();
+  const url = new URL(write.mock.calls[0]![0]);
+  expect(url.searchParams.get('needs')).toBe('1');
+  expect(url.searchParams.get('sort')).toBe('credits');
+  expect(url.href + location.href).not.toContain('manifest');
+  await page.getByRole('button', { name: /^Mirrored/ }).click();
+  await page.getByRole('button', { name: 'Remove Mirrored' }).click();
+  await expect.element(search).toHaveValue('manifest');
+});
+
+it('selects a visible range, toggles the focused row with X and clears with Escape', async () => {
+  const runs = ['42', '43', '44'].map((key) => ({ ...overview.runs[0]!, runId: key, workItemKey: key }));
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByLabelText('Select run #42').click();
+  const end = target.querySelector<HTMLInputElement>('[aria-label="Select run #44"]')!;
+  end.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }));
+  await expect.element(page.getByLabelText('Select run #43')).toBeChecked();
+  target.querySelector<HTMLAnchorElement>('[data-row-primary]')!.focus();
+  await userEvent.keyboard('x');
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+});
+
+it('holds polling updates under the pointer and releases them on exit', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let title = 'Original';
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [{ ...overview.runs[0]!, title }] }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Original')).toBeVisible();
+  const sheet = target.querySelector('.group-sheet')!;
+  sheet.dispatchEvent(new PointerEvent('pointerenter'));
+  title = 'Updated run';
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByRole('button', { name: 'Apply updates' })).toBeVisible();
+  expect(sheet.textContent).toContain('Original');
+  sheet.dispatchEvent(new PointerEvent('pointerleave'));
+  await expect.element(page.getByText('Updated run')).toBeVisible();
+});
 
 it('keeps the action and aligned stages in a laptop workspace without assigning a stage to a hold', async () => {
   await page.viewport(1080, 720);
