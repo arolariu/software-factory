@@ -181,6 +181,7 @@ button[aria-disabled='true'], button[aria-disabled='true']:hover { color: var(--
   .primary, .control-link, .quiet-action, .sheet { transition: none; animation: none; }
 }
 .muted { color: var(--muted); }
+.dirty::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-inline-end: var(--space-2); border-radius: 50%; background: var(--action); }
 .chip {
   display: inline-flex;
   align-items: center;

@@ -37,7 +37,7 @@
       <button type="button" class="quiet-action" onclick={onFollowLatest}>Follow latest</button>
     {/if}
   </div>
-  <JobRunEvidence {job} execution={selectedRun} />
+  {#key `${job.id}:${selectedRun.number}`}<JobRunEvidence {job} execution={selectedRun} />{/key}
   {#if selectedRun.drafts.length > 0}
     <ul class="draft-list">
       {#each selectedRun.drafts as draft (draft.id)}

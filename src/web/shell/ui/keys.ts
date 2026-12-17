@@ -83,6 +83,18 @@ function insideDialog(target: EventTarget | null): boolean {
   return dialog !== null && !dialog.hasAttribute('hidden');
 }
 
+/** Save only in the active editor, using its existing validation and submission path. */
+export function studioSave(node: HTMLElement) {
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+      !(event.metaKey || event.ctrlKey) || event.code !== 'KeyS') return;
+    event.preventDefault();
+    if (!event.repeat) node.querySelector<HTMLButtonElement>('[data-save]:enabled:not([aria-disabled=true])')?.click();
+  }
+  node.addEventListener('keydown', keydown);
+  return { destroy: () => node.removeEventListener('keydown', keydown) };
+}
+
 /** Route queue accelerators through the same preconditions as the visible controls. */
 export function queueKeys(node: HTMLElement) {
   function keydown(event: KeyboardEvent) {

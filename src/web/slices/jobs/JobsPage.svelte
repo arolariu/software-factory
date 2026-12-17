@@ -7,7 +7,7 @@
   import { pageTitles } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
   import {
-    formatJobsError, getBranchDrift, JobsApiError, listJobs,
+    formatJobsError, loadDriftPages, JobsApiError, listJobs,
     runAcknowledgeDriftAction, runBranchMutationAction, runCreateJobAction, runDeleteJobAction,
     runResolveDraftAction, runReviewDriftAction, runSaveVersionAction, runSyncJobsAction,
     runToggleJobAction, runTriggerJobAction, runUpdateContractAction,
@@ -53,6 +53,7 @@
   let diffBaseVersion = $state<number | null>(null), confirmingDelete = $state(false);
   let statusNotice = $state(''), errorNotice = $state(''), busy = $state(false), syncing = $state(false);
   let driftReview = $state<DriftReviewState | null>(null);
+  const driftLifetime = new AbortController();
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
   let syncedBaseKey = '', syncedJobKey = '', syncedInstructions = '';
@@ -312,10 +313,10 @@
       driftReview = { connectionId: repo.connectionId, repoName: repo.name, drift: await runReviewDriftAction(repo.connectionId) };
     });
   }
-  function handleLoadMoreDrift(review: DriftReviewState) {
+  function handleLoadMoreDrift(review: DriftReviewState, all = false) {
     return runAction(`Could not load more drift files for ${review.repoName}.`, async () => {
-      const nextPage = await getBranchDrift(review.connectionId, { offset: review.drift.files.length });
-      driftReview = { ...review, drift: { ...nextPage, files: [...review.drift.files, ...nextPage.files] } };
+      const drift = await loadDriftPages(review.connectionId, review.drift, all, driftLifetime.signal);
+      if (driftReview === review) driftReview = { ...review, drift };
     });
   }
   function handleAcknowledgeDrift(review: DriftReviewState) {
@@ -327,7 +328,7 @@
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || event.defaultPrevented || busy) return;
     if (driftReview) driftReview = null;
     else if (confirmingDelete) confirmingDelete = false;
     else if (creating) leaveNewJob();
@@ -349,7 +350,7 @@
       catalogsLoaded = true;
     });
     const release = shell.guardLeave?.(() => creating && newJobEdited);
-    return () => { release?.(); preserveJob(); controller.abort(); };
+    return () => { release?.(); preserveJob(); controller.abort(); driftLifetime.abort(); };
   });
 </script>
 
@@ -384,12 +385,12 @@
     </p>
   {/if}
 
-  <BranchDriftDialog {attentionRepos} {driftReview} {busy}
+  <BranchDriftDialog {attentionRepos} {driftReview} {busy} {errorNotice}
     onOpenDriftReview={(repo) => void handleOpenDriftReview(repo)}
     onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')}
     onRecheckBranch={(repo) => void handleBranchMutation(repo, 'recheck')}
     onAcknowledgeDrift={(review) => void handleAcknowledgeDrift(review)}
-    onLoadMoreDrift={(review) => void handleLoadMoreDrift(review)}
+    onLoadMoreDrift={handleLoadMoreDrift}
     onCloseDrift={() => { driftReview = null; }} />
 
   <div class="workbench" bind:clientWidth={width} style:grid-template-columns={split ? `${register}px 8px minmax(0, 1fr)` : undefined}>

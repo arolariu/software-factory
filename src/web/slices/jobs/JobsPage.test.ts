@@ -698,6 +698,16 @@ it('renders Run Output (sanitized markdown, contextSummary, externalRef links) a
   // Inspect Execution #2 (needs_decision) with markdown report, contextSummary, externalRef, and drafts
   await page.getByRole('button', { name: /Execution #2/ }).click();
   await expect.element(page.getByText('Failure Summary')).toBeVisible();
+  const output = page.getByRole('searchbox', { name: 'Search output' });
+  await output.fill('flakes');
+  expect(target.querySelector('.report mark')?.textContent).toBe('flakes');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  await page.getByRole('button', { name: 'Copy output' }).click();
+  expect(write.mock.calls[0]?.[0]).toContain('Failure Summary');
+  write.mockRestore();
+  await output.fill('');
+  await page.getByRole('button', { name: 'Auto-follow' }).click();
+  await expect.element(page.getByRole('button', { name: 'Auto-follow' })).toHaveAttribute('aria-pressed', 'true');
   await expect.element(page.getByText(/12 open PRs, 3 failed workflow runs on main/)).toBeVisible();
   await expect.element(page.getByRole('link', { name: /PR #91/ })).toBeVisible();
   await expect.element(page.getByRole('link', { name: /Issue #88/ })).toBeVisible();
@@ -729,7 +739,13 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-a');
 
   // Edit contract fields and save via PATCH .../contract
+  await page.getByRole('button', { name: 'Weekdays 09:00' }).click();
+  await expect.element(page.getByLabelText('Schedule & timezone')).toHaveValue('0 9 * * 1-5');
+  await page.getByRole('searchbox', { name: 'Find timezone' }).fill('Bucharest');
   await page.getByLabelText('Timezone').selectOptions('Europe/Bucharest');
+  await page.getByRole('button', { name: 'Local timezone' }).click();
+  await expect.element(page.getByRole('button', { name: 'Job timezone' })).toBeVisible();
+  await expect.element(page.getByLabelText('Timezone')).toHaveValue('Europe/Bucharest');
   await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
   await page.getByLabelText('Target branch').fill('release');
   await page.getByRole('button', { name: 'Daily 08:00' }).click();
@@ -769,7 +785,8 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await page.getByRole('button', { name: 'Discard edits' }).click();
   await editor.fill('# Updated CI Triage\n\nCheck release workflows.');
   await page.getByLabelText('Version change note').fill('');
-  await page.getByRole('button', { name: 'Save as v3' }).click();
+  await editor.click();
+  await userEvent.keyboard('{Control>}s{/Control}');
   const verCall = calls.find((c) => c.method === 'POST' && c.url === '/api/connections/conn-1/jobs/ci-triage/versions');
   expect(verCall?.body?.['expectedVersion']).toBe(2);
   await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
@@ -1731,15 +1748,18 @@ it('paginates drift review files and keeps Acknowledge drift disabled until all 
 
   await page.getByRole('button', { name: 'Review drift' }).click();
   await expect.element(page.getByText('Showing 1 of 2 changed files')).toBeVisible();
+  await expect.element(page.getByRole('dialog', { name: /Drift review/ })).toBeVisible();
   await expect.element(page.getByText('jobs/job-a/job.yaml')).toBeVisible();
   await expect.element(page.getByText('Load all remaining changed files before acknowledging drift.')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
 
-  await page.getByRole('button', { name: 'Load more files' }).click();
+  await page.getByRole('button', { name: 'Load all remaining files' }).click();
   expect(calls.some((c) => c.method === 'GET' && c.url === '/api/connections/conn-paged/artifacts/branch/drift?offset=1')).toBe(true);
   await expect.element(page.getByText('Showing 2 of 2 changed files')).toBeVisible();
   await expect.element(page.getByText('jobs/job-a/job.yaml')).toBeVisible();
   await expect.element(page.getByText('jobs/job-b/job.yaml')).toBeVisible();
+  await page.getByRole('button', { name: 'Jump to jobs/job-b/job.yaml' }).click();
+  expect(document.activeElement?.textContent).toContain('jobs/job-b/job.yaml');
   await expect.element(page.getByRole('button', { name: 'Load more files' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeEnabled();
 

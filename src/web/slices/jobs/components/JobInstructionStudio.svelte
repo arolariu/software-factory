@@ -19,6 +19,7 @@
     type StudioTab,
   } from '../model.js';
   import JobRunEvidence from './JobRunEvidence.svelte';
+  import { studioSave } from '../../../shell/ui/keys.js';
 
   let {
     uid,
@@ -72,7 +73,7 @@
   });
 </script>
 
-<div class="studio-panel" aria-label="Instructions and execution output">
+<div class="studio-panel" aria-label="Instructions and execution output" use:studioSave>
   <div class="studio-tabs" role="tablist" aria-label="Job details" use:tabKeys={(i) => { studioTab = STUDIO_TABS[i]!; }}>
     <button
       type="button"
@@ -81,6 +82,7 @@
       tabindex={studioTab === 'instructions' ? 0 : -1}
       class="studio-tab"
       class:on={studioTab === 'instructions'}
+      class:dirty={instructionsDirty || !!changeNote}
       onclick={() => { studioTab = 'instructions'; }}
     >
       {`Instructions (v${latestVersion})`}
@@ -175,7 +177,7 @@
             type="button"
             class="primary"
             disabled={busy || latest === null || !draftInstructions.trim() || (inspectedVersion === latestVersion && !instructionsDirty)}
-            onclick={() => onSaveNewVersion(latestVersion)}
+            data-save={instructionsDirty ? '' : undefined} onclick={() => onSaveNewVersion(latestVersion)}
           >
             {`Save as v${latestVersion + 1}`}
           </button>

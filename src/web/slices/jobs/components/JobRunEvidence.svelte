@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { safeMarkdown } from '../../../shell/ui/markdown.js';
+  import { tick } from 'svelte';
+  import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
+  import HighlightText from '../../../shell/ui/HighlightText.svelte';
+  import CopyButton from '../../../shell/ui/CopyButton.svelte';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import {
     externalRefLinks,
@@ -17,6 +21,16 @@
   const input = $derived(execution.inputSnapshot);
   const links = $derived(externalRefLinks(execution.externalRef));
   const version = $derived(job.versions.find((item) => item.version === execution.version));
+  const report = $derived(execution.output?.reportMarkdown ?? '');
+  const output = $derived(report || execution.summary);
+  let query = $state(''), follow = $state(false);
+  let panel = $state<HTMLDivElement>();
+  const matches = $derived(output.split('\n').filter((line) => line.toLowerCase().includes(query.trim().toLowerCase())));
+  $effect(() => {
+    void output;
+    const current = panel;
+    if (follow && current && !query) void tick().then(() => { current.scrollTop = current.scrollHeight; });
+  });
 </script>
 
 <div class="evidence" data-numeric>
@@ -35,7 +49,7 @@
     <div>
       <strong>Input</strong>
       {#if input}
-        <p class="mono" title={input.instructionsDigest}>{`${input.targetBranch} · ${input.instructionsDigest.slice(0, 8)}`}</p>
+        <p class="mono" {@attach tooltip(input.instructionsDigest)}>{`${input.targetBranch} · ${input.instructionsDigest.slice(0, 8)}`}</p>
         <p>{input.contextSummary}</p>
       {:else}<p class="muted">Input snapshot unavailable.</p>{/if}
       {#if version}
@@ -44,11 +58,21 @@
     </div>
     <div>
       <strong>Output</strong>
-      <p>{execution.summary}</p>
-      {#if execution.output?.reportMarkdown}
-        <div class="report">{@html safeMarkdown(execution.output.reportMarkdown)}</div>
-        {#if execution.output.truncated}<p class="muted">Report output was truncated to fit branch size limits.</p>{/if}
-      {/if}
+      <div class="tools">
+        <input type="search" aria-label="Search output" placeholder="Search output" bind:value={query} />
+        <CopyButton text={output} label="Copy output" quiet />
+        <button type="button" aria-pressed={follow} onclick={() => { follow = !follow; }}>Auto-follow</button>
+      </div>
+      <div class="report" bind:this={panel}>
+        {#if query.trim()}
+          {#each matches as line}<pre><HighlightText text={line} {query} /></pre>
+          {:else}<p class="muted">No matching lines.</p>{/each}
+        {:else}
+          <p>{execution.summary}</p>
+          {#if report}<MarkdownPreview markdown={report} />{/if}
+        {/if}
+      </div>
+      {#if execution.output?.truncated}<p class="muted">Report output was truncated to fit branch size limits.</p>{/if}
     </div>
   </div>
 </div>
@@ -62,6 +86,9 @@
   summary { cursor: pointer; font-size: var(--text-label); color: var(--link); }
   p { margin: var(--space-1) 0; font-size: var(--text-body); }
   pre, .mono { font: var(--text-label)/1.5 var(--mono); white-space: pre-wrap; }
-  .report { overflow: auto; font-size: var(--text-roomy); }
+  .tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-block: var(--space-2); }
+  input { flex: 1 1 18ch; min-inline-size: 0; }
+  [aria-pressed=true] { color: var(--action-hover); background: var(--selection); }
+  .report { overflow: auto; max-block-size: 42dvh; font-size: var(--text-roomy); }
   @container (min-width: 550px) { .io { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); } }
 </style>

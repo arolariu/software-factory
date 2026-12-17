@@ -477,6 +477,27 @@ export function runReviewDriftAction(connectionId: string): Promise<ArtifactBran
   );
 }
 
+/** Append only contiguous pages of the same comparison. Loading evidence never accepts it. */
+export async function loadDriftPages(connectionId: string, first: ArtifactBranchDriftResponse, all: boolean, signal: AbortSignal) {
+  let current = first;
+  const paths = new Set(first.files.map((file) => file.path));
+  while (current.hasMore) {
+    const offset = current.files.length;
+    const page = await getBranchDrift(connectionId, { offset, signal });
+    signal.throwIfAborted();
+    if (page.baseSha !== first.baseSha || page.headSha !== first.headSha || page.totalFiles !== first.totalFiles ||
+      page.offset !== offset || !page.files.length || offset + page.files.length > first.totalFiles ||
+      new Set(page.files.map((file) => file.path)).size !== page.files.length ||
+      page.files.some((file) => paths.has(file.path))) {
+      throw new JobsApiError('DRIFT_CHANGED', 'The comparison changed. Close and reopen drift review.', 409);
+    }
+    for (const file of page.files) paths.add(file.path);
+    current = { ...page, valid: current.valid && page.valid, files: [...current.files, ...page.files] };
+    if (!all) break;
+  }
+  return current;
+}
+
 /** Runs `ui.action.artifact_branch.acknowledge_drift` and syncs jobs under the same span. */
 export function runAcknowledgeDriftAction(connectionId: string): Promise<JobsSyncResponse> {
   return trackAction(
