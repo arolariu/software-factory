@@ -6,7 +6,14 @@ Factory-side names (tables, columns, routes, codes, settings) are proposed. Run 
 
 ## Intent
 
-On `main` the owner approves the factory's GitHub App three times, and a second identity mode with client secrets serves `<tenant>.ghe.com` and Azure DevOps. This design gives one model: one approval at sign-in for all the factory does on its own host, one grant per runner and per Azure DevOps organization, and one token service that refreshes, rotates and revokes them all.
+Today the GitHub App uses [separate approvals](../../architecture/diagrams/s1-sign-in-claim-and-grants.md)
+for sign-in, repository access and Copilot. A runner has a separate Copilot
+grant; [its Git operations](2026-11-29-byoc-runner-design.md#tokens-and-rotation)
+use the connection grant. Managed setup supports GitHub.com only.
+
+This proposal would replace those grants with one approval at sign-in for work
+on the factory host, one grant per runner and per Azure DevOps organization,
+and one token service. The tables and flows below describe that target.
 
 **Done when**, on fresh hosted and desktop factories: one device flow claims the factory and gives it sign-in, connections and Copilot; a runner pairs and pushes with its own grant; an Azure DevOps organization connects through Entra; refreshes, refusals, renewals and revocations behave as below with the factory killed at every step; and no token appears outside the vault and memory.
 
@@ -86,7 +93,7 @@ Organization grants use `active`, `needs_renewal` and `revoked`: an Entra refres
 
 **Claim** ([S1](../../architecture/diagrams/s1-sign-in-claim-and-grants.md)), as on `main`:
 
-1. Hosted: the operator runs `setup-code`; the code lasts 10 minutes, kept as a digest, tries rate-limited; the owner enters it at `/setup`. Desktop: the supervisor authorizes the claim on its private channel (designed, unwired on `main`). Local development claims as hosted.
+1. Hosted: the operator runs `setup-code`; the code lasts 10 minutes, kept as a digest, tries rate-limited; the owner enters it at `/setup`. Desktop: the supervisor authorizes the claim on its private channel. Local development claims as hosted.
 2. A `sign_in` flow starts GitHub's device flow with the App's client ID; the portal shows the code, the link and the expiry.
 3. With the tokens, the factory reads the account (host and immutable id) and checks for a refresh token.
 4. `complete` binds the owner (`management_owner`), records the **owner grant**, opens a new portal session and runs the Copilot check. *Wave 3 change:* this flow is also the owner grant, so connections and Copilot need no second approval.
@@ -130,7 +137,7 @@ Entra maps the same way (assumption, CN2). A flow ends with its portal session a
 
 1. **One refresh in flight per grant;** other callers wait for its result.
 2. **Store first:** the rotated pair is written in place, in one immediate vault transaction, as the platform answers and before any caller sees it.
-3. **Margins:** a GitHub token handed to a Copilot runtime has at least 70 minutes left (the BYOC design's rule); a task session starts with at least 3 hours, so ADR 0013's active cap and question waits fit with 70 minutes to spare; the factory's own calls and git refresh below 10 minutes (the connectors design's rule).
+3. **Proposed margins:** a GitHub token handed to a Copilot runtime has at least 70 minutes left; the factory's own calls and Git refresh below 10 minutes.
 4. **A 401** on GitHub refreshes once and retries once; a second 401 means `needs_renewal`. An Azure DevOps claims challenge refreshes with the claims (A9); a refusal means `needs_renewal`.
 5. **Holders:** a GitHub refresh ends the old token everywhere. Runners get the new one through `token.rotated` (ADR 0009). On the factory host, until spike I3 shows a running session can take a new token, no refresh happens under a task session above the 10-minute floor, and idle drafting sessions close first (they resume from their stored conversation).
 6. **Keep-alive:** an idle grant is refreshed when its refresh token has 30 days left, under rule 5.
@@ -174,7 +181,7 @@ The owner grant never leaves the factory host except to GitHub and the Copilot s
 
 `main`'s vault stays (ADR 0004): AES-256-GCM entries under fresh nonces, bound to `[ref, binding]`, and a marker that refuses a wrong key. On top:
 
-- A grant's entry holds `{accessToken, refreshToken, expiresAt, refreshExpiresAt}`, bound to `grant:<id>` (`main`'s grant binding wasn't read).
+- A grant's entry holds `{accessToken, refreshToken, expiresAt, refreshExpiresAt}`, bound to `grant:<id>`.
 - A refresh **replaces the entry in place**: same `id` and binding, a fresh nonce, one `UPDATE` in one immediate transaction (a new `replace` beside `put`, `get` and `delete`). `factory.sqlite` gets only `refreshed_at`, after.
 - Creating, renewing, retiring and revoking touch both files, so ADR 0004's pair backup stays.
 - **Restoring the vault** brings back GitHub refresh tokens rotated since: those grants need renewal; organization grants usually keep working (A8). The [data model](../../architecture/data-model.md)'s backup procedure links here.
@@ -187,27 +194,28 @@ The owner grant never leaves the factory host except to GitHub and the Copilot s
 - **Lifetimes:** 3 days idle (`last_seen_at`, written at most once a minute; event streams and the portal's automatic re-reads don't count as activity, as the [events design](2026-11-29-events-and-live-updates-design.md) says), 14 days in all; values in Settings › Factory, never zero (ADR 0011 rule 8): idle 1 hour to 7 days, total 1 to 30 days.
 - **When one ends** (expiry, sign-out, revoking the owner grant, a rebind, an owner change): its event streams close (ADR 0020), its pending flows are cancelled, and the next request gets `401` (ADR 0005's `AUTH_REQUIRED`). Runs, Needs you items and grants don't change. On desktop the sidecar still refuses requests without the supervisor's channel token.
 
-### Rebind and owner change
+### Proposed changes to rebind
+
+The existing [app rebind](../../operations.md#recovery-and-backups) preserves
+the owner. The owner-change procedure below is **not** an operator command.
 
 - **App rebind** (`rebind-github-app`, as on `main`: stopped, backed up, same owner account). Added: the old App's GitHub grants are retired, rotated away with the old client ID while that App exists; portal sessions end; the next sign-in creates the owner grant; `identity` opens a factory-scoped `grant_renewal` for each runner's BYOC grant.
 - **Owner change** (ADR 0011 rule 3, on the rebind path): stop and back up; revoke every GitHub grant; delete every vault entry, MCP secrets included; unpair every runner; end every portal session; retire every connection; clear `management_owner`. Runs and drafts stay as history; the new owner claims with a new setup code.
 
 ### The legacy identity mode
 
-**Today** (`main`): `FACTORY_IDENTITY_CONFIG_FILE` lists an App registration and client secret per purpose, plus Azure DevOps; sign-in is authorization code with PKCE and the secret (`oauth_intents`, `GET /auth/{provider}/callback`); it reaches `<tenant>.ghe.com` and Azure DevOps; its key is a mounted file; `legacy_portal_claims` seeds older owners. PR #21's stores answer 404 there, against ADR 0011 rule 4.
-
-**Retirement:**
-
-1. ADR 0015's organization grants land: Azure DevOps works in the App mode.
-2. Spike I4 proves `<tenant>.ghe.com` in the App mode; the pull request that adds it deletes the legacy mode, its routes, `oauth_intents`, `legacy_portal_claims` and the mounted-key path.
-3. It merges before ADR 0018's first pull request, since a run must work in every mode (ADR 0011 rule 4).
-4. A legacy instance moves by configuring the App's client ID and claiming with the same account; the identity matches by host and immutable id, so connections and history stay.
-
-If I4 fails, `<tenant>.ghe.com` leaves the supported platforms, and the legacy mode still goes.
+[Server startup](../../../src/server/main.ts) rejects `FACTORY_IDENTITY_CONFIG_FILE`.
+Legacy tables still exist. Do not treat setting a client ID and claiming an
+existing database as an upgrade procedure. Any future transition needs an
+explicit migration preserving host and immutable owner ID. Enterprise hosts
+and organization grants require separate provider work.
 
 ## Records and invariants
 
-Migrations named as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) says, one per owning module; the [data model](../../architecture/data-model.md) names each table's owner. This design's changes take three files first: `YYYYMMDDHHMMSS-connectors-drop-access-grant.sql` (`connection_access`), which sorts before `YYYYMMDDHHMMSS-identity-owner-grant.sql` (`delegated_grants` rebuilt for `kind = 'owner'` only, `copilot_defaults`, `portal_sessions`, `management_flows`) because its foreign key into `delegated_grants` names `purpose`, and `YYYYMMDDHHMMSS-management-drop-repository-enabled.sql` (`management_settings`). Removing the legacy mode adds `YYYYMMDDHHMMSS-identity-drop-legacy-mode.sql` (`oauth_intents`, `legacy_portal_claims`). BYOC grants exist only once BYOC does: `YYYYMMDDHHMMSS-identity-byoc-grants.sql`, timestamped after the `byoc` migration that creates `runners`, rebuilds `delegated_grants` again for `kind = 'runner'` and `runner_id`, since SQLite can't add a foreign key in place. ADR 0015's two tables come with the connectors design's migrations.
+The table below is a proposal, not a migration order. Apply the
+[migration rules](../../architecture/data-model.md#migrations), including
+the existing `runner_copilot_grants` and foreign keys into `delegated_grants`
+when planning a transition.
 
 | Table | Change |
 |---|---|
@@ -231,7 +239,7 @@ The `identity-owner-grant` file keeps the newest live grant of `main`'s three as
 
 ## HTTP and protocol additions
 
-These are proposals. For current behavior see the [management routes](../../../src/server/http/management-routes.ts)
+These are proposals. For current behavior see the [management routes](../../../src/server/core/composition/management-routes.ts)
 and [separate grants](../../architecture/diagrams/s1-sign-in-claim-and-grants.md).
 
 | Method and path | Contract |
@@ -319,11 +327,11 @@ A failed spike blocks merging what depends on it (ADR 0011 rule 5).
 
 ## Left to the builder
 
-The layout of `src/server/identity/`; the vault's `replace` signature; timers within the rules; HTTP shapes beyond the fields above; the owner-change command; fix texts (the API spec owns the wording).
+The [identity slice](../../../src/server/slices/identity/) interfaces, vault
+replacement signature, timers, HTTP details, owner-change command and fix texts.
 
 ## References
 
-- ADRs [0004](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md), [0005](../../adr/0005-how-the-parts-connect.md), [0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), [0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), and those linked above.
+- [Storage](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [Local execution](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [Drafting](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
 - Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed sequence](../../architecture/diagrams/s5-github-managed-run.md) · [BYOC runs](2026-11-29-byoc-runs-and-dispatch-design.md) · [events](2026-11-29-events-and-live-updates-design.md) · [deployment modes](../../architecture/README.md#deployment)
 - [S1](../../architecture/diagrams/s1-sign-in-claim-and-grants.md) · [S12](../../architecture/diagrams/s12-token-lifecycle.md) · [Glossary](../../../GLOSSARY.md)
-- `main` (d690a20): migrations 002, 004, 005; `src/server/identity/credentials.ts`; `docs/superpowers/research/2026-11-27-interactive-management-plane.md`. PR #22, ruling R17: https://github.com/arolariu/software-factory/pull/22

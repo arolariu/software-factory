@@ -24,6 +24,24 @@ approved, single-PR issue runs enter `working` directly. GitHub-managed continua
 can read supported [older approved plans](../../../src/server/slices/runs/runtimes/github-managed/pieces.ts);
 this is not permission to emit an old schema for new plans.
 
+## Plan and review documents
+
+The [path builders](../../../src/server/slices/runs/runtimes/github-managed/documents.ts)
+resolve files under `docs/plans/issue-<number>/` in the **target** repository.
+These are not Software Factory ADRs or the design files in this directory.
+
+| File | What the engine checks |
+|---|---|
+| `plan.md` | [Plan v2](../../../src/server/slices/runs/instructions/plan-v2.ts): required Markdown sections and a trailing JSON block tied to the issue. Pieces have target paths, acceptance checks, verification steps and dependencies. |
+| `adr.md` | Context, decision, alternatives and consequences. A plan without its companion ADR is incomplete. |
+| `reviews/piece-<id>-round-<n>.md` | [Verdict v2](../../../src/server/slices/runs/instructions/verdict-v2.ts): piece, round, reviewed head, evidence per acceptance check, findings and verdict. A completed session is not a valid verdict by itself. |
+
+Both JSON blocks are capped at 32 KiB. The
+[instruction blueprints](../../../src/server/slices/runs/instructions/blueprint.ts)
+and validators are shared; the runtime decides how to deliver instructions,
+obtain the files and verify the changed paths. Keep examples and limits with
+the validators rather than maintaining a second schema in prose.
+
 ## Owner commands
 
 [Routes](../../../src/server/slices/runs/routes.ts) validate requests against the
@@ -89,9 +107,9 @@ activity records independent of the live session. For BYOC, a reconnect can
 [re-adopt a matching live session](../../architecture/diagrams/m4-runner-and-lease-states.md)
 at a new epoch. It cannot restart an ended container as a parked session.
 
-Only the owning installation advances a run. The [metadata sync design](2026-12-10-branch-metadata-sync-design.md)
-explains ownership epochs and takeover. Do not point two installations at a shared
-SQLite directory.
+Only the owning installation advances a run. [Takeover](../../architecture/diagrams/s14-run-takeover.md)
+changes ownership through the artifact branch. Do not point two installations
+at a shared SQLite directory.
 
 ## Extension points
 

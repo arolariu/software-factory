@@ -1,8 +1,8 @@
 ---
 version: 1
-slug: "src-web-information-informationpage-svelte"
-primary_target: "src/web/information/InformationPage.svelte"
-related_targets: ["src/web/information/RuntimeSwitchyard.svelte","src/web/information/InformationReport.svelte","src/web/information/information-content.ts","src/web/information/runtime-information.ts"]
+slug: "src-web-slices-information-informationpage-svelte"
+primary_target: "src/web/slices/information/InformationPage.svelte"
+related_targets: ["src/web/slices/information/RuntimeSwitchyard.svelte","src/web/slices/information/InformationReport.svelte","src/web/slices/information/information-content.ts","src/web/slices/information/runtime-information.ts"]
 ---
 
 # Software Factory Information page
@@ -34,12 +34,6 @@ into the full map. Below it keep all three report headers and the selected
 record in view, with the explanation and evidence beside the field values.
 The full comparison follows, with field filters and exact descriptions.
 
-**FORM:** Runtime switchyard, structure 7, first card, `seed:b391d3cd995055ac`.
-Selected target: `info-route.html`. Keep route focus and finite trace
-motion from the earlier field report (`seed:bcc9911ddc189d94`).
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
-
 ## Surface specifics
 
 - Interaction is read-only: buttons reveal local explanatory records and never
@@ -50,8 +44,6 @@ motion from the earlier field report (`seed:bcc9911ddc189d94`).
   Every switchyard item opens the matching detailed record.
 - Keep the comparison table and individual records aligned with the
   [runtime matrix](../../docs/architecture/runtime-capability-matrix.md).
-  Use [one set of fields](../../src/web/information/runtime-information.ts)
-  for both. All three runtimes — GitHub-managed, factory-managed and BYOC — are
-  live for GitHub.com issue runs (with BYOC multi-PR swarm, session parking and
-  local stdio MCP sandboxing still deferred).
+  Use [one set of fields](../../src/web/slices/information/runtime-information.ts)
+  for both.
 - Motion is finite and reduced-motion safe; the text is present before animation.

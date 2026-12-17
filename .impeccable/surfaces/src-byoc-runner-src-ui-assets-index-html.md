@@ -19,10 +19,6 @@ Mode: operate. Covers the embedded loopback web UI (`factory-runner ui`) served 
 
 **FIRST VIEWPORT:** At 1080 × 720, the compact lilac topbar holds runner identity, version chip, live link and service status badges, and `Close UI`. Directly below sit the four flush-joined Blueprint Folder Tabs fused seamlessly to the ruled ledger sheet—zero gap, showing the active station's full interactive controls above the fold.
 
-**FORM:** Flush Folder Blueprint Ledger (Variant 1 of 5, owner-selected from interactive Production Proof variants); `seed:4253260370da13d2`.
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
-
 ## Surface specifics
 
 - Strictly zero external fetches, zero inline `<style>` or `style="..."` attributes (strict `style-src 'self'` CSP), and zero inline event handlers (`script-src 'self'`). Use native `<progress>` for dynamic capacity meters.

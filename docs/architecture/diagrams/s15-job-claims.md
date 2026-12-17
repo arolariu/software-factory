@@ -32,5 +32,13 @@ This example uses a factory-managed job with `draft_issues` output. A `report_on
 job saves a report instead. A GitHub-managed `draft_pr` job [opens a tracking issue
 and assigns Copilot](../../../src/server/slices/jobs/runtimes/github-managed.ts) without a separate
 publication step. The [scheduler](../../../src/server/slices/jobs/scheduler/scheduler.ts)
-does not fall back from an unavailable runtime. See [ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md)
-and the [jobs design](../../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md).
+does not fall back from an unavailable runtime.
+
+Scheduled keys identify a UTC minute (`sched-YYYYMMDDTHHMMZ`). The scheduler
+selects the latest due slot in its [ten-minute catch-up window](../../../src/server/slices/jobs/constants.ts).
+The initial execution lease is 45 minutes. **Run now** uses a separate manual
+key with a timestamp and random suffix; it does not consume a scheduled slot.
+
+[ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md) ·
+[Slot claims](../../../src/server/slices/jobs/scheduler/slot-claims.ts) ·
+[Artifact branch](../data-model.md#artifact-branch)

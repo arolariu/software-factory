@@ -49,7 +49,7 @@ The factory's architecture already establishes the governing constraints:
 7. **Capability-checked execution without fallback (ADRs 0010, 0012).** Job dispatch checks runtime capabilities explicitly and NEVER falls back across runtimes:
    - `factory_managed`: runs on `github.com` and `*.ghe.com` for `report_only` and `draft_issues` (rejects `draft_pr` with `CAPABILITY_UNAVAILABLE`) using an in-process Copilot SDK session with bounded, fenced repository context (ADR 0023).
    - `github_managed`: runs on `github.com` only for `draft_pr` (rejects `*.ghe.com`, `report_only`, and `draft_issues` with `CAPABILITY_UNAVAILABLE`), creating a neutralized tracking issue with a hidden reconciliation marker and invoking `assignCopilot` via `github-port.ts`, backed by `job_github_launch_effects`.
-   - `byoc`: persists job definitions and `skills`/`mcpServers` loadouts in YAML and fails closed on execution with `CAPABILITY_UNAVAILABLE` (`NO_RUNNER`) until the BYOC server gateway lands.
+   - `byoc`: persists job definitions and `skills`/`mcpServers` loadouts in YAML. The scheduler skips these jobs; the runner gateway supports issue runs, not scheduled execution.
 8. **No secrets or raw transcripts on the branch; owner-gated publication (ADRs 0011, 0018, 0022, 0023).** Secrets, tokens, vault values, and raw Copilot transcripts MUST NEVER be committed to `software-factory-artifacts-<owner-alias>`. Persisted `inputSnapshot`, `output.reportMarkdown`, and `drafts[]` MUST pass `neutralizeGitHubText`, explicit size caps, and secret-pattern redaction before commit. Publishing a staged draft issue requires an explicit owner action carrying a `requestId`, flows through `job_draft_publish_effects` (amending ADR 0018's effect ledger set for job-scoped publications), acquires a cross-instance Git-CAS `'publishing'` claim on the run YAML before writing to GitHub, neutralizes title/body/labels while embedding a hidden reconciliation marker (`<!-- software-factory:job-draft:... -->`), and records the published issue number and URL back onto the run YAML.
 9. **No browser `localStorage` persistence.** The Jobs portal workbench (`src/web/slices/jobs/`) MUST read and mutate jobs solely through the factory HTTP API (`/api/jobs`, `/api/jobs/sync`, `/api/connections/:id/jobs/...`) with CSRF protection and idempotent `requestId`s.
 
@@ -69,7 +69,10 @@ The factory's architecture already establishes the governing constraints:
 
 ## Diagrams
 
-Shared diagrams updated for this decision: [C3a · Factory server components](../architecture/diagrams/c3a-factory-server-components.md) and [T1 · Trust boundaries and data flows](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md). Sequence and component diagrams specific to multi-instance sync and CAS slot claims live in [the scheduled jobs design spec](../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md#5-architecture--diagrams).
+[Server components](../architecture/diagrams/c3a-factory-server-components.md) ·
+[Trust boundaries](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md) ·
+[Metadata sync](../architecture/diagrams/s13-artifact-sync.md) ·
+[Slot claims](../architecture/diagrams/s15-job-claims.md)
 
 ## Amendments
 
@@ -77,7 +80,7 @@ Shared diagrams updated for this decision: [C3a · Factory server components](..
 
 ## References
 
-- [Scheduled Copilot Jobs on the Artifact Branch design spec](../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md)
+- [Job execution](../architecture/README.md#schedule-a-job) · [YAML schemas](../../src/shared/slices/jobs/yaml-schema.ts)
 - [artifact branch](../architecture/data-model.md#artifact-branch) and [issue 91 decision](issue-decisions.md#artifact-storage)
 - [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md)
 - [Data model](../architecture/data-model.md) · [Threat model](../architecture/threat-model.md) · [Glossary](../../GLOSSARY.md)

@@ -82,7 +82,9 @@ Run states, retries and the effect ledger are [ADR 0018](0018-runs-follow-one-st
 
 ## Amendment proposed 2026-12-13 (v1 single-PR runtime integration)
 
-_[proposed; implemented in v1]_ While keeping the lease, epoch, account-limit scheduler, token broker, pinned loadout, and MCP gateway wire contract (`PROTOCOL_VERSION = 1`, capabilities `sessions.v1` and `mcp.shim.v1`) unchanged so multi-PR swarm runs require no protocol redesign, v1 BYOC runs ship with single-PR runtime parity alongside `factory_managed` ([2026-12-13 BYOC runtime integration design](../superpowers/specs/2026-12-13-byoc-runtime-integration-design.md)):
+_[proposed; implemented in v1]_ [BYOC issue runs](../architecture/diagrams/s8-byoc-run.md)
+use a single PR. The [runner protocol](../../src/server/slices/runners/constants.ts)
+is version 1 with capabilities `sessions.v1` and `mcp.shim.v1`.
 
 1. **Single-branch / single-PR lifecycle in v1:** A v1 BYOC run executes on one run branch (`factory/issue-<N>-<8-char-runId>`) and opens one draft PR through `run_effects`: plan → owner approval → sequential piece implement → review → fix (up to 2 rounds) → conflict resolution → `ready_for_review`, where the owner explicitly merges. Multiple runs on different issues execute in parallel across runner capacity up to `account_session_limit`. Sub-issue filing, per-piece PRs, and `waiting_for_merge` remain deferred to a follow-up swarm slice.
 2. **Scoped file writes for Planner and Reviewer:** Planner writes `docs/plans/issue-<N>/{adr,plan}.md` and Reviewer writes `docs/plans/issue-<N>/reviews/piece-<id>-round-<n>.md` under strict `allowedWritePrefixes` enforcement on the runner (`WriteScope` / `policy.rs`) and post-push re-verification on the Factory via the GitHub compare API; zero repository code or `git` runs on the Factory host.
@@ -95,5 +97,5 @@ _[proposed; implemented in v1]_ While keeping the lease, epoch, account-limit sc
 
 ## References
 
-- [BYOC runner and Software Factory runtime integration](../superpowers/specs/2026-12-13-byoc-runtime-integration-design.md) · [BYOC runs and dispatch design](../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [BYOC runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Run engine](../superpowers/specs/2026-11-29-run-engine-design.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
+- [BYOC phases](../../src/server/slices/runs/runtimes/byoc/) · [Dispatch extensions](../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) · [Runner design](../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Run engine](../superpowers/specs/2026-11-29-run-engine-design.md)
 - [ADR 0001](0001-github-runs-github-managed-or-factory-managed.md) · [ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md) · [ADR 0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)

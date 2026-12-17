@@ -6,7 +6,12 @@ Factory-side names (modules, tables, routes, codes, fields) are proposed. Run st
 
 ## Intent
 
-On `main` the factory reads GitHub and Azure DevOps through two read-only providers, and Azure DevOps works only in the legacy identity mode. In Wave 2, drafting and all three runtimes write: drafts publish work items (ADR 0014), factory-managed runs push and open a pull request (ADR 0013), BYOC runs file pieces and open a pull request per piece, and GitHub-managed runs comment and request reviews (ADR 0012). This design puts every platform call behind one connector port, with one connector per platform, and fixes the operations, reconciliation, mapping, Azure DevOps sign-in and credentials.
+[Managed setup](../../../src/server/core/composition/management-runtime.ts) registers
+GitHub.com only. GitHub issue publication and all three single-PR runtimes are
+implemented. The [Azure DevOps provider](../../../src/server/slices/repositories/azure-devops.ts)
+is not a managed connection or execution path. This proposal would put platform
+operations behind one connector port and add Azure DevOps sign-in and writes.
+Per-piece PRs also depend on the [swarm proposal](2026-11-29-byoc-runs-and-dispatch-design.md).
 
 **Done when**, on one GitHub and one Azure DevOps repository: the Azure DevOps one connects with Microsoft sign-in and syncs types, states, tags, areas and iterations; a draft publishes on each; a factory-managed run on each opens a draft pull request linked to its work item; a BYOC run on Azure DevOps files child work items, its runner pushes with per-push tokens, and the factory opens a linked draft pull request per piece; killing the factory during any write, then restarting it, neither repeats nor loses the write; both connectors pass one contract suite.
 
@@ -52,14 +57,18 @@ Checked 29 November 2026, unless another source is named:
 
 ### Where connectors sit
 
-`src/server/connectors/` holds `port.ts` (the port, the shared model, `ConnectorError`), `registry.ts` (`connectorFor(connection)`, the only code that picks by platform), `markers.ts`, `git.ts` (the factory's own clones and pushes), `contract/` (one suite, run against each connector's recorded fixtures), `github/` (reads from `src/server/repositories/github`; the client and generic writes from PR #22's `src/server/runs/github`) and `azure-devops/` (reads from `src/server/repositories/azure-devops`, and new writes; Entra sign-in and refresh belong to `identity`'s token service, as the [identity and tokens design](2026-11-29-identity-and-tokens-design.md) says).
+The proposed registry would select a connector for each connection. Each
+connector would implement a shared port, error model, write markers and
+contract suite. Start from the [repository providers](../../../src/server/slices/repositories/)
+and [GitHub run adapter](../../../src/server/slices/runs/github/). Sign-in and
+refresh stay with [identity](2026-11-29-identity-and-tokens-design.md).
 
 | Caller | Needs |
 |---|---|
 | Sync worker | `sync`, `capabilities` |
 | Drafts (ADR 0014) | Metadata, `createWorkItem`, `findEffect` |
-| Factory-managed adapter (ADR 0013) | `checkAccess`, `getWorkItem`, `gitCredentials` for its clone and push (with the owner's commit identity), `pushBranch`, `getBranchHead`, `openPullRequest`, `getPullRequest` |
-| BYOC filing and token broker (`src/server/byoc/`) | `checkAccess`, `createChildWorkItem`, `linkWorkItems`, `comment`, `gitCredentials` for runner clones and pushes, `getBranchHead`, `openPullRequest`, `getPullRequest` |
+| Factory-managed adapter (ADR 0030) | `checkAccess`, `getWorkItem`, `gitCredentials` for its clone and push (with the owner's commit identity), `pushBranch`, `getBranchHead`, `openPullRequest`, `getPullRequest` |
+| BYOC filing and [token broker](../../../src/server/slices/runners/token-broker.ts) | `checkAccess`, `createChildWorkItem`, `linkWorkItems`, `comment`, `gitCredentials` for runner clones and pushes, `getBranchHead`, `openPullRequest`, `getPullRequest` |
 | GitHub-managed adapter (ADR 0012) | `comment`, `getPullRequest`, and the GitHub connector's client for agent tasks and for the effects it performs itself (`assign_copilot`, `unassign_copilot`, `request_copilot_review`, `approve_workflow_run`, `close_pull_request`), so tokens, R16 and R28 stay in one place |
 | Plugin imports ([plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md)) | `gitCredentials` with `plugin_fetch` |
 | Recovery | `findEffect` |
@@ -171,14 +180,14 @@ Links: a piece is a sub-issue or a child work item of the run's work item; a dep
 
 ### Sync
 
-| | `main` today | With connectors |
+| | Current provider code | With connectors |
 |---|---|---|
-| Code | `src/server/repositories/` | `src/server/connectors/*/`; the durable job, its receipts and the 15-minute `ACCESS_UNVERIFIED` rule stay |
+| Code | [Repository slice](../../../src/server/slices/repositories/) | Connector implementations; the durable job, its receipts and the 15-minute `ACCESS_UNVERIFIED` rule stay |
 | Sources | Work items and PRs, each all or nothing, up to 20 pages | Same, plus `metadata`: default branch, description, languages; GitHub labels, milestones, issue templates; Azure DevOps process, types with states, categories and backlog level, tags, areas, iterations |
 | Work items | GitHub issues `state=all`; Azure DevOps WIQL over the whole project | Same, plus hierarchy and normalized fields; Azure DevOps optionally one area path |
 | Azure DevOps closed | Completed, Removed | Resolved, Completed, Removed |
 | Azure DevOps checks | Unavailable | Statuses and policy evaluations |
-| Trigger | The owner's Sync | Sync, or polling, in the background every 5 minutes ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) |
+| Trigger | Manual Sync and [automatic recovery](../../operations.md#repository-sync) | Sync, or polling, in the background every 5 minutes ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) |
 
 ### Azure DevOps identity
 
@@ -203,7 +212,10 @@ Links: a piece is a sub-issue or a child work item of the run's work item; a dep
 | Plugin fetch | The owner grant's token, read only | — | Memory, one git command |
 | Model calls | The owner grant on the factory host, or the runner's BYOC grant | The same: Azure DevOps runs use the owner's Copilot | As today |
 
-Factory git (with ADR 0013): HTTPS only, with no credential in the URL. The credential reaches git through a helper that serves one command from memory, for example a `GIT_ASKPASS` program reading an inherited pipe; never through arguments, a file or an environment another process can read, and `credential.helper` is cleared. Hooks are off (`core.hooksPath` to an empty directory), with no submodules and a shallow clone. A push names one refspec, `refs/heads/<branch>:refs/heads/<branch>`, never with `+` or `--force`, and only for a branch the factory made for the run.
+Factory git (see [ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md)):
+HTTPS only, with no credential in the URL. Scope authentication to one command.
+Disable hooks, submodules and ambient credential helpers. Push only the run
+branch without rewriting history.
 
 ### BYOC on Azure DevOps
 
@@ -238,7 +250,8 @@ Migrations named as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-mi
 
 ## HTTP and protocol additions
 
-Follow the existing [HTTP routes](../../../src/server/http/) and [wire schemas](../../../src/shared/api/).
+Follow the existing [repository routes](../../../src/server/slices/repositories/routes.ts)
+and [wire schemas](../../../src/shared/slices/repositories/).
 
 | Method and path | Contract |
 |---|---|
@@ -310,7 +323,7 @@ On a disposable organization and repository. A failed spike blocks merging what 
 ## Acceptance
 
 1. Both connectors pass one contract suite: every operation, every error code, replays, and `findEffect` answering `found`, `absent` and `unknown` for every write kind.
-2. A static check fails the build when code outside `src/server/connectors/` imports a platform client or calls a platform's repository, work-item, pull-request or git endpoints.
+2. A static check fails the build when code outside a connector imports a platform client or calls a platform's repository, work-item, pull-request or git endpoints.
 3. A write without a reserved effect of its kind fails before any request.
 4. For every write kind, a fault test stops the process after sending and before confirming; after the restart, `findEffect` settles the effect and the platform holds exactly one result.
 5. A search that reaches its bound answers `unknown`, and the effect goes to `needs_recovery`, never to a retry.
@@ -333,8 +346,6 @@ HTTP clients, backoff, pagination and batching within these rules; the Markdown-
 
 ## References
 
-- ADRs: [0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [0005](../../adr/0005-how-the-parts-connect.md) · [0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) · [0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) · [0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [identity and tokens](2026-11-29-identity-and-tokens-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed sequence](../../architecture/diagrams/s5-github-managed-run.md) · [plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md) · [BYOC runner](2026-11-29-byoc-runner-design.md#tokens-and-rotation) · [issue runs](../../architecture/README.md#plan-implement-review-and-merge) · [HTTP routes](../../../src/server/http/)
+- [Decision register](../../adr/README.md) · [Identity and tokens](2026-11-29-identity-and-tokens-design.md) · [Issue runs](../../architecture/README.md#plan-implement-review-and-merge)
 - [Runtime capability matrix](../../architecture/runtime-capability-matrix.md) · [Glossary](../../../GLOSSARY.md)
-- `main` (d690a20): `src/server/repositories/`, `src/server/identity/`, and the research note `docs/superpowers/research/2026-11-27-interactive-management-plane.md` on Entra flows. PR #22's rulings R16, R28, R35, R78: https://github.com/arolariu/software-factory/pull/22
 - Checked 29 November 2026: Azure DevOps Services REST API 7.1; Microsoft Entra ID's OAuth 2.0 device authorization grant; the Azure DevOps resource ID.

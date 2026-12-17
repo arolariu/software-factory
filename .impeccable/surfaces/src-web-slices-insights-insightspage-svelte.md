@@ -1,8 +1,8 @@
 ---
 version: 1
-slug: "src-web-insights-insightspage-svelte"
-primary_target: "src/web/insights/InsightsPage.svelte"
-related_targets: ["src/web/insights/InsightsAnalytics.svelte","src/web/insights/InsightsSankey.svelte","src/web/insights/InsightsTimeline.svelte","src/web/insights/InsightsDistribution.svelte","src/web/insights/InsightsRunsDrawer.svelte"]
+slug: "src-web-slices-insights-insightspage-svelte"
+primary_target: "src/web/slices/insights/InsightsPage.svelte"
+related_targets: ["src/web/slices/insights/components/InsightsAnalytics.svelte","src/web/slices/insights/components/InsightsSankey.svelte","src/web/slices/insights/components/InsightsTimeline.svelte","src/web/slices/insights/components/InsightsDistribution.svelte","src/web/slices/insights/components/InsightsRunsDrawer.svelte"]
 ---
 
 # Insights: Provider flow and Evidence grid
@@ -20,22 +20,17 @@ graphs to the selected runs in the evidence grid.
 
 **FIRST VIEWPORT:** Keep a scoped summary over the Sankey and stacked time bars together, with family detail alongside. A second screen adds outcome, runtime and coverage donuts, stage mix, cost bands and ranked runs. The bottom Evidence grid stays with the reader: fold, resize, filter runtime and expand a row.
 
-**FORM:** Follow the credits, structure 6, then Linked report, Provider flow, Analysis tray and Evidence grid (first final card), `seed:4a7c1334d3ddb93e`. Selected local sketch: `tray-ledger.html`.
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
-
 ## Data and controls
 
 Group GPT models under OpenAI, Claude under Anthropic and Gemini under
-Google. Use provider families in place of the proposed heatmap and
-treemap. Keep model-level access and distinguish unknown attribution,
+Google. Keep model-level access and distinguish unknown attribution,
 unmeasured sessions and actual zero. Show hidden amounts when filtering.
 Do not present whole-run spend as the selected contribution, or a page
 of results as an aggregate. Preserve range, metric, exact tables,
 cross-filtering, paging and stale-snapshot recovery.
 
-The [paged read](../../src/server/runs/insights-reads.ts) returns selected,
-range and whole-run usage. [Matching](../../src/server/runs/insights.ts)
+The [paged read](../../src/server/slices/insights/reads.ts) returns selected,
+range and whole-run usage. [Matching](../../src/server/slices/insights/attribution.ts)
 requires the same allocation to satisfy all the usage filters. Provider
 flows group credits only; inspect model detail for non-additive counts.
 With Exclude Unknown on, use the report's attributed stage totals. A run

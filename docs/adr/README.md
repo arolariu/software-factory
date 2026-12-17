@@ -10,6 +10,11 @@ Use [ADR 0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) and the
 intact; amend or supersede them explicitly. A later accepted amendment takes precedence.
 Raise an `adr-conflict` issue if two accepted decisions conflict without naming each other.
 
+For the difference between the original design and the shipped product, see
+[runtime availability](../architecture/runtime-capability-matrix.md), the
+[current data model](../architecture/data-model.md) and the [open designs](../README.md#decisions-and-open-work).
+Paths in historical **Context** sections may refer to earlier layouts.
+
 ## Accepted
 
 | ADR | Decision | Read with |
@@ -30,7 +35,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) | Container sessions on the Rust runner | [One container per pass](../architecture/diagrams/c3b-runner-components.md); see 0027 for distribution |
 | [0008](0008-runners-reach-the-factory-over-one-iroh-link.md) | iroh runner link | [Pairing](../architecture/diagrams/s7-pair-a-runner.md) and [dispatch](../architecture/diagrams/s8-byoc-run.md) use QUIC; 0028 describes the stdio bridge |
 | [0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) | Per-lease credentials | The [broker](../../src/server/slices/runners/token-broker.ts) rotates lent Copilot tokens and reserves pushes; repository tokens come from the connection grant |
-| [0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) | GitHub-managed runs on one PR | See 0026 for owner merge and [S5](../architecture/diagrams/s5-github-managed-run.md) for the implemented sequence |
+| [0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) | GitHub-managed runs on one PR | See 0026 for owner merge, [S5](../architecture/diagrams/s5-github-managed-run.md) for execution and [plan and review documents](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents) for current paths |
 | [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) | Drafting and explicit publication | Tool-less suggestions exist; persistent conversations are proposed |
 | [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | Connector port and Azure DevOps writes | Managed setup registers GitHub.com only |
 | [0016](0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) | Pinned BYOC loadouts | [Role defaults and read-only delivery](../architecture/diagrams/l5-plugin-install-to-session.md); per-run deselection is proposed |
@@ -39,15 +44,15 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) | BYOC scheduling and leases | [Single-PR runs](../architecture/diagrams/s8-byoc-run.md) can run in parallel across issues. [Lease recovery](../architecture/diagrams/m4-runner-and-lease-states.md) does not park a session or change runners. |
 | [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Polling and unified event delivery | Unified `run_activity_events` covers all three runtimes; telemetry has a separate stream |
 | [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v45`) and `user_version` still determine order |
-| [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One owner grant | The GitHub App is shared; grants still have separate purposes |
+| [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One owner grant | The GitHub App is shared; [grants still have separate purposes](../architecture/diagrams/s1-sign-in-claim-and-grants.md) |
 | [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Trust boundaries | [Threat model](../architecture/threat-model.md); no implied risk sign-off |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Dependency and protocol pins | Check the manifests and lockfiles for actual versions |
-| [0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) | Runner CLI, embedded UI and per-user service | Amends 0007 |
-| [0028](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) | Gateway over stdio and worker metadata | Amends 0008 |
-| [0029](0029-scheduled-jobs-on-the-artifact-branch.md) | Versioned jobs and scheduled slot claims | Extends [artifact storage](../architecture/data-model.md#artifact-branch) |
-| [0030](0030-factory-managed-local-sdk-orchestrator.md) | Local planning, implementation, review, conflict handling and activity | Replaces the 0013 proposal; amends 0004, 0010 and the retry design in 0018 |
-| [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output | Replaces the issue 122 proposal; extends 0023 |
-| [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
+| [0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) | Runner CLI, embedded UI and per-user service | Amends 0007; [runner checks](../live-proofs.md#runner-checks) |
+| [0028](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) | Gateway over stdio and worker metadata | Amends 0008; [pairing](../operations.md#pair-a-runner) |
+| [0029](0029-scheduled-jobs-on-the-artifact-branch.md) | Versioned jobs and scheduled slot claims | [Slot claims](../architecture/diagrams/s15-job-claims.md) extend [artifact storage](../architecture/data-model.md#artifact-branch) |
+| [0030](0030-factory-managed-local-sdk-orchestrator.md) | Local planning, implementation, review and conflict handling | [Local execution](../architecture/diagrams/s6-factory-managed-run.md) replaces the 0013 proposal; amends 0004, 0010 and the retry design in 0018 |
+| [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | [Sanitized OpenTelemetry output](../telemetry.md) | Replaces the issue 122 proposal; extends 0023 |
+| [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slices across `shared`, `server` and `web` | [Current structure](../architecture/README.md#building-blocks) and [guardrails](../../src/server/core/architecture-rules.ts); amends 0002, 0003 and 0021 |
 
 ## Superseded
 

@@ -1,16 +1,16 @@
 ---
 version: 1
-slug: "src-web-settings-skillspage-svelte"
-primary_target: "src/web/settings/SkillsPage.svelte"
-related_targets: ["src/web/settings/SkillDetail.svelte","src/web/settings/SkillEditor.svelte","src/web/settings/skills-infographic.ts","src/web/settings/skill-inspection.ts"]
+slug: "src-web-slices-skills-skillspage-svelte"
+primary_target: "src/web/slices/skills/SkillsPage.svelte"
+related_targets: ["src/web/slices/skills/SkillDetail.svelte","src/web/slices/skills/SkillEditor.svelte","src/web/slices/skills/infographic.ts","src/web/slices/skills/inspection.ts"]
 ---
 
 # Skills
 
-Mode: operate. [Skills](../../src/web/settings/SkillsPage.svelte) at
+Mode: operate. [Skills](../../src/web/slices/skills/SkillsPage.svelte) at
 `/settings/skills` lets the owner inspect built-in playbooks and version custom
 skill bundles. Settings previews them in role loadouts, and BYOC runs pin and
-mount them read-only under `/loadout/plugin`; GitHub-managed and factory-managed
+mount standalone skills read-only under `/loadout/skills`; GitHub-managed and factory-managed
 runs never mount owner skill bundles.
 
 ## Direction contract
@@ -31,12 +31,6 @@ file independently, inspect the proposed changes and save one bundle version.
 The selected version opens in a resizable explorer with tree/list switching,
 the file editor and version controls. Skip the tree for a single file.
 
-**FORM:** Bundle explorer with Editor workbench, first editing refinement,
-`seed:a09406a6f4ac7f88`. Selected target: `bundle-studio.html`. This replaces
-the earlier four-part diagram (`seed:290b0c00873b5690`).
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
-
 ## Surface specifics
 
 - Load the list from `GET /api/settings/skills` on mount. Fetch details and
@@ -52,11 +46,11 @@ the earlier four-part diagram (`seed:290b0c00873b5690`).
   **Return to draft** instead of saving a different set of files.
 - Open Inspection on demand. Identify the exact version or draft being
   checked. Give each check real progress, results and error states; respect
-  reduced motion and invalidate stale results after edits. The [local checks](../../src/web/settings/skill-inspection.ts)
+  reduced motion and invalidate stale results after edits. The [local checks](../../src/web/slices/skills/inspection.ts)
   run only on opening Inspection or explicitly running it again.
-- Check the [actual limits](../../src/server/capabilities/skill-format.ts),
+- Check the [actual limits](../../src/server/slices/skills/format.ts),
   encoding, paths, frontmatter, hidden characters and local references.
   Show missing targets, depth, fan-out and cycles. Complexity is advisory,
   not a new store limit. Keep saved-role usage distinct from runtime delivery.
 - Use [shared text sizes](../../src/web/portal.css), inline SVGs and accessible
-  labels. See the [browser tests](../../src/web/settings/SkillsPage.test.ts).
+  labels. See the [browser tests](../../src/web/slices/skills/SkillsPage.test.ts).

@@ -9,6 +9,10 @@ amended_by: ["0026"]
 
 # GitHub-managed runs use one draft pull request, from plan to review
 
+> **Implementation scope.** The [document validators](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents)
+> expect `docs/plans/issue-<number>/plan.md` and `adr.md`. The flexible
+> locations and probe codes below are proposals, not the current contract.
+
 A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud agent opens. The factory assigns the issue to Copilot with instructions to write the plan only; Copilot commits the plan files first and stops, and the owner approves the plan in the portal or asks for changes. An `@copilot` comment then has Copilot implement on the same pull request. Review starts with an `@copilot` mention; only an explicit clean verdict triggers a native Copilot code review through GitHub's API. Findings from either mechanism use the existing `@copilot` fix pass and re-enter mention review, for up to 2 fix rounds. The factory polls, writes only through the effect ledger, and never merges without an explicit owner action.
 
 ## Context
