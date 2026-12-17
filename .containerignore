@@ -997,6 +997,8 @@ src/web/slices/issues/**
 !src/web/slices/issues/constants.ts
 !src/web/slices/issues/IssueEditDialog.svelte
 !src/web/slices/issues/IssueEditDialog.test.ts
+!src/web/slices/issues/markdown-shortcuts.ts
+!src/web/slices/issues/markdown-shortcuts.test.ts
 !src/web/slices/issues/IssuesPage.svelte
 !src/web/slices/issues/model.test.ts
 !src/web/slices/issues/model.ts
@@ -1005,6 +1007,9 @@ src/web/slices/issues/**
 !src/web/slices/issues/components/
 src/web/slices/issues/components/**
 !src/web/slices/issues/components/AttachmentStrip.svelte
+!src/web/slices/issues/components/AiDraftDiffPanel.svelte
+!src/web/slices/issues/components/CharacterCount.svelte
+!src/web/slices/issues/components/MarkdownField.svelte
 !src/web/slices/issues/components/IssueComposerPanel.svelte
 !src/web/slices/issues/components/IssueDetailPane.svelte
 !src/web/slices/issues/components/IssuesQueueList.svelte

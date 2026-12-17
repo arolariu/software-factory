@@ -6,7 +6,11 @@
   import type { RunLaunch as RunLaunchInput } from '../../runs/api.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
-  import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
+  import { submitKeyLabel } from '../../../shell/ui/keys.js';
+  import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
+  import MarkdownField from './MarkdownField.svelte';
+  import CharacterCount from './CharacterCount.svelte';
+  import AiDraftDiffPanel from './AiDraftDiffPanel.svelte';
   import CustomRunDialog from '../../runs/components/CustomRunDialog.svelte';
   import type { Connection } from '../../workbench/scope-sync.js';
   import AiAssistance from '../AiAssistance.svelte';
@@ -92,10 +96,10 @@
     body: composer.body.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH),
     labels: [...composer.labels],
   });
-  const submitDisabled = $derived(
-    aiBusy || anyFieldBusy || composer.createBusy || runStartBusy || composer.uploadsPending > 0 ||
-    composer.recoveries.length > 0 || !composer.title.trim() || !validLabels,
-  );
+  const waiting = $derived(aiBusy || anyFieldBusy || composer.createBusy || runStartBusy ||
+    composer.uploadsPending > 0 || composer.recoveries.length > 0);
+  const blocked = $derived(!composer.title.trim() ? 'Enter a title first.' : !validLabels ? 'Remove unavailable labels.' : null);
+  const submitDisabled = $derived(waiting || !!blocked);
 
   function selection() {
     return bodyInput
@@ -306,7 +310,7 @@
 
   async function submitWorkItem(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (composer.uploadsPending) return;
+    if (submitDisabled || hasScopedStarts) return;
     const action = (event.submitter as HTMLButtonElement | null)?.value;
     if (action === 'custom') customRunOpen = true;
     else await createWorkItem(undefined, action === 'start');
@@ -343,11 +347,23 @@
         canGenerate={hasDraftInput} stage={aiStage} error={composer.createError} note={aiNote} canUndo={!!previousDraft}
         onGenerate={enhanceWithAi} onResult={(r) => applyWholeResult(r as WholeDraftAppliedResult)}
         onUndo={() => { if (previousDraft) undoAiEdit(previousDraft); }} />
+      {#if previousDraft}
+        <AiDraftDiffPanel before={previousDraft} current={composer}
+          disabled={aiBusy || anyFieldBusy || composer.createBusy || composer.uploadsPending > 0}
+          onRevertField={(field) => {
+            if (!previousDraft) return;
+            if (field === 'labels') composer.labels = [...previousDraft.labels];
+            else composer[field] = previousDraft[field];
+            delete previousFields[field === 'body' ? 'description' : field];
+          }}
+          onRevertAll={() => { if (previousDraft) undoAiEdit(previousDraft); }} />
+      {/if}
       {#if composer.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS}
         <p class="muted">Whole-draft AI considers the first 10 labels. Your full selection will be preserved.</p>
       {/if}
       <div class="field">
         <label for={`${uid}-title`}>Title</label>
+        <CharacterCount value={composer.title} limit={COMPOSER_TITLE_MAX_LENGTH} />
         <span class="draft-field">
           <input id={`${uid}-title`} type="text" bind:value={composer.title} required maxlength={COMPOSER_TITLE_MAX_LENGTH}
             placeholder="Short imperative summary of the change or bug…" disabled={aiBusy || composer.createBusy || fieldBusy.title} />
@@ -362,26 +378,11 @@
         {/key}
       </div>
       <div class="field">
-        <div class="field-head">
-          <label for={`${uid}-body`}>Description (Markdown)</label>
-          <div class="seg-toggle mini-toggle" role="group" aria-label="Description view">
-            <button type="button" aria-pressed={!bodyPreview} disabled={aiBusy || composer.createBusy || runStartBusy} onclick={() => { bodyPreview = false; }}>Write</button>
-            <button type="button" aria-pressed={bodyPreview} disabled={aiBusy || composer.createBusy || runStartBusy} onclick={() => { bodyPreview = true; }}>Preview</button>
-          </div>
-        </div>
         <div class="draft-field">
-          {#if bodyPreview}
-            <div class="composer-preview" inert={aiBusy}>
-              {#if composer.body.trim()}<MarkdownPreview markdown={composer.body} images={imagePreviews} />
-              {:else}<p class="muted">Nothing to preview yet. Write Markdown or use Generate with AI.</p>{/if}
-            </div>
-          {:else}
-            <textarea id={`${uid}-body`} rows="8" aria-describedby={`${uid}-upload-note`} bind:this={bodyInput} bind:value={composer.body}
-              placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || composer.createBusy || fieldBusy.description}
-              onpaste={(event) => { const files = event.clipboardData?.files; if (files?.length) { event.preventDefault(); attachmentStrip!.uploadFiles(files); } }}
-              ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
-              ondrop={(event) => { const files = event.dataTransfer?.files; if (files?.length) { event.preventDefault(); attachmentStrip!.uploadFiles(files); } }}></textarea>
-          {/if}
+          <MarkdownField id={`${uid}-body`} label="Description (Markdown)" describedBy={`${uid}-upload-note`}
+            bind:input={bodyInput} bind:value={composer.body} bind:preview={bodyPreview} images={imagePreviews}
+            disabled={aiBusy || composer.createBusy || fieldBusy.description || runStartBusy}
+            onFiles={(files) => attachmentStrip!.uploadFiles(files)} onSubmit={() => void createWorkItem(undefined, false)} />
           {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-description" aria-hidden="true"></span>{/if}
         </div>
         <AttachmentStrip bind:this={attachmentStrip} {uid} {selectedCreateConn} {lifetime} {aiBusy} {bodyPreview}
@@ -425,9 +426,10 @@
       </div>
     </div>
     <div class="composer-actions">
-      <button type="submit" class="primary" value="create" disabled={submitDisabled}>
+      <button type="submit" class="primary" value="create" disabled={waiting} {@attach disabledReason(() => blocked)}>
         {composer.createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
       </button>
+      <kbd>{submitKeyLabel}</kbd>
       <button type="submit" value="start" disabled={submitDisabled}>
         Create work item and start agentic run
       </button>
@@ -451,7 +453,6 @@
   .composer-head p { margin: 0; font-size: var(--text-body); }
   .composer-fields { display: grid; gap: var(--space-3); }
   .composer-fields :where(label, .field) { display: grid; gap: var(--space-1); font-size: var(--text-label); font-weight: 600; color: var(--muted); }
-  .composer-fields textarea { inline-size: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); font: inherit; color: var(--ink); font-weight: 400; }
   .draft-field { position: relative; display: block; min-inline-size: 0; }
   .draft-field input { inline-size: 100%; }
   .draft-shimmer {
@@ -465,22 +466,5 @@
   }
   @keyframes draft-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
   @media (prefers-reduced-motion: reduce) { .draft-shimmer { animation: none; } }
-  .field-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-  .seg-toggle { display: inline-flex; }
-  .seg-toggle button { border-radius: 0; border-color: var(--line); }
-  .seg-toggle button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
-  .seg-toggle button:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-inline-start: -1px; }
-  .seg-toggle button[aria-pressed='true'] { position: relative; z-index: 1; border-color: var(--action); background: var(--selection); color: var(--action-hover); }
-  .mini-toggle button { min-height: var(--target); padding: 2px 10px; font-size: var(--text-label); }
-  .composer-preview {
-    min-block-size: 140px;
-    padding: var(--space-3);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--canvas);
-    color: var(--ink);
-    font-weight: 400;
-  }
-  .composer-preview p { margin: 0; font-size: var(--text-body); }
-  .composer-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 </style>

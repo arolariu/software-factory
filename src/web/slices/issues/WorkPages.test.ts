@@ -2661,6 +2661,13 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await expect.element(page.getByText('Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
   expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await page.getByRole('button', { name: 'Revert title' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('## Summary\n\nEnhanced specification for webhook retries.');
+  await expect.element(page.getByRole('checkbox', { name: 'reliability', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Hide AI changes' }).click();
+  await page.getByLabelText('Title').fill('Add configurable webhook retry backoff and dead-letter queue');
 
   const beforeFailure = {
     idea: (page.getByLabelText(/Idea or enhancement prompt/).element() as HTMLTextAreaElement).value,
