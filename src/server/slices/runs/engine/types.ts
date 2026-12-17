@@ -32,6 +32,8 @@ export interface MergeRunInput {
   requestId: string;
   method: MergeMethod;
   expectedHeadSha: string;
+  expectedBaseSha?: string;
+  expectedEpoch?: number;
 }
 
 /** Result returned by `engine.mergeRun(...)`. */

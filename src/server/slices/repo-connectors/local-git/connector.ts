@@ -75,6 +75,7 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
   }
 
   async function verify(id: string, requester: Requester) {
+    await tracker(requireBinding(id, requester)).reconcile();
     const binding = requireBinding(id, requester);
     const observed = await branchHead(binding, binding.artifactBranch);
     if (observed !== binding.head) {

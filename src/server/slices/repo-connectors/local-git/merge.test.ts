@@ -1,0 +1,143 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
+import { connectedFixture } from './fixtures.js';
+import * as commands from './git.js';
+import { createLocalMerger } from './merge.js';
+import { jsonEntry } from './tracker.js';
+
+async function ready(conflict = false) {
+  const fixture = await connectedFixture();
+  const { initial, git, binding, connector } = fixture;
+  const runRef = 'factory/issue-1-local';
+  git('checkout', '-qb', runRef);
+  writeFileSync(join(fixture.root, 'README.md'), 'reviewed\n');
+  git('commit', '-qam', 'Reviewed result');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'main');
+  if (conflict) {
+    writeFileSync(join(fixture.root, 'README.md'), 'different\n');
+    git('commit', '-qam', 'Update base');
+  }
+  const baseSha = conflict ? git('rev-parse', 'main') : initial;
+  const tracker = connector.tracker(binding);
+  const pull: LocalPull = {
+    schemaVersion: 1, key: '1', runId: 'local', issueKey: '1', title: 'Demo', body: '',
+    headRef: runRef, headSha: head, baseRef: 'main', baseSha,
+    reviewedHead: head, reviewedBase: baseSha, state: 'open', draft: false, mergedSha: null,
+  };
+  await tracker.publish(binding.head, 'pr', [jsonEntry('pull-requests/1.json', pull)]);
+  const candidate = { runRef, headSha: head, targetRef: 'main', baseSha, epoch: 1 };
+  const merger = createLocalMerger(binding, tracker, 'local', 1, '1');
+  return { ...fixture, candidate, merger, head };
+}
+
+it('refuses a clean or linked checkout, then merges both reviewed tips once with no checkout changes', async () => {
+  const { git, candidate, merger, initial, base, binding, db, head, connector, connectionId, owner } = await ready();
+  await expect(merger.merge(candidate, 'occupied')).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  git('checkout', '-qb', 'idle');
+  const other = join(base, 'linked');
+  git('worktree', 'add', '-q', other, 'main');
+  await expect(merger.merge(candidate, 'linked')).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(git('rev-parse', 'main')).toBe(initial);
+  git('worktree', 'remove', other);
+  const { sha } = await merger.merge(candidate, 'merge');
+  expect(git('rev-list', '--parents', '-1', 'main')).toBe(`${sha} ${initial} ${head}`);
+  expect(git('show', 'main:README.md')).toBe('reviewed');
+  expect(git('rev-parse', 'HEAD')).toBe(initial);
+  expect(git('branch', '--show-current')).toBe('idle');
+  const artifact = git('rev-parse', binding.artifactBranch);
+  expect(JSON.parse(git('show', `${artifact}:pull-requests/1.json`))).toMatchObject({ state: 'merged', mergedSha: sha });
+  db.prepare("UPDATE local_git_operations SET state='prepared' WHERE intended_head=?").run(artifact);
+  db.prepare('UPDATE local_git_bindings SET head=?').run(git('rev-parse', `${artifact}^`));
+  expect(await merger.merge(candidate, 'merge')).toEqual({ sha });
+  expect(git('rev-parse', binding.artifactBranch)).toBe(artifact);
+  db.prepare("UPDATE local_git_operations SET state='prepared' WHERE intended_head=?").run(artifact);
+  db.prepare('UPDATE local_git_bindings SET head=?').run(git('rev-parse', `${artifact}^`));
+  expect((await connector.verify(connectionId, owner)).head).toBe(artifact);
+}, 90_000);
+
+it('identifies the exact integrated commit, not a deleted run branch or a lookalike change', async () => {
+  const { git, candidate, merger, head } = await ready();
+  git('branch', '-D', candidate.runRef);
+  expect(await merger.observeIntegration(candidate)).toBe('unknown');
+  git('cherry-pick', '--no-commit', head);
+  git('commit', '-qm', 'Equivalent result');
+  expect(await merger.observeIntegration(candidate)).toBe('unknown');
+  git('merge', '-q', '--no-ff', '-m', 'manual', head);
+  expect(await merger.observeIntegration(candidate)).toBe('merged');
+}, 60_000);
+
+it('holds off a competing git checkout during the last ref update', async () => {
+  const { git, merger, candidate, initial } = await ready();
+  git('checkout', '-qb', 'idle');
+  const original = commands.gitText;
+  let blocked = false;
+  const spy = vi.spyOn(commands, 'gitText').mockImplementation(async (cwd, args, options) => {
+    if (args[0] === 'update-ref') {
+      const checkout = spawnSync('git', ['checkout', '-q', 'main'], { cwd, windowsHide: true, encoding: 'utf8' });
+      blocked = checkout.status !== 0 && checkout.stderr.includes('index.lock');
+    }
+    return original(cwd, args, options);
+  });
+  try {
+    await merger.merge(candidate, 'competing');
+    expect(blocked).toBe(true);
+    expect(git('rev-parse', 'HEAD')).toBe(initial);
+    git('checkout', '-q', 'main');
+    expect(git('status', '--porcelain')).toBe('');
+  } finally { spy.mockRestore(); }
+}, 60_000);
+
+it('rejects a conflict without writing a merge or altering the index', async () => {
+  const { git, root, candidate, merger } = await ready(true);
+  git('checkout', '-qb', 'idle');
+  const index = readFileSync(join(root, '.git', 'index'));
+  await expect(merger.merge(candidate, 'conflicts')).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(git('rev-parse', 'main')).toBe(candidate.baseSha);
+  expect(readFileSync(join(root, '.git', 'index'))).toEqual(index);
+}, 60_000);
+
+it('refuses a dirty checkout and a concurrent switch after preparing the transaction without blocking later writes', async () => {
+  const { git, root, db, merger, candidate, initial, binding } = await ready();
+  const file = join(root, 'README.md');
+  writeFileSync(file, 'not ready');
+  await expect(merger.merge(candidate, 'dirty')).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  git('checkout', '-qb', 'idle');
+  const old = git('rev-parse', binding.artifactBranch);
+  db.function('switch_to_main', () => git('checkout', '-q', 'main'));
+  db.exec(`CREATE TRIGGER checkout_race AFTER INSERT ON local_git_operations
+    BEGIN SELECT switch_to_main(); END`);
+  await expect(merger.merge(candidate, 'raced')).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(git('branch', '--show-current')).toBe('main');
+  expect(git('rev-parse', 'HEAD')).toBe(initial);
+  expect(readFileSync(file, 'utf8')).toBe('not ready');
+  expect(git('rev-parse', binding.artifactBranch)).toBe(old);
+  expect(db.prepare("SELECT 1 FROM local_git_operations WHERE state='prepared'").get()).toBeUndefined();
+}, 60_000);
+
+it('records a manual fast-forward only once and rejects rewritten evidence', async () => {
+  const { git, merger, candidate, binding, head, initial } = await ready();
+  git('merge', '--ff-only', '-q', head);
+  expect(await merger.observeIntegration(candidate)).toBe('merged');
+  const tip = git('rev-parse', binding.artifactBranch);
+  expect(JSON.parse(git('show', `${tip}:pull-requests/1.json`))).toMatchObject({ mergedSha: head });
+  expect(await merger.observeIntegration(candidate)).toBe('merged');
+  expect(git('rev-parse', binding.artifactBranch)).toBe(tip);
+  git('checkout', '-q', '--detach');
+  git('branch', '-f', 'main', initial);
+  await expect(merger.observeIntegration(candidate)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+}, 60_000);
+
+it('refuses changed targets and ownership epochs before moving any branch', async () => {
+  const { git, candidate, merger } = await ready();
+  git('commit', '--allow-empty', '-qm', 'Advance base');
+  const advanced = git('rev-parse', 'main');
+  git('checkout', '-q', '--detach');
+  await expect(merger.merge(candidate, 'stale')).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await expect(merger.merge({ ...candidate, epoch: 2 }, 'epoch')).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(git('rev-parse', 'main')).toBe(advanced);
+  expect(await merger.observeIntegration(candidate)).toBe('open');
+}, 60_000);

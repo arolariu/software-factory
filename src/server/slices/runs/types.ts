@@ -545,6 +545,11 @@ export type CopilotReviewObservation =
 
 /** Repository-scoped GitHub REST and GraphQL port driving issue, PR, check, review, and merge operations. */
 export interface GitHubPort {
+  reviewedMerge?: {
+    pin(number: number, baseSha: string, headSha: string): Promise<void>;
+    observe(number: number, baseSha: string, headSha: string): Promise<void>;
+    merge(number: number, baseSha: string, headSha: string, requestId: string): Promise<{ sha: string }>;
+  };
   viewer(): Promise<{ login: string; id: string }>;
   repository(): Promise<{ id: string; defaultBranch: string; canPush: boolean }>;
   issue(issueNumber: number): Promise<IssueInfo | null>;

@@ -82,6 +82,26 @@ const unusedWorkMode: WorkModeStrategy = {
   retry: forbiddenCall('workMode.retry'),
 };
 
+it('observes manual integration on the reviewed ref before reading a possibly deleted branch', async () => {
+  const f = fixture();
+  const pull = f.open();
+  f.to('ready_for_review');
+  f.store.startConflictStage(f.run.id, pull.headSha);
+  f.store.updateConflictStage(f.run.id, { outcome: 'skipped', expectedBaseSha: fakeBaseMainSha });
+  const ctx = f.ctx();
+  ctx.phaseCtx.ports.github.reviewedMerge = {
+    pin: async () => {}, merge: forbiddenCall('merge'),
+    async observe(number, base, head) {
+      if (number === pull.number && base === fakeBaseMainSha && head === pull.headSha) {
+        pull.state = 'closed';
+        pull.merged = true;
+      }
+    },
+  };
+  await factoryWatch(ctx);
+  expect(f.store.run(f.run.id)?.state).toBe('completed');
+});
+
 function fixture(options: { withWorkspace?: boolean; visualEvidenceEnabled?: boolean } = {}) {
   const db = new SQLite(':memory:');
   databases.push(db);

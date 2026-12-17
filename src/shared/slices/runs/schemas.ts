@@ -605,6 +605,8 @@ export const MergeRunRequest = object({
   requestId: id,
   method: Type.Enum([...RUN_MERGE_METHODS]),
   expectedHeadSha: nonempty,
+  expectedBaseSha: Type.Optional(Type.String({ pattern: '^[a-f0-9]{40}$' })),
+  expectedEpoch: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 export type MergeRunDto = Static<typeof MergeRunRequest>;
 

@@ -6,7 +6,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { runBranchName } from '../../runs/module.js';
 import type { GitHubPort, IssueInfo, PullInfo, RunRecord } from '../../runs/types.js';
-import { gitText, LocalGitFailure } from './git.js';
+import { createLocalMerger, mergeTree } from './merge.js';
 import { branchHead } from './refs.js';
 import { createLocalSource } from './source.js';
 import type { LocalBinding } from './store.js';
@@ -39,14 +39,8 @@ export function createLocalRunHost(
     const pr = await record(number, await tracker.currentHead());
     const [base, head] = await Promise.all([branchHead(binding, pr.baseRef), branchHead(binding, pr.headRef)]);
     if (!base || (!head && pr.state === 'open')) throw new ApiFailure('LOCAL_GIT_CHANGED');
-    if (head && head !== pr.headSha) throw new ApiFailure('PULL_HEAD_CHANGED');
-    let mergeable = true;
-    try {
-      await gitText(binding.root, ['merge-tree', '--write-tree', base, pr.headSha]);
-    } catch (error) {
-      if (!(error instanceof LocalGitFailure) || error.exitCode !== 1) throw error;
-      mergeable = false;
-    }
+    if (pr.state === 'open' && head !== pr.headSha) throw new ApiFailure('PULL_HEAD_CHANGED');
+    const mergeable = pr.state === 'open' && (await mergeTree(binding, base, pr.headSha)) !== null;
     return {
       number, url: `/runs/${pr.runId}`, headRef: pr.headRef, baseRef: pr.baseRef,
       headSha: pr.headSha, baseSha: pr.state === 'merged' ? pr.baseSha : base, headRepoId: binding.repositoryId,
@@ -74,9 +68,32 @@ export function createLocalRunHost(
     return pull(number);
   }
 
+  function review(number: number, baseSha: string, headSha: string) {
+    const current = requireRun();
+    const epoch = current.ownershipEpoch;
+    const merger = createLocalMerger(binding, tracker, current.id, epoch, String(number));
+    const candidate = { baseSha, headSha, epoch, targetRef: binding.targetBranch,
+      runRef: runBranchName(current.parentIssueNumber, current.id) };
+    return { merger, candidate };
+  }
+
   // Compatibility with the shared engine. Unsupported hosted operations fail explicitly.
   const host: GitHubPort = {
     ...source, pull, findPullByHead,
+    reviewedMerge: {
+      async pin(number, base, head) {
+        const { merger, candidate } = review(number, base, head);
+        await merger.pin(candidate);
+      },
+      async observe(number, base, head) {
+        const { merger, candidate } = review(number, base, head);
+        if (await merger.observeIntegration(candidate) === 'unknown') throw new ApiFailure('LOCAL_GIT_CHANGED');
+      },
+      async merge(number, base, head, requestId) {
+        const { merger, candidate } = review(number, base, head);
+        return merger.merge(candidate, requestId);
+      },
+    },
     async viewer() { return { login: alias, id: subject }; },
     async repository() {
       await tracker.currentHead();

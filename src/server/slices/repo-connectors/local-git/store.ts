@@ -54,7 +54,11 @@ export function createLocalGitStore(db: SQLite.Database) {
   );
   const prepare = db.prepare(`INSERT INTO local_git_operations
     (user_id,request_id,repository_id,generation,fingerprint,old_head,intended_head,result,state)
-    VALUES (@ownerId,@requestId,@repositoryId,@generation,@fingerprint,@oldHead,@intendedHead,@result,'prepared')`);
+    VALUES (@ownerId,@requestId,@repositoryId,@generation,@fingerprint,@oldHead,@intendedHead,@result,'prepared')
+    ON CONFLICT(user_id,request_id) DO UPDATE SET old_head=excluded.old_head,intended_head=excluded.intended_head,
+      result=excluded.result,state='prepared' WHERE state='failed' AND fingerprint=excluded.fingerprint`);
+  const fail = db.prepare(`UPDATE local_git_operations SET state='failed'
+    WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`);
   const confirm = db.transaction((op: LocalOperation) => {
     if (!db.prepare(`UPDATE local_git_operations SET state='confirmed'
       WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`)
@@ -68,7 +72,10 @@ export function createLocalGitStore(db: SQLite.Database) {
   return {
     operation: (ownerId: string, requestId: string) => operation.get(ownerId, requestId),
     pending: (ownerId: string, repositoryId: string) => pending.get(ownerId, repositoryId)?.requestId,
-    prepare: (op: LocalOperation) => prepare.run(op),
+    prepare(op: LocalOperation) {
+      if (!prepare.run(op).changes) throw new ApiFailure('REQUEST_ID_REUSED');
+    },
+    fail: (op: LocalOperation) => fail.run(op.ownerId, op.requestId, op.intendedHead),
     confirm: confirm.immediate,
     binding(ownerId: string, connectionId: string): LocalBinding | undefined {
       const row = find.get(ownerId, connectionId);

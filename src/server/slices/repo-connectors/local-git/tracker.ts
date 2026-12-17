@@ -12,7 +12,7 @@ import { ATTACHMENT_MAX_BYTES, RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { gitBytes, gitText } from './git.js';
-import { branchHead, commitRefs, objectId, type GitRoot, type RefChange } from './refs.js';
+import { branchHead, commitRefs, isAncestor, objectId, type GitRoot, type RefChange } from './refs.js';
 import { checkRepository } from './repository.js';
 import { createLocalGitStore, type LocalBinding, type LocalOperation } from './store.js';
 
@@ -169,8 +169,21 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
       if (op.oldHead !== null && bound().head !== op.oldHead) throw new ApiFailure('LOCAL_GIT_CHANGED');
       if (current !== op.intendedHead) {
         if (current !== op.oldHead) throw new ApiFailure('LOCAL_GIT_DRIFT');
-        await commitRefs(target, [{ ref: artifactBranch, expected: current, next: op.intendedHead }, ...result.refs]);
+        try {
+          await commitRefs(target, [{ ref: artifactBranch, expected: current, next: op.intendedHead }, ...result.refs]);
+        } catch (error) {
+          // Occupancy and old-value refusals happen before update-ref is issued, not after a lost acknowledgement.
+          if (error instanceof ApiFailure && (error.code === 'LOCAL_GIT_CHECKED_OUT' || error.code === 'LOCAL_GIT_DRIFT')) {
+            store.fail(op);
+          }
+          throw error;
+        }
         if (await readHead() !== op.intendedHead) throw new ApiFailure('LOCAL_GIT_DRIFT');
+      }
+      for (const { ref, next } of result.refs) {
+        if (!next) continue;
+        const actual = await branchHead(target, ref);
+        if (!actual || (actual !== next && !await isAncestor(target, next, actual))) throw new ApiFailure('LOCAL_GIT_DRIFT');
       }
       db.transaction(() => {
         store.confirm(op);
@@ -187,7 +200,7 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
       const prior = store.operation(ownerId, requestId);
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new ApiFailure('REQUEST_ID_REUSED');
-        return settle(prior);
+        if (prior.state !== 'failed') return settle(prior);
       }
       if (store.pending(ownerId, repositoryId)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
       const old = await readHead();
@@ -204,6 +217,23 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
 
   return {
     currentHead, readTracker,
+    reconcile() {
+      return serialized(target.identity, async () => {
+        const id = store.pending(ownerId, repositoryId);
+        const op = id && store.operation(ownerId, id);
+        if (!op || op.generation !== generation) return;
+        const current = await readHead();
+        if (current === op.intendedHead) {
+          await settle(op);
+        } else if (current === op.oldHead && bound().head === op.oldHead) {
+          const { refs }: { refs: RefChange[] } = JSON.parse(op.result);
+          for (const { ref, expected, next } of refs) {
+            if (next && await branchHead(target, ref) !== expected) throw new ApiFailure('LOCAL_GIT_DRIFT');
+          }
+          store.fail(op);
+        } else throw new ApiFailure('LOCAL_GIT_DRIFT');
+      });
+    },
     write(requestId: string, command: unknown, build: (head: string) => Promise<TrackerMutation>) {
       return mutate(requestId, command, async (old) => {
         if (!old) throw new ApiFailure('LOCAL_GIT_DRIFT');
