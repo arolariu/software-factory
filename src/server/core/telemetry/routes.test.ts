@@ -145,7 +145,7 @@ function createSqliteAuthPorts(db: SQLite.Database, origin = ORIGIN): {
   return {
     portal: {
       publicOrigin: origin,
-      modules: {
+      slices: {
         identity: {
           resolveRequester(sid) {
             const row = selectUserSession.get(sha256Hex(sid), Date.now());
@@ -1484,7 +1484,7 @@ describe('PR #147 review thread regressions', () => {
 
     const fakePortal: TelemetryPortalPort = {
       publicOrigin: ORIGIN,
-      modules: {
+      slices: {
         identity: {
           resolveRequester: async (sid: string) => (sid === 'fake-owner' ? { id: 'owner' } : null),
           verifyCsrf: async () => true,

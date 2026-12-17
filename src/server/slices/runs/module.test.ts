@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../../shared/slices/artifacts/branch-metadata.js';
 import { TokenBrokerError } from '../runners/module.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -86,7 +87,7 @@ const adrMarkdown = [
 ].join('\n\n');
 const catalogModel = (id: string, policy: 'enabled' | 'disabled', reasoning: string[] = []) =>
   ({ id, name: id.toUpperCase(), policy, reasoning, defaultReasoning: null });
-const startRun = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => ({
+const startRun = (patch: Partial<StartRunDto> = {}): StartRunDto => ({
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'github_managed', planner: { model: 'gpt-5' },
   ...patch,
 });
@@ -175,9 +176,9 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
   };
   const state = {
     settings,
-    entitlement: 'verified' as ApiDto<'copilotAccounts'>['items'][number]['entitlement'],
+    entitlement: 'verified' as CopilotAccountsDto['items'][number]['entitlement'],
     catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
-      catalogModel('gemini-2.5-pro', 'disabled')], quota: null, credits: null } as ApiDto<'copilotCatalog'>,
+      catalogModel('gemini-2.5-pro', 'disabled')], quota: null, credits: null } as CopilotCatalogDto,
   };
   const identity = {
     repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
@@ -185,7 +186,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     readTokens: () => Promise.reject(new Error('The fake ports need no tokens.')),
     readCopilotToken: () => Promise.reject(new Error('The fake ports need no tokens.')),
     copilotLaunchAccount: () => undefined,
-    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+    copilotAccounts: (): CopilotAccountsDto => ({
       items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: state.entitlement }],
       defaultAccountId: 'copilot',
     }),
@@ -409,7 +410,7 @@ it('offers a reviewer of the same family when the account enables no other, and 
       catalogModel('claude-sonnet-4', 'disabled')],
     quota: null,
     credits: null,
-  } as ApiDto<'copilotCatalog'>;
+  } as CopilotCatalogDto;
   const options = await runs.port.options(alice, 'conn', {});
   expect(options.models.items.map(({ id, family }) => [id, family])).toEqual([['gpt-5', 'openai'], ['gpt-5-mini', 'openai']]);
   expect(options.defaults).toEqual({
@@ -858,9 +859,18 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   // hydrateCosts runs with the provided signalScope.
   await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
 
-  // Omitted optional identity.connections falls back cleanly to empty connections, and defaults returns empty defaults for a new user.
+  // Omitted optional identity.connections falls back cleanly to empty connections, insightsSource reads cleanly, and defaults returns empty defaults for a new user.
   const noConns = fixture();
-  expect((await noConns.runs.port.insights!({ id: 'nobody' }, { range: '7d' })).totals.runs).toBe(0);
+  expect((await noConns.runs.port.overview!({ id: 'nobody' }, { days: '7' })).repositories).toEqual([]);
+  expect([
+    ...noConns.runs.insightsSource.insightsMaterials({
+      requesterId: 'nobody',
+      connectionIds: [],
+      start: 0,
+      end: 1_000_000,
+    }),
+  ]).toEqual([]);
+  expect(noConns.runs.insightsSource.insightsRevision()).toBeTypeOf('string');
   expect(await noConns.runs.port.defaults!({ id: 'nobody' })).toEqual({
     workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
   });
@@ -933,7 +943,7 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
     readTokens: () => Promise.reject(new Error('unused')),
     readCopilotToken: () => Promise.reject(new Error('unused')),
     copilotLaunchAccount: () => undefined,
-    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+    copilotAccounts: (): CopilotAccountsDto => ({
       items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
       defaultAccountId: 'copilot',
     }),
@@ -1263,7 +1273,7 @@ it('integrates directly with MetadataSyncService to refresh work-items/<key>.jso
       readTokens: () => Promise.reject(new Error('unused')),
       readCopilotToken: () => Promise.reject(new Error('unused')),
       copilotLaunchAccount: () => undefined,
-      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      copilotAccounts: (): CopilotAccountsDto => ({
         items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
         defaultAccountId: 'copilot',
       }),
@@ -1454,7 +1464,7 @@ it('forwards verifyOwnershipBeforeWrite through createRuns and exposes runSyncMo
     readTokens: () => Promise.reject(new Error('unused')),
     readCopilotToken: () => Promise.reject(new Error('unused')),
     copilotLaunchAccount: () => undefined,
-    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+    copilotAccounts: (): CopilotAccountsDto => ({
       items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
       defaultAccountId: 'copilot',
     }),
@@ -1604,7 +1614,7 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
       readTokens: () => Promise.reject(new Error('unused')),
       readCopilotToken: () => Promise.reject(new Error('unused')),
       copilotLaunchAccount: (_req, id) => id === 'copilot' ? { id: 'copilot', identityId: 'identity', host: 'github.com' } : undefined,
-      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      copilotAccounts: (): CopilotAccountsDto => ({
         items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
         defaultAccountId: 'copilot',
       }),
@@ -1768,7 +1778,7 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
       readTokens: () => Promise.reject(new Error('unused')),
       readCopilotToken: () => Promise.reject(new Error('unused')),
       copilotLaunchAccount: (_req, id) => id === 'copilot' ? { id: 'copilot', identityId: 'identity', host: 'github.com' } : undefined,
-      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      copilotAccounts: (): CopilotAccountsDto => ({
         items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
         defaultAccountId: 'copilot',
       }),
@@ -1859,7 +1869,7 @@ it('enqueueStartupBackfill recovers already-synced runs mutated before outbox en
       readTokens: () => Promise.reject(new Error('unused')),
       readCopilotToken: () => Promise.reject(new Error('unused')),
       copilotLaunchAccount: () => undefined,
-      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      copilotAccounts: (): CopilotAccountsDto => ({
         items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
         defaultAccountId: 'copilot',
       }),
@@ -2014,7 +2024,7 @@ it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPo
       readTokens: () => Promise.reject(new Error('unused')),
       readCopilotToken: () => Promise.reject(new Error('unused')),
       copilotLaunchAccount: () => copilotLaunch,
-      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      copilotAccounts: (): CopilotAccountsDto => ({
         items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: copilotState, entitlement: 'verified' }],
         defaultAccountId: 'copilot',
       }),
@@ -2236,7 +2246,7 @@ it('guards takeoverPort.readRemoteSnapshot against drifted branches after headCh
       readTokens: () => Promise.reject(new Error('unused')),
       readCopilotToken: () => Promise.reject(new Error('unused')),
       copilotLaunchAccount: () => ({ id: 'copilot', identityId: 'identity', host: 'github.com' }),
-      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      copilotAccounts: (): CopilotAccountsDto => ({
         items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
         defaultAccountId: 'copilot',
       }),

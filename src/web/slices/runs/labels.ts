@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunDetailDto, RunsDto } from '../../../shared/slices/runs/schemas.js';
 import { WORK_MODE_LABELS } from './constants.js';
 
 /** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
@@ -166,7 +166,7 @@ export function formatDurationMs(durationMs: number | null): string {
 
 /** Computes the high-level pull-request status badge label from run state and draft status. */
 export function pullStatus(
-  state: ApiDto<'runDetail'>['run']['state'],
+  state: RunDetailDto['run']['state'],
   attentionCode: string | null,
   draft?: boolean,
 ): 'Draft' | 'Ready for review' | 'Merged' | 'Closed' {
@@ -177,7 +177,7 @@ export function pullStatus(
 }
 
 /** Formats measured AI credits and unmeasured session counts without treating missing measurements as zero. */
-export function usageText(usage: ApiDto<'runs'>['items'][number]['usage']): string {
+export function usageText(usage: RunsDto['items'][number]['usage']): string {
   const sessions = counted(usage.unmeasuredSessions, 'session', 'sessions');
   if (usage.measured === null) return `Usage not measured (${sessions})`;
   const measured = counted(usage.measured, 'credit', 'credits');

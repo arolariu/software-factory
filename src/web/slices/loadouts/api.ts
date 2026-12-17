@@ -1,5 +1,5 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { RolePreview } from '../../../shared/slices/loadouts/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
@@ -34,7 +34,7 @@ export async function sendStore<T>(
   traceContext?: Context,
 ): Promise<T | undefined> {
   const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, parentCtx);
+  const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
   const response = await tracedFetch(
     url,
     {

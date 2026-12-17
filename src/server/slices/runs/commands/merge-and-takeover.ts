@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { CopilotAccountsDto } from '../../../../shared/slices/identity/schemas.js';
+import type { TakeoverPreviewDto, TakeoverRunDto } from '../../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../../shared/core/types.js';
 import {
   parseRunBranchSnapshot,
@@ -87,7 +88,7 @@ export interface ArtifactTakeoverPortDeps {
     | 'putMetadataBatch'
   >;
   readonly identity: AccessIdentity & {
-    copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'>;
+    copilotAccounts(requester: Requester): CopilotAccountsDto;
   };
   readonly metadata?: Pick<MetadataStore, 'recordSyncedBlobs' | 'cancelOutbox'> | undefined;
   readonly metadataSync?:
@@ -355,7 +356,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
   }
 
   return {
-    async takeoverPreview(requester: Requester, runId: string): Promise<ApiDto<'takeoverPreview'>> {
+    async takeoverPreview(requester: Requester, runId: string): Promise<TakeoverPreviewDto> {
       const run = owned(requester, runId);
       if (run.syncMode !== 'mirrored' || isTerminal(run.state) || !deps.takeover) {
         throw new ApiFailure('TAKEOVER_UNAVAILABLE');
@@ -439,7 +440,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         conflictGuidance,
       };
     },
-    async takeover(requester: Requester, runId: string, input: ApiDto<'takeoverRun'>): Promise<void> {
+    async takeover(requester: Requester, runId: string, input: TakeoverRunDto): Promise<void> {
       const intent: 'resume' | 'stop' = input.intent === 'stop' ? 'stop' : 'resume';
       const clearGuidance = input.clearGuidance === true;
       if (intent === 'resume' && !input.expectedBlobSha) {

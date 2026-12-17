@@ -54,4 +54,4 @@ stateDiagram-v2
 
 ## Sources
 
-[ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [Plugins and loadouts spec](../../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [Factory MCP gateway spec](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [customization stores](../../../src/server/capabilities/) · [L5 · Plugin install to session](l5-plugin-install-to-session.md) · [Glossary](../../../GLOSSARY.md)
+[ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [Plugins and loadouts spec](../../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) · [Factory MCP gateway spec](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [customization stores](../../../src/server/slices/loadouts/) · [L5 · Plugin install to session](l5-plugin-install-to-session.md) · [Glossary](../../../GLOSSARY.md)

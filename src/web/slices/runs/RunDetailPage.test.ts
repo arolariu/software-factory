@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
@@ -2404,7 +2404,7 @@ it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and Conf
 
   const ok = { available: true as const };
   const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
-  const conflictDetail: ApiDto<'runDetail'> = {
+  const conflictDetail: RunDetailDto = {
     run: {
       runId: 'run-99', workItemKey: '42', title: 'Resolve merge conflicts',
       issueUrl: 'https://github.com/contoso/repo/issues/42',

@@ -48,7 +48,7 @@ export interface TelemetryIdentityPort {
 /** Minimal portal options port required by telemetry HTTP routes. */
 export interface TelemetryPortalPort {
   readonly publicOrigin: string;
-  readonly modules: {
+  readonly slices: {
     readonly identity: TelemetryIdentityPort;
   };
 }
@@ -242,7 +242,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     request: FastifyRequest,
   ): Promise<{ requester: Requester; sessionId: string }> {
     const sid = readSessionId(request);
-    const requester = sid && portal ? await portal.modules.identity.resolveRequester(sid) : null;
+    const requester = sid && portal ? await portal.slices.identity.resolveRequester(sid) : null;
     if (!requester || !sid) throw new ApiFailure('AUTH_REQUIRED');
     assertOwner(requester);
     return { requester, sessionId: sid };
@@ -274,7 +274,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
     const sid = readSessionId(request);
     const rawCsrf = request.headers[CSRF_HEADER_NAME];
     const csrfToken = typeof rawCsrf === 'string' && rawCsrf.length > 0 ? rawCsrf : undefined;
-    const identity = portal?.modules.identity;
+    const identity = portal?.slices.identity;
     const isUnclaimed = management?.setup.status().state === 'unclaimed';
 
     const requester = sid && identity ? await identity.resolveRequester(sid) : null;

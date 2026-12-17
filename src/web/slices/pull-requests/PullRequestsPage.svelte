@@ -1,8 +1,9 @@
 <script module lang="ts">
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
+  import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import { defineQueue } from '../../shell/context.js';
 
-  type PullRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
+  type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
   const usePullQueue = defineQueue<{
     stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRow['origin']; draftOnly: boolean;
     filtersOpen: boolean; repository: string; runFilter: string; checkFilter: string; prFilter: string; expandedKey: string | null;
@@ -98,7 +99,7 @@
 
   const loader = createPageLoader<PullsData>(
     async (signal) => {
-      const connections = readPortal<ApiDto<'connections'>>('/api/connections', signal);
+      const connections = readPortal<ConnectionsDto>('/api/connections', signal);
       loadRuns(signal);
       const { items } = await connections;
       const targets = splitScopeConnections(items, shell.scope).checked;

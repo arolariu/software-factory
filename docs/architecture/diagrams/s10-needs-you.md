@@ -28,5 +28,5 @@ The view is advisory; the server checks the current state. A plan decision names
 the revision. A merge uses a separate operation bound to the expected head SHA.
 Accepting a retry is not proof that work succeeded.
 
-[Action availability](../../../src/server/runs/states.ts) · [Commands](../../../src/server/runs/commands.ts) ·
+[Action availability](../../../src/server/slices/runs/states.ts) · [Commands](../../../src/server/slices/runs/commands/commands.ts) ·
 [Engine](../../superpowers/specs/2026-11-29-run-engine-design.md#owner-commands)

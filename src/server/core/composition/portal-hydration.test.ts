@@ -3,10 +3,10 @@ import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import SQLite from 'better-sqlite3';
 import { expect, it, vi } from 'vitest';
-import { buildApp } from '../build-app.js';
+import { buildApp } from '../app.js';
 import { migrate } from '../persistence/migrations.js';
-import type { CredentialVault } from '../slices/identity/credentials.js';
-import { createRegistry } from '../slices/identity/github-hosts.js';
+import type { CredentialVault } from '../../slices/identity/credentials.js';
+import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { createConfiguredPortal } from './portal.js';
 
 const fake = vi.hoisted(() => ({
@@ -17,7 +17,7 @@ const fake = vi.hoisted(() => ({
   fetcher: undefined as typeof fetch | undefined,
   catalog: undefined as unknown,
 }));
-vi.mock('../slices/runs/module.js', () => ({
+vi.mock('../../slices/runs/module.js', () => ({
   createRuns: (opts: { fetcher: typeof fetch; catalog?: unknown }) => {
     fake.fetcher = opts.fetcher;
     fake.catalog = opts.catalog;

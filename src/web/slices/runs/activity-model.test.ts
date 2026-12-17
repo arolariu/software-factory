@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunActivityEventDto } from '../../../shared/slices/runs/schemas.js';
 import {
   buildActivityTimeline,
   sortActivityEventsChronologically,
@@ -8,8 +8,8 @@ import {
 
 function makeEvent(
   seq: number,
-  overrides: Partial<ApiDto<'runActivityEvent'>> = {},
-): ApiDto<'runActivityEvent'> {
+  overrides: Partial<RunActivityEventDto> = {},
+): RunActivityEventDto {
   return {
     seq,
     eventId: `sdk:evt-${seq}`,
@@ -54,7 +54,7 @@ describe('buildActivityTimeline', () => {
   });
 
   it('returns an empty array for empty input without mutating input arrays', () => {
-    const input: ApiDto<'runActivityEvent'>[] = [];
+    const input: RunActivityEventDto[] = [];
     expect(buildActivityTimeline(input)).toEqual([]);
   });
 
@@ -140,7 +140,7 @@ describe('buildActivityTimeline', () => {
   });
 
   it('folds subagent, hook, permission, and compaction event pairs and prefers explicit payload durationMs', () => {
-    const events: ApiDto<'runActivityEvent'>[] = [
+    const events: RunActivityEventDto[] = [
       // Sub-agent pair with explicit payload durationMs
       makeEvent(1, {
         eventId: 'subagent:sub-1',

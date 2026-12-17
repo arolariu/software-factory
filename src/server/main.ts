@@ -29,11 +29,11 @@ import { recordSafeFailure } from './core/telemetry/errors.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
 import { inspectCatalogWithSdk } from './slices/identity/copilot-catalog.js';
-import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
+import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
 import {
   openManagementRuntime,
   type ManagementOptions,
-} from './management/runtime.js';
+} from './core/composition/management-runtime.js';
 import {
   createFactoryInstanceStore,
   createSetupStore,

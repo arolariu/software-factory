@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import type { ApiDto } from '../../shared/api/schemas.js';
+  import type { BuildDto } from '../../shared/core/schemas.js';
+  import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
+  import type { ConnectionsDto } from '../../shared/slices/repositories/schemas.js';
   import type { AgentPage } from '../../shared/slices/agents/schemas.js';
   import type { McpServerPage } from '../../shared/slices/mcp-servers/schemas.js';
   import type { PluginPage } from '../../shared/slices/plugins/schemas.js';
@@ -67,8 +69,8 @@
     const targets = { scope, connections: connections ?? [], lastConnectionId: lastConnectionOf(sessionStorage.getItem(LAST_WORKBENCH_STORAGE_KEY)) };
     return Object.fromEntries(railEntries.map(({ id }) => [id, railHref(id, targets)])) as Record<RailId, string>;
   });
-  let build = $state<ApiDto<'build'> | null>(null);
-  let me = $state<ApiDto<'me'> | null>(null);
+  let build = $state<BuildDto | null>(null);
+  let me = $state<MeDto | null>(null);
   let drafts = createDrafts(() => !!me);
   function retireDrafts() {
     drafts.retire();
@@ -87,7 +89,7 @@
       workspaceVersion++;
     }
   }
-  let copilot = $state<ApiDto<'copilotAccounts'> | null>(null);
+  let copilot = $state<CopilotAccountsDto | null>(null);
   let credits = $state<CopilotCredits | null>(null);
   let creditsLoading = $state(false);
   let runsSummary = $state<RunsOverview['summary'] | null>(null);
@@ -221,7 +223,7 @@
     loadRunnersCount();
   }
 
-  async function loadCredits(accounts: ApiDto<'copilotAccounts'>) {
+  async function loadCredits(accounts: CopilotAccountsDto) {
     const account = accounts.items.find((item) => item.id === accounts.defaultAccountId) ?? accounts.items[0];
     const ticket = creditLoads.next();
     credits = null;
@@ -279,9 +281,9 @@
     });
     tracedFetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
-        const body = response.ok ? await response.json() as Partial<ApiDto<'copilotAccounts'>> : null;
+        const body = response.ok ? await response.json() as Partial<CopilotAccountsDto> : null;
         if (!signal.aborted && creditLoads.current(accountTicket)) {
-          copilot = Array.isArray(body?.items) ? body as ApiDto<'copilotAccounts'> : null;
+          copilot = Array.isArray(body?.items) ? body as CopilotAccountsDto : null;
           if (copilot) void loadCredits(copilot);
           else {
             creditLoads.next();
@@ -311,7 +313,7 @@
           }
           return;
         }
-        const { items } = await response.json() as Partial<ApiDto<'connections'>>;
+        const { items } = await response.json() as Partial<ConnectionsDto>;
         if (!Array.isArray(items) || signal.aborted) return;
         retireLostConnections(items);
         connections = items;
@@ -390,7 +392,7 @@
     signOutError = false;
     try {
       await trackAction('ui.action.auth.logout', { 'ui.component': component }, async (ctx) => {
-        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', shellController.signal, undefined, ctx);
+        const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', shellController.signal, undefined, ctx);
         const response = await tracedFetch('/api/auth/logout', {
           method: 'POST',
           headers: { 'X-CSRF-Token': csrfToken },

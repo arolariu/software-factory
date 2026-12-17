@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunsDto } from '../../../../shared/slices/runs/schemas.js';
   import { runStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { isMirroredRun, mirroredDeviceLabel } from '../control-room-client.js';
@@ -9,7 +9,7 @@
   import RunView from './RunView.svelte';
   import { listKeys } from '../../../shell/ui/keys.js';
 
-  type Row = ApiDto<'runs'>['items'][number];
+  type Row = RunsDto['items'][number];
 
   let { connectionId, lifetime, focusRunId, onAccessLost }: {
     connectionId: string; lifetime: AbortSignal; focusRunId: string | null; onAccessLost: (error: unknown) => boolean;

@@ -1,5 +1,5 @@
 import { marked } from 'marked';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { DraftedIssueDto, DraftedIssueFieldDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_MAX_COUNT,
@@ -192,10 +192,10 @@ export function buildAttachmentRecoveryEntry(
 
 /** Validates a whole-draft AI response against title/body/label bounds and known label choices. */
 export function isValidWholeDraftResponse(
-  drafted: ApiDto<'draftedIssue'> | undefined,
+  drafted: DraftedIssueDto | undefined,
   labelOptions: readonly string[] | null,
   knownLabels: readonly string[],
-): drafted is ApiDto<'draftedIssue'> {
+): drafted is DraftedIssueDto {
   if (!drafted) return false;
   if (
     typeof drafted.title !== 'string' ||
@@ -222,7 +222,7 @@ export function isValidWholeDraftResponse(
 /** Validates a single-field composer AI response and returns its typed field value or throws. */
 export function validateComposerFieldDraftResult(
   field: ComposerDraftField,
-  result: ApiDto<'draftedIssueField'>,
+  result: DraftedIssueFieldDto,
 ): string | string[] {
   if (result.field !== field) throw new Error('Invalid field response');
   if (field === 'labels') {
@@ -311,11 +311,11 @@ export function mergeCreatedAndEditedRows(
   return [...additional, ...updated];
 }
 
-/** Synthesizes immediate `ApiDto<'issue'>` detail for a newly created issue prior to snapshot Sync. */
+/** Synthesizes immediate `IssueDetailDto` detail for a newly created issue prior to snapshot Sync. */
 export function buildCreatedIssueDetail(
   entry: ScopedIssue,
   createdRows: readonly CreatedIssue[],
-): ApiDto<'issue'> | null {
+): IssueDetailDto | null {
   const created = createdRows.find(
     (row) =>
       issueRowId(row.connection.id, row.item.key) ===

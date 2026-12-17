@@ -1,7 +1,8 @@
 <script lang="ts">
   import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+  import type { DraftedIssueDto, DraftedIssueFieldDto, IssueDetailDto, IssueUpdatedDto, UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
@@ -20,7 +21,7 @@
 
   let { connectionId, issueKey, lifetime, onClose, onSaved }: {
     connectionId: string; issueKey: string; lifetime: AbortSignal;
-    onClose: () => void; onSaved: (issue: ApiDto<'issueUpdated'>['issue'], baselineRevision: string) => void;
+    onClose: () => void; onSaved: (issue: IssueUpdatedDto['issue'], baselineRevision: string) => void;
   } = $props();
   type Field = 'title' | 'description' | 'labels' | 'assignees';
   type Values = { title: string; description: string; labels: string[]; assignees: string[] };
@@ -28,7 +29,7 @@
   const shell = useShell();
   const path = $derived(`/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(issueKey)}`);
   let dialog: HTMLDialogElement;
-  let detail = $state<ApiDto<'issue'> | null>(null);
+  let detail = $state<IssueDetailDto | null>(null);
   let values = $state<Values>({ title: '', description: '', labels: [], assignees: [] });
   let baseline = $state<Values>({ title: '', description: '', labels: [], assignees: [] });
   let loading = $state(true);
@@ -41,7 +42,7 @@
   let aiBusy = $state(false);
   let aiStage = $state(0);
   let aiError = $state('');
-  let candidate = $state<ApiDto<'draftedIssue'> | null>(null);
+  let candidate = $state<DraftedIssueDto | null>(null);
   let wholeUndo = $state<Values | null>(null);
   let fieldUndo = $state<Partial<Record<Field, string | string[]>>>({});
   let busy = $state<Record<Field, boolean>>({ title: false, description: false, labels: false, assignees: false });
@@ -84,7 +85,7 @@
     loading = true;
     error = '';
     try {
-      const result = await readPortal<ApiDto<'issue'>>(`${path}?limit=1`, signal);
+      const result = await readPortal<IssueDetailDto>(`${path}?limit=1`, signal);
       signal.throwIfAborted();
       detail = result;
       const next: Values = { title: result.issue.title, description: result.description.content, labels: [], assignees: [] };
@@ -112,7 +113,7 @@
   }
   async function post<T>(url: string, payload: unknown, requestSignal: AbortSignal, traceContext?: Context): Promise<T> {
     const parentCtx = traceContext ?? context.active();
-    const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', requestSignal, undefined, parentCtx);
+    const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', requestSignal, undefined, parentCtx);
     return readPortal<T>(url, requestSignal, {
       method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -120,7 +121,7 @@
   }
   async function save() {
     if (!detail?.edit.available || !changed || invalid || saving || conflict || aiBusy || anyBusy) return;
-    const changes: ApiDto<'updateIssue'>['changes'] = {};
+    const changes: UpdateIssueDto['changes'] = {};
     for (const field of fields) {
       if (!fieldChanged(field.name)) continue;
       if (field.name === 'title') changes.title = values.title;
@@ -137,9 +138,9 @@
         'ui.component': 'IssueEditDialog',
         'connection.id': connectionId,
       }, async (ctx) => {
-        const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, ctx);
+        const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, ctx);
         writeStarted = true;
-        return readPortal<ApiDto<'issueUpdated'>>(path, signal, {
+        return readPortal<IssueUpdatedDto>(path, signal, {
           method: 'PATCH', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
           body: JSON.stringify({ requestId: pending!.id, expectedRevision: detail!.edit.available ? detail!.edit.revision : '', changes }),
         }, ctx);
@@ -158,7 +159,7 @@
           'Could not save the work item. Your edits are preserved; retry or reload.';
     } finally { saving = false; }
   }
-  async function generateWhole(requestSignal?: AbortSignal): Promise<ApiDto<'draftedIssue'> | undefined> {
+  async function generateWhole(requestSignal?: AbortSignal): Promise<DraftedIssueDto | undefined> {
     const combined = AbortSignal.any([signal, requestSignal!]);
     aiBusy = true; aiError = ''; aiStage = 0;
     const timers = AI_PROGRESS_DELAYS_MS.map((delay, i) => setTimeout(() => { aiStage = i + 1; }, delay));
@@ -167,7 +168,7 @@
         'ui.component': 'IssueEditDialog',
         'connection.id': connectionId,
         'operation.name': 'enhance',
-      }, () => post<ApiDto<'draftedIssue'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft`, {
+      }, () => post<DraftedIssueDto>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft`, {
         mode: 'enhance', ...(prompt.trim() && { prompt: prompt.trim() }), title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH),
         body: values.description.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH), labels: values.labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS),
       }, combined));
@@ -194,7 +195,7 @@
       'ui.component': 'IssueEditDialog',
       'connection.id': connectionId,
       'operation.name': field,
-    }, () => post<ApiDto<'draftedIssueField'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
+    }, () => post<DraftedIssueFieldDto>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
       { field, prompt: prompt.slice(0, COMPOSER_PROMPT_MAX_LENGTH), ...fieldContext }, AbortSignal.any([signal, requestSignal!])));
     if (result.field !== field) throw new Error('Invalid field');
     if (field === 'title' || field === 'description') {
@@ -231,7 +232,7 @@
         <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
           disabled={saving || anyBusy || uncertain} stage={aiStage} error={aiError} canUndo={wholeUndo !== null}
           note={values.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
-          onGenerate={generateWhole} onResult={(result) => { candidate = result as ApiDto<'draftedIssue'>; }}
+          onGenerate={generateWhole} onResult={(result) => { candidate = result as DraftedIssueDto; }}
           onUndo={() => { values = copy(wholeUndo!); wholeUndo = null; }} />
         {#if candidate}
           <section aria-label="Review AI draft">

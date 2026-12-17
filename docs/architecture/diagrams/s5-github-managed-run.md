@@ -40,6 +40,6 @@ The diagram follows approval. Rejection ends the run. The planner selection goes
 with the assignment; a mention cannot enforce a model choice. Task completion alone
 is not a verdict. A merge requires an owner action, either on GitHub or in the portal.
 
-[Implementation](../../../src/server/runs/github-managed/) · [M2](m2-github-agent-task-states.md) ·
+[Implementation](../../../src/server/slices/runs/runtimes/github-managed/) · [M2](m2-github-agent-task-states.md) ·
 [ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) ·
 [ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md)

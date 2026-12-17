@@ -2,13 +2,13 @@ import { mount, tick, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import IssueTaskLaunch, { type StartAttempt } from './IssueTaskLaunch.svelte';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 
-const baseIssue: ApiDto<'issue'>['issue'] = {
+const baseIssue: IssueDetailDto['issue'] = {
   key: '42',
   title: 'Fix retry',
   state: 'open',

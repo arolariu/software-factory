@@ -1,6 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
-import { fallbackOwnerAliasFromHash, sanitizeOwnerAlias } from '../../../shared/artifacts.js';
+import { fallbackOwnerAliasFromHash, sanitizeOwnerAlias } from '../../../shared/slices/artifacts/manifest.js';
 import type { Requester } from '../../../shared/core/types.js';
 import type {
   AuthorizationIntent,

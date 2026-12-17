@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 
-  type Detail = ApiDto<'runDetail'>;
+  type Detail = RunDetailDto;
   let { detail, busy, pending, readonly = false, onretry }: {
     detail: Detail;
     busy: boolean;

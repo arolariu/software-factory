@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
 import AccountMenu from './AccountMenu.svelte';
 import '../../portal.css';
 
@@ -19,11 +19,11 @@ afterEach(async () => {
   target.remove();
 });
 
-const person = (displayName: string): ApiDto<'me'> => ({
+const person = (displayName: string): MeDto => ({
   user: { id: 'u1', displayName, avatarUrl: null },
   accounts: [],
 });
-const copilotItem = (id: string, accountLabel: string): ApiDto<'copilotAccounts'>['items'][number] => ({
+const copilotItem = (id: string, accountLabel: string): CopilotAccountsDto['items'][number] => ({
   id, host: 'github.com', accountLabel, state: 'connected', entitlement: 'active',
 });
 

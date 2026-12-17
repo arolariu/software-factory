@@ -1,5 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
 import { accessProblem, problemCode, readPortal } from '../../shell/http/client.js';
 import type { Freshness } from '../../shell/layout/freshness.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
@@ -10,7 +11,7 @@ import {
 } from './constants.js';
 
 /** Connected repository item shape returned by `GET /api/connections`. */
-export type Connection = ApiDto<'connections'>['items'][number];
+export type Connection = ConnectionsDto['items'][number];
 
 /** Summary of an in-scope repository withheld because its access has not been verified recently. */
 export type WithheldRepo = {
@@ -104,7 +105,7 @@ export interface SyncConnectionsResult {
   outcomes: {
     connectionId: string;
     started: boolean;
-    state: ApiDto<'operation'>['state'] | 'pending' | 'not_started';
+    state: OperationDto['state'] | 'pending' | 'not_started';
     problemCode: string | null;
   }[];
   successful: boolean;
@@ -262,7 +263,7 @@ async function waitForSyncOperation(
   const deadline = Date.now() + SCOPE_SYNC_MAX_WAIT_MS;
   while (!signal.aborted && Date.now() < deadline) {
     try {
-      const op = await readPortal<ApiDto<'operation'>>(
+      const op = await readPortal<OperationDto>(
         `/api/operations/${encodeURIComponent(operationId)}`,
         signal,
         undefined,
@@ -310,7 +311,7 @@ export async function syncConnections(
   options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<string | SyncConnectionsResult> {
   const parentCtx = context.active();
-  const { csrfToken } = await readPortal<ApiDto<'csrf'>>(
+  const { csrfToken } = await readPortal<CsrfDto>(
     '/api/auth/csrf',
     signal,
     undefined,

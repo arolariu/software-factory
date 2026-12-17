@@ -3,7 +3,7 @@ import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { costBuckets } from '../../../shared/slices/insights/analytics.js';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { InsightsDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
@@ -22,7 +22,7 @@ afterEach(async () => {
 
 const aggregate = { runs: 2, measuredRuns: 1, sessions: 2, credits: 5.5, averageCreditsPerRun: 5.5,
   premiumRequests: 1, unmeasuredRuns: 1, unmeasuredSessions: 1 };
-const summary: ApiDto<'insights'> = {
+const summary: InsightsDto = {
   range: '7d',
   repositories: [{ id: 'r1', connectionId: 'c1', name: 'catalog', provider: 'github' }],
   unchecked: [{ id: 'r2', connectionId: 'c2', name: 'unchecked', provider: 'github' }],
@@ -34,9 +34,9 @@ const summary: ApiDto<'insights'> = {
     { model: 'Unknown', stage: 'review', ...aggregate, runs: 7 },
     { model: 'model-a', stage: 'unknown', ...aggregate, runs: 3 },
   ],
-  costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as ApiDto<'insights'>['costBuckets'],
+  costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsDto['costBuckets'],
 };
-const run: ApiDto<'insightsRuns'>['items'][number] = {
+const run: InsightsRunsDto['items'][number] = {
   runId: 'run-1', repoId: 'r1', repoName: 'catalog', workItemKey: '42', title: 'Fix pagination',
   issueUrl: 'https://github.com/example/repo/issues/42', state: 'completed', credits: 5.5,
   premiumRequests: 1, unmeasuredSessions: 1, models: ['model-a'], stages: ['review'], updatedAt: '2026-12-03T10:00:00.000Z',
@@ -950,7 +950,7 @@ it('groups models by provider, preserves zero versus missing, and handles stale 
     ['medium', 0.5],
     ['high', 1],
   ] as const;
-  const customSummary: ApiDto<'insights'> = {
+  const customSummary: InsightsDto = {
     ...summary,
     models: matrix.map(([model]) => ({ ...aggregate, model })),
     stages: [],
@@ -1002,7 +1002,7 @@ it('renders every empty contribution lens and ignores non-arrow scrolling keys',
 });
 
 it('supports sticky cross-filter bar removals, Inspect runs, Exclude Unknown clearing Unknown model, and repo scoping', async () => {
-  const richSummary: ApiDto<'insights'> = {
+  const richSummary: InsightsDto = {
     ...summary,
     timeline: [{
       id: '2026-12-12T00:00:00.000Z', label: 'Dec 12', shortLabel: 'Sat',
@@ -1022,7 +1022,7 @@ it('supports sticky cross-filter bar removals, Inspect runs, Exclude Unknown cle
     runtimes: [{ workMode: 'github_managed', runs: 2, measuredRuns: 1, sessions: 2, credits: 5.5, unmeasuredSessions: 1 }],
     outcomes: [{ state: 'completed', runs: 2, credits: 5.5, unmeasuredSessions: 1 }],
   };
-  const richRun: ApiDto<'insightsRuns'>['items'][number] = {
+  const richRun: InsightsRunsDto['items'][number] = {
     ...run,
     workMode: 'github_managed',
     sessions: 2,

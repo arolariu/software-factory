@@ -1,5 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+import type { ByocQuestionDto, RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunQueryDto, RunsDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
+import type { ActiveSessionSummary, StatisticsDto } from '../../../shared/slices/tasks/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { ByocQuestionRecord } from '../runners/module.js';
@@ -51,9 +53,9 @@ import {
 } from './types.js';
 import { durableUsage, totalUsage } from './usage.js';
 
-type Detail = ApiDto<'runDetail'>;
-type Row = ApiDto<'runs'>['items'][number];
-type Session = ApiDto<'activeSessions'>['sessions'][number];
+type Detail = RunDetailDto;
+type Row = RunsDto['items'][number];
+type Session = ActiveSessionSummary['sessions'][number];
 type Cursor = { createdAt: number; id: string };
 
 /** Describes why an issue cannot start a new run and links to the requester's active run when visible. */
@@ -83,7 +85,7 @@ const APPROVAL_BLOCKERS: Partial<Record<PieceBlocker, 'checks_approval' | 'deplo
   workflow_approval: 'checks_approval',
   deployment_approval: 'deployment_approval',
 };
-const OPERATION_KINDS: Partial<Record<RequestKind, ApiDto<'operation'>['kind']>> = {
+const OPERATION_KINDS: Partial<Record<RequestKind, OperationDto['kind']>> = {
   plan_decision: 'plan_decision',
   action: 'run_action',
   stop: 'stop_run',
@@ -246,7 +248,7 @@ export function parseActivityCategories(raw: string | undefined): ActivityCatego
 }
 
 /** Maps a persisted {@link ActivityEventRecord} to its wire `runActivityEvent` DTO. */
-export function toActivityEventDto(event: ActivityEventRecord): ApiDto<'runActivityEvent'> {
+export function toActivityEventDto(event: ActivityEventRecord): RunActivityEventDto {
   return {
     seq: event.seq,
     eventId: event.eventId,
@@ -294,7 +296,7 @@ function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
 }
 
 /** Maps a persisted {@link ByocQuestionRecord} to its wire `byocQuestion` DTO. */
-export function toByocQuestionDto(question: ByocQuestionRecord): ApiDto<'byocQuestion'> {
+export function toByocQuestionDto(question: ByocQuestionRecord): ByocQuestionDto {
   return {
     id: question.id,
     leaseId: question.leaseId,
@@ -313,7 +315,7 @@ export interface RunReadsDeps {
   store: RunStore;
   effects: RunEffects;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
-  connections?(requester: Requester): ApiDto<'connections'>;
+  connections?(requester: Requester): ConnectionsDto;
   listByocQuestions?: (runId: string) => ByocQuestionRecord[];
   activityBus?: ActivityEventBus;
   cursorKey: Uint8Array;
@@ -432,7 +434,7 @@ export function createRunReads(deps: RunReadsDeps) {
   }
 
   return {
-    list(requester: Requester, connectionId: string, query: ApiDto<'runQuery'>): ApiDto<'runs'> {
+    list(requester: Requester, connectionId: string, query: RunQueryDto): RunsDto {
       if (deps.access(connectionId, requester) === 'denied') throw new ApiFailure('NOT_FOUND');
       const limit = Number(query.limit ?? DEFAULT_RUNS_LIST_LIMIT);
       const runs = store.runs(requester.id, { connectionId, active: true }, decode(query.cursor), limit + 1);
@@ -550,7 +552,7 @@ export function createRunReads(deps: RunReadsDeps) {
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),
       };
     },
-    activity(requester: Requester, runId: string, query: ApiDto<'runActivityQuery'> = {}): ApiDto<'runActivity'> {
+    activity(requester: Requester, runId: string, query: RunActivityQueryDto = {}): RunActivityDto {
       const run = store.run(runId);
       if (!visible(requester, run)) throw new ApiFailure('NOT_FOUND');
       const minLevel = parseActivityMinLevel(query.minLevel);
@@ -628,7 +630,7 @@ export function createRunReads(deps: RunReadsDeps) {
     activityStream(
       requester: Requester,
       runId: string,
-      query: ApiDto<'runActivityQuery'> = {},
+      query: RunActivityQueryDto = {},
     ): RunActivityStreamHandle {
       if (!deps.activityBus) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const activityBus = deps.activityBus;
@@ -663,7 +665,7 @@ export function createRunReads(deps: RunReadsDeps) {
         unsubBus();
       };
 
-      const readPage = (): ApiDto<'runActivityEvent'>[] => {
+      const readPage = (): RunActivityEventDto[] => {
         const page = store.activityEvents(runId, {
           minLevel,
           ...(categories !== undefined ? { categories } : {}),
@@ -681,7 +683,7 @@ export function createRunReads(deps: RunReadsDeps) {
       const firstPage = readPage();
       let hasMorePages = firstPage.length === ACTIVITY_REPLAY_PAGE_SIZE;
 
-      function* replayMore(): Iterable<ApiDto<'runActivityEvent'>[]> {
+      function* replayMore(): Iterable<RunActivityEventDto[]> {
         while (hasMorePages) {
           const nextPage = readPage();
           if (nextPage.length === 0) {
@@ -735,7 +737,7 @@ export function createRunReads(deps: RunReadsDeps) {
         dispose: releaseBus,
       };
     },
-    overview(requester: Requester, query: ApiDto<'runsOverviewQuery'> = {}): ApiDto<'runsOverview'> {
+    overview(requester: Requester, query: RunsOverviewQueryDto = {}): RunsOverviewDto {
       const { range, spec } = resolveTimeRange(query);
       const connected = deps.connections?.(requester).items ?? [];
       const repositories = connected
@@ -785,7 +787,7 @@ export function createRunReads(deps: RunReadsDeps) {
         return owner ? { reasonCode: 'PIECE_OF_ACTIVE_RUN', run: named(owner, 'piece') } : null;
       };
     },
-    operation(requester: Requester, operationId: string): ApiDto<'operation'> | undefined {
+    operation(requester: Requester, operationId: string): OperationDto | undefined {
       const request = store.operation(operationId);
       if (!request || request.requesterId !== requester.id) return undefined;
       const kind = OPERATION_KINDS[request.kind];
@@ -854,7 +856,7 @@ export function createRunReads(deps: RunReadsDeps) {
       }
       return [...approvals, ...working];
     },
-    statistics(requester: Requester): NonNullable<ApiDto<'statistics'>['runs']> {
+    statistics(requester: Requester): NonNullable<StatisticsDto['runs']> {
       const runs = visibleRuns(requester, false);
       let deliveredPrs = 0;
       for (const run of runs) {

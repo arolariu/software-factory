@@ -1,5 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { ACCESS_CHECK_INTERVAL_MS } from '../constants.js';
 import { readPortal } from '../http/client.js';
 
@@ -11,10 +12,10 @@ export async function requestAccessCheck(
   connectionId: string | null,
   signal: AbortSignal,
   traceContext?: Context,
-): Promise<ApiDto<'connections'>> {
+): Promise<ConnectionsDto> {
   const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, parentCtx);
-  return await readPortal<ApiDto<'connections'>>('/api/access-checks', signal, {
+  const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
+  return await readPortal<ConnectionsDto>('/api/access-checks', signal, {
     method: 'POST',
     headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
     body: JSON.stringify(connectionId === null ? {} : { connectionId }),

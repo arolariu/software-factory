@@ -1,10 +1,10 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 import ConflictRecovery from './ConflictRecovery.svelte';
 
-type Detail = ApiDto<'runDetail'>;
+type Detail = RunDetailDto;
 type Attempt = NonNullable<Detail['conflictAttempts']>[number];
 
 let target: HTMLDivElement;

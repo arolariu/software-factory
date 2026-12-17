@@ -32,6 +32,6 @@ This is a subset of `factory.sqlite` (schema `v45`), not a migration specificati
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
 The [data model](../data-model.md) lists the other tables, branch namespaces and
-backup requirements. [Registered migrations](../../../src/server/persistence/migrations.ts)
+backup requirements. [Registered migrations](../../../src/server/core/persistence/migrations.ts)
 define constraints; [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)
 proposes a different migration ledger.

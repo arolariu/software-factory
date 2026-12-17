@@ -1,15 +1,15 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunActivityCategoryDto, RunActivityEventDto, RunActivityLevelDto, RunActivityStatusDto, RunDetailDto, RunPullDto, RunsOverviewDto, StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
 import type { RUN_DETAIL_TABS } from './constants.js';
 
 /** Launch configuration payload before `startRequestId` and `workItemKey` are attached. */
-export type RunLaunch = Omit<ApiDto<'startRun'>, 'startRequestId' | 'workItemKey'>;
+export type RunLaunch = Omit<StartRunDto, 'startRequestId' | 'workItemKey'>;
 
 /** Pull-request merge strategy supported by `POST /api/runs/:id/merge`. */
 export type MergeMethod = 'squash' | 'merge' | 'rebase';
 
 /** Cross-repository runs overview DTO returned by `GET /api/runs`. */
-export type RunsOverview = ApiDto<'runsOverview'>;
+export type RunsOverview = RunsOverviewDto;
 
 /** Time-range filter identifier shared across Overview, Runs, and Insights. */
 export type TimeRange = AnalyticsTimeRange;
@@ -27,7 +27,7 @@ export type PendingItem = ControlRoomRun['pendingItems'][number];
 export type RunStage = ControlRoomRun['stage'];
 
 /** Full run detail DTO returned by `GET /api/runs/:id`. */
-export type RunDetail = ApiDto<'runDetail'>;
+export type RunDetail = RunDetailDto;
 
 /** Single piece entry on `RunDetail['pieces']`. */
 export type Piece = RunDetail['pieces'][number];
@@ -36,7 +36,7 @@ export type Piece = RunDetail['pieces'][number];
 export type Revision = NonNullable<RunDetail['revisions']>[number];
 
 /** Live GitHub pull-request inspection DTO inside `GET /api/runs/:id/pull`. */
-export type LivePull = NonNullable<ApiDto<'runPull'>['pull']>;
+export type LivePull = NonNullable<RunPullDto['pull']>;
 
 /** Active tab identifier on `RunDetailPage`. */
 export type TabId = (typeof RUN_DETAIL_TABS)[number];
@@ -65,16 +65,16 @@ export interface GroupedCheck {
 export type ActivityConnectionState = 'connecting' | 'live' | 'reconnecting' | 'polling' | 'closed';
 
 /** Activity verbosity level name. */
-export type ActivityLevelName = ApiDto<'runActivityLevel'>;
+export type ActivityLevelName = RunActivityLevelDto;
 
 /** Activity event category name. */
-export type ActivityCategory = ApiDto<'runActivityCategory'>;
+export type ActivityCategory = RunActivityCategoryDto;
 
 /** Activity event outcome status. */
-export type ActivityStatus = ApiDto<'runActivityStatus'>;
+export type ActivityStatus = RunActivityStatusDto;
 
 /** Runtime source emitting an activity event. */
-export type RuntimeSource = ApiDto<'runActivityEvent'>['runtimeSource'];
+export type RuntimeSource = RunActivityEventDto['runtimeSource'];
 
 /** Filter and view-mode state bound to `RunActivityTab`. */
 export interface ActivityFilters {
@@ -104,7 +104,7 @@ export interface FoldedActivityNode {
   sessionRowId: string | null;
   runtimeSource: RuntimeSource;
   payload: Record<string, unknown>;
-  rawEvents: ApiDto<'runActivityEvent'>[];
+  rawEvents: RunActivityEventDto[];
   children: FoldedActivityNode[];
   orphanParentId: string | null;
 }

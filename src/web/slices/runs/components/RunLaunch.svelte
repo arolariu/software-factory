@@ -1,19 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
+  import type { RunOptionsDto, StartRunDto } from '../../../../shared/slices/runs/schemas.js';
   import { problemCode, requestVersion } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { reasonText, workModeLabel } from '../labels.js';
   import { byocRunnerOptionLabel, defaultByocRunnerId, defaultRunLaunch, readRunOptions, safeRunId, startRun } from '../api.js';
 
-  type Options = ApiDto<'runOptions'>;
+  type Options = RunOptionsDto;
   type WorkMode = keyof Options['workModes'];
-  type StartRun = ApiDto<'startRun'>;
+  type StartRun = StartRunDto;
   type Launch = Omit<StartRun, 'startRequestId' | 'workItemKey'>;
 
   let { issue, connectionId, lifetime, onStarted, onAccessLost }: {
-    issue: ApiDto<'issue'>['issue']; connectionId: string; lifetime: AbortSignal;
+    issue: IssueDetailDto['issue']; connectionId: string; lifetime: AbortSignal;
     onStarted: (runId: string) => void; onAccessLost: (error: unknown) => boolean;
   } = $props();
 

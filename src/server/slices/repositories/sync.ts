@@ -1,14 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
-import {
-  ApiSchemas,
-  type ApiDto,
-  type OperationAcceptedDto,
-  type OperationView,
-} from '../../../shared/api/schemas.js';
+import { IssuesSnapshotResponse, type IssueDetailDto, type IssueDetailQueryDto, type IssueQueryDto, type IssueUpdatedDto, type IssuesSnapshotDto, type UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
+import type { OperationAcceptedDto, OperationView } from '../../../shared/slices/repositories/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
-import type { PullRequestsQueryDto } from '../../../shared/slices/pull-requests/schemas.js';
+import { PullRequestsResponse, type PullRequestsQueryDto, type PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation, markActiveDomainFailure } from '../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
@@ -240,20 +236,20 @@ export function parseRepositoryAutoSyncPolicy(
 /** Public domain service surface returned by {@link createRepositoryService}. */
 export interface RepositoryService {
   readonly automaticSyncPolicy: RepositoryAutoSyncPolicy;
-  issues(requester: Requester, id: string, query: ApiDto<'issueQuery'>): ApiDto<'issues'>;
-  pullRequests(requester: Requester, id: string, query: PullRequestsQueryDto): ApiDto<'pullRequests'>;
+  issues(requester: Requester, id: string, query: IssueQueryDto): IssuesSnapshotDto;
+  pullRequests(requester: Requester, id: string, query: PullRequestsQueryDto): PullRequestsResponseDto;
   issue(
     requester: Requester,
     id: string,
     key: string,
-    query: ApiDto<'issueDetailQuery'>,
-  ): Promise<ApiDto<'issue'>>;
+    query: IssueDetailQueryDto,
+  ): Promise<IssueDetailDto>;
   updateIssue(
     requester: Requester,
     id: string,
     key: string,
-    input: ApiDto<'updateIssue'>,
-  ): Promise<ApiDto<'issueUpdated'>>;
+    input: UpdateIssueDto,
+  ): Promise<IssueUpdatedDto>;
   sync(
     requester: Requester,
     id: string,
@@ -566,8 +562,8 @@ export function createRepositoryService({
     [issues, pullRequests]: SettledSources,
   ) {
     const sources = [
-      { kind: 'work_items', schema: ApiSchemas.issues, result: issues },
-      { kind: 'pull_requests', schema: ApiSchemas.pullRequests, result: pullRequests },
+      { kind: 'work_items', schema: IssuesSnapshotResponse, result: issues },
+      { kind: 'pull_requests', schema: PullRequestsResponse, result: pullRequests },
     ] as const;
     return db
       .transaction(() => {
@@ -643,11 +639,11 @@ export function createRepositoryService({
 
   return {
     automaticSyncPolicy: automaticSync,
-    issues: (requester: Requester, id: string, query: ApiDto<'issueQuery'>) =>
+    issues: (requester: Requester, id: string, query: IssueQueryDto) =>
       snapshot<IssueRow>(requester, id, 'work_items', query),
     pullRequests: (requester: Requester, id: string, query: PullRequestsQueryDto) =>
       snapshot<PullRequestRow>(requester, id, 'pull_requests', query),
-    async issue(requester: Requester, id: string, key: string, query: ApiDto<'issueDetailQuery'>) {
+    async issue(requester: Requester, id: string, key: string, query: IssueDetailQueryDto) {
       return live(requester, id, async (client, found) => {
         const limit = pageLimit(query);
         const scope = JSON.stringify([requester.id, id, found.generation, key, 'comments', limit]);
@@ -669,8 +665,8 @@ export function createRepositoryService({
       requester: Requester,
       id: string,
       key: string,
-      input: ApiDto<'updateIssue'>,
-    ): Promise<ApiDto<'issueUpdated'>> {
+      input: UpdateIssueDto,
+    ): Promise<IssueUpdatedDto> {
       if (!issueUpdates) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const { found } = connection(id, requester);
       const fingerprint = issueUpdateFingerprint({

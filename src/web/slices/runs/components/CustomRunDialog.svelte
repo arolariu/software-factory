@@ -1,9 +1,9 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
   import { reasonText, workModeLabel } from '../labels.js';
   import { byocRunnerOptionLabel, customRunLaunch, defaultByocRunnerId, readRunOptions, type RunLaunch } from '../api.js';
 
-  type WorkMode = keyof ApiDto<'runOptions'>['workModes'];
+  type WorkMode = keyof RunOptionsDto['workModes'];
 
   let { open = $bindable(false), connectionId, lifetime, onConfirm }: {
     open?: boolean; connectionId: string; lifetime: AbortSignal; onConfirm: (launch: RunLaunch) => void;
@@ -17,7 +17,7 @@
   ] as const;
   let dialog: HTMLDialogElement;
   let modelSelect = $state<HTMLSelectElement>();
-  let options = $state<ApiDto<'runOptions'>>();
+  let options = $state<RunOptionsDto>();
   let workMode = $state<WorkMode>('github_managed');
   let runnerId = $state('');
   let model = $state('');
@@ -43,7 +43,7 @@
     ? customRunLaunch(options, model, instructions, workMode, workMode === 'byoc' ? runnerId : undefined)
     : undefined);
 
-  function pickModel(loaded: ApiDto<'runOptions'>, mode: WorkMode): string {
+  function pickModel(loaded: RunOptionsDto, mode: WorkMode): string {
     const defaultModel = loaded.defaults?.planner.model;
     return loaded.models.items.some((item) => item.id === defaultModel && item.workModes.includes(mode))
       ? defaultModel!
@@ -72,7 +72,7 @@
     }
   });
 
-  const availableMode = (loaded: ApiDto<'runOptions'>, mode: string | undefined): mode is WorkMode =>
+  const availableMode = (loaded: RunOptionsDto, mode: string | undefined): mode is WorkMode =>
     (mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc')
     && loaded.workModes[mode]?.available === true;
 

@@ -1,5 +1,7 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { CreateIssueDto, DraftIssueDto, DraftIssueFieldDto, DraftedIssueDto, DraftedIssueFieldDto, IssueCreateOptionsDto, IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import {
   confirmedRunId,
@@ -52,8 +54,8 @@ export function fetchIssueDetail(
   issueKey: string,
   signal: AbortSignal,
   querySuffix = '',
-): Promise<ApiDto<'issue'>> {
-  return readPortal<ApiDto<'issue'>>(
+): Promise<IssueDetailDto> {
+  return readPortal<IssueDetailDto>(
     `/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(issueKey)}${querySuffix}`,
     signal,
   );
@@ -64,8 +66,8 @@ export function fetchIssueCreateOptions(
   connectionId: string,
   page: number,
   signal: AbortSignal,
-): Promise<ApiDto<'issueCreateOptions'>> {
-  return readPortal<ApiDto<'issueCreateOptions'>>(
+): Promise<IssueCreateOptionsDto> {
+  return readPortal<IssueCreateOptionsDto>(
     `/api/connections/${encodeURIComponent(connectionId)}/issue-create-options${page > 1 ? `?page=${page}` : ''}`,
     signal,
   );
@@ -73,7 +75,7 @@ export function fetchIssueCreateOptions(
 
 /** Acquires a CSRF token inside `traceContext` for subsequent state-changing requests. */
 export function fetchCsrfToken(signal: AbortSignal, traceContext: Context): Promise<string> {
-  return readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal, undefined, traceContext).then(
+  return readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, traceContext).then(
     ({ csrfToken }) => csrfToken,
   );
 }
@@ -82,11 +84,11 @@ export function fetchCsrfToken(signal: AbortSignal, traceContext: Context): Prom
 export function postIssueDraftWithCsrf(
   connectionId: string,
   csrfToken: string,
-  payload: ApiDto<'draftIssue'>,
+  payload: DraftIssueDto,
   signal: AbortSignal,
   traceContext: Context,
-): Promise<ApiDto<'draftedIssue'>> {
-  return readPortal<ApiDto<'draftedIssue'>>(
+): Promise<DraftedIssueDto> {
+  return readPortal<DraftedIssueDto>(
     `/api/connections/${encodeURIComponent(connectionId)}/issues/draft`,
     signal,
     {
@@ -102,11 +104,11 @@ export function postIssueDraftWithCsrf(
 export function postIssueFieldDraftWithCsrf(
   connectionId: string,
   csrfToken: string,
-  payload: ApiDto<'draftIssueField'>,
+  payload: DraftIssueFieldDto,
   signal: AbortSignal,
   traceContext: Context,
-): Promise<ApiDto<'draftedIssueField'>> {
-  return readPortal<ApiDto<'draftedIssueField'>>(
+): Promise<DraftedIssueFieldDto> {
+  return readPortal<DraftedIssueFieldDto>(
     `/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
     signal,
     {
@@ -121,12 +123,12 @@ export function postIssueFieldDraftWithCsrf(
 /** Publishes a new work item via `POST /api/connections/:id/issues`. */
 export async function postCreateIssue(
   connectionId: string,
-  payload: ApiDto<'createIssue'>,
+  payload: CreateIssueDto,
   signal: AbortSignal,
   traceContext: Context,
-): Promise<ApiDto<'issueCreated'>> {
+): Promise<IssueCreatedDto> {
   const csrfToken = await fetchCsrfToken(signal, traceContext);
-  return readPortal<ApiDto<'issueCreated'>>(
+  return readPortal<IssueCreatedDto>(
     `/api/connections/${encodeURIComponent(connectionId)}/issues`,
     signal,
     {
@@ -237,7 +239,7 @@ export function runTracedWholeDraft(input: {
   labels: readonly string[];
   signal: AbortSignal;
   isCurrentRequest: () => boolean;
-}): Promise<ApiDto<'draftedIssue'> | undefined> {
+}): Promise<DraftedIssueDto | undefined> {
   const { connectionId, mode, prompt, title, body, labels, signal, isCurrentRequest } = input;
   return trackAction(
     'ui.action.draft.generate',
@@ -250,7 +252,7 @@ export function runTracedWholeDraft(input: {
       const csrfToken = await fetchCsrfToken(signal, ctx);
       if (!isCurrentRequest()) return undefined;
       const boundedLabels = labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS);
-      const payload: ApiDto<'draftIssue'> = {
+      const payload: DraftIssueDto = {
         mode,
         ...(prompt.trim() && { prompt: prompt.trim() }),
         ...(title.trim() && { title: title.trim() }),
@@ -267,12 +269,12 @@ export function runTracedFieldDraft(input: {
   connectionId: string;
   field: ComposerDraftField;
   prompt: string;
-  context: Omit<ApiDto<'draftIssueField'>, 'field' | 'prompt'>;
+  context: Omit<DraftIssueFieldDto, 'field' | 'prompt'>;
   labelPage: number;
   signal: AbortSignal;
-}): Promise<ApiDto<'draftedIssueField'>> {
+}): Promise<DraftedIssueFieldDto> {
   const { connectionId, field, prompt, context, labelPage, signal } = input;
-  const payload: ApiDto<'draftIssueField'> = {
+  const payload: DraftIssueFieldDto = {
     field,
     prompt: prompt.slice(0, COMPOSER_PROMPT_MAX_LENGTH),
     ...context,
@@ -392,7 +394,7 @@ export function runTracedIssueCreate(input: {
   shouldStart: boolean;
   signal: AbortSignal;
   onCreateFailed: () => void;
-  onCreated: (created: ApiDto<'issueCreated'>, ctx: Context) => Promise<void>;
+  onCreated: (created: IssueCreatedDto, ctx: Context) => Promise<void>;
 }): Promise<void> {
   const {
     connectionId,
@@ -415,9 +417,9 @@ export function runTracedIssueCreate(input: {
     ...(shouldStart && !launch ? { 'operation.name': 'create_and_start' } : {}),
   };
   return trackAction(actionName, actionAttrs, async (ctx) => {
-    let created: ApiDto<'issueCreated'>;
+    let created: IssueCreatedDto;
     try {
-      const payload: ApiDto<'createIssue'> = { title };
+      const payload: CreateIssueDto = { title };
       if (body.trim()) payload.body = body.trim();
       if (labels.length > 0) payload.labels = [...labels];
       if (attachmentBatchId && attachmentReceiptIds?.length) {
@@ -443,7 +445,7 @@ export async function fetchScopedIssuesSnapshot(
   freshness: Awaited<ReturnType<typeof loadScopedSnapshots<IssueRow>>>['freshness'];
   targets: Connection[];
 }> {
-  const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
+  const { items } = await readPortal<ConnectionsDto>('/api/connections', signal);
   const episode = `${scope ?? 'all'}:${view}`;
   const targets = splitScopeConnections(items, scope).checked;
   if (targets.length === 0) {

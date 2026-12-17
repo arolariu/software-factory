@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { RunAcceptedDto, StartRunDto } from '../../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../../shared/core/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { FactoryInstanceIdentity } from '../../settings/types.js';
@@ -20,7 +20,7 @@ export interface StartRunCommandDeps {
     | undefined;
 }
 
-const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state: 'planning' });
+const accepted = ({ runId }: Receipt): RunAcceptedDto => ({ runId, state: 'planning' });
 
 /**
  * Builds the idempotent `start` command handler admitting a new run on `connectionId`,
@@ -32,8 +32,8 @@ export function createStartRunCommand(deps: StartRunCommandDeps) {
   return async function start(
     requester: Requester,
     connectionId: string,
-    input: ApiDto<'startRun'>,
-  ): Promise<ApiDto<'runAccepted'>> {
+    input: StartRunDto,
+  ): Promise<RunAcceptedDto> {
     const signed = fingerprint('start', connectionId, input);
     const receipt = store.receipt(requester.id, input.startRequestId, 'start', signed);
     if (receipt) return accepted(receipt);

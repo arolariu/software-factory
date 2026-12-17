@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { SCOPE_STORAGE_KEY } from '../constants.js';
 import type { Route } from './routes.js';
 
@@ -6,7 +6,7 @@ import type { Route } from './routes.js';
 export const scopeStorageKey = SCOPE_STORAGE_KEY;
 
 /** Connected repository item returned by `GET /api/connections`. */
-export type Connection = ApiDto<'connections'>['items'][number];
+export type Connection = ConnectionsDto['items'][number];
 
 /** Extracts the requested repository ID from `?repo=` (or legacy `?repository=` on Active Sessions). */
 export function requestedScope(url: URL, route: Route): string | undefined {

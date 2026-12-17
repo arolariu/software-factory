@@ -1,13 +1,14 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { CopilotAccountsDto } from '../../../../shared/slices/identity/schemas.js';
+  import type { RunDetailDto, TakeoverPreviewDto } from '../../../../shared/slices/runs/schemas.js';
   import { PortalReadError, problemCode } from '../../../shell/http/client.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { reasonText, workModeText } from '../labels.js';
   import { readCopilotAccounts, readTakeoverPreview, takeoverRun } from '../api.js';
 
-  type RunDetail = ApiDto<'runDetail'>;
-  type TakeoverPreview = ApiDto<'takeoverPreview'>;
-  type CopilotAccount = ApiDto<'copilotAccounts'>['items'][number];
+  type RunDetail = RunDetailDto;
+  type TakeoverPreview = TakeoverPreviewDto;
+  type CopilotAccount = CopilotAccountsDto['items'][number];
 
   let { open = $bindable(false), runId, lifetime, onTakenOver }: {
     open?: boolean;

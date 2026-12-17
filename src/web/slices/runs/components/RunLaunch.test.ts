@@ -1,14 +1,15 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
+import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
 import { accessProblem } from '../../../shell/http/client.js';
 import { shellContext } from '../../../shell/context.js';
 import ToastHost from '../../../shell/feedback/ToastHost.svelte';
 import { createToastQueue } from '../../../shell/feedback/toasts.svelte.js';
 import RunLaunch from './RunLaunch.svelte';
 
-type Options = ApiDto<'runOptions'>;
+type Options = RunOptionsDto;
 type Reply = (init: RequestInit) => Response | Promise<Response>;
 
 let target: HTMLDivElement;
@@ -33,7 +34,7 @@ afterEach(async () => {
   toastTarget.remove();
 });
 
-const issue: ApiDto<'issue'>['issue'] = {
+const issue: IssueDetailDto['issue'] = {
   key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
   createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
   launch: { available: true }, run: null,

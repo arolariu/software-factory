@@ -1,6 +1,8 @@
 <script lang="ts">
-  import type { ApiDto, ArtifactBranchStatus, AuthorizationIntent } from '../../../../shared/api/schemas.js';
-  import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../../shared/artifacts.js';
+  import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
+  import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../../shared/slices/identity/schemas.js';
+  import type { ConnectionsDto } from '../../../../shared/slices/repositories/schemas.js';
+  import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../../shared/slices/artifacts/manifest.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
   import {
@@ -36,10 +38,10 @@
     onAssignCatalogModelToPhases,
   }: {
     active: boolean;
-    me: ApiDto<'me'>;
+    me: MeDto;
     settings: InstanceSettings;
-    connections: ApiDto<'connections'>['items'];
-    copilotAccounts: ApiDto<'copilotAccounts'>['items'];
+    connections: ConnectionsDto['items'];
+    copilotAccounts: CopilotAccountsDto['items'];
     defaultCopilotAccount: string | null;
     catalog: CopilotCatalogInspection | undefined;
     runDefaultsReady: boolean;

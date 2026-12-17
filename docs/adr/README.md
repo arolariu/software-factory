@@ -15,8 +15,8 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | ADR | Decision | Read with |
 |---|---|---|
 | [0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) | Record decisions and draw diagrams as code | [Diagram index](../architecture/diagrams/README.md) |
-| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a Svelte SPA from the factory origin | [Portal](../../src/web/), [routes and leave guards](../architecture/diagrams/x1-portal-sitemap.md) and [same-origin evidence reads](../architecture/README.md#observe-and-recover) |
-| [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Use one Node process and Fastify modules | [Server components](../architecture/diagrams/c3a-factory-server-components.md) |
+| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a Svelte SPA from the factory origin | [Portal](../../src/web/), [routes and leave guards](../architecture/diagrams/x1-portal-sitemap.md) and [same-origin evidence reads](../architecture/README.md#observe-and-recover); see proposed 0032 for slice layout |
+| [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Use one Node process and Fastify modules | [Server components](../architecture/diagrams/c3a-factory-server-components.md); see proposed 0032 for slice layout |
 | [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Use embedded SQLite and a separate credential vault | [Actual schema and backups](../architecture/data-model.md) |
 | [0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) | Design for three runtimes without automatic fallback | Replaces 0001 and overrides 0005 points 4–5. [Launchable runtimes](../architecture/runtime-capability-matrix.md) |
 | [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner; preconditions rather than feature gates | Amended by 0026 |
@@ -34,7 +34,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) | Drafting and explicit publication | Tool-less suggestions exist; persistent conversations are proposed |
 | [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | Connector port and Azure DevOps writes | Managed setup registers GitHub.com only |
 | [0016](0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) | Pinned BYOC loadouts | Implemented for BYOC runs: `default_loadout_plugins`, `run_loadouts`/`items`/`blobs` and read-only `/loadout/plugin` (hooks/LSPs stripped) |
-| [0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) | Factory MCP gateway | Implemented for remote HTTPS MCP servers (`src/server/mcp-gateway/`, schema-hash checks, `byoc_tool_audit`); local stdio returns `SANDBOX_UNAVAILABLE` pending 0023 sandbox proof |
+| [0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) | Factory MCP gateway | Implemented for remote HTTPS MCP servers (`src/server/slices/mcp-gateway/`, schema-hash checks, `byoc_tool_audit`); local stdio returns `SANDBOX_UNAVAILABLE` pending 0023 sandbox proof |
 | [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | Run state and effect reconciliation | See the [engine](../superpowers/specs/2026-11-29-run-engine-design.md) for current states and receipts |
 | [0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) | BYOC scheduling and leases | Implemented in v1 with single-PR parity (2026-12-13 amendment): leases, scheduler, parallel runs across issues and `ask_owner` questions; multi-PR per-piece swarm and parking remain deferred |
 | [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Polling and unified event delivery | Unified `run_activity_events` covers all three runtimes; telemetry has a separate stream |
@@ -47,6 +47,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0029](0029-scheduled-jobs-on-the-artifact-branch.md) | Versioned jobs and scheduled slot claims | Extends [artifact storage](../architecture/data-model.md#artifact-branch) |
 | [0030](0030-factory-managed-local-sdk-orchestrator.md) | Local planning, implementation, review, conflict handling and activity | Replaces the 0013 proposal; amends 0004, 0010 and the retry design in 0018 |
 | [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output | Replaces the issue 122 proposal; extends 0023 |
+| [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
 
 ## Superseded
 

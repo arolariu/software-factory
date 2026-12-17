@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import When from '../../../shell/ui/When.svelte';
   import { PortalReadError, problemCode, requestVersion } from '../../../shell/http/client.js';
   import { pieceStatus, reasonStatus, runStatus } from '../../../shell/ui/status-families.js';
@@ -10,7 +10,7 @@
   import { pullStatus, reasonText, usageText, workModeText } from '../labels.js';
   import { decidePlan, readRun, runAction, stopRun } from '../api.js';
 
-  type Detail = ApiDto<'runDetail'>;
+  type Detail = RunDetailDto;
   type Availability = Detail['actions']['stop'];
   type Plan = NonNullable<Detail['plan']>;
   type Piece = Detail['pieces'][number];

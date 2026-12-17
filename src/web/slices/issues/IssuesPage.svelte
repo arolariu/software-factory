@@ -9,7 +9,7 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type ControlRoomRun } from '../runs/control-room-client.js';
   import { reasonText } from '../runs/labels.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
@@ -72,7 +72,7 @@
   let startingConnection = $state<string | null>(null);
   const runStartBusy = $derived(startingConnection !== null), pendingStarts = new SvelteMap<string, PendingRunStart>();
 
-  let expandedKey = $state<string | null>(null), detail = $state<ApiDto<'issue'> | null>(null);
+  let expandedKey = $state<string | null>(null), detail = $state<IssueDetailDto | null>(null);
   let detailLoading = $state(false), detailError = $state(''), startedRunId = $state<string | null>(null);
   let editing = $state<ScopedIssue | null>(null), overviewRuns = $state<ControlRoomRun[]>([]);
   let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
@@ -241,7 +241,7 @@
   }
 
   async function handleIssueCreated(
-    created: { connection: Connection; issue: IssueRow; description: ApiDto<'issue'>['description']; requestId: string | null; launch: RunLaunchInput | undefined },
+    created: { connection: Connection; issue: IssueRow; description: IssueDetailDto['description']; requestId: string | null; launch: RunLaunchInput | undefined },
     ctx: Context,
   ) {
     if (editingKey) drafts.drop(editingKey);

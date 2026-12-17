@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunActivityDto } from '../../../../shared/slices/runs/schemas.js';
   import {
     ACTIVITY_CATEGORY_OPTIONS,
     ACTIVITY_LEVEL_OPTIONS,
@@ -8,7 +8,7 @@
   import { passKindText } from '../labels.js';
   import type { ActivityCategory, ActivityLevelName } from '../types.js';
 
-  type LevelCounts = ApiDto<'runActivity'>['levelCounts'];
+  type LevelCounts = RunActivityDto['levelCounts'];
 
   let {
     id,

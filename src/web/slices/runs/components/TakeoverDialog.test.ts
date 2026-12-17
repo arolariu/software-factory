@@ -1,7 +1,8 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { CopilotAccountsDto } from '../../../../shared/slices/identity/schemas.js';
+import type { RunDetailDto, TakeoverPreviewDto } from '../../../../shared/slices/runs/schemas.js';
 import TakeoverDialog from './TakeoverDialog.svelte';
 
 let target: HTMLDivElement;
@@ -19,7 +20,7 @@ afterEach(async () => {
   target.remove();
 });
 
-const samplePreview: ApiDto<'takeoverPreview'> = {
+const samplePreview: TakeoverPreviewDto = {
   runId: 'run-43',
   state: 'working',
   workMode: 'factory_managed',
@@ -44,7 +45,7 @@ const samplePreview: ApiDto<'takeoverPreview'> = {
   conflictGuidance: 'Prefer async handler.',
 };
 
-const sampleAccounts: ApiDto<'copilotAccounts'> = {
+const sampleAccounts: CopilotAccountsDto = {
   defaultAccountId: 'acc-1',
   items: [
     { id: 'acc-1', host: 'github.com', accountLabel: 'alice (personal)', state: 'connected', entitlement: 'verified' },
@@ -55,7 +56,7 @@ const sampleAccounts: ApiDto<'copilotAccounts'> = {
 it('displays liveDeviceWarning, unverified provenance warning, guidance review, and submits clearGuidance: true when checked', async () => {
   let takeoverBody: Record<string, unknown> | undefined;
   const onTakenOver = vi.fn();
-  const takenDetail = { run: { runId: 'run-43', state: 'needs_attention' } } as unknown as ApiDto<'runDetail'>;
+  const takenDetail = { run: { runId: 'run-43', state: 'needs_attention' } } as unknown as RunDetailDto;
 
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/runs/run-43/takeover-preview') return Response.json(samplePreview);

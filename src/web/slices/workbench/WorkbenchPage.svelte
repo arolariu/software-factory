@@ -2,7 +2,10 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+  import type { IssueDetailDto, IssuesSnapshotDto } from '../../../shared/slices/issues/schemas.js';
+  import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
+  import type { ConnectionsDto, OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
   import IssueTaskLaunch, { type StartAttempt } from '../tasks/IssueTaskLaunch.svelte';
   import ActiveRuns from '../runs/components/ActiveRuns.svelte';
   import { reasonText } from '../runs/labels.js';
@@ -26,9 +29,9 @@
     WORKBENCH_SYNC_STATE_NOTES,
   } from './constants.js';
 
-  type Connection = ApiDto<'connections'>['items'][number];
-  type Snapshot = ApiDto<'issues'> | ApiDto<'pullRequests'>;
-  type IssueRow = ApiDto<'issue'>['issue'];
+  type Connection = ConnectionsDto['items'][number];
+  type Snapshot = IssuesSnapshotDto | PullRequestsResponseDto;
+  type IssueRow = IssueDetailDto['issue'];
   const readLocation = (url: URL) => {
     const path = url.pathname.split('/');
     const kind = path[3] === 'pull-requests' ? 'pull-requests' as const : path[3] === 'runs' ? 'runs' as const : 'issues' as const;
@@ -45,7 +48,7 @@
   let repos = $state<Connection[]>([]);
   let selected = $state<Connection>();
   let snapshot = $state<Snapshot>();
-  let detail = $state<ApiDto<'issue'>>();
+  let detail = $state<IssueDetailDto>();
   let startedRunId = $state<string>();
   let expanded = $state<string>();
   let alert = $state('');
@@ -225,7 +228,7 @@
     const id = view.id;
     if (id) sessionStorage.setItem(LAST_WORKBENCH_STORAGE_KEY, `/connections/${id}/${kind}?state=${filter}`);
     void run(async () => {
-      repos = (await read<ApiDto<'connections'>>('/api/connections')).items;
+      repos = (await read<ConnectionsDto>('/api/connections')).items;
       selectView();
     });
     return () => { clearTimeout(syncPoll); lifetime.abort(); };
@@ -237,7 +240,7 @@
     detailAlert = '';
     try {
       const query = cursor ? `?${new URLSearchParams({ commentCursor: cursor })}` : '';
-      const response = await read<ApiDto<'issue'>>(`/api${repoPath(repo.id)}/issues/${encodeURIComponent(key)}${query}`);
+      const response = await read<IssueDetailDto>(`/api${repoPath(repo.id)}/issues/${encodeURIComponent(key)}${query}`);
       if (detailVersion.current(version)) {
         detail = cursor && detail ? {
           ...detail, comments: { ...response.comments, items: [...detail.comments.items, ...response.comments.items] },
@@ -258,7 +261,7 @@
     void readIssue(repo, key);
   }
 
-  function providerMarkup(body: ApiDto<'issue'>['description']) {
+  function providerMarkup(body: IssueDetailDto['description']) {
     return body.format === 'markdown' ? safeMarkdown(body.content) : sanitizeHtml(body.content);
   }
 
@@ -271,12 +274,12 @@
         'ui.component': 'Workbench',
         'connection.id': repo.id,
       }, async (ctx) => {
-        const { csrfToken } = await read<ApiDto<'csrf'>>('/api/auth/csrf', undefined, ctx);
-        const { operationId } = await read<ApiDto<'operationAccepted'>>(`/api${repoPath(repo.id)}/sync`, {
+        const { csrfToken } = await read<CsrfDto>('/api/auth/csrf', undefined, ctx);
+        const { operationId } = await read<OperationAcceptedDto>(`/api${repoPath(repo.id)}/sync`, {
           method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
         }, ctx);
         for (let attempt = 0; attempt < WORKBENCH_SYNC_MAX_ATTEMPTS; attempt++) {
-          const operation = await read<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`, undefined, ctx);
+          const operation = await read<OperationDto>(`/api/operations/${encodeURIComponent(operationId)}`, undefined, ctx);
           const note = syncStates[operation.state];
           if (note) {
             syncNotes.set(repo.id, note);
@@ -296,7 +299,7 @@
 </script>
 
 <svelte:window onpopstate={restoreView} />
-{#snippet providerText(body: ApiDto<'issue'>['description'])}
+{#snippet providerText(body: IssueDetailDto['description'])}
   {#if body.format === 'text'}<p class="description">{body.content}</p>
   {:else}<div class="description">{@html providerMarkup(body)}</div>{/if}
 {/snippet}

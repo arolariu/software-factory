@@ -7,21 +7,34 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ApiDto } from '../../shared/api/schemas.js';
-import { costBuckets } from '../../shared/slices/insights/analytics.js';
-import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
-import { buildApp } from '../build-app.js';
-import { DraftExecutionError, DraftResponseError } from '../slices/issues/module.js';
-import { openDatabase } from '../persistence/open.js';
+import { ATTACHMENT_MAX_BYTES } from '../../../shared/slices/artifacts/attachments.js';
+import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
+import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import { costBuckets } from '../../../shared/slices/insights/analytics.js';
+import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
+import type { DraftIssueDto, DraftIssueFieldDto } from '../../../shared/slices/issues/schemas.js';
+import type { OperationDto } from '../../../shared/slices/repositories/schemas.js';
+import type {
+  RunAcceptedDto,
+  RunDefaultsDto,
+  RunDetailDto,
+  TakeoverPreviewDto,
+} from '../../../shared/slices/runs/schemas.js';
+import { buildApp } from '../app.js';
+import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
-import { createRunStore } from '../slices/runs/store/store.js';
-import type { ActivityStreamMessage } from '../slices/runs/activity/bus.js';
-import { seedRun } from '../slices/runs/fake-ports.js';
-import { createRuns } from '../slices/runs/module.js';
+import { openDatabase } from '../persistence/open.js';
 import { startBackendTelemetry } from '../telemetry/sdk.js';
-import { ApiFailure } from './problems.js';
-import type { PortalModules } from './portal-modules.js';
-import { logDraftFailure, registerPortalRoutes } from './routes.js';
+import { createInsightsModule } from '../../slices/insights/module.js';
+import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
+import { DraftExecutionError, DraftResponseError } from '../../slices/issues/module.js';
+import type { ActivityStreamMessage } from '../../slices/runs/activity/bus.js';
+import { seedRun } from '../../slices/runs/fake-ports.js';
+import { createRuns } from '../../slices/runs/module.js';
+import type { RunActivityStreamHandle, RunRoutesPort } from '../../slices/runs/routes.js';
+import { createRunStore } from '../../slices/runs/store/store.js';
+import { logDraftFailure, registerPortalRoutes } from './portal-routes.js';
+import type { PortalSlicePorts } from './types.js';
 
 const origin = 'https://factory.example';
 const cookie = 'factory_session=session-one';
@@ -36,9 +49,9 @@ it('validates and authorizes Insights reads', async () => {
       premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 },
     models: [], stages: [], modelStages: [],
     costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })),
-  })) as unknown as NonNullable<NonNullable<PortalModules['runs']>['insights']>;
-  const insightsRuns = vi.fn((): ApiDto<'insightsRuns'> => ({ items: [], nextCursor: null }));
-  const serverApp = await server({ ...fixtures(), runs: { ...runFixtures(), insights, insightsRuns } });
+  })) as unknown as InsightsRoutesPort['insights'];
+  const insightsRuns = vi.fn((): InsightsRunsDto => ({ items: [], nextCursor: null }));
+  const serverApp = await server({ ...fixtures(), runs: runFixtures(), insights: { insights, insightsRuns } });
   for (const path of ['/api/insights?range=1h', '/api/insights/runs?range=1h']) {
     expect((await serverApp.inject(path)).statusCode).toBe(401);
     const response = await serverApp.inject({ url: path, headers: { cookie } });
@@ -89,12 +102,20 @@ it('serves real Insights pages without exposing another requester', async () => 
     readTokens: () => Promise.reject(new Error('unused')),
     readCopilotToken: () => Promise.reject(new Error('unused')),
     copilotLaunchAccount: () => undefined,
-    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({ items: [], defaultAccountId: null }),
+    copilotAccounts: (): CopilotAccountsDto => ({ items: [], defaultAccountId: null }),
     connections: () => ({ items: [connection] }),
   };
+  const cursorKey = new Uint8Array(32).fill(7);
   const runs = createRuns({ db, options: { settings: () => ({ mode: 'all' }) }, fetcher: vi.fn<typeof fetch>(),
-    cursorKey: new Uint8Array(32).fill(7), identity, now: () => now });
-  const serverApp = await server({ ...fixtures(), runs: runs.port });
+    cursorKey, identity, now: () => now });
+  const insights = createInsightsModule({
+    source: runs.insightsSource,
+    cursorKey,
+    access: identity.readGrant,
+    connections: identity.connections,
+    now: () => now,
+  });
+  const serverApp = await server({ ...fixtures(), runs: runs.port, insights: insights.port });
   const get = (url: string) => serverApp.inject({ url, headers: { cookie } });
   const summary = await get('/api/insights?range=1h');
   expect(summary.statusCode).toBe(200);
@@ -107,7 +128,7 @@ it('serves real Insights pages without exposing another requester', async () => 
   do {
     const response = await get(`/api/insights/runs?range=1h&limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
     expect(response.statusCode).toBe(200);
-    const page: ApiDto<'insightsRuns'> = response.json();
+    const page: InsightsRunsDto = response.json();
     expect(page.items).toHaveLength(1);
     expect(page.items[0]).toMatchObject({
       selection: { credits: null, sessions: 1, unmeasuredSessions: 1 },
@@ -170,17 +191,30 @@ function fixtures() {
     copilotAccounts: vi.fn(() => ({ items: [], defaultAccountId: null })),
     setDefaultCopilotAccount: vi.fn(() => undefined),
   };
+  const authorizeEffect = vi.fn((_principal: unknown, _effect: unknown): void => undefined);
   const repositories = {
-    closeIssue: vi.fn(() => ({ issue: { ...issue, state: 'closed' as const } })),
     connections: vi.fn(() => ({ items: [] })),
     checkAccess: vi.fn(() => ({ items: [] })),
+    sync: vi.fn(() => ({ operationId: 'sync-one' })),
+    read: vi.fn((): OperationDto => ({
+      id: 'remove-one', kind: 'remove_connection', state: 'completed', problemCode: null,
+    })),
+    authorizeRemove: vi.fn((principal, connectionId) => authorizeEffect(principal, { kind: 'remove', connectionId })),
+    remove: vi.fn(() => ({ operationId: 'remove-one' })),
+  };
+  const pullRequests = {
+    pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
+  };
+  const issues = {
     issues: vi.fn(() => ({ freshness: 'not_synced' as const, items: null, nextCursor: null, fetchedAt: null })),
     issue: vi.fn(() => ({
       issue, description: { format: 'text' as const, content: 'Details' },
       edit: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' }, fields: [], related: [],
       comments: { items: [], nextCursor: null },
     })),
-    pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
+    authorizeClose: vi.fn((principal, connectionId, workItemKey) =>
+      authorizeEffect(principal, { kind: 'close', connectionId, workItemKey })),
+    closeIssue: vi.fn(() => ({ issue: { ...issue, state: 'closed' as const } })),
   };
   const tasks = {
     start: vi.fn(() => ({ taskId: 'task_fixture', state: 'queued' as const })),
@@ -197,33 +231,45 @@ function fixtures() {
       activeTasks: 0, completed: 0, stopped: 0, failed: 0, draftPrs: 0,
       credits: { measured: null, unmeasuredTasks: 0 }, repositories: [], unchecked: [], weekly: [],
     })),
-  };
-  const operations = {
-    read: vi.fn((): ApiDto<'operation'> => ({
-      id: 'remove-one', kind: 'remove_connection', state: 'completed', problemCode: null,
-    })),
-    authorizeEffect: vi.fn((): void => undefined),
-    sync: vi.fn(() => ({ operationId: 'sync-one' })),
+    authorizeStart: vi.fn((principal, connectionId, input) =>
+      authorizeEffect(principal, { kind: 'start', connectionId, input })),
+    authorizeInput: vi.fn((principal, taskId) => authorizeEffect(principal, { kind: 'input', taskId })),
     input: vi.fn(() => ({ operationId: 'input-one' })),
+    authorizeArchive: vi.fn((principal, taskId) => authorizeEffect(principal, { kind: 'archive', taskId })),
     archive: vi.fn(() => ({ operationId: 'archive-one' })),
-    remove: vi.fn(() => ({ operationId: 'remove-one' })),
   };
-  return { identity, repositories, tasks, operations } satisfies PortalModules;
+  return { identity, repositories, pullRequests, issues, tasks, authorizeEffect };
 }
 
-async function server(modules?: PortalModules) {
+async function server(slices?: PortalSlicePorts) {
   app = await buildApp({
     db, staticRoot: directory, build: { revision: null, builtAt: null, runUrl: null },
-    ...(modules && { portal: { modules, publicOrigin: origin } }),
+    ...(slices && { portal: { slices, publicOrigin: origin } }),
   });
   return app;
 }
 
 it('does not make the SDK available through an unconfigured portal', async () => {
+  const unconfigured = await server();
+  expect((await unconfigured.inject({ url: '/api/me', headers: { cookie } })).statusCode).toBe(401);
+  expect(
+    (
+      await unconfigured.inject({
+        method: 'POST',
+        url: '/api/auth/logout',
+        headers: { cookie, origin: 'https://unconfigured.invalid', 'x-csrf-token': 'test-token' },
+      })
+    ).statusCode,
+  ).toBe(403);
+  await unconfigured.close();
+
   const app = await server(fixtures());
   const result = await app.inject({ method: 'POST', url: '/api/copilot/accounts/any/catalog', headers });
   expect(result.statusCode).toBe(409);
   expect(result.json().code).toBe('CAPABILITY_UNAVAILABLE');
+  const jobsUnavailable = await app.inject({ url: '/api/jobs', headers: { cookie } });
+  expect(jobsUnavailable.statusCode).toBe(409);
+  expect(jobsUnavailable.json().code).toBe('CAPABILITY_UNAVAILABLE');
 });
 
 it('rejects anonymous and inaccessible reads without returning provider data', async () => {
@@ -275,9 +321,9 @@ it('registers authenticated browser reads and strictly validates paging', async 
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('INVALID_REQUEST');
   }
-  expect(f.repositories.issues).toHaveBeenCalledTimes(3);
-  expect(f.repositories.issues).toHaveBeenNthCalledWith(2, requester, 'c', { state: 'closed' });
-  expect(f.repositories.issues).toHaveBeenNthCalledWith(3, requester, 'c', { state: 'archived' });
+  expect(f.issues.issues).toHaveBeenCalledTimes(3);
+  expect(f.issues.issues).toHaveBeenNthCalledWith(2, requester, 'c', { state: 'closed' });
+  expect(f.issues.issues).toHaveBeenNthCalledWith(3, requester, 'c', { state: 'archived' });
 });
 
 it('does not expose the retired repository pull-request checks endpoint', async () => {
@@ -364,7 +410,7 @@ it('requires origin and CSRF before any command and before capability or replay 
     method: 'PUT', url: '/api/copilot/accounts/default', headers: { cookie, origin }, payload: { accountId: null },
   });
   expect(defaultAccount.statusCode).toBe(403);
-  expect(f.operations.authorizeEffect).not.toHaveBeenCalled();
+  expect(f.authorizeEffect).not.toHaveBeenCalled();
   expect(f.identity.setDefaultCopilotAccount).not.toHaveBeenCalled();
   expect(f.tasks.start).not.toHaveBeenCalled();
 });
@@ -373,7 +419,7 @@ it.each(['CAPABILITY_UNAVAILABLE', 'COPILOT_REAUTH_REQUIRED', 'COPILOT_REPO_IDEN
   'rejects %s from the authority before reserving work',
   async (code) => {
     const f = fixtures();
-    f.operations.authorizeEffect.mockImplementation(() => { throw new ApiFailure(code); });
+    f.authorizeEffect.mockImplementation(() => { throw new ApiFailure(code); });
     const app = await server(f);
     const result = await app.inject({ method: 'POST', url: '/api/connections/c/tasks', headers, payload: startBody });
     expect(result.statusCode).toBe(code === 'ACCESS_DENIED' ? 403 : 409);
@@ -397,8 +443,8 @@ it('returns stable task and Sync receipts delegated to the durable ports, then d
     expect(sync.headers.location).toBe('/api/operations/sync-one');
   }
   expect(f.tasks.start).toHaveBeenCalledWith(requester, 'c', startBody);
-  expect(f.operations.sync).toHaveBeenCalledWith(requester, 'c');
-  f.operations.authorizeEffect.mockImplementationOnce(() => { throw new ApiFailure('ACCESS_DENIED'); });
+  expect(f.repositories.sync).toHaveBeenCalledWith(requester, 'c');
+  f.authorizeEffect.mockImplementationOnce(() => { throw new ApiFailure('ACCESS_DENIED'); });
   expect((await post()).statusCode).toBe(403);
   expect(f.tasks.start).toHaveBeenCalledTimes(2);
 });
@@ -423,14 +469,14 @@ it('requires confirmation and delegates stale question and normalized-request co
   const app = await server(f);
   const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
   expect((await post('/api/tasks/t/archive', { confirmed: false })).statusCode).toBe(400);
-  expect(f.operations.archive).not.toHaveBeenCalled();
+  expect(f.tasks.archive).not.toHaveBeenCalled();
   const payload = { requestId: 'r', kind: 'answer', questionId: 'question-one', text: 'yes' };
   const reply = await post('/api/tasks/t/inputs', payload);
   expect(reply.statusCode).toBe(202);
   expect(reply.headers.location).toBe('/api/operations/input-one');
-  f.operations.input.mockImplementationOnce(() => { throw new ApiFailure('REQUEST_ID_REUSED'); });
+  f.tasks.input.mockImplementationOnce(() => { throw new ApiFailure('REQUEST_ID_REUSED'); });
   expect((await post('/api/tasks/t/inputs', { ...payload, text: 'no' })).json().code).toBe('REQUEST_ID_REUSED');
-  f.operations.input.mockImplementationOnce(() => { throw new ApiFailure('STALE_QUESTION'); });
+  f.tasks.input.mockImplementationOnce(() => { throw new ApiFailure('STALE_QUESTION'); });
   expect((await post('/api/tasks/t/inputs', { ...payload, questionId: 'old' })).json().code).toBe('STALE_QUESTION');
   expect((await post('/api/tasks/t/archive', { confirmed: true })).headers.location).toBe('/api/operations/archive-one');
   expect((await post('/api/connections/c/remove', { confirmed: true })).headers.location).toBe('/api/operations/remove-one');
@@ -501,8 +547,8 @@ it('updates only the selected Copilot default, returns a confirmed close, and sc
   });
   expect(close.statusCode).toBe(200);
   expect(close.json().issue.state).toBe('closed');
-  expect(f.repositories.closeIssue).toHaveBeenCalledWith(requester, 'c', '42', { confirmed: true, expectedRevision: 'head-1' });
-  f.repositories.closeIssue.mockReturnValueOnce({ issue: { ...issue, state: 'open' as 'closed' } });
+  expect(f.issues.closeIssue).toHaveBeenCalledWith(requester, 'c', '42', { confirmed: true, expectedRevision: 'head-1' });
+  f.issues.closeIssue.mockReturnValueOnce({ issue: { ...issue, state: 'open' as 'closed' } });
   const unconfirmed = await app.inject({
     method: 'POST', url: '/api/connections/c/issues/42/close', headers, payload: { confirmed: true },
   });
@@ -510,7 +556,7 @@ it('updates only the selected Copilot default, returns a confirmed close, and sc
   const receipt = '/api/operations/remove-one';
   expect((await app.inject({ url: receipt, headers: { cookie } })).json().state).toBe('completed');
   f.identity.resolveRequester.mockReturnValueOnce({ id: 'other-user' });
-  f.operations.read.mockImplementationOnce(() => { throw new ApiFailure('NOT_FOUND'); });
+  f.repositories.read.mockImplementationOnce(() => { throw new ApiFailure('NOT_FOUND'); });
   expect((await app.inject({ url: receipt, headers: { cookie } })).statusCode).toBe(404);
   const logout = await app.inject({ method: 'POST', url: '/api/auth/logout', headers });
   expect(logout.statusCode).toBe(204);
@@ -577,7 +623,7 @@ function runFixtures() {
         maxConflictAttempts: 3, conflictStageMs: 1_800_000,
       },
     })),
-    start: vi.fn((): ApiDto<'runAccepted'> => ({ runId: 'run:1', state: 'planning' })),
+    start: vi.fn((): RunAcceptedDto => ({ runId: 'run:1', state: 'planning' })),
     list: vi.fn(() => ({ items: [runRow], nextCursor: null })),
     detail: vi.fn(() => ({
       run: runRow, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
@@ -590,9 +636,9 @@ function runFixtures() {
     decide: vi.fn(() => ({ operationId: 'decision-1' })),
     act: vi.fn(() => ({ operationId: 'action-1' })),
     stop: vi.fn(() => ({ operationId: 'stop-1' })),
-    defaults: vi.fn((): ApiDto<'runDefaults'> => noRunDefaults),
-    saveDefaults: vi.fn((_requester: { id: string }, saved: ApiDto<'runDefaults'>) => saved),
-  } satisfies NonNullable<PortalModules['runs']>;
+    defaults: vi.fn((): RunDefaultsDto => noRunDefaults),
+    saveDefaults: vi.fn((_requester: { id: string }, saved: RunDefaultsDto) => saved),
+  } satisfies RunRoutesPort;
 }
 
 it('answers run routes with CAPABILITY_UNAVAILABLE without a runs module', async () => {
@@ -667,14 +713,15 @@ it('returns 202 with Location for starts, decisions, actions and stop', async ()
 
 it('reads a run command as an operation of its own kind', async () => {
   const f = fixtures();
-  const app = await server({ ...f, runs: runFixtures() });
+  const readRunOperation = vi.fn<NonNullable<PortalSlicePorts['readRunOperation']>>(() => undefined);
+  const app = await server({ ...f, runs: runFixtures(), readRunOperation });
   for (const kind of ['plan_decision', 'run_action', 'stop_run'] as const) {
-    f.operations.read.mockReturnValueOnce({ id: 'op:1', kind, state: 'completed', problemCode: null });
+    readRunOperation.mockReturnValueOnce({ id: 'op:1', kind, state: 'completed', problemCode: null });
     const response = await app.inject({ url: '/api/operations/op%3A1', headers: { cookie } });
     expect(response.statusCode, kind).toBe(200);
     expect(response.json()).toEqual({ id: 'op:1', kind, state: 'completed', problemCode: null });
   }
-  expect(f.operations.read).toHaveBeenCalledWith(requester, 'op:1');
+  expect(readRunOperation).toHaveBeenCalledWith(requester, 'op:1');
 });
 
 it('rejects request_changes without feedback with 400', async () => {
@@ -802,7 +849,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
     description: { format: 'markdown' as const, content: 'Details' },
   };
   const createIssue = vi.fn(() => created);
-  const app = await server({ ...f, repositories: { ...f.repositories, createIssue } });
+  const app = await server({ ...f, issues: { ...f.issues, createIssue } });
 
   expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', payload: { title: 'No auth' } })).statusCode).toBe(401);
   expect((await app.inject({ method: 'POST', url: '/api/connections/c/issues', headers: { cookie }, payload: { title: 'No csrf' } })).statusCode).toBe(403);
@@ -816,7 +863,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
 it('serves create label choices only to the authenticated owner', async () => {
   const f = fixtures();
   const issueCreateOptions = vi.fn(() => ({ labels: ['bug, urgent'], hasMore: true }));
-  const app = await server({ ...f, repositories: { ...f.repositories, issueCreateOptions } });
+  const app = await server({ ...f, issues: { ...f.issues, issueCreateOptions } });
   const url = '/api/connections/c/issue-create-options';
   expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
   expect(issueCreateOptions).not.toHaveBeenCalled();
@@ -837,7 +884,7 @@ it('serves sparse revision-checked issue updates with auth, CSRF, and exact wire
     },
   };
   const updateIssue = vi.fn(() => updated);
-  const app = await server({ ...f, repositories: { ...f.repositories, updateIssue } });
+  const app = await server({ ...f, issues: { ...f.issues, updateIssue } });
   const payload = { requestId: 'update-1', expectedRevision: 'head-1', changes: { title: 'Updated issue' } };
   const url = '/api/connections/c/issues/42';
 
@@ -874,7 +921,7 @@ it('guards attachment owner commands and validates their wire contracts', async 
   const abandonAttachmentBatch = vi.fn(() => undefined);
   const app = await server({
     ...f,
-    repositories: { ...f.repositories, uploadAttachment, recheckAttachment, cancelAttachment, abandonAttachmentBatch },
+    issues: { ...f.issues, uploadAttachment, recheckAttachment, cancelAttachment, abandonAttachmentBatch },
   });
   const url = '/api/connections/c/attachments';
   expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
@@ -917,7 +964,7 @@ it('serves authenticated receipt previews with fixed image type and restrictive 
   const f = fixtures();
   const bytes = Buffer.from([1, 2, 3]);
   const previewAttachment = vi.fn(() => ({ bytes, mimeType: 'image/png' as const }));
-  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const app = await server({ ...f, issues: { ...f.issues, previewAttachment } });
   const url = '/api/connections/c/attachments/receipt/preview';
   const anonymous = await app.inject({ method: 'GET', url });
   expect(anonymous.statusCode).toBe(401);
@@ -957,7 +1004,7 @@ it('does not expose malformed previews or inaccessible receipts', async () => {
     if (id === 'empty') return { bytes: Buffer.alloc(0), mimeType: 'image/png' as const };
     throw new ApiFailure('NOT_FOUND');
   });
-  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const app = await server({ ...f, issues: { ...f.issues, previewAttachment } });
   const url = '/api/connections/c/attachments/other/preview';
   const missing = await app.inject({ method: 'GET', url, headers: { cookie } });
   expect(missing.statusCode).toBe(404);
@@ -977,7 +1024,7 @@ it('serves draft enhancements with stable classified failures, without creating 
   const createIssue = vi.fn(() => { throw new Error('Enhancement must not publish'); });
   const app = await server({
     ...f,
-    repositories: { ...f.repositories, draftIssue, createIssue },
+    issues: { ...f.issues, draftIssue, createIssue },
   });
   const url = '/api/connections/c/issues/draft';
   const input = { prompt: 'A new issue', title: 'Existing title', body: 'Existing body', labels: ['bug'], mode: 'enhance' };
@@ -1037,7 +1084,7 @@ it('serves distinct cancellation-aware per-field drafting with classified failur
   const f = fixtures();
   const result = { field: 'title' as const, value: 'Focused title' };
   const draftIssueField = vi.fn(async () => result);
-  const app = await server({ ...f, repositories: { ...f.repositories, draftIssueField } });
+  const app = await server({ ...f, issues: { ...f.issues, draftIssueField } });
   const url = '/api/connections/c/issues/draft-field';
   const input = { field: 'title', prompt: 'Make it concise', title: 'Old title', body: 'Unchanged body' };
 
@@ -1172,7 +1219,7 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
   }));
   const driftApp = await server({
     ...f,
-    repositories: { ...f.repositories, getArtifactBranchDrift },
+    artifacts: { getDrift: getArtifactBranchDrift },
   });
   expect((await driftApp.inject({ url: '/api/connections/c/artifacts/branch/drift', headers: { cookie } })).statusCode).toBe(200);
   expect(getArtifactBranchDrift).toHaveBeenLastCalledWith(requester, 'c');
@@ -1235,7 +1282,7 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
 
 it('serves POST /api/copilot/accounts/:id/catalog when copilotCatalog is configured', async () => {
   const f = fixtures();
-  const catalogPayload: ApiDto<'copilotCatalog'> = {
+  const catalogPayload: CopilotCatalogDto = {
     models: [{ id: 'gpt-5', name: 'GPT-5', policy: 'enabled', reasoning: ['low', 'high'], defaultReasoning: 'high' }],
     quota: [{ kind: 'premium_interactions', unit: 'requests', used: 10, limit: 100, unlimited: false, resetsAt: null }],
     credits: null,
@@ -1255,7 +1302,7 @@ it('propagates request abort and ignores post-response close on draft requests',
   let mode: 'pre-destroyed' | 'aborted-midflight' | 'closed-after-end' = 'pre-destroyed';
   let observedRaw: { req: import('node:http').IncomingMessage; res: import('node:http').ServerResponse } | undefined;
   let capturedSignal: AbortSignal | undefined;
-  const draftIssue = vi.fn(async (_req: { id: string }, _id: string, _input: ApiDto<'draftIssue'>, signal?: AbortSignal) => {
+  const draftIssue = vi.fn(async (_req: { id: string }, _id: string, _input: DraftIssueDto, signal?: AbortSignal) => {
     capturedSignal = signal;
     if (mode === 'aborted-midflight') {
       observedRaw!.req.emit('aborted');
@@ -1283,7 +1330,7 @@ it('propagates request abort and ignores post-response close on draft requests',
   });
 
   registerPortalRoutes(localApp, {
-    modules: { ...f, repositories: { ...f.repositories, draftIssue } },
+    slices: { ...f, issues: { ...f.issues, draftIssue } },
     publicOrigin: origin,
   });
   const address = await localApp.listen({ host: '127.0.0.1', port: 0 });
@@ -1322,7 +1369,7 @@ it('propagates aborted field-draft requests into the repository port', async () 
   let mode: 'pre-aborted' | 'abort' | 'close-ended' = 'pre-aborted';
   let capturedSignal: AbortSignal | undefined;
   const draftIssueField = vi.fn(async (
-    _req: { id: string }, _id: string, _input: ApiDto<'draftIssueField'>, signal?: AbortSignal,
+    _req: { id: string }, _id: string, _input: DraftIssueFieldDto, signal?: AbortSignal,
   ) => {
     capturedSignal = signal;
     if (mode === 'abort') {
@@ -1338,7 +1385,7 @@ it('propagates aborted field-draft requests into the repository port', async () 
     if (mode === 'pre-aborted') Object.defineProperty(request.raw, 'aborted', { value: true, configurable: true });
   });
   registerPortalRoutes(localApp, {
-    modules: { ...f, repositories: { ...f.repositories, draftIssueField } },
+    slices: { ...f, issues: { ...f.issues, draftIssueField } },
     publicOrigin: origin,
   });
   try {
@@ -1375,7 +1422,7 @@ it('returns CAPABILITY_UNAVAILABLE when optional repository or insights ports ar
   const f = fixtures();
   const localApp = Fastify({ logger: false });
   registerPortalRoutes(localApp, {
-    modules: { ...f, runs: { insights: undefined, insightsRuns: undefined } as unknown as NonNullable<NonNullable<Parameters<typeof registerPortalRoutes>[1]>['modules']['runs']> },
+    slices: { ...f, insights: undefined },
     publicOrigin: origin,
   });
   try {
@@ -1400,7 +1447,7 @@ it('returns CAPABILITY_UNAVAILABLE when optional repository or insights ports ar
 
 it('serves artifact branch read/initialize/recheck/acknowledge-drift routes and triggers eager post-connect initialization', async () => {
   const f = fixtures();
-  const branchStatus: ApiDto<'artifactBranchStatus'> = {
+  const branchStatus: ArtifactBranchStatus = {
     connectionId: 'c',
     branchName: 'software-factory-artifacts-alice',
     ownerAlias: 'alice',
@@ -1411,21 +1458,20 @@ it('serves artifact branch read/initialize/recheck/acknowledge-drift routes and 
     observedHeadSha: 'b'.repeat(40),
     lastVerifiedAt: '2026-12-09T00:00:00.000Z',
   };
-  const getArtifactBranch = vi.fn<() => ApiDto<'artifactBranchStatus'> | null>(() => branchStatus);
+  const getArtifactBranch = vi.fn<() => ArtifactBranchStatus | null>(() => branchStatus);
   const ensureArtifactBranch = vi.fn(() => branchStatus);
   const recheckArtifactBranch = vi.fn(() => branchStatus);
   const acknowledgeArtifactBranchDrift = vi.fn(() => branchStatus);
   const initializeArtifactBranch = vi.fn();
   const app = await server({
     ...f,
-    repositories: {
-      ...f.repositories,
-      getArtifactBranch,
-      ensureArtifactBranch,
-      recheckArtifactBranch,
-      acknowledgeArtifactBranchDrift,
-      initializeArtifactBranch,
+    artifacts: {
+      getBranch: getArtifactBranch,
+      initialize: ensureArtifactBranch,
+      recheck: recheckArtifactBranch,
+      acknowledgeDrift: acknowledgeArtifactBranchDrift,
     },
+    onRepositoryConnected: initializeArtifactBranch,
   });
 
   // GET /api/connections/:id/artifacts/branch requires session, returns no-store, supports status and null.
@@ -1492,13 +1538,13 @@ it('keeps automatic sync recovery read-only without provisioning artifact branch
     method: 'POST', url: '/api/connections/c/sync', headers, payload: { trigger: 'automatic' },
   });
   expect(autoRes.statusCode).toBe(202);
-  expect(f.operations.sync).toHaveBeenLastCalledWith(requester, 'c', { provisionArtifactBranch: false });
+  expect(f.repositories.sync).toHaveBeenLastCalledWith(requester, 'c', { provisionArtifactBranch: false });
 
   const manualRes = await app.inject({
     method: 'POST', url: '/api/connections/c/sync', headers, payload: {},
   });
   expect(manualRes.statusCode).toBe(202);
-  expect(f.operations.sync).toHaveBeenLastCalledWith(requester, 'c');
+  expect(f.repositories.sync).toHaveBeenLastCalledWith(requester, 'c');
 
   expect((await app.inject({
     method: 'POST', url: '/api/connections/c/sync', headers, payload: { trigger: 'bogus' },
@@ -1508,7 +1554,7 @@ it('keeps automatic sync recovery read-only without provisioning artifact branch
 it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover with auth, CSRF, and validation', async () => {
   const f = fixtures();
   const baseRuns = runFixtures();
-  const previewPayload: ApiDto<'takeoverPreview'> = {
+  const previewPayload: TakeoverPreviewDto = {
     runId: 'run-1',
     state: 'working',
     workMode: 'github_managed',
@@ -1525,7 +1571,7 @@ it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover wi
     pieceRetryGuidance: [],
     conflictGuidance: null,
   };
-  const detailPayload = baseRuns.detail() as ApiDto<'runDetail'>;
+  const detailPayload = baseRuns.detail() as RunDetailDto;
   const takeoverPreview = vi.fn(async () => previewPayload);
   const takeover = vi.fn(async () => detailPayload);
 
@@ -1580,7 +1626,7 @@ it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover wi
 });
 
 it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream with filters, Last-Event-ID resume, dedup, finalization & shutdown, and retires /console with 404', async () => {
-  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
+  const { createActivityEventBus } = await import('../../slices/runs/activity/bus.js');
   const bus = createActivityEventBus();
   const base = runFixtures();
   const sampleEvent = {
@@ -1618,7 +1664,7 @@ it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream
       _req,
       runId: string,
       query: { afterSeq?: string; sessionId?: string; pieceId?: string; minLevel?: string; categories?: string },
-    ): import('./portal-modules.js').RunActivityStreamHandle => {
+    ): RunActivityStreamHandle => {
       if (runId === 'missing') throw new ApiFailure('NOT_FOUND');
       const afterSeq = Number(query.afterSeq ?? 0);
       const initial = activityPayload.events.filter((e) => e.seq > afterSeq);
@@ -1972,7 +2018,7 @@ it('serves POST /api/runs/:id/questions/:questionId/answer with owner auth, Orig
 });
 
 it('disposes live SSE activityStream and releases activityBus when client disconnects or logs out mid-replay before subscribe() runs', async () => {
-  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
+  const { createActivityEventBus } = await import('../../slices/runs/activity/bus.js');
   const bus = createActivityEventBus();
   const base = runFixtures();
   const largePayload = 'z'.repeat(64 * 1024);
@@ -1993,9 +2039,9 @@ it('disposes live SSE activityStream and releases activityBus when client discon
   };
 
   interface TrackedHandle {
-    handle: import('./portal-modules.js').RunActivityStreamHandle;
+    handle: RunActivityStreamHandle;
     replayStarted: Promise<void>;
-    buffered: import('../slices/runs/activity/bus.js').ActivityStreamMessage[];
+    buffered: ActivityStreamMessage[];
     busListenerSpy: ReturnType<typeof vi.fn>;
     unsubBusSpy: ReturnType<typeof vi.fn>;
     subscribeSpy: ReturnType<typeof vi.fn>;
@@ -2003,12 +2049,12 @@ it('disposes live SSE activityStream and releases activityBus when client discon
   }
 
   const makeBackpressuredLiveHandle = (runId: string): TrackedHandle => {
-    const buffered: import('../slices/runs/activity/bus.js').ActivityStreamMessage[] = [];
+    const buffered: ActivityStreamMessage[] = [];
     let released = false;
     let markReplayStarted!: () => void;
     const replayStarted = new Promise<void>((resolve) => { markReplayStarted = resolve; });
 
-    const busListenerSpy = vi.fn((msg: import('../slices/runs/activity/bus.js').ActivityStreamMessage) => {
+    const busListenerSpy = vi.fn((msg: ActivityStreamMessage) => {
       if (released) return;
       buffered.push(msg);
     });
@@ -2023,7 +2069,7 @@ it('disposes live SSE activityStream and releases activityBus when client discon
     const disposeSpy = vi.fn(release);
     const subscribeSpy = vi.fn(() => release);
 
-    const handle: import('./portal-modules.js').RunActivityStreamHandle = {
+    const handle: RunActivityStreamHandle = {
       initial: [sampleEvent],
       *replayMore() {
         markReplayStarted();
@@ -2141,11 +2187,11 @@ it('emits sse.activity.stream span events and tracks factory.sse.streams.active 
     instrumentations: [],
   });
 
-  const { createActivityEventBus } = await import('../slices/runs/activity/bus.js');
+  const { createActivityEventBus } = await import('../../slices/runs/activity/bus.js');
   const bus = createActivityEventBus();
   const base = runFixtures();
   const activityStream = vi.fn(
-    (_req, runId: string): import('./portal-modules.js').RunActivityStreamHandle => ({
+    (_req, runId: string): RunActivityStreamHandle => ({
       initial: [{
         seq: 1,
         eventId: 'supervisor:status:1',

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
   import {
     CREDITS_BAR_SLOT_RATIO,
     CREDITS_CHART_HEIGHT,
@@ -12,7 +12,7 @@
     ISO_DATE_BUCKET_PATTERN,
   } from './constants.js';
 
-  type DayBucket = ApiDto<'runsOverview'>['summary']['dailyCredits'][number];
+  type DayBucket = RunsOverviewDto['summary']['dailyCredits'][number];
   const {
     days,
     totalUnmeasured = 0,

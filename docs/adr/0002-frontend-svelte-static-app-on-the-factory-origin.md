@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: []
+amended_by: ["0032"]
 ---
 
 # Frontend: a Svelte app compiled to static files and served from the factory's origin
@@ -81,3 +81,10 @@ The decision covers:
 
 For details, see the [portal](../../src/web/), [dependency manifest](../../package.json)
 and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
+
+## Amendments
+
+- 2026-12-16: Proposed [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
+  replaces the monolithic `src/shared/api` schema map and flat `src/web` feature folders
+  with `src/shared/{core,slices/*}` and `src/web/{shell,slices/*}` while preserving the
+  same-origin Svelte 5 static build and shared TypeBox wire contracts.

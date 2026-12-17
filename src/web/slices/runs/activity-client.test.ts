@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ApiDto } from '../../../shared/api/schemas.js';
-import type { BrowserIngestRecord } from '../../../shared/api/telemetry-schemas.js';
+import type { RunActivityDto, RunActivityEventDto } from '../../../shared/slices/runs/schemas.js';
+import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
 import { initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import {
   openRunActivityStream,
@@ -52,7 +52,7 @@ class FakeEventSource {
   }
 }
 
-function makeEvent(seq: number, overrides: Partial<ApiDto<'runActivityEvent'>> = {}): ApiDto<'runActivityEvent'> {
+function makeEvent(seq: number, overrides: Partial<RunActivityEventDto> = {}): RunActivityEventDto {
   return {
     seq,
     eventId: `sdk:evt-${seq}`,
@@ -80,8 +80,8 @@ function mockJsonResponse(body: unknown): Response {
 }
 
 function makeActivityResponse(
-  overrides: Partial<ApiDto<'runActivity'>> = {},
-): ApiDto<'runActivity'> {
+  overrides: Partial<RunActivityDto> = {},
+): RunActivityDto {
   return {
     runId: 'run-1',
     workMode: 'factory_managed',
@@ -162,7 +162,7 @@ describe('openRunActivityStream', () => {
     FakeEventSource.instances = [];
     vi.stubGlobal('EventSource', FakeEventSource);
 
-    const events: ApiDto<'runActivityEvent'>[] = [];
+    const events: RunActivityEventDto[] = [];
     const states: ActivityConnectionState[] = [];
     const doneStates: (string | null)[] = [];
 
@@ -274,7 +274,7 @@ describe('openRunActivityStream', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const events: ApiDto<'runActivityEvent'>[] = [];
+    const events: RunActivityEventDto[] = [];
     const states: ActivityConnectionState[] = [];
     const doneStates: (string | null)[] = [];
 
@@ -389,7 +389,7 @@ describe('openRunActivityStream', () => {
       );
     vi.stubGlobal('fetch', fetchMock);
 
-    const latestCounts: Array<ApiDto<'runActivity'>['levelCounts']> = [];
+    const latestCounts: Array<RunActivityDto['levelCounts']> = [];
     const handle = openRunActivityStream('run-flap', {
       pollIntervalMs: 200,
       maxPollBackoffMs: 500,
@@ -455,7 +455,7 @@ describe('openRunActivityStream', () => {
     FakeEventSource.instances = [];
     vi.stubGlobal('EventSource', FakeEventSource);
 
-    const pollResponses: ApiDto<'runActivity'>[] = [
+    const pollResponses: RunActivityDto[] = [
       // Page 1: finalized=true, hasMore=true with events -> MUST keep polling with updated afterSeq
       makeActivityResponse({
         live: false,
@@ -483,7 +483,7 @@ describe('openRunActivityStream', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const events: ApiDto<'runActivityEvent'>[] = [];
+    const events: RunActivityEventDto[] = [];
     const states: ActivityConnectionState[] = [];
     const doneStates: (string | null)[] = [];
 
@@ -599,7 +599,7 @@ describe('openRunActivityStream', () => {
     );
     vi.stubGlobal('fetch', fetchMockA);
 
-    const eventsA: ApiDto<'runActivityEvent'>[] = [];
+    const eventsA: RunActivityEventDto[] = [];
     const doneA: (string | null)[] = [];
     const handleA = openRunActivityStream('run-a', {
       onEvent: (ev) => eventsA.push(ev),
@@ -689,7 +689,7 @@ describe('openRunActivityStream', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const events: ApiDto<'runActivityEvent'>[] = [];
+    const events: RunActivityEventDto[] = [];
     const states: ActivityConnectionState[] = [];
     const doneStates: (string | null)[] = [];
 

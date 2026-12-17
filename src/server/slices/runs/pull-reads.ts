@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunPullDto, RunPullFileDto, RunPullFileQueryDto } from '../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { AccessIdentity, RunAccessService } from './access.js';
@@ -46,7 +46,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
   const { store, access, identity, cursorKey, visibleRun, now } = deps;
   const filesBySha = new Map<string, CachedFiles>();
   const docsBySha = new Map<string, CachedDocs>();
-  const livePullCache = new Map<string, { at: number; value: ApiDto<'runPull'> }>();
+  const livePullCache = new Map<string, { at: number; value: RunPullDto }>();
 
   const fileProofFor = (runId: string, number: number, baseSnapshot: string, fileId: string) =>
     createHmac('sha256', cursorKey)
@@ -121,7 +121,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
 
   return {
     clearRunCaches,
-    async pull(requester: Requester, runId: string): Promise<ApiDto<'runPull'>> {
+    async pull(requester: Requester, runId: string): Promise<RunPullDto> {
       const run = visibleRun(requester, runId);
       if (run.pull === null) return { pull: null };
       const storedPlanSha = store.revisions(runId).at(-1)?.headSha ?? '';
@@ -179,7 +179,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
         else if (item.conclusion !== 'neutral' && item.conclusion !== 'skipped') failed += 1;
       }
       const baseSnapshot = live.baseSha && baseSnapshotFor(live);
-      const value: ApiDto<'runPull'> = {
+      const value: RunPullDto = {
         pull: {
           number: live.number,
           url: live.url,
@@ -219,8 +219,8 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
     async pullFile(
       requester: Requester,
       runId: string,
-      { headSha, baseSnapshot, fileId, fileProof }: ApiDto<'runPullFileQuery'>,
-    ): Promise<ApiDto<'runPullFile'>> {
+      { headSha, baseSnapshot, fileId, fileProof }: RunPullFileQueryDto,
+    ): Promise<RunPullFileDto> {
       const { run, number, generation } = checkedPullRun(requester, runId);
       const expected = fileProofFor(runId, number, baseSnapshot, fileId);
       const given = Buffer.from(fileProof, 'hex');
@@ -257,7 +257,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
         return live;
       };
       const before = await readRevision();
-      let evidence: ApiDto<'runPullFile'>;
+      let evidence: RunPullFileDto;
       try {
         evidence = await github.previewPullFile(before, fileId);
       } catch (error) {

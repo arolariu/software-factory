@@ -3,15 +3,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { buildApp } from '../../../server/build-app.js';
-import { ApiFailure } from '../../../server/http/problems.js';
+import { buildApp } from '../../../server/core/app.js';
+import { ApiFailure } from '../../../server/core/http/problems.js';
 import { openCredentialVault } from '../../../server/slices/identity/credentials.js';
 import { createRegistry } from '../../../server/slices/identity/github-hosts.js';
-import { createConfiguredPortal } from '../../../server/identity/portal.js';
+import { createConfiguredPortal } from '../../../server/core/composition/portal.js';
 import { createJobsModule } from '../../../server/slices/jobs/module.js';
 import type { FactoryManagedJobClient } from '../../../server/slices/jobs/runtimes/factory-managed.js';
-import { migrate } from '../../../server/persistence/migrations.js';
-import { openDatabase } from '../../../server/persistence/open.js';
+import { migrate } from '../../../server/core/persistence/migrations.js';
+import { openDatabase } from '../../../server/core/persistence/open.js';
 import {
   createArtifactBranchStore,
   createArtifactEffectStore,
@@ -469,7 +469,7 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
     },
     createRuntime: fakeCopilotRuntime,
     async createIssue(requester, connectionId, input) {
-      const created = await auth.portal.modules.repositories.createIssue(requester, connectionId, {
+      const created = await auth.portal.slices.issues.createIssue!(requester, connectionId, {
         title: input.title,
         body: input.body,
         ...(input.labels.length > 0 && { labels: input.labels }),
@@ -485,16 +485,15 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
     build: { revision: null, builtAt: null, runUrl: null },
     portal: {
       ...auth.portal,
-      modules: {
-        ...auth.portal.modules,
-        repositories: {
-          ...auth.portal.modules.repositories,
-          getArtifactBranch: (requester, connectionId) => artifactGitHub.getBranchStatus(requester, connectionId),
-          getArtifactBranchDrift: artifactGitHub.getDriftDiff,
-          ensureArtifactBranch: (requester, connectionId) =>
+      slices: {
+        ...auth.portal.slices,
+        artifacts: {
+          getBranch: (requester, connectionId) => artifactGitHub.getBranchStatus(requester, connectionId),
+          getDrift: artifactGitHub.getDriftDiff,
+          initialize: (requester, connectionId) =>
             artifactGitHub.ensureBranch(requester, connectionId, { allowReinitAfterDelete: true }),
-          recheckArtifactBranch: (requester, connectionId) => artifactGitHub.inspectBranch(requester, connectionId),
-          acknowledgeArtifactBranchDrift: artifactGitHub.acknowledgeDrift,
+          recheck: (requester, connectionId) => artifactGitHub.inspectBranch(requester, connectionId),
+          acknowledgeDrift: artifactGitHub.acknowledgeDrift,
         },
         jobs: jobsModule.port,
       },

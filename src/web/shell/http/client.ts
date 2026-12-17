@@ -1,7 +1,7 @@
 import { context, type Context } from '@opentelemetry/api';
 import { OPAQUE_ID_PATTERN } from '../../../shared/core/constants.js';
 import type { ApiProblem } from '../../../shared/core/schemas.js';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CopilotCatalogDto, CsrfDto, MeDto } from '../../../shared/slices/identity/schemas.js';
 import { tracedFetch } from '../telemetry/fetch.js';
 
 /**
@@ -49,10 +49,10 @@ const ownerId = new RegExp(OPAQUE_ID_PATTERN);
 /**
  * Reads `/api/me` and validates the owner identity envelope, returning `null` only on confirmed `401` sign-out.
  */
-export async function readOwner(signal: AbortSignal, traceContext?: Context): Promise<ApiDto<'me'> | null> {
-  let owner: ApiDto<'me'>;
+export async function readOwner(signal: AbortSignal, traceContext?: Context): Promise<MeDto | null> {
+  let owner: MeDto;
   try {
-    owner = await readPortal<ApiDto<'me'>>('/api/me', signal, undefined, traceContext);
+    owner = await readPortal<MeDto>('/api/me', signal, undefined, traceContext);
   } catch (error) {
     if (error instanceof PortalReadError && error.status === 401) return null;
     throw error;
@@ -94,7 +94,7 @@ type CatalogRead = {
   controller: AbortController;
   signals: Set<AbortSignal>;
   listeners: Map<AbortSignal, () => void>;
-  promise: Promise<ApiDto<'copilotCatalog'>>;
+  promise: Promise<CopilotCatalogDto>;
 };
 const catalogReads = new Map<string, CatalogRead>();
 
@@ -105,7 +105,7 @@ export function readCopilotCatalog(
   accountId: string,
   signal: AbortSignal,
   traceContext?: Context,
-): Promise<ApiDto<'copilotCatalog'>> {
+): Promise<CopilotCatalogDto> {
   const parentCtx = traceContext ?? context.active();
   const path = `/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`;
   const active = catalogReads.get(path);
@@ -118,8 +118,8 @@ export function readCopilotCatalog(
     signals: new Set<AbortSignal>(),
     listeners: new Map<AbortSignal, () => void>(),
   } as CatalogRead;
-  entry.promise = readPortal<ApiDto<'csrf'>>('/api/auth/csrf', entry.controller.signal, undefined, parentCtx)
-    .then(({ csrfToken }) => readPortal<ApiDto<'copilotCatalog'>>(path, entry.controller.signal, {
+  entry.promise = readPortal<CsrfDto>('/api/auth/csrf', entry.controller.signal, undefined, parentCtx)
+    .then(({ csrfToken }) => readPortal<CopilotCatalogDto>(path, entry.controller.signal, {
       method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
     }, parentCtx))
     .finally(() => {

@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Value from 'typebox/value';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApiSchemas, type ApiDto } from '../../../shared/api/schemas.js';
+import { OperationResponse } from '../../../shared/slices/repositories/schemas.js';
+import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse, RunsResponse, type RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
+import { ActiveSessionsResponse, StatisticsResponse, type ActiveSessionSummary } from '../../../shared/slices/tasks/schemas.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from './store/store.js';
@@ -108,7 +110,7 @@ it('pages active runs with a signed cursor', () => {
   create(47, 6_000, bob);
 
   const first = reads.list(alice, 'conn', { state: 'active', limit: '2' });
-  expect(Value.Check(ApiSchemas.runs, first)).toBe(true);
+  expect(Value.Check(RunsResponse, first)).toBe(true);
   expect(first.items.map(({ runId }) => runId)).toEqual([newest, tied[0]]);
   expect(first.items[0]).toEqual({
     runId: newest, workItemKey: '44', title: 'Issue 44', issueUrl: 'https://github.com/org/repo/issues/44', state: 'planning',
@@ -206,7 +208,7 @@ it('shows the latest and previous plan revisions', () => {
   store.appendRevision(runId, revised);
   store.transition(runId, ['planning'], 'awaiting_approval');
   const detail = reads.detail(alice, runId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail).toMatchObject({
     planner: { model: 'claude-opus-4', reasoningEffort: 'medium' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
@@ -231,7 +233,7 @@ it('shows pieces waiting to be filed without an issue or a pull request', () => 
   store.createPieces(runId, plan);
   store.transition(runId, ['planning'], 'filing');
   const detail = reads.detail(alice, runId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail).toMatchObject({ plan: { revision: 1, decision: 'approve' }, previousPlan: null, revisionsLeft: 2 });
   expect(detail.pieces.map(({ id, state, issue, pr, label, round }) => ({ id, state, issue, pr, label, round }))).toEqual([
     { id: 'p1', state: 'pending', issue: null, pr: null, label: null, round: 0 },
@@ -303,7 +305,7 @@ it("shows a piece's check counts, its latest verdict with up to 20 findings, and
   // A later round that hasn't reached a verdict yet leaves the latest one in place.
   store.addRound({ runId, pieceId: 'p1', headSha: 'def456', reviewerSession: reviewer.id });
   const pieces = () => reads.detail(alice, runId).pieces;
-  expect(Value.Check(ApiSchemas.runDetail, reads.detail(alice, runId))).toBe(true);
+  expect(Value.Check(RunDetailResponse, reads.detail(alice, runId))).toBe(true);
   expect(pieces()[0]).toMatchObject({ checkCounts: { passed: 3, total: 4 }, review: { verdict: 'changes_requested' }, blockerNote: null });
   expect(pieces()[0]?.review?.findings).toHaveLength(20);
   expect(pieces()[0]?.review?.findings.slice(0, 2)).toEqual([
@@ -375,7 +377,7 @@ it('lists the pull requests a piece had closed without merging, oldest first', (
   const closed = [59, 61].map((number) => ({ number, url: `https://github.com/org/repo/pull/${number}` }));
   for (const pr of closed) store.appendClosedPr(runId, 'p1', pr);
   const detail = reads.detail(alice, runId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.pieces.map(({ previousPrs }) => previousPrs)).toEqual([closed, []]);
 });
 
@@ -390,7 +392,7 @@ it("reads a run command's operation for its requester only", () => {
     const id = record(kind);
     const operation = reads.operation(alice, id);
     expect(operation).toEqual({ id, kind: view, state: 'completed', problemCode: null });
-    expect(Value.Check(ApiSchemas.operation, operation)).toBe(true);
+    expect(Value.Check(OperationResponse, operation)).toBe(true);
     return id;
   });
   // A start is read as its run, and another requester's command not at all.
@@ -416,7 +418,7 @@ it("shows a session URL only once it is verified for the run's repository", () =
     store.updateSession(added.id, { sessionUrl, active: false });
   }
   const detail = reads.detail(alice, runId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.sessions.map(({ url }) => url)).toEqual([
     'https://github.com/copilot/tasks/planner-1', 'https://github.com/Org/REPO/copilot/tasks/task-1', null,
   ]);
@@ -462,7 +464,7 @@ it('counts the pieces by state and the sessions still live on GitHub', () => {
   add(null, 'planner', 'planner-2', null);
   const [row] = reads.list(alice, 'conn', { state: 'active' }).items;
   expect(row).toMatchObject({ pieceCounts: { in_review: 1, blocked: 1 }, liveSessions: 2 });
-  expect(Value.Check(ApiSchemas.runs, { items: [row], nextCursor: null })).toBe(true);
+  expect(Value.Check(RunsResponse, { items: [row], nextCursor: null })).toBe(true);
   store.updatePiece(runId, 'p2', { state: 'in_review' });
   expect(reads.detail(alice, runId).run.pieceCounts).toEqual({ in_review: 2 });
 });
@@ -477,7 +479,7 @@ it('shows the newest 30 activity rows and the latest observation', () => {
   store.updateSession(second.id, { providerState: 'in_progress', observedAt: 7_000 });
   clock.now = 10_000;
   const detail = reads.detail(alice, runId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.activity).toHaveLength(30);
   expect(detail.activity.slice(0, 2)).toEqual([
     { at: '1970-01-01T00:00:01.000Z', kind: 'tool', label: 'Step 35', pieceId: null },
@@ -500,7 +502,7 @@ it('shows attention only while the run needs the requester', () => {
     attention: { code: 'EFFECT_UNCERTAIN', note: "Couldn't confirm: create issue for piece p2" },
     actions: { recheck: { available: true } },
   });
-  expect(Value.Check(ApiSchemas.runDetail, blocked)).toBe(true);
+  expect(Value.Check(RunDetailResponse, blocked)).toBe(true);
   store.resume(runId);
   store.transition(runId, ['working'], 'failed', { attentionCode: 'ISSUE_GONE' });
   expect(reads.detail(alice, runId).attention).toBeNull();
@@ -580,7 +582,7 @@ it('surfaces hydrated mirrored runs with ownership, duplicate collision id, issu
 
   // List, detail, overview, issueRuns, and statistics include the mirrored run with ownership metadata.
   const listed = reads.list(alice, 'conn', { state: 'active' });
-  expect(Value.Check(ApiSchemas.runs, listed)).toBe(true);
+  expect(Value.Check(RunsResponse, listed)).toBe(true);
   expect(listed.items[0]?.ownership).toEqual({
     syncMode: 'mirrored',
     deviceId: 'device-b',
@@ -589,7 +591,7 @@ it('surfaces hydrated mirrored runs with ownership, duplicate collision id, issu
   });
 
   const detail = reads.detail(alice, mirroredId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.ownership).toEqual({
     syncMode: 'mirrored',
     deviceId: 'device-b',
@@ -602,7 +604,7 @@ it('surfaces hydrated mirrored runs with ownership, duplicate collision id, issu
   expect(detail.costTotals).toEqual({ aiCredits: 3.5, premiumRequests: 1, unmeasuredSessions: 0 });
 
   const overview = reads.overview(alice, { range: '7d' });
-  expect(Value.Check(ApiSchemas.runsOverview, overview)).toBe(true);
+  expect(Value.Check(RunsOverviewResponse, overview)).toBe(true);
   expect(overview.runs.find((r) => r.runId === mirroredId)?.ownership).toEqual({
     syncMode: 'mirrored',
     deviceId: 'device-b',
@@ -677,7 +679,7 @@ it('lists a plan awaiting approval as attention', () => {
   store.transition(awaiting, ['planning'], 'awaiting_approval');
 
   const sessions = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions })).toBe(true);
+  expect(Value.Check(ActiveSessionsResponse, { repositories: [], unchecked: [], sessions })).toBe(true);
   expect(sessions.map(({ owner, connectionId, state, blocker }) => [owner, connectionId, state, blocker])).toEqual([
     [{ kind: 'run', runId: awaiting, pieceId: null, role: 'planner' }, 'conn', 'waiting_input', 'plan_approval'],
     [{ kind: 'run', runId: busy, pieceId: 'p1', role: 'implementer' }, 'conn', 'running', null],
@@ -707,8 +709,8 @@ it('maps active planner, implementer and reviewer sessions to Active Sessions ro
   const reviewer = add('p1', 'reviewer', 'reviewer-1', 'queued');
   const waiting = add('p2', 'implementer', 'implementer-2', 'waiting_for_user');
   store.updatePiece(runId, 'p2', { state: 'implementing' });
-  const rows: ApiDto<'activeSessions'>['sessions'] = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
+  const rows: ActiveSessionSummary['sessions'] = reads.activeSessions(alice);
+  expect(Value.Check(ActiveSessionsResponse, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
   const piece1 = {
     repoId: 'repo', connectionId: 'conn', workItemKey: '57', title: 'Page cursor encoding', issueUrl: 'https://github.com/org/repo/issues/57',
   };
@@ -750,7 +752,7 @@ it('lists a planner waiting for the requester as attention, but never beside its
   };
   const owner = { kind: 'run', runId, pieceId: null, role: 'planner' };
   const rows = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
+  expect(Value.Check(ActiveSessionsResponse, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
   expect(rows).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'waiting_input', blocker: 'agent_waiting' }]);
   store.updateSession(planner.id, { providerState: 'queued' });
   expect(reads.activeSessions(alice)).toEqual([{ sessionId: planner.id, owner, ...parent, state: 'queued', blocker: null }]);
@@ -797,7 +799,7 @@ it('shows one approval row for each piece waiting on workflow or deployment appr
   store.updateSession(implementer.id, { providerState: 'idle' });
   store.updatePiece(runId, 'p2', { state: 'in_review', blocker: 'deployment_approval', prNumber: 62, headSha: 'def456' });
   const rows = reads.activeSessions(alice);
-  expect(Value.Check(ApiSchemas.activeSessions, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
+  expect(Value.Check(ActiveSessionsResponse, { repositories: [], unchecked: [], sessions: rows })).toBe(true);
   const waiting = { repoId: 'repo', connectionId: 'conn', state: 'waiting_input' };
   expect(rows).toEqual([
     {
@@ -841,7 +843,7 @@ it('counts merged pieces as delivered PRs', () => {
   expect(runs).toEqual({
     active: 1, completed: 1, deliveredPrs: 2, usage: { aiCredits: 1.5, premiumRequests: 2, unmeasuredSessions: 1 },
   });
-  expect(Value.Check(ApiSchemas.statistics, { ...emptyStatistics, runs })).toBe(true);
+  expect(Value.Check(StatisticsResponse, { ...emptyStatistics, runs })).toBe(true);
   expect(reads.list(alice, 'conn', { state: 'active' }).items[0]?.pieceCounts).toEqual({ merged: 1, blocked: 1 });
 });
 
@@ -851,7 +853,7 @@ it("shows a GitHub-managed run's pull request and plan documents", () => {
   store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc', draft: true });
   store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 2 });
   const detail = reads.detail(alice, runId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43', draft: true });
   expect(detail.plan).toMatchObject({
     revision: 1, outsideFiles: 2,
@@ -876,7 +878,7 @@ it('projects the durable conflict stage into run detail', () => {
   });
   expect(detail.conflictStage?.startedAt).toBe('1970-01-01T00:00:02.000Z');
   expect(detail.conflictStage?.deadlineAt).toBe('1970-01-01T00:30:02.000Z');
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
 });
 
 it('projects bounded conflict attempt history without leaking store-only identifiers', () => {
@@ -903,7 +905,7 @@ it('projects bounded conflict attempt history without leaking store-only identif
   });
   expect(detail.conflictAttempts?.[0]).not.toHaveProperty('runId');
   expect(detail.actions.retryConflicts).toEqual({ available: true });
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
 });
 
 it("shows a piece's latest note only when it's informational", () => {
@@ -926,7 +928,7 @@ it("shows a piece's latest note only when it's informational", () => {
   expect(reads.detail(alice, runId).pieces.map(({ id, note }) => [id, note])).toEqual([
     ['p1', pieceNotes.planChanged], ['p2', pieceNotes.reviewChangedCode],
   ]);
-  expect(Value.Check(ApiSchemas.runDetail, reads.detail(alice, runId))).toBe(true);
+  expect(Value.Check(RunDetailResponse, reads.detail(alice, runId))).toBe(true);
 });
 
 it("counts a Copilot task's usage once across the rows that share it", () => {
@@ -1088,7 +1090,7 @@ it('projects stage costs across SQLite reconstruction and repeated hydration', a
     overview: restartedReads.overview(alice),
   });
   const before = projection();
-  expect(Value.Check(ApiSchemas.runDetail, before.detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, before.detail)).toBe(true);
   expect(before.detail.run.usage).toEqual({ measured: 6, unmeasuredSessions: 1 });
   expect(before.detail.costs).toEqual([
     expect.objectContaining({ role: 'planner', aiCredits: 2 }),
@@ -1132,7 +1134,7 @@ it('preserves partially checkpointed cumulative totals through reconstruction an
   expect(before.detail.costs?.map((row) => [row.aiCredits, row.premiumRequests])).toEqual([[2, 1], [null, null]]);
   expect(before.list.items[0]?.usage).toEqual(before.detail.run.usage);
   expect(before.overview.runs[0]?.usage).toMatchObject({ measured: 4, premiumRequests: 3, unmeasuredSessions: 1 });
-  expect(Value.Check(ApiSchemas.runDetail, before.detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, before.detail)).toBe(true);
   db.close();
   const reopened = new SQLite(file);
   databases.push(reopened);
@@ -1305,7 +1307,7 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
   })!;
 
   const detail = reads.detail(alice, localRunId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.sessions[0]?.local).toMatchObject({
     passKind: 'planner_initial',
     status: 'failed',
@@ -1353,10 +1355,10 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     occurredAt: 2_100,
   });
   const ghDetail = reads.detail(alice, ghRunId);
-  expect(Value.Check(ApiSchemas.runDetail, ghDetail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, ghDetail)).toBe(true);
   expect(ghDetail.sessions[0]?.local).toBeUndefined();
   const ghActivity = reads.activity(alice, ghRunId, {});
-  expect(Value.Check(ApiSchemas.runActivity, ghActivity)).toBe(true);
+  expect(Value.Check(RunActivityResponse, ghActivity)).toBe(true);
   expect(ghActivity.workMode).toBe('github_managed');
   expect(ghActivity.live).toBe(true);
   expect(ghActivity.finalized).toBe(false);
@@ -1366,7 +1368,7 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
 
   // Default minLevel=info returns error + info only, while levelCounts reflects all 5 tiers
   const defaultPage = reads.activity(alice, localRunId, {});
-  expect(Value.Check(ApiSchemas.runActivity, defaultPage)).toBe(true);
+  expect(Value.Check(RunActivityResponse, defaultPage)).toBe(true);
   expect(defaultPage.workMode).toBe('factory_managed');
   expect(defaultPage.live).toBe(true);
   expect(defaultPage.finalized).toBe(false);
@@ -1390,17 +1392,17 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     sessionId: implSess.id,
     pieceId: 'p1',
   });
-  expect(Value.Check(ApiSchemas.runActivity, catFiltered)).toBe(true);
+  expect(Value.Check(RunActivityResponse, catFiltered)).toBe(true);
   expect(catFiltered.events.map((e) => e.seq)).toEqual([evDebug.seq, evTrace.seq]);
   expect(catFiltered.levelCounts).toEqual({ error: 0, warn: 0, info: 0, debug: 1, trace: 1 });
 
   // Reject invalid minLevel or unknown categories
-  expect(() => reads.activity(alice, localRunId, { minLevel: 'verbose' as ApiDto<'runActivityLevel'> })).toThrowError();
+  expect(() => reads.activity(alice, localRunId, { minLevel: 'verbose' as RunActivityLevelDto })).toThrowError();
   expect(() => reads.activity(alice, localRunId, { categories: 'tool,bogus' })).toThrowError();
 
   // Forward pagination (limit + afterSeq)
   const page1 = reads.activity(alice, localRunId, { minLevel: 'info', limit: '1' });
-  expect(Value.Check(ApiSchemas.runActivity, page1)).toBe(true);
+  expect(Value.Check(RunActivityResponse, page1)).toBe(true);
   expect(page1.events).toHaveLength(1);
   expect(page1.events[0]?.seq).toBe(evInfo.seq);
   expect(page1.hasMore).toBe(true);
@@ -1413,7 +1415,7 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
 
   // Bounded tail read + beforeSeq
   const tailPage = reads.activity(alice, localRunId, { minLevel: 'info', tail: '1', limit: '1' });
-  expect(Value.Check(ApiSchemas.runActivity, tailPage)).toBe(true);
+  expect(Value.Check(RunActivityResponse, tailPage)).toBe(true);
   expect(tailPage.events.map((e) => e.seq)).toEqual([evError.seq]);
   expect(tailPage.hasEarlier).toBe(true);
   expect(tailPage.firstSeq).toBe(evError.seq);
@@ -1510,7 +1512,7 @@ it('exposes runnerId, byocQuestions, and live console events for workMode=byoc r
   });
 
   const detail = byocReads.detail(alice, runId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.runnerId).toBe(runnerId);
   expect(detail.byocQuestions).toEqual([{
     id: 'q-1',

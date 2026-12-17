@@ -2,7 +2,8 @@
   import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
-  import type { ApiDto, AuthorizationIntent } from '../../../shared/api/schemas.js';
+  import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
+  import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
   import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
   import type { LoadoutsSummary } from '../loadouts/DefaultLoadouts.svelte';
@@ -46,9 +47,9 @@
 
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
-  let me = $state<ApiDto<'me'>>();
-  let connections = $state<ApiDto<'connections'>['items']>([]);
-  let copilotAccounts = $state<ApiDto<'copilotAccounts'>['items']>([]);
+  let me = $state<MeDto>();
+  let connections = $state<ConnectionsDto['items']>([]);
+  let copilotAccounts = $state<CopilotAccountsDto['items']>([]);
   let defaultCopilotAccount = $state<string | null>(null);
   let catalog = $state<CopilotCatalogInspection>();
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
@@ -282,7 +283,7 @@
     return () => { cancelled = true; clearTimeout(timer); };
   });
 
-  async function loadRunModels(account: ApiDto<'copilotAccounts'>['items'][number] | undefined) {
+  async function loadRunModels(account: CopilotAccountsDto['items'][number] | undefined) {
     const ticket = runModelLoads.next();
     runModels = [];
     runModelsState = !account ? 'unlinked' : account.state === 'needs_auth' ? 'reauth' : 'loading';

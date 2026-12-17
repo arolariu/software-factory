@@ -8,7 +8,7 @@ import { createRegistry } from '../identity/github-hosts.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { rebindManagedOwner } from './owner-rebind.js';
-import { openManagementRuntime } from '../../management/runtime.js';
+import { openManagementRuntime } from '../../core/composition/management-runtime.js';
 import { runCli, startServer } from '../../main.js';
 
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => {} }));

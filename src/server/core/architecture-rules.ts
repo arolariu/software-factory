@@ -17,9 +17,15 @@ const IGNORED_DIRECTORY_NAMES = new Set([
 /** Tier-relative files exempt from the implementation line-count ceiling. */
 const LINE_LIMIT_EXEMPT_TIER_PATHS = new Set(['web/portal.css']);
 
-/** Matches JS/TS comments or string/template literals so comments can be stripped without corrupting URLs in strings. */
-const COMMENT_OR_STRING_PATTERN =
-  /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`/g;
+/** Characters after which a `/` token begins a regular-expression literal rather than division. */
+const REGEX_PRECEDING_CHARS = new Set([
+  '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '^', '~',
+]);
+
+/** Keywords after which a `/` token begins a regular-expression literal rather than division. */
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'case', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw', 'typeof', 'void', 'yield',
+]);
 
 /** Matches HTML comments or `<script>` blocks inside `.svelte` component files. */
 const SVELTE_COMMENT_OR_SCRIPT_PATTERN = /<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script>/gi;
@@ -87,16 +93,93 @@ function isCodeFile(fileName: string): boolean {
   return /\.(?:[cm]?[jt]sx?|svelte)$/.test(fileName);
 }
 
+function canStartRegexLiteral(maskedPrefix: string): boolean {
+  const trimmed = maskedPrefix.trimEnd();
+  if (trimmed.length === 0) return true;
+  const lastChar = trimmed.at(-1)!;
+  if (REGEX_PRECEDING_CHARS.has(lastChar)) return true;
+  const wordMatch = /(?:^|[^.$\w])([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(trimmed);
+  return wordMatch !== null && REGEX_PRECEDING_KEYWORDS.has(wordMatch[1]!);
+}
+
+function consumeRegexLiteral(scriptText: string, start: number): number | null {
+  let idx = start + 1;
+  let inCharClass = false;
+  while (idx < scriptText.length) {
+    const ch = scriptText[idx]!;
+    if (ch === '\r' || ch === '\n') return null;
+    if (ch === '\\') {
+      idx += 2;
+      continue;
+    }
+    if (ch === '[') inCharClass = true;
+    else if (ch === ']') inCharClass = false;
+    else if (ch === '/' && !inCharClass) {
+      idx += 1;
+      while (idx < scriptText.length && /[A-Za-z]/.test(scriptText[idx]!)) idx += 1;
+      return idx;
+    }
+    idx += 1;
+  }
+  return null;
+}
+
 function maskCommentsAndStrings(scriptText: string): { masked: string; strings: readonly string[] } {
   const strings: string[] = [];
-  const masked = scriptText.replace(COMMENT_OR_STRING_PATTERN, (match) => {
-    if (match.startsWith('/')) return ' ';
-    if (match.startsWith('`')) return ' __TPL__ ';
-    const index = strings.length;
-    strings.push(match.slice(1, -1));
-    return ` __STR_${index}__ `;
-  });
-  return { masked, strings };
+  let out = '';
+  let idx = 0;
+
+  while (idx < scriptText.length) {
+    const ch = scriptText[idx]!;
+    const next = scriptText[idx + 1];
+
+    if (ch === '/' && next === '/') {
+      idx += 2;
+      while (idx < scriptText.length && scriptText[idx] !== '\n') idx += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const end = scriptText.indexOf('*/', idx + 2);
+      idx = end === -1 ? scriptText.length : end + 2;
+      out += ' ';
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      let end = idx + 1;
+      while (end < scriptText.length && scriptText[end] !== ch && scriptText[end] !== '\r' && scriptText[end] !== '\n') {
+        end += scriptText[end] === '\\' ? 2 : 1;
+      }
+      const literal = scriptText.slice(idx + 1, end);
+      const strIdx = strings.length;
+      strings.push(literal);
+      out += ` __STR_${strIdx}__ `;
+      idx = end < scriptText.length && scriptText[end] === ch ? end + 1 : end;
+      continue;
+    }
+    if (ch === '`') {
+      let end = idx + 1;
+      while (end < scriptText.length && scriptText[end] !== '`') {
+        end += scriptText[end] === '\\' ? 2 : 1;
+      }
+      out += ' __TPL__ ';
+      idx = end < scriptText.length ? end + 1 : end;
+      continue;
+    }
+    if (ch === '/' && canStartRegexLiteral(out)) {
+      const regexEnd = consumeRegexLiteral(scriptText, idx);
+      if (regexEnd !== null) {
+        out += ' __RGX__ ';
+        idx = regexEnd;
+        continue;
+      }
+    }
+
+    out += ch;
+    idx += 1;
+  }
+
+  return { masked: out, strings };
 }
 
 function extractExecutableScripts(content: string, isSvelte: boolean): readonly string[] {
@@ -284,7 +367,14 @@ export function scanArchitectureViolations(options: ScanArchitectureOptions): Ar
 
       const isCoreOrShell = /^(?:(?:shared|server|web)\/)?(?:core|shell)\//.test(tierPath);
       const targetsSlices = /^(?:(?:shared|server|web)\/)?slices(?:\/|$)/.test(targetTierPath);
-      if (isCoreOrShell && !isAllowedCoreOrShellImporter(tierPath, fileName) && targetsSlices) {
+      const isAllowedShellSharedTypeImport =
+        tierPath.startsWith('web/shell/') && imp.typeOnly && targetTierPath.startsWith('shared/slices/');
+      if (
+        isCoreOrShell &&
+        !isAllowedCoreOrShellImporter(tierPath, fileName) &&
+        targetsSlices &&
+        !isAllowedShellSharedTypeImport
+      ) {
         violations.push({
           rule: 'no-core-or-shell-to-slices-import',
           file: displayPath,

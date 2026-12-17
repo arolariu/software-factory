@@ -1,5 +1,5 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import {
   analyticsTimeWindowLabel,
   analyticsTimeWindows,
@@ -26,7 +26,7 @@ export type {
   TimeRange,
 };
 
-type PullRequestRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
+type PullRequestRow = NonNullable<PullRequestsResponseDto['items']>[number];
 
 /** Returns `true` when `ownership` indicates a live cross-device mirrored run. */
 export function isMirroredRun(

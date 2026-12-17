@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { DraftIssueFieldDto, IssueCreatedDto } from '../../../../shared/slices/issues/schemas.js';
   import { classifyDraftFailure, draftFailureMessage } from '../../../../shared/slices/issues/draft.js';
   import type { RunLaunch as RunLaunchInput } from '../../runs/api.js';
   import { problemCode } from '../../../shell/http/client.js';
@@ -34,8 +34,8 @@
     signedOut: boolean; lifetime: AbortSignal; onDiscard: () => void;
     onIssueCreated: (
       payload: {
-        connection: Connection; issue: ApiDto<'issueCreated'>['issue'];
-        description: ApiDto<'issueCreated'>['description'];
+        connection: Connection; issue: IssueCreatedDto['issue'];
+        description: IssueCreatedDto['description'];
         requestId: string | null; launch: RunLaunchInput | undefined;
       },
       traceContext: Context,
@@ -229,7 +229,7 @@
   async function generateField(
     field: ComposerDraftField,
     signal: AbortSignal,
-    context: Omit<ApiDto<'draftIssueField'>, 'field' | 'prompt'>,
+    context: Omit<DraftIssueFieldDto, 'field' | 'prompt'>,
   ) {
     const conn = selectedCreateConn!;
     const combined = AbortSignal.any([lifetime, signal]);

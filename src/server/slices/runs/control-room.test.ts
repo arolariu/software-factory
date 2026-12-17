@@ -1,7 +1,7 @@
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, expect, it } from 'vitest';
-import { ApiSchemas } from '../../../shared/api/schemas.js';
+import { RunDetailResponse, RunsOverviewResponse } from '../../../shared/slices/runs/schemas.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
@@ -182,7 +182,7 @@ it('builds a full cross-repository overview with pending items, daily credits, m
 
   clock.now = baseTime;
   const overview = reads.overview(alice, { days: '7' });
-  expect(Value.Check(ApiSchemas.runsOverview, overview)).toBe(true);
+  expect(Value.Check(RunsOverviewResponse, overview)).toBe(true);
   expect(overview.days).toBe(7);
   expect(overview.repositories.map((r) => r.name)).toEqual(['org/catalog-api']);
   expect(overview.unchecked.map((r) => r.name)).toEqual(['org/web-portal']);
@@ -208,7 +208,7 @@ it('builds a full cross-repository overview with pending items, daily credits, m
 
   // Enriched runDetail carries meta, all revisions, and pendingItems
   const detail = reads.detail(alice, awaitingId);
-  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
   expect(detail.meta?.repoName).toBe('org/catalog-api');
   expect(detail.revisions).toHaveLength(2);
   expect(detail.pendingItems?.[0]?.type).toBe('plan_approval');
@@ -216,7 +216,7 @@ it('builds a full cross-repository overview with pending items, daily credits, m
   // Verify extended time ranges (hourly, multi-month, multi-year) validate cleanly
   for (const range of ['1h', '3h', '6h', '24h', '3d', '14d', '3m', '6m', '1y', '3y', '10y'] as const) {
     const ranged = reads.overview(alice, { range });
-    expect(Value.Check(ApiSchemas.runsOverview, ranged)).toBe(true);
+    expect(Value.Check(RunsOverviewResponse, ranged)).toBe(true);
     expect(ranged.range).toBe(range);
     expect(ranged.summary.dailyCredits.length).toBeGreaterThan(0);
   }

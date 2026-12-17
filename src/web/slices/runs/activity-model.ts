@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunActivityEventDto } from '../../../shared/slices/runs/schemas.js';
 import {
   ACTIVITY_DETAIL_COLLAPSE_CHARS,
   ACTIVITY_DETAIL_COLLAPSE_LINES,
@@ -36,8 +36,8 @@ export function activityDefaults(): ActivityFilters {
 
 /** Compares two activity events chronologically (`occurredAt` ascending, then `seq` ascending). */
 export function compareActivityEvents(
-  a: Pick<ApiDto<'runActivityEvent'>, 'occurredAt' | 'seq'>,
-  b: Pick<ApiDto<'runActivityEvent'>, 'occurredAt' | 'seq'>,
+  a: Pick<RunActivityEventDto, 'occurredAt' | 'seq'>,
+  b: Pick<RunActivityEventDto, 'occurredAt' | 'seq'>,
 ): number {
   const aMs = Date.parse(a.occurredAt);
   const bMs = Date.parse(b.occurredAt);
@@ -49,8 +49,8 @@ export function compareActivityEvents(
 
 /** Returns a chronologically sorted copy of `events`. */
 export function sortActivityEventsChronologically(
-  events: readonly ApiDto<'runActivityEvent'>[],
-): ApiDto<'runActivityEvent'>[] {
+  events: readonly RunActivityEventDto[],
+): RunActivityEventDto[] {
   if (events.length <= 1) return [...events];
   return [...events].sort(compareActivityEvents);
 }
@@ -62,7 +62,7 @@ function compareNodes(a: FoldedActivityNode, b: FoldedActivityNode): number {
   );
 }
 
-function mergePayloads(events: readonly ApiDto<'runActivityEvent'>[]): Record<string, unknown> {
+function mergePayloads(events: readonly RunActivityEventDto[]): Record<string, unknown> {
   const merged: Record<string, unknown> = {};
   for (const ev of events) {
     for (const [key, value] of Object.entries(ev.payload)) {
@@ -73,8 +73,8 @@ function mergePayloads(events: readonly ApiDto<'runActivityEvent'>[]): Record<st
 }
 
 function findEffectiveLatest(
-  events: readonly ApiDto<'runActivityEvent'>[],
-): ApiDto<'runActivityEvent'> {
+  events: readonly RunActivityEventDto[],
+): RunActivityEventDto {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;
     if (!PROGRESS_ACTIVITY_SDK_TYPES.has(ev.sdkType)) return ev;
@@ -83,8 +83,8 @@ function findEffectiveLatest(
 }
 
 function resolveTitle(
-  events: readonly ApiDto<'runActivityEvent'>[],
-  effective: ApiDto<'runActivityEvent'>,
+  events: readonly RunActivityEventDto[],
+  effective: RunActivityEventDto,
 ): string {
   if (effective.title.length > 0) return effective.title;
   for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -111,7 +111,7 @@ function computeDurationMs(
 }
 
 function scopedNodeKey(
-  runtimeSource: ApiDto<'runActivityEvent'>['runtimeSource'],
+  runtimeSource: RunActivityEventDto['runtimeSource'],
   sessionRowId: string | null,
   eventId: string,
 ): string {
@@ -140,7 +140,7 @@ function resolveScopedParent(
   return undefined;
 }
 
-function foldEventGroup(rawEvents: ApiDto<'runActivityEvent'>[], key: string): FoldedActivityNode {
+function foldEventGroup(rawEvents: RunActivityEventDto[], key: string): FoldedActivityNode {
   const first = rawEvents[0]!;
   const effective = findEffectiveLatest(rawEvents);
   const status: ActivityStatus = effective.status;
@@ -187,11 +187,11 @@ function foldEventGroup(rawEvents: ApiDto<'runActivityEvent'>[], key: string): F
 
 /** Folds raw `events` by `(runtimeSource, sessionRowId, eventId)` and links parent/child sub-trees. */
 export function buildActivityTimeline(
-  events: readonly ApiDto<'runActivityEvent'>[],
+  events: readonly RunActivityEventDto[],
 ): FoldedActivityNode[] {
   if (events.length === 0) return [];
 
-  const dedupedBySeq = new Map<number, ApiDto<'runActivityEvent'>>();
+  const dedupedBySeq = new Map<number, RunActivityEventDto>();
   for (const ev of events) {
     if (!dedupedBySeq.has(ev.seq)) {
       dedupedBySeq.set(ev.seq, ev);
@@ -199,7 +199,7 @@ export function buildActivityTimeline(
   }
   const sorted = [...dedupedBySeq.values()].sort(compareActivityEvents);
 
-  const grouped = new Map<string, ApiDto<'runActivityEvent'>[]>();
+  const grouped = new Map<string, RunActivityEventDto[]>();
   for (const ev of sorted) {
     const groupKey = scopedNodeKey(ev.runtimeSource, ev.sessionRowId, ev.eventId);
     let list = grouped.get(groupKey);

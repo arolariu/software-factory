@@ -1,5 +1,5 @@
 import { context, SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunActivityCategoryDto, RunActivityDto, RunActivityEventDto, RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import {
   BROWSER_TRACER_NAME,
@@ -29,8 +29,8 @@ const NON_RETRYABLE_STATUS_SET = new Set<number>(NON_RETRYABLE_ACTIVITY_POLL_STA
 
 /** Filter and pagination options for {@link readRunActivity}. */
 export interface ReadRunActivityOptions {
-  minLevel?: ApiDto<'runActivityLevel'> | undefined;
-  categories?: readonly ApiDto<'runActivityCategory'>[] | undefined;
+  minLevel?: RunActivityLevelDto | undefined;
+  categories?: readonly RunActivityCategoryDto[] | undefined;
   sessionId?: string | null | undefined;
   pieceId?: string | null | undefined;
   afterSeq?: number | undefined;
@@ -42,23 +42,23 @@ export interface ReadRunActivityOptions {
 /** Incremental level-count update frame delivered over SSE for filtered-out events. */
 export interface ActivityLevelCountUpdate {
   seq: number;
-  level: ApiDto<'runActivityLevel'>;
+  level: RunActivityLevelDto;
 }
 
 /** Options and callbacks passed to {@link openRunActivityStream}. */
 export interface OpenRunActivityStreamOptions {
-  minLevel?: ApiDto<'runActivityLevel'> | undefined;
-  categories?: readonly ApiDto<'runActivityCategory'>[] | undefined;
+  minLevel?: RunActivityLevelDto | undefined;
+  categories?: readonly RunActivityCategoryDto[] | undefined;
   sessionId?: string | null | undefined;
   pieceId?: string | null | undefined;
   afterSeq?: number | undefined;
   pollIntervalMs?: number | undefined;
   maxPollBackoffMs?: number | undefined;
   stableConnectionMs?: number | undefined;
-  onEvent: (event: ApiDto<'runActivityEvent'>) => void;
+  onEvent: (event: RunActivityEventDto) => void;
   onLevelCount?: ((update: ActivityLevelCountUpdate) => void) | undefined;
   onLevelCounts?:
-    | ((counts: ApiDto<'runActivity'>['levelCounts'], watermarkSeq?: number) => void)
+    | ((counts: RunActivityDto['levelCounts'], watermarkSeq?: number) => void)
     | undefined;
   onDone?: ((state: string | null) => void) | undefined;
   onError?: ((error: unknown) => void) | undefined;
@@ -97,7 +97,7 @@ export function readRunActivity(
   runId: string,
   options: ReadRunActivityOptions,
   signal: AbortSignal,
-): Promise<ApiDto<'runActivity'>> {
+): Promise<RunActivityDto> {
   const query = buildActivityQuery(options);
   return readPortal(`/api/runs/${encodeURIComponent(runId)}/activity${query}`, signal);
 }
@@ -241,7 +241,7 @@ export function openRunActivityStream(
     consecutiveErrors = 0;
   };
 
-  const emitEvent = (event: ApiDto<'runActivityEvent'>): void => {
+  const emitEvent = (event: RunActivityEventDto): void => {
     if (typeof event.seq !== 'number' || event.seq <= lastSeq) return;
     lastSeq = event.seq;
     if (event.seq > lastCountSeq) lastCountSeq = event.seq;
@@ -358,7 +358,7 @@ export function openRunActivityStream(
   es.addEventListener('activity', (raw: MessageEvent) => {
     if (closed || polling) return;
     try {
-      const parsed = JSON.parse(String(raw.data)) as ApiDto<'runActivityEvent'>;
+      const parsed = JSON.parse(String(raw.data)) as RunActivityEventDto;
       if (typeof parsed.seq !== 'number') return;
       if (parsed.seq > lastSeq) {
         markConnectionHealthy();
@@ -374,7 +374,7 @@ export function openRunActivityStream(
     try {
       const parsed = JSON.parse(String(raw.data)) as {
         seq?: unknown;
-        levelCounts?: ApiDto<'runActivity'>['levelCounts'];
+        levelCounts?: RunActivityDto['levelCounts'];
       };
       if (typeof parsed.seq !== 'number' || !parsed.levelCounts || typeof parsed.levelCounts !== 'object') {
         return;
@@ -394,7 +394,7 @@ export function openRunActivityStream(
       markConnectionHealthy();
       if (parsed.seq <= lastCountSeq) return;
       lastCountSeq = parsed.seq;
-      options.onLevelCount?.({ seq: parsed.seq, level: parsed.level as ApiDto<'runActivityLevel'> });
+      options.onLevelCount?.({ seq: parsed.seq, level: parsed.level as RunActivityLevelDto });
     } catch {
       logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
     }

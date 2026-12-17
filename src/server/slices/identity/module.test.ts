@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
-import { fallbackOwnerAliasFromHash } from '../../../shared/artifacts.js';
+import { fallbackOwnerAliasFromHash } from '../../../shared/slices/artifacts/manifest.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { ApiFailure } from '../../core/http/problems.js';

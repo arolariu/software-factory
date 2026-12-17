@@ -4,9 +4,9 @@ import fastifyStatic from '@fastify/static';
 import type SQLite from 'better-sqlite3';
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
 import { BuildSchema, HealthSchema } from '../../shared/core/schemas.js';
-import { registerManagementRoutes, type ManagementRoutes } from '../http/management-routes.js';
-import type { PortalOptions } from '../http/portal-modules.js';
-import { registerPortalRoutes } from '../http/routes.js';
+import { registerManagementRoutes } from './composition/management-routes.js';
+import { registerPortalRoutes } from './composition/portal-routes.js';
+import type { ManagementRoutes, PortalOptions } from './composition/types.js';
 import { NO_STORE_CACHE_CONTROL } from './http/constants.js';
 import { isApiPath, isPageNavigation } from './http/navigation.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
@@ -126,7 +126,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     sseRegistry,
   );
   if (options.management) {
-    registerManagementRoutes(app, options.management, options.portal?.modules.identity);
+    registerManagementRoutes(app, options.management, options.portal?.slices.identity);
   }
   registerTelemetryRoutes(app, {
     telemetry,

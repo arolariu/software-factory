@@ -114,12 +114,18 @@ export const PagingQuery = strictObject(pagination);
 /** Response schema for `/healthz` readiness probes. */
 export const HealthSchema = strictObject({ status: names('ok', 'unavailable') });
 
+/** Static wire type for `/healthz` readiness probe responses. */
+export type HealthDto = Static<typeof HealthSchema>;
+
 /** Response schema for `/api/build` provenance metadata. */
 export const BuildSchema = strictObject({
   revision: nullable(Type.String({ pattern: BUILD_REVISION_SHA_PATTERN })),
   builtAt: nullable(at),
   runUrl: nullable(urlSchema),
 });
+
+/** Static wire type for `/api/build` provenance metadata responses. */
+export type BuildDto = Static<typeof BuildSchema>;
 
 /** RFC 9457 `application/problem+json` error payload schema returned by API routes. */
 export const ApiProblemSchema = strictObject({

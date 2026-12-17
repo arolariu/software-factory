@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -113,23 +113,34 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('forbids core/ and shell/ from importing slices/ outside composition roots', () => {
+  it('forbids core/ and shell/ from importing slices/ outside composition roots while allowing web/shell type-only DTO imports from shared/slices', () => {
     const root = makeTempRoot();
     writeTree(root, {
-      'src/shared/slices/runs/schemas.ts': 'export const RunSchema = {};\n',
+      'src/shared/slices/runs/schemas.ts': 'export const RunSchema = {};\nexport interface RunDto { readonly id: string }\n',
       'src/server/slices/runs/module.ts': 'export const createRuns = () => ({});\n',
       'src/web/slices/runs/RunsPage.svelte': '<p>runs</p>\n',
       'src/shared/core/bad.ts': "export * from '../slices/runs/schemas.js';\n",
+      'src/shared/core/bad-type.ts': "import type { RunDto } from '../slices/runs/schemas.js';\nexport type T = RunDto;\n",
       'src/server/core/http/bad-guard.ts': [
+        'const ratio = 10 / 2;',
+        'function check() { return /[\\/\'"`]/gi; }',
+        'const unterminated = 1 /',
+        '  2;',
         'import {',
         '  createRuns,',
         "} from '../../slices/runs/module.js';",
-        'export const ref = createRuns;',
+        'export const ref = [ratio, check, unterminated, createRuns];',
       ].join('\n'),
       'src/web/shell/layout/BadRail.svelte': [
         '<script lang="ts">',
         "  const load = () => import('../../slices/runs/RunsPage.svelte');",
         '</script>',
+      ].join('\n'),
+      'src/web/shell/http/bad-value.ts': "import { RunSchema } from '../../../shared/slices/runs/schemas.js';\nexport const s = RunSchema;\n",
+      'src/web/shell/http/good-dto-type.ts': [
+        "import type { RunDto } from '../../../shared/slices/runs/schemas.js';",
+        "import { type RunDto as InlineRunDto } from '../../../shared/slices/runs/schemas.js';",
+        'export type Pair = [RunDto, InlineRunDto];',
       ].join('\n'),
       'src/server/core/composition/portal.ts': "import { createRuns } from '../../slices/runs/module.js';\nexport const p = createRuns;\n",
       'src/web/shell/AppShell.svelte': '<script lang="ts">\n  const page = () => import("../slices/runs/RunsPage.svelte");\n</script>\n',
@@ -140,7 +151,9 @@ describe('scanArchitectureViolations', () => {
     const violations = scanArchitectureViolations({ rootDir: root });
     expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
       { rule: 'no-core-or-shell-to-slices-import', file: 'src/server/core/http/bad-guard.ts' },
+      { rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad-type.ts' },
       { rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad.ts' },
+      { rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/http/bad-value.ts' },
       { rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/layout/BadRail.svelte' },
     ]);
   });
@@ -206,7 +219,7 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('enforces zero violations on live migrated paths src/shared/core, src/server/core, src/web/shell, and Wave 2 slices', () => {
+  it('enforces zero violations across the entire src/ tree, exact top-level tier directories, and composition budgets', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/http/client.ts'))).toBe(true);
@@ -644,62 +657,85 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/format'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/status'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/telemetry'))).toBe(false);
-    expect(scanArchitectureViolations({
-      rootDir: repoRoot,
-      scopedDirs: [
-        'src/shared/core',
-        'src/server/core',
-        'src/web/shell',
-        'src/shared/slices/identity',
-        'src/server/slices/identity',
-        'src/shared/slices/settings',
-        'src/server/slices/settings',
-        'src/web/slices/settings',
-        'src/web/slices/overview',
-        'src/web/slices/information',
-        'src/shared/slices/agents',
-        'src/server/slices/agents',
-        'src/web/slices/agents',
-        'src/shared/slices/skills',
-        'src/server/slices/skills',
-        'src/web/slices/skills',
-        'src/shared/slices/plugins',
-        'src/server/slices/plugins',
-        'src/web/slices/plugins',
-        'src/shared/slices/mcp-servers',
-        'src/server/slices/mcp-servers',
-        'src/web/slices/mcp-servers',
-        'src/shared/slices/loadouts',
-        'src/server/slices/loadouts',
-        'src/web/slices/loadouts',
-        'src/shared/slices/runners',
-        'src/server/slices/runners',
-        'src/web/slices/runners',
-        'src/server/slices/mcp-gateway',
-        'src/shared/slices/artifacts',
-        'src/server/slices/artifacts',
-        'src/shared/slices/repositories',
-        'src/server/slices/repositories',
-        'src/shared/slices/pull-requests',
-        'src/server/slices/pull-requests',
-        'src/web/slices/pull-requests',
-        'src/web/slices/workbench',
-        'src/shared/slices/issues',
-        'src/server/slices/issues',
-        'src/web/slices/issues',
-        'src/shared/slices/jobs',
-        'src/server/slices/jobs',
-        'src/web/slices/jobs',
-        'src/shared/slices/tasks',
-        'src/server/slices/tasks',
-        'src/web/slices/tasks',
-        'src/shared/slices/runs',
-        'src/server/slices/runs',
-        'src/web/slices/runs',
-        'src/shared/slices/insights',
-        'src/server/slices/insights',
-        'src/web/slices/insights',
-      ],
-    })).toEqual([]);
+    expect(existsSync(resolve(repoRoot, 'src/server/http'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/persistence'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/identity'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/management'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/telemetry'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/shared/api'))).toBe(false);
+
+    expect(readdirSync(resolve(repoRoot, 'src/shared')).sort()).toEqual(['core', 'slices']);
+    expect(readdirSync(resolve(repoRoot, 'src/server')).sort()).toEqual([
+      'core',
+      'main-telemetry.test.ts',
+      'main.test.ts',
+      'main.ts',
+      'slices',
+    ]);
+    expect(readdirSync(resolve(repoRoot, 'src/web')).sort()).toEqual([
+      'index.html',
+      'main.test.ts',
+      'main.ts',
+      'portal.css',
+      'shell',
+      'slices',
+      'theme.test.ts',
+      'type-floor.test.ts',
+    ]);
+
+    for (const compFile of [
+      'constants.ts',
+      'types.ts',
+      'portal.ts',
+      'workers.ts',
+      'portal-routes.ts',
+      'management-runtime.ts',
+      'management-routes.ts',
+    ]) {
+      const compPath = resolve(repoRoot, `src/server/core/composition/${compFile}`);
+      expect(existsSync(compPath), compFile).toBe(true);
+      expect(readFileSync(compPath, 'utf8').split(/\r?\n/).length, compFile).toBeLessThan(650);
+    }
+    expect(
+      readFileSync(resolve(repoRoot, 'src/server/core/composition/workers.ts'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(400);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/server/core/composition/management-runtime.ts'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(600);
+
+    expect(
+      scanArchitectureViolations({
+        rootDir: resolve(repoRoot, 'src'),
+        maxImplementationLines: 1000,
+      }),
+    ).toEqual([]);
+    expect(
+      scanArchitectureViolations({
+        rootDir: repoRoot,
+        maxImplementationLines: 1000,
+      }),
+    ).toEqual([]);
+
+    const containerIgnorePath = resolve(repoRoot, '.containerignore');
+    if (existsSync(containerIgnorePath)) {
+      const ignoreLines = readFileSync(containerIgnorePath, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('!src/'));
+      const allowedSet = new Set(ignoreLines.map((line) => line.slice(1)));
+
+      const expectedSet = new Set<string>();
+      const walkExpected = (relDir: string): void => {
+        expectedSet.add(`${relDir}/`);
+        for (const entry of readdirSync(resolve(repoRoot, relDir), { withFileTypes: true })) {
+          const childRel = `${relDir}/${entry.name}`;
+          if (entry.isDirectory()) walkExpected(childRel);
+          else if (entry.isFile()) expectedSet.add(childRel);
+        }
+      };
+      walkExpected('src');
+
+      expect([...allowedSet].sort()).toEqual([...expectedSet].sort());
+    }
   });
 });

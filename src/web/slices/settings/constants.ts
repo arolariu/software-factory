@@ -1,5 +1,5 @@
 import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
-import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../shared/artifacts.js';
+import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../shared/slices/artifacts/manifest.js';
 import type { FlowStatus, InstanceSettings } from '../../../shared/slices/settings/schemas.js';
 import type {
   PhaseTab,

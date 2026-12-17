@@ -1,7 +1,7 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
 
 /** Copilot AI credit balance descriptor returned by `/api/copilot/accounts/:id/catalog`. */
-export type CopilotCredits = NonNullable<ApiDto<'copilotCatalog'>['credits']>;
+export type CopilotCredits = NonNullable<CopilotCatalogDto['credits']>;
 
 /** Normalized display state for the rail AI credits meter. */
 export type RailCreditsDisplay =

@@ -6,7 +6,7 @@ import { openDatabase } from '../../core/persistence/open.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { createSetupStore } from './setup.js';
 import { loadOrInitializeVaultKey } from './vault-key.js';
-import { openManagementRuntime } from '../../management/runtime.js';
+import { openManagementRuntime } from '../../core/composition/management-runtime.js';
 
 const proof = { provider: 'github' as const, host: 'github.com', subject: '42', registrationId: 'portal' };
 

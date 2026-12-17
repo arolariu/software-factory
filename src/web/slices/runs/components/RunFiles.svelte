@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunPullFileDto } from '../../../../shared/slices/runs/schemas.js';
   import { problemCode } from '../../../shell/http/client.js';
   import FileTree from '../../../shell/ui/FileTree.svelte';
   import { readRunPullFile } from '../api.js';
@@ -21,7 +21,7 @@
   let diff = $state(false);
   let wrap = $state(false);
   let numbers = $state(true);
-  let evidence = $state.raw<ApiDto<'runPullFile'> | null>(null);
+  let evidence = $state.raw<RunPullFileDto | null>(null);
   let error = $state('');
   let retry = $state(0);
   let page = $state(0);

@@ -1,6 +1,7 @@
 import Value from 'typebox/value';
 import { expect, it } from 'vitest';
-import { ApiSchemas, type ApiDto } from '../../../shared/api/schemas.js';
+import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
+import { RunOptionsResponse, type StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
 import type { ByocRunOptionRunner } from '../runners/module.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -37,7 +38,7 @@ const issue: IssueInfo = {
   number: 42, id: 'I_42', url: 'https://github.com/org/repo/issues/42', state: 'open', title: 'Fix pagination on large imports',
   body: 'Imports over 10k rows lose their place.', assigneeLogins: [],
 };
-const start = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => ({
+const start = (patch: Partial<StartRunDto> = {}): StartRunDto => ({
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'github_managed', ...patch,
 });
 
@@ -46,7 +47,7 @@ function world() {
     settings: { mode: 'all' } as TeamRunSettings,
     connection: connection as RunConnection | undefined,
     access: 'valid' as 'valid' | 'denied' | 'unverified',
-    accounts: { items: [account], defaultAccountId: 'copilot' } as ApiDto<'copilotAccounts'>,
+    accounts: { items: [account], defaultAccountId: 'copilot' } as CopilotAccountsDto,
     catalog: catalog as readonly CatalogModel[] | Error,
     portsError: undefined as Error | undefined,
     permissions: { ...granted } as Record<string, string> | null,
@@ -126,7 +127,7 @@ const gitUnavailable = { available: false, reasonCode: 'GIT_UNAVAILABLE' };
 it('offers both work modes when all preconditions are met', async () => {
   const { state, capabilities } = world();
   const options = await capabilities.options(requester, 'conn', {});
-  expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
+  expect(Value.Check(RunOptionsResponse, options)).toBe(true);
   expect(options).toEqual({
     copilotAccountId: 'copilot', start: { available: true },
     workModes: {
@@ -178,7 +179,7 @@ it.each<[string, (state: State) => void, string, string | null]>([
   arrange(state);
   const options = await capabilities.options(requester, 'conn', {});
   expect(options).toEqual(closed(reasonCode, copilotAccountId));
-  expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
+  expect(Value.Check(RunOptionsResponse, options)).toBe(true);
   expect(state.calls).not.toContain('models');
   await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });
@@ -342,7 +343,7 @@ it('lists the models as unavailable when the catalog fails', async () => {
     start: { available: true }, models: { availability: { available: false, reasonCode: 'MODELS_UNAVAILABLE' }, items: [] },
     defaults: null,
   });
-  expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
+  expect(Value.Check(RunOptionsResponse, options)).toBe(true);
   await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 
   state.catalog = catalog.map((model) => ({ ...model, enabled: false }));
@@ -470,7 +471,7 @@ it('admits a run bound to the connection, the requester and the issue', async ()
 
 it('admits a GitHub-managed run with only a planner model', async () => {
   const { state, capabilities } = world();
-  const admit = (input: Partial<ApiDto<'startRun'>>) => capabilities.admit(requester, 'conn', start(input));
+  const admit = (input: Partial<StartRunDto>) => capabilities.admit(requester, 'conn', start(input));
   // Copilot's work in the pull request runs on GitHub's Auto model, so the planner's effort and any other model are left out.
   expect(await admit({
     planner: { model: 'gpt-5-mini', reasoningEffort: 'high' }, implementer: { model: 'gemini-2.5-pro', reasoningEffort: 'low' },
@@ -501,7 +502,7 @@ it('trims and persists optional custom instructions with the admitted run', asyn
 
 it('admits the requested planner, or else the default one', async () => {
   const { state, capabilities } = world();
-  const planner = async (input: Partial<ApiDto<'startRun'>>) => (await capabilities.admit(requester, 'conn', start(input))).planner;
+  const planner = async (input: Partial<StartRunDto>) => (await capabilities.admit(requester, 'conn', start(input))).planner;
   expect(await planner({ planner: { model: 'claude-sonnet-4' } })).toEqual({ model: 'claude-sonnet-4', reasoningEffort: null });
   // The default planner is the one the options offer, whatever implementer the request names.
   expect(await planner({ implementer: { model: 'claude-sonnet-4' } })).toEqual({ model: 'gpt-5', reasoningEffort: null });
@@ -524,7 +525,7 @@ it('admits and pins a valid merger override ahead of the saved default', async (
 
 it('admits a factory-managed run with per-role models, reasoning efforts, auto merger resolution, and sameFamily', async () => {
   const { state, capabilities } = world();
-  const admit = (input: Partial<ApiDto<'startRun'>> = {}) =>
+  const admit = (input: Partial<StartRunDto> = {}) =>
     capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed', ...input }));
 
   // Defaults + cross-family reviewer + auto merger resolving to implementer model.
@@ -771,7 +772,7 @@ it('reports exact BYOC precondition codes and admits workMode=byoc using portal 
     },
   };
   const opts = await caps.options(requester, 'conn', {});
-  expect(Value.Check(ApiSchemas.runOptions, opts)).toBe(true);
+  expect(Value.Check(RunOptionsResponse, opts)).toBe(true);
   expect(opts.workModes.byoc).toEqual({ available: true });
   expect(opts.byocRunners).toHaveLength(2);
 

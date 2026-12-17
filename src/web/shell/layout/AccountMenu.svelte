@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import { trackAction } from '../telemetry/actions.js';
 
   const { me, copilot, onSignOut }: {
-    me: ApiDto<'me'> | null;
-    copilot: ApiDto<'copilotAccounts'> | null;
+    me: MeDto | null;
+    copilot: CopilotAccountsDto | null;
     onSignOut: () => void;
   } = $props();
 

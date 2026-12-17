@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
   import When from '../../../shell/ui/When.svelte';
   import { formatActivityNodeMeta } from '../activity-model.js';
   import { ACTIVITY_CATEGORY_TAGS, ACTIVITY_LEVEL_TAGS } from '../constants.js';
@@ -8,7 +8,7 @@
   import type { FoldedActivityNode } from '../types.js';
   import ActivityPayloadInspector from './ActivityPayloadInspector.svelte';
 
-  type ActivityEvent = ApiDto<'runActivityEvent'>;
+  type ActivityEvent = RunActivityEventDto;
 
   const {
     viewMode,

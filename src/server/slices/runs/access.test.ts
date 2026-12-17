@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { Requester } from '../../http/portal-modules.js';
+import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRunAccess, type AccessIdentity } from './access.js';
 import type { RunConnection } from './capabilities.js';

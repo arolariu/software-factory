@@ -26,6 +26,6 @@ sequenceDiagram
 ```
 
 The two installations belong to one owner. A conditional write can itself race or
-return an unknown result. The [command handler](../../../src/server/runs/commands.ts)
+return an unknown result. The [command handler](../../../src/server/slices/runs/commands/commands.ts)
 keeps takeover intent for reconciliation rather than treating a timeout as success.
 See the [sync design](../../superpowers/specs/2026-12-10-branch-metadata-sync-design.md).

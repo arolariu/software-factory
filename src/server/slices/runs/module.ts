@@ -1,16 +1,17 @@
 import { createHmac } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
-import type { ApiDto } from '../../../shared/api/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
+import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { recordRunStarted, recordRunTerminal } from '../../core/telemetry/domain.js';
-import type { PortalModules } from '../../http/portal-modules.js';
 import type {
   ArtifactGitHubService,
   MetadataStore,
   MetadataSyncService,
 } from '../artifacts/module.js';
-import { createInsightsModule } from '../insights/module.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../settings/instance.js';
 import type { TeamRunSettings } from '../settings/types.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
@@ -28,6 +29,7 @@ import { createRunEngine } from './engine/engine.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createRunPullReads } from './pull-reads.js';
 import { createRunReads } from './reads.js';
+import type { RunRoutesPort } from './routes.js';
 import type { GitProbeResult } from './runtimes/factory-managed/git-exec.js';
 import {
   createLocalSessionSupervisor,
@@ -73,9 +75,7 @@ export type RunArtifactsPort = Pick<
   | 'putMetadataBatch'
 >;
 
-type IssueRow = ApiDto<'issue'>['issue'];
-
-const NO_DEFAULTS: ApiDto<'runDefaults'> = {
+const NO_DEFAULTS: RunDefaultsDto = {
   workMode: null,
   plannerModel: null,
   implementerModel: null,
@@ -90,10 +90,10 @@ export interface CreateRunsDeps {
   fetcher: typeof fetch;
   cursorKey: Uint8Array;
   identity: AccessIdentity & {
-    copilotAccounts(requester: Requester): ApiDto<'copilotAccounts'>;
-    connections?(requester: Requester): ApiDto<'connections'>;
+    copilotAccounts(requester: Requester): CopilotAccountsDto;
+    connections?(requester: Requester): ConnectionsDto;
   };
-  catalog?: (requester: Requester, accountId: string) => Promise<Pick<ApiDto<'copilotCatalog'>, 'models'>>;
+  catalog?: (requester: Requester, accountId: string) => Promise<Pick<CopilotCatalogDto, 'models'>>;
   access?: RunAccessService;
   workspacesRoot?: string;
   visualUploader?: VisualEvidenceUploader | null;
@@ -333,13 +333,6 @@ export function createRuns(deps: CreateRunsDeps) {
     insightsMaterials: (scope) => store.insightsMaterials(scope),
     insightsRevision: () => store.insightsRevision(),
   };
-  const insights = createInsightsModule({
-    source: insightsSource,
-    cursorKey,
-    access: identity.readGrant,
-    connections: (requester) => identity.connections?.(requester) ?? { items: [] },
-    now,
-  });
 
   const pullReads = createRunPullReads({
     store,
@@ -350,7 +343,7 @@ export function createRuns(deps: CreateRunsDeps) {
     now,
   });
 
-  const port: NonNullable<PortalModules['runs']> = {
+  const port: RunRoutesPort = {
     options: capabilities.options,
     start: commands.start,
     list(requester, connectionId, query) {
@@ -363,8 +356,6 @@ export function createRuns(deps: CreateRunsDeps) {
       return reads.list(requester, connectionId, query);
     },
     overview: reads.overview,
-    insights: insights.insights,
-    insightsRuns: insights.insightsRuns,
     detail: reads.detail,
     activity: reads.activity,
     activityStream: reads.activityStream,
@@ -433,7 +424,7 @@ export function createRuns(deps: CreateRunsDeps) {
     wouldStepDownOwnedRun: branchSync.wouldStepDownOwnedRun,
     runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,
     listWorkItemRuns: branchSync.listWorkItemRuns,
-    issueRows(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {
+    issueRows(requester: Requester, connectionId: string): (row: IssueRowDto) => IssueRowDto {
       const connection = identity.repositoryContext(connectionId, requester);
       if (!connection) return (row) => row;
       const offered = capabilities.offered(requester, connectionId);

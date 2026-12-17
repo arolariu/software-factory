@@ -108,6 +108,7 @@ export interface IssueRoutesPort {
         requester: Requester,
         connectionId: string,
         query?: IssueCreateOptionsQueryDto,
+        signal?: AbortSignal,
       ) => MaybePromise<IssueCreateOptionsDto>)
     | undefined;
   createIssue?:

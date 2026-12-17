@@ -1,7 +1,8 @@
 import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { Value } from 'typebox/value';
-import { ApiSchemas, type ApiDto } from '../../../shared/api/schemas.js';
+import { InsightsResponse } from '../../../shared/slices/insights/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { createRunStore, insightsMaterialSql, type NewRun } from '../runs/store/store.js';
 import { selectedUsage, summarizeInsights } from './attribution.js';
@@ -130,7 +131,7 @@ it('counts distinct runs per attributed stage across two known models and exclud
       stage: 'planning', runs: 1, measuredRuns: 1, sessions: 2, credits: 7, averageCreditsPerRun: 7,
       unmeasuredRuns: 0, unmeasuredSessions: 0, premiumRequests: 2,
     }]);
-    expect(Value.Check(ApiSchemas.insights, { range: '1h', repositories: [], unchecked: [], ...summary })).toBe(true);
+    expect(Value.Check(InsightsResponse, { range: '1h', repositories: [], unchecked: [], ...summary })).toBe(true);
     const selected: unknown[] = [];
     summarizeInsights(store, scope, ({ allocations }) => {
       const portion = selectedUsage(allocations, { range: '1h', stage: 'planning', excludeUnknown: '1' });
@@ -283,7 +284,7 @@ it('projects durable source precedence, reuse, unknown costs and reconciled buck
     expect(summary.models.find(({ model }) => model === 'Unknown')).toMatchObject({ credits: null, unmeasuredSessions: 1 });
     expect(summary.stages.find(({ stage }) => stage === 'review')?.credits).toBe(60);
     expect(summary.modelStages.find(({ model, stage }) => model === 'model-b' && stage === 'review')?.credits).toBe(60);
-    expect(Value.Check(ApiSchemas.insights, { range: '1h', repositories: [], unchecked: [], ...summary })).toBe(true);
+    expect(Value.Check(InsightsResponse, { range: '1h', repositories: [], unchecked: [], ...summary })).toBe(true);
     expect(summarizeInsights(store, { ...scope, repoId: 'other' }).totals.averageCreditsPerRun).toBeNull();
     expect(summarizeInsights(store, { ...scope, connectionIds: [] }).totals.runs).toBe(0);
   } finally { db.close(); }
@@ -463,7 +464,7 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
     const summary = summarizeInsights(store, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
     expect(summary.stages.some((s) => s.stage === 'merge_conflict_solving')).toBe(true);
 
-    let activeConnections: ApiDto<'connections'>['items'] = [{
+    let activeConnections: ConnectionsDto['items'] = [{
       id: 'connection', repoId: 'repo', name: 'org/repo', provider: 'github', host: 'github.com',
       repositoryUrl: 'https://github.com/org/repo', accountLabel: 'owner', state: 'connected', access: 'checked',
     }];
@@ -568,7 +569,7 @@ it('projects timeline, prior totals, distribution percentiles, top runs, runtime
     const owner = { id: 'owner' };
 
     const result = reads.insights(owner, { range: '1h' });
-    expect(Value.Check(ApiSchemas.insights, result)).toBe(true);
+    expect(Value.Check(InsightsResponse, result)).toBe(true);
     expect(result.timeline).toHaveLength(6);
     expect(result.timeline![0]!.credits).toBe(100);
     expect(result.timeline![5]!.credits).toBe(400);

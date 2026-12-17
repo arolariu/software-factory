@@ -11,7 +11,7 @@ import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { openManagementRuntime } from '../../management/runtime.js';
+import { openManagementRuntime } from '../../core/composition/management-runtime.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import type { ChildProcessLike, GatewaySpawnFn } from './gateway-supervisor.js';
 import type { RunnersModule } from './module.js';

@@ -1,4 +1,5 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
 import type { InstanceSettings } from '../../../shared/slices/settings/schemas.js';
 import type { LoadoutRole } from '../loadouts/DefaultLoadouts.svelte';
 
@@ -26,10 +27,10 @@ export interface DeviceApprovalFlow {
 }
 
 /** Persisted default work-mode and per-phase model selections for new runs. */
-export type RunDefaults = ApiDto<'runDefaults'>;
+export type RunDefaults = RunDefaultsDto;
 
 /** Single Copilot model entry returned by `/api/copilot/accounts/:id/catalog`. */
-export type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];
+export type CatalogModel = NonNullable<CopilotCatalogDto['models']>[number];
 
 /** Loading/availability lifecycle state for the run-defaults model catalog dropdowns. */
 export type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'ready';
@@ -37,7 +38,7 @@ export type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'rea
 /** Cached Copilot catalog and quota inspection result bound to a specific account ID. */
 export interface CopilotCatalogInspection {
   readonly accountId: string;
-  readonly data: ApiDto<'copilotCatalog'>;
+  readonly data: CopilotCatalogDto;
   readonly checkedAt: number;
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { listKeys } from '../../../shell/ui/keys.js';
@@ -68,7 +68,7 @@
     hasRunOnly: boolean;
     unassignedOnly: boolean;
     expandedKey: string | null;
-    detail: ApiDto<'issue'> | null;
+    detail: IssueDetailDto | null;
     detailLoading: boolean;
     detailError: string;
     startedRunId: string | null;

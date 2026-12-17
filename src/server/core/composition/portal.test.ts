@@ -5,30 +5,32 @@ import { join } from 'node:path';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { expect, it, vi } from 'vitest';
-import { buildApp } from '../build-app.js';
+import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../../shared/slices/artifacts/manifest.js';
+import { getBranchMetadataSchemaArtifacts } from '../../../shared/slices/artifacts/branch-metadata.js';
+import type { DraftedIssueFieldDto, IssueCreatedDto, IssuesSnapshotDto } from '../../../shared/slices/issues/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { TaskOptionsDto } from '../../../shared/slices/tasks/schemas.js';
+import { buildApp } from '../app.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { createArtifactVisualUploader, createConfiguredPortal, openIdentityPortal } from './portal.js';
-import { cloudTrialOrigin, type StartClaim } from '../slices/tasks/module.js';
-import type { ApiDto } from '../../shared/api/schemas.js';
-import { openCredentialVault } from '../slices/identity/credentials.js';
-import { createRegistry } from '../slices/identity/github-hosts.js';
-import { openManagementRuntime } from '../management/runtime.js';
-import type { TeamRunSettings } from '../slices/settings/types.js';
-import { createRunEffects } from '../slices/runs/store/run-effects.js';
-import { createRunStore } from '../slices/runs/store/store.js';
-import { createArtifactEffectStore } from '../slices/artifacts/module.js';
-import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
-import { getBranchMetadataSchemaArtifacts } from '../../shared/branch-metadata.js';
-import type { Plan } from '../slices/runs/types.js';
-import type { CatalogInspection } from '../slices/identity/copilot-catalog.js';
+import { openManagementRuntime } from './management-runtime.js';
+import { cloudTrialOrigin, type StartClaim } from '../../slices/tasks/module.js';
+import { openCredentialVault } from '../../slices/identity/credentials.js';
+import { createRegistry } from '../../slices/identity/github-hosts.js';
+import type { TeamRunSettings } from '../../slices/settings/types.js';
+import { createRunEffects } from '../../slices/runs/store/run-effects.js';
+import { createRunStore } from '../../slices/runs/store/store.js';
+import { createArtifactEffectStore } from '../../slices/artifacts/module.js';
+import type { Plan } from '../../slices/runs/types.js';
+import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
   type WorkItemDrafter, type WorkItemFieldDrafter,
-} from '../slices/issues/module.js';
+} from '../../slices/issues/module.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
-vi.mock('../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
+vi.mock('../../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
 const origin = 'https://factory.example';
 
@@ -285,7 +287,7 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     usage: { aiCreditsStatus: 'complete', totalNanoAiu: 10 },
   }));
   const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
-  const taskOptions: ApiDto<'taskOptions'> = {
+  const taskOptions: TaskOptionsDto = {
     copilotAccountId: 'approved-account', launch: { available: true }, featureBranch: unavailable,
     models: { availability: unavailable, items: [] },
   };
@@ -555,8 +557,8 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       };
       return responses[path] ? Response.json(responses[path]) : new Response(null, { status: 404 });
     };
-    const { createGitHubDocumentation } = await vi.importActual<typeof import('../slices/repositories/documentation/github-documentation.js')>(
-      '../slices/repositories/documentation/github-documentation.js');
+    const { createGitHubDocumentation } = await vi.importActual<typeof import('../../slices/repositories/documentation/github-documentation.js')>(
+      '../../slices/repositories/documentation/github-documentation.js');
     const source = createGitHubDocumentation({ fetcher });
     documentation.index.mockImplementation((repository: Parameters<typeof source.index>[0], token: string, signal?: AbortSignal) =>
       source.index(repository, token, signal));
@@ -650,7 +652,7 @@ it('does not wait for an unresponsive label request after cancellation', async (
   });
   const controller = new AbortController();
   try {
-    const result = world.auth.portal.modules.repositories.draftIssue!(
+    const result = world.auth.portal.slices.issues.draftIssue!(
       world.principal, world.connection.id, { prompt: 'Add webhook' }, controller.signal);
     const signal = await started.promise;
     controller.abort();
@@ -846,14 +848,14 @@ it('serves team runs with the owner setting in management mode, and not in the c
     inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
   }, fetch, { repoId: '63', ownerId: '42' });
   try {
-    const runs = managed.portal?.modules.runs;
+    const runs = managed.portal?.slices.runs;
     if (!runs) throw new Error('Management mode serves no team runs.');
     const someone = { id: 'someone' };
     // Team runs are on until the owner turns them off, so the unknown connection is what refuses.
     await expect(Promise.resolve().then(() => runs.options(someone, 'unknown', {}))).rejects.toMatchObject({ code: 'NOT_FOUND' });
     managedData.prepare("INSERT INTO management_settings (singleton,version,repository_enabled,team_runs) VALUES (1,1,1,'off')").run();
     expect((await runs.options(someone, 'unknown', {})).start).toEqual({ available: false, reasonCode: 'RUNS_DISABLED' });
-    expect(trial.portal?.modules.runs).toBeUndefined();
+    expect(trial.portal?.slices.runs).toBeUndefined();
   } finally {
     await managed.close();
     await trial.close();
@@ -1338,7 +1340,7 @@ it('verifies multi-provider connections, enforces host guards on task options an
     return { field: 'assignees' as const, value: [...ctx.assignees] };
   });
   const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
-  const describe = vi.fn((): ApiDto<'taskOptions'> => ({
+  const describe = vi.fn((): TaskOptionsDto => ({
     copilotAccountId: 'acc', launch: { available: true }, featureBranch: unavailable,
     models: { availability: unavailable, items: [] },
   }));
@@ -1583,10 +1585,10 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
     data.prepare('INSERT INTO task_starts (task_id,request_hash,connection_generation,copilot_account_id) VALUES (?,?,?,?)')
       .run('t1', 'hash', conn.generation, account.id);
 
-    expect(await auth.portal.modules.tasks.cloudStatus!(principal, 't1')).toEqual({ state: null });
+    expect(await auth.portal.slices.tasks.cloudStatus!(principal, 't1')).toEqual({ state: null });
 
     // Queue a sync so running stays active across two worker ticks, then close DB to trigger launcher error logging.
-    auth.portal.modules.operations.sync(principal, conn.id);
+    auth.portal.slices.repositories.sync(principal, conn.id);
     vi.useFakeTimers();
     auth.start();
     await vi.advanceTimersByTimeAsync(500);
@@ -1621,9 +1623,10 @@ it('loads bounded exact create label choices for an accessible repository', asyn
       expect(String(url)).toContain('/repos/me/disposable/labels');
       return Response.json([{ name: 'bug, urgent' }, { name: 'bug, urgent' }, { name: '' }, { name: 'x'.repeat(51) }]);
     });
-    await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, world.connection.id))
+    expect(world.auth.portal.slices.issues.updateIssue).toBeDefined();
+    await expect(world.auth.portal.slices.issues.issueCreateOptions!(world.principal, world.connection.id))
       .resolves.toEqual({ labels: ['bug, urgent'], hasMore: false });
-    await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, 'missing'))
+    await expect(world.auth.portal.slices.issues.issueCreateOptions!(world.principal, 'missing'))
       .rejects.toMatchObject({ code: 'NOT_FOUND' });
   } finally {
     await world.close();
@@ -1642,7 +1645,7 @@ it('loads later create label pages and supplies the same authoritative page to f
         headers: { link: '<https://api.github.com/repos/me/disposable/labels?page=2>; rel="next"' },
       });
     });
-    const repository = world.auth.portal.modules.repositories;
+    const repository = world.auth.portal.slices.issues;
     expect(await repository.issueCreateOptions!(world.principal, world.connection.id)).toMatchObject({ hasMore: true });
     expect(await repository.issueCreateOptions!(world.principal, world.connection.id, { page: '2' }))
       .toEqual({ labels: ['later'], hasMore: false });
@@ -1667,7 +1670,7 @@ it('drafts directly without an AbortSignal, wires catalog into runs, and guards 
       return Response.json([{ name: 'enhancement' }]);
     });
     documentation.index.mockResolvedValueOnce({ entries: [], cache: 'miss', durationMs: 1 });
-    const drafted = await world.auth.portal.modules.repositories.draftIssue!(
+    const drafted = await world.auth.portal.slices.issues.draftIssue!(
       world.principal, world.connection.id, { prompt: 'direct draft without signal' },
     );
     expect(drafted).toEqual({ title: 'Draft me/disposable', body: 'Labels:enhancement', labels: [] });
@@ -1742,10 +1745,10 @@ it('guards issueCreateOptions and draftIssueField access, provider errors, and e
     ctx.field === 'labels' || ctx.field === 'assignees'
       ? { field: ctx.field, value: ['bug'] }
       : { field: ctx.field, value: `Drafted ${ctx.title}` }
-  ) as ApiDto<'draftedIssueField'>);
+  ) as DraftedIssueFieldDto);
   const world = await teamRunPortal(() => ({ mode: 'all' }), undefined, undefined, fieldDraft);
   try {
-    const repo = world.auth.portal.modules.repositories;
+    const repo = world.auth.portal.slices.issues;
     // Non-array label response throws PROVIDER_ERROR; non-string entries are filtered out.
     world.transport.mockImplementationOnce(async () => Response.json({ not: 'an array' }));
     await expect(repo.issueCreateOptions!(world.principal, world.connection.id))
@@ -1869,7 +1872,7 @@ it('keeps read-only and empty repos connected on eager artifact init and returns
 
     auth.initializeArtifactBranch(principal, connection.id);
     await vi.waitFor(async () => {
-      const conns = (await server.inject({ url: '/api/connections', headers })).json() as ApiDto<'connections'>;
+      const conns = (await server.inject({ url: '/api/connections', headers })).json() as ConnectionsDto;
       expect(conns.items[0]?.state).toBe('connected');
       expect(conns.items[0]?.artifactBranch).toMatchObject({
         connectionId: connection.id,
@@ -1905,7 +1908,7 @@ it('keeps read-only and empty repos connected on eager artifact init and returns
 
     auth.initializeArtifactBranch(principal, connection.id);
     await vi.waitFor(async () => {
-      const conns = (await server.inject({ url: '/api/connections', headers })).json() as ApiDto<'connections'>;
+      const conns = (await server.inject({ url: '/api/connections', headers })).json() as ConnectionsDto;
       expect(conns.items[0]?.state).toBe('connected');
       expect(conns.items[0]?.artifactBranch).toMatchObject({
         connectionId: connection.id,
@@ -2155,9 +2158,9 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   try {
     const { auth, connection, principal, data, transport } = world;
-    const jobs = auth.portal.modules.jobs;
+    const jobs = auth.portal.slices.jobs;
     expect(jobs).toBeDefined();
-    expect(auth.portal.modules.repositories.getArtifactBranchDrift).toBeDefined();
+    expect(auth.portal.slices.artifacts?.getDrift).toBeDefined();
 
     // Lists connected repository before artifact branch is initialized.
     const listed = await jobs!.list(principal);
@@ -2171,7 +2174,7 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
 
     // getArtifactBranchDrift throws NOT_FOUND when no artifact branch row exists yet.
     await expect(
-      auth.portal.modules.repositories.getArtifactBranchDrift!(principal, connection.id),
+      auth.portal.slices.artifacts!.getDrift!(principal, connection.id),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     const headSha = '1'.repeat(40);
@@ -2185,7 +2188,7 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
         'ready', ?, ?, ?, 1, 1, 1)`,
     ).run(connection.id, principal.id, headSha, headSha, headSha);
 
-    const drift = await auth.portal.modules.repositories.getArtifactBranchDrift!(principal, connection.id);
+    const drift = await auth.portal.slices.artifacts!.getDrift!(principal, connection.id);
     expect(drift).toEqual({
       baseSha: headSha,
       headSha,
@@ -2564,7 +2567,7 @@ it('passes targetBranch as ref into documentation.index from jobs readDocumentat
       return new Response('', { status: 404 });
     });
 
-    await auth.portal.modules.jobs!.runNow(principal, connection.id, 'docs-branch-job', { requestId: 'req-docs-branch-1' });
+    await auth.portal.slices.jobs!.runNow(principal, connection.id, 'docs-branch-job', { requestId: 'req-docs-branch-1' });
     await docsCalled.promise;
     expect(documentation.index).toHaveBeenCalledWith(
       {
@@ -2776,7 +2779,7 @@ it('reconciles an expired publishing job draft via portal findIssueByMarker with
       return new Response('', { status: 404 });
     });
 
-    const published = await auth.portal.modules.jobs!.publishDraft(
+    const published = await auth.portal.slices.jobs!.publishDraft(
       principal,
       connection.id,
       'portal-reconcile',
@@ -2890,7 +2893,7 @@ it('records createdInFactory provenance when creating an issue via POST /api/con
       payload: { title: 'Created in Software Factory', body: 'Body text' },
     });
     expect(created.statusCode).toBe(201);
-    expect((created.json() as ApiDto<'issueCreated'>).issue.createdInFactory).toBe(true);
+    expect((created.json() as IssueCreatedDto).issue.createdInFactory).toBe(true);
 
     // Seed a ready artifact branch row to verify pendingMetadataCount surfaces on branch status & connections.
     data.prepare(`INSERT INTO artifact_branches
@@ -2905,14 +2908,14 @@ it('records createdInFactory provenance when creating an issue via POST /api/con
     expect(branchRes.statusCode).toBe(200);
     expect(branchRes.json()).toMatchObject({ pendingMetadataCount: 1 });
     const connsRes = await server.inject({ url: '/api/connections', headers });
-    expect((connsRes.json() as ApiDto<'connections'>).items[0]?.artifactBranch).toMatchObject({ pendingMetadataCount: 1 });
+    expect((connsRes.json() as ConnectionsDto).items[0]?.artifactBranch).toMatchObject({ pendingMetadataCount: 1 });
 
     // Run background sync to populate snapshots from GitHub API (which has no createdInFactory flag).
     auth.start();
     await vi.waitFor(async () => {
       const listRes = await server.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers });
       expect(listRes.statusCode).toBe(200);
-      const list = listRes.json() as ApiDto<'issues'>;
+      const list = listRes.json() as IssuesSnapshotDto;
       expect(list.freshness).toBe('current');
       const issue42 = list.items?.find((item) => item.key === '42');
       const issue43 = list.items?.find((item) => item.key === '43');

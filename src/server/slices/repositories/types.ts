@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { IssueDetailDto, IssueUpdatedDto, IssuesSnapshotDto, UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import type { ApiFailure } from '../../core/http/problems.js';
@@ -18,16 +18,16 @@ export interface RepositoryAccess {
 }
 
 /** Normalized work-item snapshot row returned by repository providers. */
-export type IssueRow = NonNullable<ApiDto<'issues'>['items']>[number];
+export type IssueRow = NonNullable<IssuesSnapshotDto['items']>[number];
 
 /** Normalized pull-request snapshot row returned by repository providers. */
 export type PullRequestRow = PullRequestRowDto;
 
 /** Editable work-item capability and field metadata returned by `GET /api/connections/:id/issues/:key`. */
-export type IssueEdit = ApiDto<'issue'>['edit'];
+export type IssueEdit = IssueDetailDto['edit'];
 
 /** Sparse work-item field patch accepted by `PATCH /api/connections/:id/issues/:key`. */
-export type IssueChanges = ApiDto<'updateIssue'>['changes'];
+export type IssueChanges = UpdateIssueDto['changes'];
 
 /** Derived work-item view bucket indexed into `repository_rows.view_state`. */
 export type IssueView = 'open' | 'closed' | 'archived';
@@ -36,7 +36,7 @@ export type IssueView = 'open' | 'closed' | 'archived';
 export interface RepositoryProvider {
   issues(): Promise<IssueRow[]>;
   pullRequests(): Promise<PullRequestRow[]>;
-  issue(key: string, limit: number, cursor: string | null): Promise<ApiDto<'issue'>>;
+  issue(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto>;
   editWorkItem?(key: string): Promise<IssueEdit>;
   normalizeWorkItemChanges?(changes: IssueChanges): IssueChanges;
   updateWorkItem?(key: string, expectedRevision: string, changes: IssueChanges): Promise<IssueRow>;
@@ -68,7 +68,7 @@ export interface RepositoryAutoSyncPolicy {
 /** Idempotent reservation/replay state returned by {@link IssueUpdatesPort.begin}. */
 export type StartedIssueUpdate =
   | { state: 'perform'; id: string }
-  | { state: 'confirmed'; result: ApiDto<'issueUpdated'> }
+  | { state: 'confirmed'; result: IssueUpdatedDto }
   | { state: 'failed'; code: ApiFailure['code'] }
   | { state: 'uncertain' }
   | { state: 'pending' };
@@ -90,7 +90,7 @@ export interface IssueUpdatesPort {
     requestId: string,
     fingerprint: string,
   ): { id: string; state: StartedIssueUpdate['state']; result: StartedIssueUpdate } | undefined;
-  confirm(id: string, providerRef: string, value: ApiDto<'issueUpdated'>): void;
+  confirm(id: string, providerRef: string, value: IssueUpdatedDto): void;
   fail(id: string, code: ApiFailure['code']): void;
   uncertain(id: string, code: ApiFailure['code']): void;
   recoverInterrupted(): number;

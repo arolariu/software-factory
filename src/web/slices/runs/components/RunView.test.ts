@@ -1,13 +1,13 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 import { accessProblem } from '../../../shell/http/client.js';
 import type { Family } from '../../../shell/ui/status-families.js';
 import RunView from './RunView.svelte';
 import '../../../portal.css';
 
-type Detail = ApiDto<'runDetail'>;
+type Detail = RunDetailDto;
 type Availability = Detail['actions']['stop'];
 type Piece = Detail['pieces'][number];
 type Session = Detail['sessions'][number];

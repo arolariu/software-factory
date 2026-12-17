@@ -19,10 +19,11 @@ import type {
   UpdateJobContractRequest,
 } from '../../../shared/slices/jobs/schemas.js';
 import { scanArchitectureViolations } from '../../core/architecture-rules.js';
+import { registerPortalRoutes } from '../../core/composition/portal-routes.js';
+import type { PortalSlicePorts } from '../../core/composition/types.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
-import type { PortalModules } from '../../http/portal-modules.js';
-import { registerPortalRoutes } from '../../http/routes.js';
+import type { ArtifactRoutesPort } from '../artifacts/routes.js';
 import { registerJobRoutes, type JobRoutesPort } from './routes.js';
 
 const origin = 'https://factory.example';
@@ -234,11 +235,11 @@ function createJobsPortMocks() {
   } satisfies { [K in keyof JobRoutesPort]: ReturnType<typeof vi.fn> };
 }
 
-function createModules(overrides?: {
+function createSlices(overrides?: {
   jobs?: JobRoutesPort | undefined;
-  getArtifactBranchDrift?: PortalModules['repositories']['getArtifactBranchDrift'];
-  acknowledgeArtifactBranchDrift?: PortalModules['repositories']['acknowledgeArtifactBranchDrift'];
-}): PortalModules {
+  getArtifactBranchDrift?: ArtifactRoutesPort['getDrift'];
+  acknowledgeArtifactBranchDrift?: ArtifactRoutesPort['acknowledgeDrift'];
+}): PortalSlicePorts {
   const issue = {
     key: '42',
     title: 'Sample',
@@ -266,9 +267,26 @@ function createModules(overrides?: {
       copilotAccounts: vi.fn(() => ({ items: [], defaultAccountId: null })),
       setDefaultCopilotAccount: vi.fn(() => undefined),
     },
+    artifacts: {
+      ...(overrides?.getArtifactBranchDrift !== undefined && {
+        getDrift: overrides.getArtifactBranchDrift,
+      }),
+      ...(overrides?.acknowledgeArtifactBranchDrift !== undefined && {
+        acknowledgeDrift: overrides.acknowledgeArtifactBranchDrift,
+      }),
+    },
     repositories: {
       connections: vi.fn(() => ({ items: [] })),
       checkAccess: vi.fn(() => ({ items: [] })),
+      sync: vi.fn(() => ({ operationId: 'op-1' })),
+      read: vi.fn(() => ({ id: 'op-1', kind: 'sync_connection' as const, state: 'completed' as const, problemCode: null })),
+      authorizeRemove: vi.fn(() => undefined),
+      remove: vi.fn(() => ({ operationId: 'op-1' })),
+    },
+    pullRequests: {
+      pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
+    },
+    issues: {
       issues: vi.fn(() => ({ freshness: 'not_synced' as const, items: null, nextCursor: null, fetchedAt: null })),
       issue: vi.fn(() => ({
         issue,
@@ -278,14 +296,8 @@ function createModules(overrides?: {
         related: [],
         comments: { items: [], nextCursor: null },
       })),
-      pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
+      authorizeClose: vi.fn(() => undefined),
       closeIssue: vi.fn(() => ({ issue: { ...issue, state: 'closed' as const } })),
-      ...(overrides?.getArtifactBranchDrift !== undefined && {
-        getArtifactBranchDrift: overrides.getArtifactBranchDrift,
-      }),
-      ...(overrides?.acknowledgeArtifactBranchDrift !== undefined && {
-        acknowledgeArtifactBranchDrift: overrides.acknowledgeArtifactBranchDrift,
-      }),
     },
     tasks: {
       tasks: vi.fn(() => ({ items: [], nextCursor: null })),
@@ -311,14 +323,10 @@ function createModules(overrides?: {
         weekly: [],
       })),
       start: vi.fn(() => ({ taskId: 'task-1', state: 'queued' as const })),
-    },
-    operations: {
-      read: vi.fn(() => ({ id: 'op-1', kind: 'sync_connection' as const, state: 'completed' as const, problemCode: null })),
-      authorizeEffect: vi.fn(() => undefined),
-      sync: vi.fn(() => ({ operationId: 'op-1' })),
+      authorizeInput: vi.fn(() => undefined),
       input: vi.fn(() => ({ operationId: 'op-1' })),
+      authorizeArchive: vi.fn(() => undefined),
       archive: vi.fn(() => ({ operationId: 'op-1' })),
-      remove: vi.fn(() => ({ operationId: 'op-1' })),
     },
     ...(overrides?.jobs !== undefined && { jobs: overrides.jobs }),
   };
@@ -341,12 +349,12 @@ async function createStandaloneJobServer(
   return app;
 }
 
-async function createPortalServer(modules: PortalModules): Promise<FastifyInstance> {
+async function createPortalServer(slices: PortalSlicePorts): Promise<FastifyInstance> {
   app = Fastify({
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
     frameworkErrors: sendProblem,
   });
-  registerPortalRoutes(app, { modules, publicOrigin: origin });
+  registerPortalRoutes(app, { slices, publicOrigin: origin });
   await app.ready();
   return app;
 }
@@ -361,7 +369,7 @@ describe('jobs slice HTTP routes and decomposition invariants', () => {
   it('requires authentication, CSRF, and origin verification and disables HEAD on GET routes', async () => {
     const jobs = createJobsPortMocks();
     const getArtifactBranchDrift = vi.fn((): ArtifactBranchDriftResponse => validDriftResponse);
-    const server = await createPortalServer(createModules({ jobs, getArtifactBranchDrift }));
+    const server = await createPortalServer(createSlices({ jobs, getArtifactBranchDrift }));
 
     for (const url of ['/api/jobs', '/api/connections/conn-1/artifacts/branch/drift']) {
       const res = await injectNoStore(server, { method: 'GET', url });
@@ -564,7 +572,7 @@ describe('jobs slice HTTP routes and decomposition invariants', () => {
   it('strictly rejects invalid path params, unexpected query params, unknown properties, and oversized bodies', async () => {
     const jobs = createJobsPortMocks();
     const getArtifactBranchDrift = vi.fn((): ArtifactBranchDriftResponse => validDriftResponse);
-    const server = await createPortalServer(createModules({ jobs, getArtifactBranchDrift }));
+    const server = await createPortalServer(createSlices({ jobs, getArtifactBranchDrift }));
 
     const invalidRequests: InjectOptions[] = [
       { method: 'GET', url: '/api/jobs?extra=1', headers: authHeaders },

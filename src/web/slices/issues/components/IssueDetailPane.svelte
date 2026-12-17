@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { reasonText } from '../../runs/labels.js';
   import RunLaunch from '../../runs/components/RunLaunch.svelte';
   import { useShell } from '../../../shell/context.js';
@@ -14,7 +14,7 @@
     uid: string;
     rowKey: string;
     entry: ScopedIssue;
-    detail: ApiDto<'issue'> | null;
+    detail: IssueDetailDto | null;
     detailLoading: boolean;
     detailError: string;
     startedRunId: string | null;

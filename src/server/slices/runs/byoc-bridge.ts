@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { AnswerRunQuestionDto, ByocQuestionDto } from '../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { LoadoutStore, RunLoadoutStore } from '../loadouts/module.js';
@@ -546,8 +546,8 @@ export function createRunsByocBridge(deps: CreateRunsByocBridgeDeps) {
     requester: Requester,
     runId: string,
     questionId: string,
-    input: ApiDto<'answerRunQuestion'>,
-  ): ApiDto<'byocQuestion'> {
+    input: AnswerRunQuestionDto,
+  ): ByocQuestionDto {
     const run = visibleRun(requester, runId);
     if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
     if (run.workMode !== 'byoc') throw new ApiFailure('ACTION_UNAVAILABLE');

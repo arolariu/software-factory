@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { ByocQuestionDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunOptionsDto, StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import { accessProblem, problemCode } from '../../shell/http/client.js';
 import {
   answerRunQuestion, byocRunnerOptionLabel, confirmedRunId, customRunLaunch, defaultByocRunnerId, defaultRunLaunch, decidePlan,
@@ -22,7 +22,7 @@ function serve(handler: (url: string) => Response) {
 }
 
 const signal = new AbortController().signal;
-const start: ApiDto<'startRun'> = {
+const start: StartRunDto = {
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
 };
 
@@ -39,7 +39,7 @@ it('sends only the head and opaque base and row identifiers to the file read', a
 });
 
 it('includes the resolved merger in GitHub-managed default launches', () => {
-  const options: ApiDto<'runOptions'> = {
+  const options: RunOptionsDto = {
     copilotAccountId: 'copilot-1', start: { available: true },
     workModes: { github_managed: { available: true }, factory_managed: { available: true } },
     models: { availability: { available: true }, items: [] },
@@ -58,7 +58,7 @@ it('includes the resolved merger in GitHub-managed default launches', () => {
 });
 
 it('includes planner, implementer, reviewer, merger, and efforts in Factory-managed default launches', () => {
-  const options: ApiDto<'runOptions'> = {
+  const options: RunOptionsDto = {
     copilotAccountId: 'copilot-1', start: { available: true },
     workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: { available: true } },
     models: { availability: { available: true }, items: [] },
@@ -89,7 +89,7 @@ it('includes planner, implementer, reviewer, merger, and efforts in Factory-mana
 });
 
 it('builds custom run launches when the planner model is supported and rejects invalid options', () => {
-  const baseOptions: ApiDto<'runOptions'> = {
+  const baseOptions: RunOptionsDto = {
     copilotAccountId: 'copilot-1', start: { available: true },
     workModes: { github_managed: { available: true }, factory_managed: { available: true } },
     models: {
@@ -142,7 +142,7 @@ it('builds custom run launches when the planner model is supported and rejects i
     workModes: { github_managed: { available: true }, factory_managed: { available: false, reasonCode: 'GIT_UNAVAILABLE' } },
   }, 'gpt-5', '', 'factory_managed')).toBeUndefined();
 
-  const ghOptions: ApiDto<'runOptions'> = {
+  const ghOptions: RunOptionsDto = {
     ...baseOptions,
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
@@ -163,7 +163,7 @@ it('builds custom run launches when the planner model is supported and rejects i
     customInstructions: 'Local SDK run',
   });
   // Preserves concrete factory-compatible reviewer/implementer/merger defaults when overriding to factory_managed.
-  const ghWithConcreteDefaults: ApiDto<'runOptions'> = {
+  const ghWithConcreteDefaults: RunOptionsDto = {
     ...baseOptions,
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
@@ -185,8 +185,8 @@ it('sends the CSRF token on unsafe calls', async () => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: `token-${++tokens}` });
     return Response.json(url.endsWith('/runs') ? { runId: 'run-1', state: 'planning' } : { operationId: 'op-1' }, { status: 202 });
   });
-  const decision: ApiDto<'planDecision'> = { requestId: 'decision-1', revision: 2, decision: 'approve' };
-  const action: ApiDto<'runAction'> = { requestId: 'action-1', action: 'retry_piece', pieceId: 'piece-1' };
+  const decision: PlanDecisionDto = { requestId: 'decision-1', revision: 2, decision: 'approve' };
+  const action: RunActionDto = { requestId: 'action-1', action: 'retry_piece', pieceId: 'piece-1' };
   await expect(startRun('conn:1', start, signal)).resolves.toEqual({ runId: 'run-1', state: 'planning' });
   await expect(decidePlan('run:1', decision, signal)).resolves.toEqual({ operationId: 'op-1' });
   await expect(runAction('run:1', action, signal)).resolves.toEqual({ operationId: 'op-1' });
@@ -235,7 +235,7 @@ it('surfaces problem codes', async () => {
 it('confirms only a planning receipt with a safe run id', () => {
   expect(confirmedRunId({ runId: 'run:1', state: 'planning' })).toBe('run:1');
   expect(() => confirmedRunId({ runId: 'not/a/run', state: 'planning' })).toThrow('Unconfirmed receipt');
-  expect(() => confirmedRunId({ runId: 'run:1', state: 'queued' } as unknown as ApiDto<'runAccepted'>))
+  expect(() => confirmedRunId({ runId: 'run:1', state: 'queued' } as unknown as RunAcceptedDto))
     .toThrow('Unconfirmed receipt');
 });
 
@@ -244,7 +244,7 @@ it('builds BYOC default and custom run launches with runnerId and answers BYOC q
   const r2 = '22222222-2222-4222-8222-222222222222';
   const rOffline = '33333333-3333-4333-8333-333333333333';
   const rNoEngine = '44444444-4444-4444-8444-444444444444';
-  const runners: NonNullable<ApiDto<'runOptions'>['byocRunners']> = [
+  const runners: NonNullable<RunOptionsDto['byocRunners']> = [
     { id: rOffline, name: 'off', online: false, linkPath: null, capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: true },
     { id: rNoEngine, name: 'no-eng', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0, engineAvailable: false, isDefault: false },
     { id: r1, name: 'box-1', online: true, linkPath: 'direct', capacity: 4, runningSessions: 1, engineAvailable: true, isDefault: false },
@@ -260,7 +260,7 @@ it('builds BYOC default and custom run launches with runnerId and answers BYOC q
   expect(byocRunnerOptionLabel(runners[1]!)).toBe('no-eng (direct · 0/2 · engine unavailable)');
   expect(byocRunnerOptionLabel({ ...runners[2]!, linkPath: null })).toBe('box-1 (direct · 1/4)');
 
-  const byocOptions: ApiDto<'runOptions'> = {
+  const byocOptions: RunOptionsDto = {
     copilotAccountId: 'copilot-1',
     start: { available: true },
     workModes: {
@@ -313,7 +313,7 @@ it('builds BYOC default and custom run launches with runnerId and answers BYOC q
   expect(customRunLaunch(byocOptions, 'gpt-5', '', 'byoc', rNoEngine)).toBeUndefined();
   expect(customRunLaunch({ ...byocOptions, byocRunners: [] }, 'gpt-5', '', 'byoc')).toBeUndefined();
 
-  const answered: ApiDto<'byocQuestion'> = {
+  const answered: ByocQuestionDto = {
     id: 'q:1',
     leaseId: 'lease-1',
     sessionRowId: 'sess-1',

@@ -10,7 +10,7 @@
 
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
@@ -224,7 +224,7 @@
     if (excludeUnknown) params.set('excludeUnknown', '1');
     if (cursor !== null) params.set('cursor', cursor);
     try {
-      const result = await readPortal<ApiDto<'insightsRuns'>>(`${INSIGHTS_RUNS_API_PATH}?${params}`, signal);
+      const result = await readPortal<InsightsRunsDto>(`${INSIGHTS_RUNS_API_PATH}?${params}`, signal);
       if (signal.aborted || !drillReads.current(ticket) || selectedRange !== range || scope !== shell.scope) return;
       items = cursor === null ? result.items : [...items, ...result.items];
       nextCursor = result.nextCursor;

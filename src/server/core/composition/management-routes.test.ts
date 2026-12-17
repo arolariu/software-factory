@@ -2,13 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { buildApp } from '../build-app.js';
-import { sha256Hex } from '../digest.js';
-import { createRegistry } from '../slices/identity/github-hosts.js';
-import { issueOperatorCode } from '../slices/settings/operator.js';
-import { openManagementRuntime, type ManagementOptions } from '../management/runtime.js';
+import { buildApp } from '../app.js';
+import { sha256Hex } from '../security/digest.js';
+import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { issueOperatorCode } from '../../slices/settings/operator.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
+import { openManagementRuntime, type ManagementOptions } from './management-runtime.js';
 
 async function signedInOwner() {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-http-'));
@@ -482,7 +482,7 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
   const completeSpy = vi.spyOn(management.authorization, 'complete')
     .mockReturnValueOnce({ redirectTo: '/', connectionId: 'conn-1' })
     .mockReturnValueOnce({ redirectTo: '/', connectionId: 'conn-2' });
-  const resolveSpy = vi.spyOn(management.portal.modules.identity, 'resolveRequester')
+  const resolveSpy = vi.spyOn(management.portal.slices.identity, 'resolveRequester')
     .mockReturnValueOnce(null)
     .mockReturnValueOnce({ id: 'owner-1' });
   const app = await buildApp({

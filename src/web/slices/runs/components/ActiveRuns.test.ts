@@ -1,13 +1,13 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { RunDetailDto, RunsDto } from '../../../../shared/slices/runs/schemas.js';
 import { accessProblem } from '../../../shell/http/client.js';
 import type { Family } from '../../../shell/ui/status-families.js';
 import ActiveRuns from './ActiveRuns.svelte';
 
-type Row = ApiDto<'runs'>['items'][number];
-type Page = ApiDto<'runs'>;
+type Row = RunsDto['items'][number];
+type Page = RunsDto;
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -40,7 +40,7 @@ const searchRun = row('run-2', {
   usage: { measured: 3, unmeasuredSessions: 1 },
 });
 
-function detailOf(run: Row): ApiDto<'runDetail'> {
+function detailOf(run: Row): RunDetailDto {
   return {
     run, pull: null, planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },

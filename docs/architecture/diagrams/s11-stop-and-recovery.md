@@ -31,7 +31,7 @@ sequenceDiagram
 ```
 
 Do not assume an interrupted write failed or that a remote task stopped with
-the server. Stop does not revoke an existing PR or delete a branch. The [engine](../../../src/server/runs/engine.ts)
+the server. Stop does not revoke an existing PR or delete a branch. The [engine](../../../src/server/slices/runs/engine/engine.ts)
 also checks for external merges while reconciling a run.
 
 [M6 · Effects](m6-effect-ledger-entry.md) · [Engine design](../../superpowers/specs/2026-11-29-run-engine-design.md#restart) ·

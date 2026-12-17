@@ -1,15 +1,16 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
 import { shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import SettingsPage from './SettingsPage.svelte';
 import '../../portal.css';
 
-type Accounts = ApiDto<'copilotAccounts'>;
-type CatalogModel = NonNullable<ApiDto<'copilotCatalog'>['models']>[number];
+type Accounts = CopilotAccountsDto;
+type CatalogModel = NonNullable<CopilotCatalogDto['models']>[number];
 
 let cleanup: (() => Promise<void>) | undefined;
 
@@ -965,7 +966,7 @@ it('reports non-401 identity errors and ignores aborts after unmount', async () 
 });
 
 it('displays artifact branch status and contextual initialize/recheck/acknowledge-drift actions for GitHub connections', async () => {
-  type ConnectionItem = ApiDto<'connections'>['items'][number];
+  type ConnectionItem = ConnectionsDto['items'][number];
   const makeConnection = (
     id: string,
     name: string,
@@ -1152,7 +1153,7 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
 });
 
 it('reloads artifact branch state even when an action fails and auto-refreshes transient provisioning rows', async () => {
-  type ConnectionItem = ApiDto<'connections'>['items'][number];
+  type ConnectionItem = ConnectionsDto['items'][number];
   const makeConn = (
     id: string,
     name: string,
@@ -1217,7 +1218,7 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
 });
 
 it('polls post-connect null artifact branch rows until settled and skips polling idle pending rows', async () => {
-  type ConnectionItem = ApiDto<'connections'>['items'][number];
+  type ConnectionItem = ConnectionsDto['items'][number];
   const makeConn = (id: string, name: string, branch: NonNullable<ConnectionItem['artifactBranch']> | null): ConnectionItem => ({
     id, repoId: `repo-${id}`, name, provider: 'github', host: 'github.com',
     repositoryUrl: `https://github.com/arolariu/${name}`, accountLabel: 'arolariu',

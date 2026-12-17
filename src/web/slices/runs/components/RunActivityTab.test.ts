@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
 import type { RunDetail } from '../control-room-client.js';
 import RunActivityTab from './RunActivityTab.svelte';
 
@@ -131,8 +131,8 @@ const pieces: RunDetail['pieces'] = [
 ];
 
 function makeEvent(
-  overrides: Partial<ApiDto<'runActivityEvent'>> & { seq: number; eventId: string; title: string },
-): ApiDto<'runActivityEvent'> {
+  overrides: Partial<RunActivityEventDto> & { seq: number; eventId: string; title: string },
+): RunActivityEventDto {
   return {
     parentEventId: null,
     pieceId: null,
@@ -149,8 +149,8 @@ function makeEvent(
 }
 
 function makeActivityResponse(
-  overrides: Partial<ApiDto<'runActivity'>> = {},
-): ApiDto<'runActivity'> {
+  overrides: Partial<RunActivityDto> = {},
+): RunActivityDto {
   const events = overrides.events ?? [];
   return {
     runId: 'run-137',
@@ -327,7 +327,7 @@ it('replays earlier events within the filter intersection and ignores history fr
 });
 
 it('folds paired start/complete events, nests sub-agent trees with collapse toggle, re-parents live orphans, and switches to Raw log mode', async () => {
-  const initialEvents: ApiDto<'runActivityEvent'>[] = [
+  const initialEvents: RunActivityEventDto[] = [
     makeEvent({
       seq: 1,
       eventId: 'subagent:sa-1',
@@ -857,7 +857,7 @@ it('handles scroll-up Jump to latest, non-overflowing/empty/failing Load earlier
 });
 
 it('renders object-shaped payload.error, string error, and inputSummary/reason fallbacks in Timeline and Raw log modes', async () => {
-  const detailEvents: ApiDto<'runActivityEvent'>[] = [
+  const detailEvents: RunActivityEventDto[] = [
     makeEvent({
       seq: 1,
       eventId: 'tool:tc-fail',

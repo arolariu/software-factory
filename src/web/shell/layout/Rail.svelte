@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import type { ApiDto } from '../../../shared/api/schemas.js';
+  import type { BuildDto } from '../../../shared/core/schemas.js';
   import { railEntries, type RailEntry, type RailId, type Route } from '../routing/routes.js';
   import { icons } from '../ui/icons.js';
   import When from '../ui/When.svelte';
@@ -12,7 +12,7 @@
   import type { CopilotCredits } from './rail-credits.js';
 
   const { route, hrefs, build, open, onClose, onShortcuts, summary = null, badges = {}, credits = null, creditsLoading = false }: {
-    route: Route; hrefs: Record<RailId, string>; build: ApiDto<'build'> | null; open: boolean; onClose: () => void;
+    route: Route; hrefs: Record<RailId, string>; build: BuildDto | null; open: boolean; onClose: () => void;
     summary?: string | null; badges?: Partial<Record<RailId, RailBadge>>;
     credits?: CopilotCredits | null; creditsLoading?: boolean;
     onShortcuts: () => void;

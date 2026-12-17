@@ -6,12 +6,12 @@ import { PassThrough } from 'node:stream';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ChildProcessLike } from '../slices/runners/module.js';
-import { openCredentialVault } from '../slices/identity/credentials.js';
-import { createRegistry } from '../slices/identity/github-hosts.js';
+import type { ChildProcessLike } from '../../slices/runners/module.js';
+import { openCredentialVault } from '../../slices/identity/credentials.js';
+import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
-import { ManagementVaultError, openManagementRuntime } from './runtime.js';
+import { ManagementVaultError, openManagementRuntime } from './management-runtime.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -212,7 +212,7 @@ it('routes BYOC gateway diagnostics through structured OTel logEvent without con
       body: 'BYOC_GATEWAY_MALFORMED_STDOUT',
       attributes: expect.objectContaining({ 'byoc.event': 'malformed_json' }),
     }));
-    expect(runtime.portal?.modules.runs?.answerQuestion).toBeDefined();
+    expect(runtime.portal?.slices.runs?.answerQuestion).toBeDefined();
     expect(runtime.stores?.runLoadouts).toBeDefined();
   } finally {
     consoleWarn.mockRestore();

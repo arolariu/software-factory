@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { StartRunDto } from '../../../../shared/slices/runs/schemas.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { migrate } from '../../../core/persistence/migrations.js';
@@ -37,7 +37,7 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   ...patch,
 });
 const bob = { requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity', requesterLogin: 'bob', requesterGithubId: '15' };
-const startRun = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => ({
+const startRun = (patch: Partial<StartRunDto> = {}): StartRunDto => ({
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'factory_managed', ...patch,
 });
 
@@ -59,7 +59,7 @@ function fixture() {
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
   const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['bob-conn', 'valid']]);
-  const admitted: ApiDto<'startRun'>[] = [];
+  const admitted: StartRunDto[] = [];
   const capabilities: RunCapabilities = {
     options: () => Promise.reject(new Error('Commands never read run options.')),
     async admit(_requester, _connectionId, input) {

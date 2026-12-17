@@ -28,7 +28,7 @@ flowchart TB
 Blue represents product components and storage; grey represents external software
 and services. The local SDK runtime runs on the host; tool-less drafting does not
 have workspace tools. `factory-gateway` carries the `iroh 1.5.0` runner link over
-private stdio NDJSON pipes, while `src/server/mcp-gateway/` inside the Fastify
+private stdio NDJSON pipes, while `src/server/slices/mcp-gateway/` inside the Fastify
 server authorizes and executes remote HTTPS MCP calls with vault secrets (local
 stdio MCP returns `SANDBOX_UNAVAILABLE`).
 

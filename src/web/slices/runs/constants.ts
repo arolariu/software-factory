@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { RunActivityCategoryDto, RunActivityDto, RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
 
 /** Polling interval (`8` seconds) for active runs on `RunDetailPage`. */
 export const RUN_DETAIL_POLL_MS = 8_000;
@@ -75,7 +75,7 @@ export const WORK_MODE_LABELS = {
 
 /** Activity verbosity level options with compact badge tags. */
 export const ACTIVITY_LEVEL_OPTIONS: readonly {
-  id: ApiDto<'runActivityLevel'>;
+  id: RunActivityLevelDto;
   label: string;
   tag: string;
 }[] = [
@@ -87,7 +87,7 @@ export const ACTIVITY_LEVEL_OPTIONS: readonly {
 ];
 
 /** Compact badge tags keyed by activity level. */
-export const ACTIVITY_LEVEL_TAGS: Readonly<Record<ApiDto<'runActivityLevel'>, string>> = {
+export const ACTIVITY_LEVEL_TAGS: Readonly<Record<RunActivityLevelDto, string>> = {
   error: 'ERR',
   warn: 'WARN',
   info: 'INFO',
@@ -97,7 +97,7 @@ export const ACTIVITY_LEVEL_TAGS: Readonly<Record<ApiDto<'runActivityLevel'>, st
 
 /** Activity event category filter options with compact badge tags. */
 export const ACTIVITY_CATEGORY_OPTIONS: readonly {
-  id: ApiDto<'runActivityCategory'>;
+  id: RunActivityCategoryDto;
   label: string;
   tag: string;
 }[] = [
@@ -117,13 +117,13 @@ export const ACTIVITY_CATEGORY_OPTIONS: readonly {
 ];
 
 /** Compact badge tags keyed by activity event category. */
-export const ACTIVITY_CATEGORY_TAGS: Readonly<Record<ApiDto<'runActivityCategory'>, string>> =
+export const ACTIVITY_CATEGORY_TAGS: Readonly<Record<RunActivityCategoryDto, string>> =
   Object.fromEntries(ACTIVITY_CATEGORY_OPTIONS.map((c) => [c.id, c.tag])) as Readonly<
-    Record<ApiDto<'runActivityCategory'>, string>
+    Record<RunActivityCategoryDto, string>
   >;
 
 /** Zeroed activity level count snapshot. */
-export const EMPTY_ACTIVITY_LEVEL_COUNTS: ApiDto<'runActivity'>['levelCounts'] = {
+export const EMPTY_ACTIVITY_LEVEL_COUNTS: RunActivityDto['levelCounts'] = {
   error: 0,
   warn: 0,
   info: 0,

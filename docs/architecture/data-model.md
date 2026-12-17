@@ -1,41 +1,41 @@
 # Data model
 
 One process holds the instance lock for one private, local data directory.
-[`factory.sqlite`](../../src/server/persistence/open.ts) stores application state;
-[`credentials.sqlite`](../../src/server/identity/credentials.ts) stores encrypted values.
+[`factory.sqlite`](../../src/server/core/persistence/open.ts) stores application state;
+[`credentials.sqlite`](../../src/server/slices/identity/credentials.ts) stores encrypted values.
 Both use SQLite in WAL mode. The databases are **not** interchangeable with the
 repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core relationships.
 
 ## Application tables
 
-The [migration registry](../../src/server/persistence/migrations.ts) (currently schema
+The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
 **`v45`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
 | Responsibility | Tables in `factory.sqlite` |
 |---|---|
-| [Identity](../../src/server/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims`, `runner_copilot_grants` |
+| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims`, `runner_copilot_grants` |
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
-| [Management](../../src/server/management/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
-| [Repository snapshots and edits](../../src/server/repositories/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
-| Artifact storage and metadata sync | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
-| [Runs](../../src/server/persistence/run-store.ts) | `run_defaults`, `runs` (includes `work_mode IN ('github_managed', 'factory_managed', 'byoc')` and `runner_id` for BYOC), `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
+| [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
+| [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
+| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
+| [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs` (includes `work_mode IN ('github_managed', 'factory_managed', 'byoc')` and `runner_id` for BYOC), `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
 | Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events` (unified across `github_managed`, `factory_managed`, `byoc`), `run_cost_checkpoints` |
 | Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events` |
-| [Scheduled jobs](../../src/server/jobs/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
-| [Agent, skill and plugin stores](../../src/server/capabilities/) | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
-| MCP definitions and pinned run loadouts | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings`, `default_loadout_settings`, `default_loadout_skills`, `default_loadout_plugins`, `default_loadout_tools`, `run_loadouts`, `run_loadout_items`, `run_loadout_blobs` |
-| [BYOC runners, leases, questions and MCP audit](../../src/server/byoc/store.ts) | `byoc_settings`, `runners` (includes `engine_available`, `copilot_token_lent`), `runner_pairings`, `runner_copilot_flows`, `runner_artifact_publications`, `runner_artifact_snapshots`, `byoc_leases`, `byoc_questions`, `byoc_tool_audit` |
-| [Single-session tasks](../../src/server/tasks/) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
+| [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
+| [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
+| [MCP definitions](../../src/server/slices/mcp-servers/) and [pinned run loadouts](../../src/server/slices/loadouts/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings`, `default_loadout_settings`, `default_loadout_skills`, `default_loadout_plugins`, `default_loadout_tools`, `run_loadouts`, `run_loadout_items`, `run_loadout_blobs` |
+| [BYOC runners, leases, questions and MCP audit](../../src/server/slices/runners/store/store.ts) | `byoc_settings`, `runners` (includes `engine_available`, `copilot_token_lent`), `runner_pairings`, `runner_copilot_flows`, `runner_artifact_publications`, `runner_artifact_snapshots`, `byoc_leases`, `byoc_questions`, `byoc_tool_audit` |
+| [Single-session tasks](../../src/server/slices/tasks/) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
 
 The vault contains `credential_entries` and `vault_marker`, not application tables.
 AES-256-GCM binds each encrypted value to its reference and purpose. The marker checks
 the key. Vault writes commit separately: on application failure delete the new reference;
-retire the old one **after** commit ([grant replacement](../../src/server/identity/module.ts)).
+retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
 
 The legacy `task_controls` table remains part of the schema. The portal does not
-queue new answer or stop commands there, but [task outcome recording](../../src/server/persistence/task-outcomes.ts)
+queue new answer or stop commands there, but [task outcome recording](../../src/server/slices/tasks/store/outcomes.ts)
 still checks for pending controls on existing tasks.
 
 ## Runs
@@ -43,7 +43,7 @@ still checks for pending controls on existing tasks.
 - `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
-- `run_requests` records command receipts. [`run_effects`](../../src/server/persistence/run-effects.ts)
+- `run_requests` records command receipts. [`run_effects`](../../src/server/slices/runs/store/run-effects.ts)
   deduplicates `(run_id, kind, subject)`. States are `reserved`, `in_flight`, `confirmed`,
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
   with a problem code, not a separate `abandoned` state.
@@ -60,25 +60,25 @@ still checks for pending controls on existing tasks.
   (`runners.engine_available`, `runners.copilot_token_lent`), durable leases (`byoc_leases`),
   owner questions (`byoc_questions`) and metadata-only MCP tool audit (`byoc_tool_audit`,
   never storing arguments, results or secrets).
-- The [engine](../../src/server/runs/engine.ts) prunes local session events and activity
+- The [engine](../../src/server/slices/runs/engine/engine.ts) prunes local session events and activity
   events at level 4 or higher for terminal runs last updated at least 30 days ago.
   This is not a general expiry policy for run history or cost checkpoints.
 
 ## Artifact branch
 
 The branch name is `software-factory-artifacts-<owner-alias>`. It has its own root
-commit and `manifest.json` ([manifest versions and paths](../../src/shared/artifacts.ts)).
+commit and `manifest.json` ([manifest versions and paths](../../src/shared/slices/artifacts/manifest.ts)).
 It has **repository visibility**, not vault privacy. It can contain:
 
 | Namespace | Content |
 |---|---|
 | `attachments/` | Validated issue screenshots and run evidence. References are pinned to the uploaded content. Unused uploads can remain in Git. |
-| `work-items/` and `runs/` | Structured work-item provenance and [run snapshots](../../src/server/runs/snapshot-codec.ts), including instructions, feedback and retry guidance. Sibling `schema.json` files describe the format; [local schemas](../../src/shared/branch-metadata.ts) remain authoritative. |
+| `work-items/` and `runs/` | Structured work-item provenance and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts), including instructions, feedback and retry guidance. Sibling `schema.json` files describe the format; [local schemas](../../src/shared/slices/artifacts/branch-metadata.ts) remain authoritative. |
 | `jobs/` | Job YAML, immutable instruction versions and execution records. SQLite holds a local projection and outstanding operations. |
-| `workers/` | [Runner metadata](../../src/server/byoc/worker-artifacts.ts), not runner credentials. |
+| `workers/` | [Runner metadata](../../src/server/slices/runners/worker-artifacts.ts), not runner credentials. |
 
-The [GitHub adapter](../../src/server/repositories/artifact-github.ts) serializes writes
-against the expected branch head. [Metadata sync](../../src/server/repositories/metadata-sync.ts)
+The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes writes
+against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)
 checks changes from other instances and drains an outbox. A verified owner fast-forward
 can advance local state. Unexpected changes can put the branch in drift: inspect the
 diff before acknowledging it. Do not force-push or use the branch as a database backup.
@@ -92,7 +92,7 @@ diff before acknowledging it. Do not force-push or use the branch as a database 
 | `backups/pre-migration-v<from>-to-v<to>-<timestamp>/` | Automatic SQLite backups before upgrading an existing schema. Includes the vault if present, never the key. No built-in three-backup rotation. |
 | `.factory-instance.sqlite` | Instance lock, not application data. |
 | `workspaces/<run-id>/` | Local Git workspace. Subject to cleanup, with a 24-hour retention window on designated failures. Not a source for restoring run state. |
-| `agents-git/` | [Local agent Git history](../../src/server/capabilities/agent-git.ts). Protect it as repository content. |
+| `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
 
 On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key store
@@ -104,9 +104,9 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.
-2. Append the next contiguous version to [migrations.ts](../../src/server/persistence/migrations.ts).
+2. Append the next contiguous version to [migrations.ts](../../src/server/core/persistence/migrations.ts).
    **Registration order wins**, not the filename timestamp. Update required tables and
-   indexes, [upgrade tests](../../src/server/persistence/migrations.test.ts) and
+   indexes, [upgrade tests](../../src/server/core/persistence/migrations.test.ts) and
    [the container allowlist](../../.containerignore).
 3. [Startup](../../src/server/main.ts) backs up an older nonempty schema before workers
    start. Each migration runs in its own immediate transaction, including its optional

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { ApiDto } from '../../../../shared/api/schemas.js';
+  import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import {
     openRunActivityStream,
@@ -25,8 +25,8 @@
   import ActivityEventTree from './ActivityEventTree.svelte';
   import ActivityFilterBar from './ActivityFilterBar.svelte';
 
-  type ActivityEvent = ApiDto<'runActivityEvent'>;
-  type LevelCounts = ApiDto<'runActivity'>['levelCounts'];
+  type ActivityEvent = RunActivityEventDto;
+  type LevelCounts = RunActivityDto['levelCounts'];
 
   let {
     runId,

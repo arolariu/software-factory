@@ -1,5 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { ApiDto, AuthorizationIntent } from '../../../shared/api/schemas.js';
+import type { AuthorizationIntent, CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import {
   DEFAULT_FACTORY_MANAGED_CONCURRENT,
   MAX_FACTORY_MANAGED_CONCURRENT,
@@ -155,7 +156,7 @@ export const saveInstanceSettings = (
 
 /** Reads connected repositories (`GET /api/connections`). */
 export const fetchConnections = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<ApiDto<'connections'>>('/api/connections', signal, undefined, traceContext);
+  readSettingsJson<ConnectionsDto>('/api/connections', signal, undefined, traceContext);
 
 /** Revokes repository authorization (`DELETE /api/connections/:id/authorization`). */
 export const revokeConnectionAuthorization = (
@@ -188,7 +189,7 @@ export const triggerArtifactBranchAction = (
 
 /** Reads linked Copilot accounts (`GET /api/copilot/accounts`). */
 export const fetchCopilotAccounts = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<ApiDto<'copilotAccounts'>>(
+  readSettingsJson<CopilotAccountsDto>(
     '/api/copilot/accounts',
     signal,
     undefined,
@@ -215,7 +216,7 @@ export const inspectCopilotAccountCatalog = (
   signal: AbortSignal,
   traceContext?: Context,
 ) =>
-  mutateSettingsJson<ApiDto<'copilotCatalog'>>(
+  mutateSettingsJson<CopilotCatalogDto>(
     `/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`,
     'POST',
     signal,
@@ -440,7 +441,7 @@ export function runArtifactBranchLifecycleAction(
   connectionId: string,
   action: ArtifactBranchAction,
   signal: AbortSignal,
-  onConnections: (items: ApiDto<'connections'>['items']) => void,
+  onConnections: (items: ConnectionsDto['items']) => void,
 ) {
   const actionName =
     action === 'acknowledge-drift'

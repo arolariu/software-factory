@@ -1,5 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { ApiDto, ApiProblem } from '../../../shared/api/schemas.js';
+import type { ApiProblem } from '../../../shared/core/schemas.js';
+import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type {
   ByocSettingsDto,
   FlowStart,
@@ -66,7 +67,7 @@ async function sendJson<T>(
   traceContext?: Context,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readJson<ApiDto<'csrf'>>('/api/auth/csrf', signal, parentCtx);
+  const { csrfToken } = await readJson<CsrfDto>('/api/auth/csrf', signal, parentCtx);
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const init: RequestInit = { method, headers };

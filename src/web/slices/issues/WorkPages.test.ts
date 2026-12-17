@@ -3,9 +3,9 @@ import { mount, tick, unmount } from 'svelte';
 import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
-import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../../shared/attachments.js';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../../shared/slices/artifacts/attachments.js';
 import { shellContext } from '../../shell/context.js';
 import AppShell from '../../shell/AppShell.svelte';
 import {
@@ -2244,7 +2244,7 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
 
 it('renders each newly created issue description immediately and keeps it through refresh', async () => {
   let nextKey = 90;
-  const created = new Map<string, { issue: ApiDto<'issue'>['issue']; description: string }>();
+  const created = new Map<string, { issue: IssueDetailDto['issue']; description: string }>();
   const detailReads: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
@@ -2253,7 +2253,7 @@ it('renders each newly created issue description immediately and keeps it throug
     if (url.endsWith('/issues') && init?.method === 'POST') {
       const payload = JSON.parse(String(init.body));
       const key = String(++nextKey);
-      const issue: ApiDto<'issue'>['issue'] = {
+      const issue: IssueDetailDto['issue'] = {
         ...sampleIssue, key, title: payload.title, run: null,
         launch: { available: true },
       };

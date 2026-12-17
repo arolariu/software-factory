@@ -28,4 +28,4 @@ sequenceDiagram
 An installation must not force-push through drift. Inspect the diff before
 acknowledging it. Adopting a higher ownership epoch can make a previously queued
 run update obsolete. See [S14](s14-run-takeover.md), the [metadata sync design](../../superpowers/specs/2026-12-10-branch-metadata-sync-design.md)
-and the [artifact adapter](../../../src/server/repositories/artifact-github.ts).
+and the [artifact adapter](../../../src/server/slices/artifacts/github/service.ts).

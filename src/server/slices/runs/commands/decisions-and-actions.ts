@@ -1,4 +1,5 @@
-import type { ApiDto } from '../../../../shared/api/schemas.js';
+import type { OperationAcceptedDto } from '../../../../shared/slices/repositories/schemas.js';
+import type { PlanDecisionDto, RunActionDto } from '../../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../../shared/core/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSessionFinished, recordSessionStarted } from '../../../core/telemetry/domain.js';
@@ -83,7 +84,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
     kind: 'plan_decision' | 'action',
     input: { requestId: string },
     apply: (run: RunRecord) => void,
-  ): ApiDto<'operationAccepted'> {
+  ): OperationAcceptedDto {
     let applied = false;
     let stateChanged = false;
     let versionBumped = false;
@@ -429,7 +430,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
   }
 
   return {
-    decide(requester: Requester, runId: string, input: ApiDto<'planDecision'>): ApiDto<'operationAccepted'> {
+    decide(requester: Requester, runId: string, input: PlanDecisionDto): OperationAcceptedDto {
       let rejected = false;
       const result = command(requester, runId, 'plan_decision', input, (run) => {
         if (run.state !== 'awaiting_approval') throw new ApiFailure('PLAN_DECISION_CLOSED');
@@ -471,7 +472,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
       }
       return result;
     },
-    act(requester: Requester, runId: string, input: ApiDto<'runAction'>): ApiDto<'operationAccepted'> {
+    act(requester: Requester, runId: string, input: RunActionDto): OperationAcceptedDto {
       return command(requester, runId, 'action', input, (run) => {
         const pieces = store.pieces(runId);
         if (!('pieceId' in input)) {
@@ -559,7 +560,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
         if (parked(run)) store.resume(runId);
       });
     },
-    stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {
+    stop(requester: Requester, runId: string): OperationAcceptedDto {
       let stoppedByoc = false;
       const outcome = store.atomic(() => {
         const run = owned(requester, runId);

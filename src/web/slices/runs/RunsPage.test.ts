@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
 import { shellContext } from '../../shell/context.js';
@@ -481,7 +481,7 @@ it('wraps RunLaunch start in ui.action.run.launch linked to child POST /api/conn
   const handle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   try {
     await handle.ready;
-    const issue: ApiDto<'issue'>['issue'] = {
+    const issue: IssueDetailDto['issue'] = {
       key: '42', title: 'Secret internal title should not leak', url: 'https://github.com/org/repo/issues/42',
       state: 'open', author: null, createdAt: '2026-11-28T10:00:00.000Z', assignees: [],
       revision: null, taskId: null, linkedPr: null, launch: { available: true }, run: null,

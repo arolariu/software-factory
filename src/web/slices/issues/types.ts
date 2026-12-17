@@ -1,4 +1,4 @@
-import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
@@ -41,7 +41,7 @@ export class IssueDraft {
 }
 
 /** Single synced work-item row DTO. */
-export type IssueRow = ApiDto<'issue'>['issue'];
+export type IssueRow = IssueDetailDto['issue'];
 
 /** Work-item row paired with its owning repository connection. */
 export interface ScopedIssue {
@@ -56,7 +56,7 @@ export interface EditedIssue extends ScopedIssue {
 
 /** Newly created work-item row with its immediate description cached prior to Sync completion. */
 export interface CreatedIssue extends ScopedIssue {
-  description: ApiDto<'issue'>['description'];
+  description: IssueDetailDto['description'];
 }
 
 /** Loaded snapshot aggregate rendered by `IssuesPage.svelte`. */
@@ -133,7 +133,7 @@ export interface ComposerDraftState {
 
 /** Validated whole-draft AI generation result ready to apply to composer state. */
 export interface WholeDraftAppliedResult {
-  drafted: ApiDto<'draftedIssue'>;
+  drafted: DraftedIssueDto;
   before: { title: string; body: string; labels: string[] };
   mode: 'generate' | 'enhance';
   labelsUnavailable?: boolean;
