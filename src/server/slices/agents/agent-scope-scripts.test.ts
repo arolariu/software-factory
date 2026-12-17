@@ -31,7 +31,7 @@ afterAll(() => {
   seededTemplate?.dispose();
 });
 
-describe.concurrent('check-scope.mjs', () => {
+describe('check-scope.mjs', () => {
   it('passes on scoped git changes and reports out-of-target warnings', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
     const baseSha = seededTemplate.headSha;

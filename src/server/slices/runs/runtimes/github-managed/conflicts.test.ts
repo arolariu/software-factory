@@ -1,6 +1,6 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { migrate } from '../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
@@ -26,10 +26,8 @@ function fixture(
   implementerModel = 'gpt-5',
   customInstructions: string | null = null,
 ) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys = ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);

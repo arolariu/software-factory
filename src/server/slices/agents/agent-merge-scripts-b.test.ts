@@ -25,7 +25,7 @@ afterAll(() => {
   emptyMainTemplate?.dispose();
 });
 
-describe.concurrent('check-merge-state.mjs', () => {
+describe('check-merge-state.mjs', () => {
   it('detects .git/hooks and .git/config tampering in check-merge-state.mjs', { timeout: 30_000 }, async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'file.txt'), 'clean\n', 'utf8');

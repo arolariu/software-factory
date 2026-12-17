@@ -1,13 +1,11 @@
-import SQLite from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createCustomizationAuditSink, recordAudit } from './audit-store.js';
 
 describe('settings/audit-store', () => {
   it('records metadata-only customization audit rows in management_audit', () => {
-    const db = new SQLite(':memory:');
+    const db = openMigratedTestDb();
     try {
-      migrate(db);
       const sink = createCustomizationAuditSink(db);
       sink({ actor: 'owner', action: 'SECRET_SET', objectType: 'mcp_server', objectId: 'm1' }, 5);
       recordAudit(

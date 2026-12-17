@@ -1,9 +1,8 @@
-import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { Value } from 'typebox/value';
 import { InsightsResponse } from '../../../shared/slices/insights/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunStore, insightsMaterialSql, type NewRun } from '../runs/store/store.js';
 import { selectedUsage, summarizeInsights } from './attribution.js';
 import { createInsightsReads } from './reads.js';
@@ -21,8 +20,7 @@ const runInput = (index: number, patch: Partial<NewRun> = {}): NewRun => ({
 });
 
 function fixture() {
-  const db = new SQLite(':memory:');
-  migrate(db);
+  const db = openMigratedTestDb();
   db.exec(`
     INSERT INTO users VALUES ('owner'), ('other');
     INSERT INTO identities (id,user_id,provider,issuer,subject)
@@ -434,9 +432,8 @@ it('bounds candidate reads by scope and streams long run histories without a glo
 
 it('does not execute a window scan when no connections are accessible', () => {
   const statements: string[] = [];
-  const db = new SQLite(':memory:', { verbose: (sql) => statements.push(String(sql)) });
+  const db = openMigratedTestDb({ verbose: (sql) => statements.push(String(sql)) });
   try {
-    migrate(db);
     const store = createRunStore(db);
     statements.length = 0;
     expect(summarizeInsights(store, { ...scope, connectionIds: [] }).totals.runs).toBe(0);

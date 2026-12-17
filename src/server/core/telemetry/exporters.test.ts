@@ -1,3 +1,4 @@
+import Module from 'node:module';
 import {
   context,
   logs,
@@ -33,7 +34,7 @@ import {
   type SpanExporter,
 } from '@opentelemetry/sdk-trace';
 import { Value } from 'typebox/value';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 const calls = vi.hoisted(() => [] as { type: string; url: string }[]);
 const exporter = vi.hoisted(() => (type: string) => class {
@@ -44,12 +45,33 @@ const exporter = vi.hoisted(() => (type: string) => class {
   selectAggregationTemporality() { return 1; }
 });
 
-vi.mock('@opentelemetry/exporter-trace-otlp-grpc', () => ({ OTLPTraceExporter: exporter('trace-grpc') }));
-vi.mock('@opentelemetry/exporter-trace-otlp-http', () => ({ OTLPTraceExporter: exporter('trace-json') }));
-vi.mock('@opentelemetry/exporter-trace-otlp-proto', () => ({ OTLPTraceExporter: exporter('trace-proto') }));
-vi.mock('@opentelemetry/exporter-metrics-otlp-grpc', () => ({ OTLPMetricExporter: exporter('metric-grpc') }));
-vi.mock('@opentelemetry/exporter-metrics-otlp-http', () => ({ OTLPMetricExporter: exporter('metric-json') }));
-vi.mock('@opentelemetry/exporter-metrics-otlp-proto', () => ({ OTLPMetricExporter: exporter('metric-proto') }));
+const mockedExporters: Array<[string, Record<string, unknown>]> = [
+  ['exporter-trace-otlp-grpc', { OTLPTraceExporter: exporter('trace-grpc') }],
+  ['exporter-trace-otlp-http', { OTLPTraceExporter: exporter('trace-json') }],
+  ['exporter-trace-otlp-proto', { OTLPTraceExporter: exporter('trace-proto') }],
+  ['exporter-metrics-otlp-grpc', { OTLPMetricExporter: exporter('metric-grpc') }],
+  ['exporter-metrics-otlp-http', { OTLPMetricExporter: exporter('metric-json') }],
+  ['exporter-metrics-otlp-proto', { OTLPMetricExporter: exporter('metric-proto') }],
+];
+
+type ModuleWithLoad = typeof Module & {
+  _load(request: string, parent: unknown, isMain: boolean): unknown;
+};
+const cjsModule = Module as ModuleWithLoad;
+const originalLoad = cjsModule._load.bind(cjsModule);
+cjsModule._load = (request: string, parent: unknown, isMain: boolean): unknown => {
+  const normalized = request.replace(/\\/g, '/');
+  for (const [needle, stub] of mockedExporters) {
+    if (normalized.includes(`@opentelemetry/${needle}`)) {
+      return stub;
+    }
+  }
+  return originalLoad(request, parent, isMain);
+};
+
+afterAll(() => {
+  cjsModule._load = originalLoad;
+});
 
 import {
   TelemetryRecordSchema,

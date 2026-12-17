@@ -1,6 +1,6 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { migrate } from '../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
@@ -17,10 +17,8 @@ afterEach(() => {
 const runnerId = '11111111-1111-4111-8111-111111111111';
 
 async function makeFixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys = ON');
-  migrate(db);
   const clock = 400_000;
   const now = () => clock;
   const store = createRunStore(db, now);
@@ -182,10 +180,8 @@ describe('byocWatch', () => {
     const run2 = seedRun(
       // reuse a second fixture for clean no-stage changed head & pull===null
       ...(() => {
-        const db2 = new SQLite(':memory:');
+        const db2 = openMigratedTestDb();
         databases.push(db2);
-        db2.pragma('foreign_keys = ON');
-        migrate(db2);
         db2.exec(`
           INSERT INTO users VALUES ('alice');
           INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');

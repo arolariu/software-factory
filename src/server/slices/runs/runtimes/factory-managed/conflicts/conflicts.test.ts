@@ -1,9 +1,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../../core/http/problems.js';
-import { migrate } from '../../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
@@ -127,10 +127,8 @@ function fixture(options: {
   withWorkspace?: boolean;
   workspacesRoot?: string;
 } = {}) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);

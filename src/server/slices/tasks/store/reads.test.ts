@@ -1,4 +1,3 @@
-import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import {
@@ -6,7 +5,7 @@ import {
   StatisticsResponse,
   TaskDetailResponse,
 } from '../../../../shared/slices/tasks/schemas.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createTaskReads } from './reads.js';
 import { createTaskUsage } from './usage.js';
 
@@ -14,9 +13,7 @@ const requester = { id: 'alice' };
 const observationAt = 20;
 
 function fixture(now = () => observationAt) {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys=ON');
-  migrate(db);
+  const db = openMigratedTestDb();
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES

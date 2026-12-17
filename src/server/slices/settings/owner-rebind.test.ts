@@ -5,7 +5,7 @@ import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { expect, it, vi } from 'vitest';
 import { createRegistry } from '../identity/github-hosts.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { rebindManagedOwner } from './owner-rebind.js';
 import { openManagementRuntime } from '../../core/composition/management-runtime.js';
@@ -20,8 +20,7 @@ const binding = (clientId: string) => createRegistry([
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'factory-rebind-'));
-  const db = openDatabase(join(directory, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
   db.prepare('INSERT INTO management_owner VALUES (1,?,?,?,?)')
     .run('github', 'github.com', '42', binding('old-app'));
   db.exec(`INSERT INTO users VALUES ('owner');

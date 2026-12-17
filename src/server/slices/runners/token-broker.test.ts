@@ -5,8 +5,7 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
 import { createRunnerCopilotGrantStore, type RunnerCopilotGrantStore } from '../identity/runner-grants.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
   COPILOT_REFRESH_THRESHOLD_MS,
   createByocTokenBroker,
@@ -49,8 +48,7 @@ interface Harness {
 
 function createHarness(): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'factory-token-broker-'));
-  const db = openDatabase(join(dir, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
   db.exec(`
     INSERT INTO users (id) VALUES ('u1');
     INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)

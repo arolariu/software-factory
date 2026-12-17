@@ -25,7 +25,7 @@ afterAll(() => {
   emptyMainTemplate?.dispose();
 });
 
-describe.concurrent('check-merge-state.mjs', () => {
+describe('check-merge-state.mjs', () => {
   it('clean mode passes on clean matching heads and fails on moved head, dirty files, or conflict markers', { timeout: 30_000 }, async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     mkdirSync(join(dir, 'src'), { recursive: true });

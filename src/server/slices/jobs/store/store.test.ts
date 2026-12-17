@@ -1,4 +1,4 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
   JobContractDocument,
@@ -7,15 +7,13 @@ import type {
   JobYamlDocument,
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createJobStore, jobDraftPublishFingerprint } from './store.js';
 
 const sha = (ch: string) => ch.repeat(40);
 
 function makeDb() {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  const db = openMigratedTestDb();
   db.exec(`
     INSERT INTO users VALUES ('u1');
     INSERT INTO users VALUES ('u2');

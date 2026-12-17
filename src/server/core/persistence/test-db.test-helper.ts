@@ -26,8 +26,12 @@ function getMigratedSnapshot(): Buffer {
  */
 export function openMigratedTestDb(options?: {
   readonly instrument?: DbInstance | undefined;
+  readonly verbose?: ((message?: unknown, ...additionalArgs: unknown[]) => void) | undefined;
 }): SQLite.Database {
-  const db = new SQLite(getMigratedSnapshot());
+  const db = new SQLite(
+    getMigratedSnapshot(),
+    options?.verbose !== undefined ? { verbose: options.verbose } : undefined,
+  );
   db.pragma('foreign_keys = ON');
   return options?.instrument !== undefined ? instrumentDatabase(db, options.instrument) : db;
 }

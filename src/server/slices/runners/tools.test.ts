@@ -3,8 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
   createByocLeaseStore,
   type ByocLeaseOfferPayload,
@@ -53,8 +52,7 @@ interface Harness {
 
 function createHarness(): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-tools-'));
-  const db = openDatabase(join(dir, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
 
   let clock = 1_700_000_000_000;
   const now = () => clock;

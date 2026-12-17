@@ -7,7 +7,7 @@ import { COST_BUCKETS } from '../../../shared/slices/insights/constants.js';
 import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { sendProblem } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { seedRun } from '../runs/fake-ports.js';
 import { createRunStore } from '../runs/store/store.js';
@@ -26,8 +26,7 @@ describe('registerInsightsRoutes', () => {
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'factory-insights-routes-'));
-    db = openDatabase(join(directory, 'factory.sqlite'));
-    migrate(db);
+    db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
   });
 
   afterEach(async () => {

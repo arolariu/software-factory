@@ -1,4 +1,5 @@
-import { vi } from 'vitest';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { afterAll, vi } from 'vitest';
 
 vi.mock('node:timers/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:timers/promises')>();
@@ -15,4 +16,12 @@ vi.mock('node:timers/promises', async (importOriginal) => {
       return value as T;
     },
   };
+});
+
+afterAll(() => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
 });
