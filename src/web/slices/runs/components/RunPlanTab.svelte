@@ -122,7 +122,7 @@
         </div>
       </div>
       <div class="md-preview">
-        <MarkdownPreview markdown={livePullDocText(livePull, activeDoc)} />
+        <MarkdownPreview outline markdown={livePullDocText(livePull, activeDoc)} />
       </div>
       {#if (activeDoc === 'plan' && livePull.documents.planTruncated) || (activeDoc === 'adr' && livePull.documents.adrTruncated)}
         <p class="pr-warn">

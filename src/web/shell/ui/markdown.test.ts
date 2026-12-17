@@ -8,7 +8,19 @@ it('drops scripts, event handlers and non-https links', () => {
 it('keeps provider HTML to the portal allowlist', () => {
   expect(sanitizeHtml(
     '<p title="t" class="c">Provider <a href="https://example.com" onclick="steal()">link</a></p><img alt="decorative"><script>alert(1)</script>',
-  )).toBe('<p title="t">Provider <a href="https://example.com">link</a></p>');
+  )).toBe('<p title="t">Provider <a href="https://example.com" target="_blank" rel="noopener noreferrer" data-external="true">link</a></p>');
+});
+
+it('keeps code inert and adds only trusted callout and checklist chrome after sanitization', () => {
+  const code = '</script><img src=x onerror=alert(1)>\nsecond';
+  const [block, prose] = splitMarkdownSegments('```html\n' + code +
+    '\n```\n\n> [!WARNING]\n> [link](javascript:alert(1)) <script>hidden</script>\n\n- [x] Ready\n- [ ] Next');
+  expect(block).toEqual({ kind: 'code', lang: 'html', code, lineCount: 2 });
+  expect(prose?.kind).toBe('html');
+  const html = prose?.kind === 'html' && prose.html;
+  expect(html).toContain('data-callout="warning"');
+  expect(html).toContain('1/2 completed');
+  expect(html).not.toMatch(/javascript:|<script|<input|onerror/);
 });
 
 it('renders only explicitly mapped receipt images through same-origin preview routes', () => {
@@ -52,12 +64,12 @@ it('preserves headings and splits tagged or untagged Mermaid fences from markdow
     '```',
   ].join('\n');
   const segments = splitMarkdownSegments(md);
-  expect(segments).toHaveLength(4);
+  expect(segments).toHaveLength(5);
   expect(segments[0]).toEqual({ kind: 'html', html: '<h2>Architecture</h2>\n<p>Intro text.</p>\n' });
   expect(segments[1]).toEqual({ kind: 'mermaid', source: 'flowchart LR\n  A[Owner] --> B[Factory]' });
   expect(segments[2]).toEqual({ kind: 'mermaid', source: 'sequenceDiagram\n  Owner->>Factory: Approve' });
-  expect(segments[3]?.kind).toBe('html');
-  expect(segments[3]?.kind === 'html' && segments[3].html).toContain('const indented = 2;');
+  expect(segments[3]).toEqual({ kind: 'code', lang: 'ts', code: 'const x = 1;', lineCount: 1 });
+  expect(segments[4]?.kind === 'html' && segments[4].html).toContain('const indented = 2;');
   expect(splitMarkdownSegments('   ')).toEqual([]);
 });
 

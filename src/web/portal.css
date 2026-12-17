@@ -66,6 +66,11 @@ body { margin: 0; }
 ::selection { color: var(--ink); background: var(--selection); }
 a { color: var(--link); text-underline-offset: .18em; }
 a:hover { text-decoration-thickness: 2px; }
+a[data-external='true']::after {
+  content: ''; display: inline-block; width: .9em; height: .9em; margin-inline-start: 2px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='2' d='M14 5h5v5m0-5-9 9M19 14v5H5V5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 :where(a, button, input, select, textarea, [tabindex='0']):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 :where(button, input, select, textarea) {
   max-inline-size: 100%;

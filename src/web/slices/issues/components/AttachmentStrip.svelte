@@ -5,6 +5,8 @@
     type AttachmentUploadResponse,
   } from '../../../../shared/slices/artifacts/attachments.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
+  import ImageLightbox from '../../../shell/ui/ImageLightbox.svelte';
+  import { isPreviewImage } from '../../../shell/ui/markdown.js';
   import type { Connection } from '../../workbench/scope-sync.js';
   import {
     encodeBytesBase64,
@@ -52,6 +54,9 @@
   }: Props = $props();
 
   let fileInput = $state<HTMLInputElement>();
+  let viewing = $state<number | null>(null);
+  const images = $derived(composer.receipts.filter((item) => isPreviewImage(item.previewUrl))
+    .map((item) => ({ url: item.previewUrl, alt: item.displayName })));
   let pickerSelection = { start: 0, end: 0 };
   const recoveryDisabled = $derived(aiBusy || composer.createBusy || composer.uploadsPending > 0);
 
@@ -212,6 +217,10 @@
 <span id={`${uid}-upload-note`}>Pasting, dropping or attaching a screenshot uploads it to the artifact branch. Repository readers can see it before you publish the issue.</span>
 <button type="button" aria-describedby={`${uid}-upload-note`} disabled={aiBusy || composer.createBusy || bodyPreview}
   onclick={() => { pickerSelection = getSelection(); fileInput?.click(); }}>Attach screenshot</button>
+{#if images.length}
+  <button type="button" aria-haspopup="dialog" onclick={() => { viewing = 0; }}>View screenshots ({images.length})</button>
+  {#if viewing !== null}<ImageLightbox {images} bind:index={viewing} />{/if}
+{/if}
 {#if attachmentStatus}<p role="status">{attachmentStatus}</p>{/if}
 {#if attachmentError}<p class="notice" role="alert">{attachmentError}</p>{/if}
 {#each composer.recoveries as recovery (recovery.id)}

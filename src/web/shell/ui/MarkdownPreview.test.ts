@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import MarkdownPreview from './MarkdownPreview.svelte';
 import MermaidDiagram from './MermaidDiagram.svelte';
 
@@ -18,6 +18,32 @@ afterEach(async () => {
   vi.useRealTimers();
   target.remove();
   vi.restoreAllMocks();
+});
+
+it('keeps code copy exact, wraps wide blocks, and jumps to duplicate headings by position', async () => {
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const markdown = '# Plan\n\n## Checks\n\n```ts\n<literal>\n```\n\n## Checks\n\n|File|\n|---|\n|A|';
+  instance = mount(MarkdownPreview, { target, props: { markdown, outline: true } });
+  expect(target.querySelector('.md-table-wrap')?.getAttribute('tabindex')).toBe('0');
+  await page.getByRole('button', { name: 'Wrap lines' }).click();
+  expect(getComputedStyle(target.querySelector('pre')!).whiteSpace).toBe('pre-wrap');
+  await page.getByRole('button', { name: 'Copy code' }).click();
+  expect(write).toHaveBeenCalledWith('<literal>');
+  await page.getByText('Jump to section').click();
+  await page.getByRole('button', { name: 'Checks' }).last().click();
+  expect(document.activeElement).toBe(target.querySelectorAll('h2')[1]);
+});
+
+it('steps between mapped screenshots by keyboard, with an unscaled zoom option', async () => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  instance = mount(MarkdownPreview, { target, props: { markdown: '![Before](a) ![After](b)', images } });
+  await page.getByRole('button', { name: 'Enlarge Before' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '100%' }).click();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(dialog.getByRole('img', { name: 'After' })).toHaveAttribute('src', images.get('b')!);
+  await userEvent.keyboard('{ArrowLeft}{Escape}');
+  await expect.element(dialog).not.toBeInTheDocument();
 });
 
 it('renders Mermaid diagrams as SVG with view toggle, zoom controls, copy, and source fallback on syntax error', async () => {
@@ -43,6 +69,12 @@ it('renders Mermaid diagrams as SVG with view toggle, zoom controls, copy, and s
   expect(target.querySelector('.diagram-canvas svg')).not.toBeNull();
   expect(target.querySelector('.diagram-canvas svg')?.textContent).toContain('Owner');
   expect(target.querySelector('.diagram-canvas svg')?.textContent).toContain('Portal');
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  await page.getByRole('button', { name: 'Download SVG' }).click();
+  expect(download.mock.contexts[0]).toMatchObject({ download: 'diagram.svg' });
+  await page.getByRole('button', { name: 'Expand' }).click();
+  await expect.element(page.getByRole('dialog').getByRole('img')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
 
   // Zoom controls adjust scale and reset
   await page.getByRole('button', { name: 'Zoom in' }).click();

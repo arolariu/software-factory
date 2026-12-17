@@ -2,6 +2,7 @@ import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
+import { triggerDownload } from '../../shell/ui/download.js';
 import {
   AGENT_FIELD_MESSAGES,
   AGENTS_GENERATE_API_PATH,
@@ -67,15 +68,7 @@ export async function generateAgent(
 
 /** Triggers a browser download of `text` as a UTF-8 Markdown file named `filename`. */
 export function downloadTextFile(filename: string, text: string): void {
-  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  triggerDownload(filename, 'text/markdown;charset=utf-8', text);
 }
 
 /** Formats a server field error into an actionable plain-English sentence for the owner. */
