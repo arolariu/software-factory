@@ -20,6 +20,7 @@ import {
   DraftIssueFieldRequest,
   DraftIssueRequest,
   IssueClosedResponse,
+  IssueCommentRequest,
   IssueCreatedResponse,
   IssueCreateOptionsQuery,
   IssueCreateOptionsResponse,
@@ -36,6 +37,7 @@ import {
   type DraftIssueDto,
   type DraftIssueFieldDto,
   type IssueClosedDto,
+  type IssueCommentDto,
   type IssueCreatedDto,
   type IssueCreateOptionsDto,
   type IssueCreateOptionsQueryDto,
@@ -96,6 +98,7 @@ export function logDraftFailure(error: unknown): DraftFailureCategory {
 
 /** Domain port backing the `issues` vertical slice HTTP endpoints. */
 export interface IssueRoutesPort {
+  comment?(requester: Requester, id: string, key: string, input: IssueCommentDto): Promise<void>;
   issues(requester: Requester, connectionId: string, query: IssueQueryDto): MaybePromise<IssuesSnapshotDto>;
   issue(
     requester: Requester,
@@ -329,6 +332,15 @@ export function registerIssueRoutes(app: FastifyInstance, options: IssueRoutesOp
     },
   );
 
+  registrar.route('POST', `${ISSUE_DETAIL_ROUTE_PATH}/comments`, {
+    params: ByKeyParams, body: IssueCommentRequest,
+  }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    const port = requireIssues();
+    if (!port.comment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    await port.comment(requester, request.params.id, request.params.key, request.body);
+    return reply.code(204).send();
+  });
   registrar.route(
     'POST',
     ISSUE_CLOSE_ROUTE_PATH,

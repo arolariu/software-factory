@@ -15,6 +15,7 @@ import { checkRepository } from './repository.js';
 import type { createLocalSelections } from './selection.js';
 import { createLocalGitStore, type LocalBinding } from './store.js';
 import { createTracker, initialRecords, readRecord, trackerPaths } from './tracker.js';
+import { localWorkItems } from './work-items.js';
 
 interface ConnectionRow {
   id: string;
@@ -162,7 +163,14 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     });
   }
 
-  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect };
+  function workItems(id: string, requester: Requester) {
+    const connection = resolve(id, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    const binding = requireBinding(id, requester);
+    return localWorkItems(binding, tracker(binding), connection.repoId);
+  }
+
+  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems };
 }
 
 export type LocalGitConnector = ReturnType<typeof createLocalGitConnector>;

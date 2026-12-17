@@ -6,6 +6,8 @@ import SQLite from 'better-sqlite3';
 import { onTestFinished } from 'vitest';
 import { migrate } from '../../../core/persistence/migrations.js';
 import { inspectLocalRepository } from './repository.js';
+import { createLocalGitConnector } from './connector.js';
+import { createLocalSelections } from './selection.js';
 
 export async function localFixture() {
   const base = mkdtempSync(join(tmpdir(), 'factory-repo-'));
@@ -35,4 +37,18 @@ export async function localFixture() {
   const initial = git('rev-parse', 'HEAD');
   const repo = await inspectLocalRepository(root, data);
   return { db, base, root, data, git, initial, repo };
+}
+
+export async function connectedFixture() {
+  const fixture = await localFixture();
+  const { db, data, root, initial } = fixture;
+  const owner = { id: 'owner' };
+  const selections = createLocalSelections(db, data);
+  const connector = createLocalGitConnector(db, selections);
+  const { connectionId } = await connector.connectLocal(owner, {
+    selectionId: await selections.stageLocalSelection(owner.id, root),
+    targetBranch: 'main', expectedTargetSha: initial, expectedArtifactHead: null, requestId: 'connect', confirmed: true,
+  });
+  const binding = connector.requireBinding(connectionId, owner);
+  return { ...fixture, owner, connector, connectionId, binding };
 }

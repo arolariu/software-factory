@@ -21,6 +21,7 @@ import type {
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
 import type { Runtime } from '../../core/copilot/runtime.js';
 import type { ApiFailure } from '../../core/http/problems.js';
+import type { BoundRepositoryAccess } from '../repositories/types.js';
 import type {
   ArtifactEffectStore,
   MetadataSyncService,
@@ -207,7 +208,7 @@ export type CopilotAccountsSnapshot = Static<typeof CopilotAccountsResponse>;
 
 /** Narrow identity and credential port consumed from `slices/identity`. */
 export interface IssueIdentityPort {
-  repositoryContext(connectionId: string, requester: Requester): RepositoryAccess | undefined;
+  repositoryContext(connectionId: string, requester: Requester): BoundRepositoryAccess | undefined;
   readGrant(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
   readTokens(grantId: string, requester: Requester): Promise<{ accessToken: string }>;
   copilotAccounts(requester: Requester): CopilotAccountsSnapshot;

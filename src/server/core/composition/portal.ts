@@ -252,6 +252,7 @@ export function createConfiguredPortal(
     fetcher: request,
     automaticSync,
     listIdentityConnections: listRepositories,
+    localProvider: localGit?.workItems,
     readArtifactBranches: (requester) =>
       new Map(
         artifactBranches.listForUser(requester.id).map((record) => [
@@ -420,7 +421,8 @@ export function createConfiguredPortal(
   const issuesModule = createIssuesModule({
     db,
     fetcher: request,
-    identity,
+    identity: { ...identity, repositoryContext: resolveRepository, readGrant: repositoryAccess },
+    localItems: (id, owner) => localGit?.resolve(id, owner) ? localGit.workItems(id, owner) : undefined,
     repositories: {
       issues: repositories.issues,
       issue: repositories.issue,

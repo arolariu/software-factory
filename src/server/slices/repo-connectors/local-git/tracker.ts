@@ -83,8 +83,19 @@ export async function trackerPaths(repo: GitRoot, head: string): Promise<Map<str
       if (error instanceof TypeError) throw new ApiFailure('LOCAL_GIT_DRIFT');
       throw error;
     }
+
   }
   return paths;
+}
+
+/** Keep the number of concurrent Git processes bounded independently of the size of the tracker. */
+export async function listRecords<S extends TSchema>(repo: GitRoot, head: string, prefix: string, schema: S) {
+  const paths = [...(await trackerPaths(repo, head)).keys()].filter((path) => path.startsWith(prefix));
+  const records: Static<S>[] = [];
+  for (let i = 0; i < paths.length; i += 4) {
+    records.push(...await Promise.all(paths.slice(i, i + 4).map((path) => readRecord(repo, head, path, schema))));
+  }
+  return records;
 }
 
 async function prepareCommit(repo: GitRoot, old: string | null, entries: readonly LocalEntry[], marker: string) {

@@ -16,6 +16,7 @@ import {
 } from '../../core/schemas.js';
 import { ATTACHMENT_MAX_COUNT } from '../artifacts/constants.js';
 import { IdentityPersonSchema } from '../identity/schemas.js';
+import { localIssueLink, localReviewLink } from '../repo-connectors/local-git.js';
 import {
   DRAFT_FIELDS,
   DRAFT_MODES,
@@ -70,14 +71,14 @@ export const IssueRunSchema = strictObject({
 /** Linked pull request descriptor on an issue snapshot row. */
 export const IssueLinkedPrSchema = strictObject({
   key: id,
-  url: urlSchema,
+  url: Type.Union([urlSchema, localReviewLink]),
 });
 
 /** Wire schema for a single work item row in a synced repository snapshot. */
 export const IssueRowSchema = strictObject({
   key: id,
   title: text,
-  url: urlSchema,
+  url: Type.Union([urlSchema, localIssueLink]),
   state: names(...ISSUE_STATES),
   closeReason: Type.Optional(nullable(names(...ISSUE_CLOSE_REASONS))),
   author: nullable(IdentityPersonSchema),
@@ -164,17 +165,26 @@ export const IssueDetailResponse = strictObject({
 /** Request body schema for `POST /api/connections/:id/issues/:key/close`. */
 export const CloseIssueRequest = strictObject({
   confirmed: Type.Literal(true),
+  requestId: Type.Optional(id),
   expectedRevision: Type.Optional(id),
 });
 
 /** Request body schema for `POST /api/connections/:id/issues`. */
 export const CreateIssueRequest = strictObject({
+  requestId: Type.Optional(id),
   title: Type.String({ minLength: 1, maxLength: ISSUE_TITLE_MAX_LENGTH }),
   body: Type.Optional(Type.String({ maxLength: ISSUE_BODY_MAX_LENGTH })),
   labels: Type.Optional(Type.Array(nonempty, { maxItems: ISSUE_CREATE_LABELS_MAX_ITEMS })),
   attachmentBatchId: Type.Optional(id),
   attachmentReceiptIds: Type.Optional(Type.Array(id, { maxItems: ATTACHMENT_MAX_COUNT })),
 });
+
+export const IssueCommentRequest = strictObject({
+  requestId: id,
+  expectedRevision: id,
+  body: Type.String({ minLength: 1, maxLength: ISSUE_BODY_MAX_LENGTH }),
+});
+export type IssueCommentDto = Static<typeof IssueCommentRequest>;
 
 /** Response schema for `GET /api/connections/:id/issue-create-options`. */
 export const IssueCreateOptionsResponse = strictObject({

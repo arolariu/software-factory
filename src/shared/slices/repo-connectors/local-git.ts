@@ -32,3 +32,7 @@ export const LocalConnect = strictObject({
 });
 export const LocalConnectionResult = strictObject({ connectionId: id });
 export type LocalConnectDto = Static<typeof LocalConnect>;
+
+/** Internal record links are generated at read time, never imported from Git. */
+export const localIssueLink = Type.String({ pattern: '^/issues\\?repo=[a-zA-Z0-9_-]{1,128}&issue=[1-9][0-9]{0,15}$' });
+export const localReviewLink = Type.String({ pattern: '^/runs/[a-zA-Z0-9_-]{1,128}$' });

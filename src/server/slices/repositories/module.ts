@@ -102,6 +102,7 @@ export interface RepositoriesModuleOptions {
   };
   readAccessToken(grantId: string, requester: Requester): Promise<string>;
   readonly provider?: RepositoryServiceOptions['provider'] | undefined;
+  readonly localProvider?: ((id: string, requester: Requester) => RepositoryProvider) | undefined;
   readonly artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
   readonly metadata?:
     | Pick<MetadataStore, 'listWorkItemKeysCreatedInFactory' | 'getWorkItem'>
@@ -158,7 +159,10 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
     provider:
       options.provider ??
       (async (connection, requester) => {
-        if (connection.grantId === null) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        if (connection.grantId === null) {
+          if (!options.localProvider) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+          return options.localProvider(connection.id, requester);
+        }
         const accessToken = await options.readAccessToken(connection.grantId, requester);
         return createRepositoryProvider(connection, accessToken, fetcher);
       }),

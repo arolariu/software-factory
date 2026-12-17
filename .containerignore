@@ -27,6 +27,7 @@ src/server/core/**
 src/server/core/composition/**
 !src/server/core/composition/constants.ts
 !src/server/core/composition/management-routes.test.ts
+!src/server/core/composition/local-git.test.ts
 !src/server/core/composition/management-routes.ts
 !src/server/core/composition/management-runtime.test.ts
 !src/server/core/composition/management-runtime.ts
@@ -374,6 +375,8 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/routes.ts
 !src/server/slices/repo-connectors/routes.test.ts
 !src/server/slices/repositories/
+!src/server/slices/repo-connectors/local-git/work-items.ts
+!src/server/slices/repo-connectors/local-git/work-items.test.ts
 src/server/slices/repositories/**
 !src/server/slices/repositories/access-checks.test.ts
 !src/server/slices/repositories/access-checks.ts

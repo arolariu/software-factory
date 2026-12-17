@@ -206,7 +206,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       const guardedFetcher: typeof fetch = async (url, init) => {
         if (init?.method && init.method !== 'GET') {
           const latest = identity.repositoryContext(connectionId, requester);
-          if (!latest || !sameConnection(capturedConnection, latest)) {
+          if (!latest || latest.grantId === null || !sameConnection(capturedConnection, latest)) {
             dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
             throw dispatchGuardError;
           }
