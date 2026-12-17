@@ -12,7 +12,7 @@
     shortcut?: string | null;
   } = $props();
   const uid = $props.id();
-  const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps' };
+  const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps', local_git: 'Classic Git' };
   // A scope the connections don't list, while they're unknown or after it's gone, shows as All repositories.
   const current = $derived(connections?.find((connection) => connection.repoId === scope) ?? null);
   let root: HTMLDivElement;

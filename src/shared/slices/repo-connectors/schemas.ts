@@ -8,6 +8,7 @@ import {
   GITHUB_CLIENT_ID_PATTERN,
   GITHUB_DOTCOM_HOST,
   GITHUB_HOSTNAME_PATTERN,
+  HOSTED_CONNECTOR_KINDS,
 } from './constants.js';
 
 const nonempty = Type.String({ minLength: 1, pattern: '\\S' });
@@ -49,7 +50,7 @@ export const RepositoryUrlInspectionSchema = strictObject({
   scope: nonempty,
   project: nullable(nonempty),
   name: nonempty,
-  candidateKinds: Type.Array(names(...CONNECTOR_KINDS), { minItems: 1, uniqueItems: true }),
+  candidateKinds: Type.Array(names(...HOSTED_CONNECTOR_KINDS), { minItems: 1, uniqueItems: true }),
 });
 
 export type ConnectorKind = (typeof CONNECTOR_KINDS)[number];

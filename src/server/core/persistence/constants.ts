@@ -13,7 +13,7 @@ export const BACKFILL_SANITIZE_BATCH_SIZE = 500;
 /** Fallback event title applied when a backfilled activity row has neither a title nor `sdk_type`. */
 export const DEFAULT_ACTIVITY_EVENT_TITLE = 'Activity event';
 
-/** Ordered list of all required SQLite table names verified by `hasCurrentSchema` at schema `v45`. */
+/** Ordered list of required tables verified by `hasCurrentSchema`. */
 export const REQUIRED_SCHEMA_TABLES = [
   'users', 'identities', 'repositories', 'repo_connections', 'repo_snapshots', 'tasks',
   'portal_sessions', 'oauth_intents', 'delegated_grants', 'connection_access', 'copilot_defaults', 'legacy_portal_claims',
@@ -35,9 +35,10 @@ export const REQUIRED_SCHEMA_TABLES = [
   'run_loadouts', 'run_loadout_items', 'run_loadout_blobs',
   'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants',
   'byoc_leases', 'byoc_questions', 'byoc_tool_audit',
+  'local_git_selections', 'local_git_bindings', 'local_git_operations',
 ] as const;
 
-/** Ordered list of all required SQLite index names verified by `hasCurrentSchema` at schema `v45`. */
+/** Ordered list of required indexes verified by `hasCurrentSchema`. */
 export const REQUIRED_SCHEMA_INDEXES = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
   'one_pending_control_per_task',
@@ -57,4 +58,5 @@ export const REQUIRED_SCHEMA_INDEXES = [
   'plugins_unique_name', 'mcp_servers_by_owner_plugin',
   'default_loadout_plugins_by_plugin',
   'byoc_leases_active_by_runner', 'byoc_leases_by_run', 'byoc_questions_open_by_run', 'byoc_tool_audit_by_run',
+  'local_git_prepared',
 ] as const;

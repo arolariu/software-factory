@@ -1,4 +1,5 @@
-export const CONNECTOR_KINDS = ['github', 'github_enterprise', 'azure_devops'] as const;
+export const HOSTED_CONNECTOR_KINDS = ['github', 'github_enterprise', 'azure_devops'] as const;
+export const CONNECTOR_KINDS = [...HOSTED_CONNECTOR_KINDS, 'local_git'] as const;
 
 export const GITHUB_DOTCOM_HOST = 'github.com';
 export const GITHUB_HOSTNAME_PATTERN =

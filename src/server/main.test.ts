@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseGatewayPort, runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
+import { schemaVersion } from './core/persistence/migrations.js';
 import { createSetupStore } from './slices/settings/setup.js';
 import * as ownerRebind from './slices/settings/owner-rebind.js';
 import { startBackendTelemetry } from './core/telemetry/sdk.js';
@@ -53,7 +54,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(45);
+    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
   } finally {
     db.close();
   }
@@ -70,7 +71,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma('user_version = 45');
+  db.pragma(`user_version = ${schemaVersion}`);
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -396,7 +397,7 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
 
   const backups = readdirSync(join(dataDir, 'backups'));
   expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(/^pre-migration-v12-to-v45-/);
+  expect(backups[0]).toMatch(new RegExp(`^pre-migration-v12-to-v${schemaVersion}-`));
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
   expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);

@@ -147,12 +147,13 @@ const migrations: readonly Migration[] = [
   { version: 43, sql: readMigration('20261214100000-runs-byoc-work-mode.sql') },
   { version: 44, sql: readMigration('20261214100100-capabilities-run-loadouts.sql') },
   { version: 45, sql: readMigration('20261214100200-byoc-leases-questions-audit.sql') },
+  { version: 46, sql: readMigration('20261217210000-repo-connectors-local-git.sql') },
 ];
 
-/** Current SQLite `user_version` schema revision (`45`). */
+/** Current SQLite `user_version` schema revision. */
 export const SCHEMA_VERSION = migrations.length;
 
-/** Backward-compatible camelCase alias for {@link SCHEMA_VERSION} (`45`). */
+/** Backward-compatible camelCase alias for {@link SCHEMA_VERSION}. */
 export const schemaVersion = SCHEMA_VERSION;
 
 /** Returns `true` when `db` is open at {@link SCHEMA_VERSION} and contains all required tables and indexes. */

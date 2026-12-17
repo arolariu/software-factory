@@ -112,6 +112,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261214100000-runs-byoc-work-mode.sql
 !src/server/core/persistence/migrations/20261214100100-capabilities-run-loadouts.sql
 !src/server/core/persistence/migrations/20261214100200-byoc-leases-questions-audit.sql
+!src/server/core/persistence/migrations/20261217210000-repo-connectors-local-git.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -359,6 +360,8 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/git.ts
 !src/server/slices/repo-connectors/local-git/repository.test.ts
 !src/server/slices/repo-connectors/local-git/repository.ts
+!src/server/slices/repo-connectors/local-git/store.test.ts
+!src/server/slices/repo-connectors/local-git/store.ts
 !src/server/slices/repositories/
 src/server/slices/repositories/**
 !src/server/slices/repositories/access-checks.test.ts
