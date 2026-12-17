@@ -206,7 +206,7 @@
     if (entry) untrack(() => void toggleIssue(entry));
   });
 
-  async function runPendingStart(pending: PendingRunStart, traceContext?: Context): Promise<void> {
+  async function runPendingStart(pending: PendingRunStart, traceContext: Context): Promise<void> {
     if (runStartBusy) return;
     const id = pending.connection.id;
     startingConnection = id;
@@ -237,7 +237,7 @@
 
   async function startPendingRun(pending: PendingRunStart) {
     if (runStartBusy || !scopedStarts.includes(pending)) return;
-    await runTracedPendingStart(pending, runPendingStart);
+    await runTracedPendingStart(pending, (next, ctx) => runPendingStart(next, ctx));
   }
 
   async function handleIssueCreated(

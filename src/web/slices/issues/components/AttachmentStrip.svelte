@@ -73,6 +73,10 @@
       attachmentError = check.error;
       return;
     }
+    if (check.resetBatch) {
+      composer.receipts = [];
+      composer.batch = crypto.randomUUID();
+    }
     attachmentError = '';
     const batch = composer.batch;
     composer.connectionId = conn.id;

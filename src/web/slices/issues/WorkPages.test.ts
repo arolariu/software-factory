@@ -1,12 +1,22 @@
+import { trace } from '@opentelemetry/api';
 import { mount, tick, unmount } from 'svelte';
 import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../../shared/api/schemas.js';
+import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../../shared/attachments.js';
 import { shellContext } from '../../shell/context.js';
 import AppShell from '../../shell/AppShell.svelte';
+import {
+  BROWSER_TRACER_NAME,
+  getBrowserTelemetry,
+  initBrowserTelemetry,
+} from '../../shell/telemetry/bootstrap/bootstrap.js';
+import { launchPendingIssueRun } from './api.js';
+import IssueComposerPanel from './components/IssueComposerPanel.svelte';
 import IssuesPage from './IssuesPage.svelte';
+import type { ComposerDraftState } from './types.js';
 import PullRequestsPage from '../pull-requests/PullRequestsPage.svelte';
 import '../../portal.css';
 
@@ -21,6 +31,8 @@ beforeEach(() => {
 afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
+  const activeTelemetry = getBrowserTelemetry();
+  if (activeTelemetry) await activeTelemetry.shutdown();
   vi.unstubAllGlobals();
   target.remove();
 });
@@ -3935,4 +3947,297 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
   await page.getByRole('button', { name: 'Stop local run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
   await vi.waitFor(() => expect(issueListLoads).toBeGreaterThan(loadsBeforeLocalStop));
+});
+
+function reactiveComposerState<T extends object>(initial: T): T {
+  let notify = () => {};
+  const subscribe = createSubscriber((update) => { notify = update; });
+  return new Proxy(initial, {
+    get(obj, key, receiver) { subscribe(); return Reflect.get(obj, key, receiver); },
+    set(obj, key, value, receiver) {
+      const ok = Reflect.set(obj, key, value, receiver);
+      notify();
+      return ok;
+    },
+  });
+}
+
+it('propagates ui.action.run.launch traceparent across await readRunOptions on pending-start retry', async () => {
+  let runOptionsReads = 0;
+  let recordingRetry = false;
+  const retryTraceparents: { url: string; traceparent: string | null }[] = [];
+  const ingestedRecords: BrowserIngestRecord[] = [];
+
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/telemetry/config') {
+      return Response.json({
+        enabled: true,
+        serviceName: 'software-factory-web',
+        serviceVersion: '0.1.0',
+        deploymentEnvironment: 'test',
+        samplingRatio: 1,
+        ingestPath: '/api/telemetry/ingest',
+        flushIntervalMs: 60_000,
+      });
+    }
+    if (url === '/api/telemetry/ingest' && init?.method === 'POST') {
+      const parsed = JSON.parse(String(init.body ?? '{}')) as { records?: BrowserIngestRecord[] };
+      ingestedRecords.push(...(parsed.records ?? []));
+      return new Response(null, { status: 204 });
+    }
+    if (recordingRetry && (url.includes('/run-options') || url === '/api/auth/csrf' || url.endsWith('/runs'))) {
+      retryTraceparents.push({ url, traceparent: new Headers(init?.headers).get('traceparent') });
+    }
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      return Response.json({
+        issue: { ...sampleIssue, key: '99', title: 'Traced retry', run: null, launch: { available: true } },
+        description: { format: 'markdown', content: '' },
+      }, { status: 201 });
+    }
+    if (url.includes('/run-options')) {
+      runOptionsReads += 1;
+      await Promise.resolve();
+      return runOptionsReads === 1
+        ? new Response(null, { status: 503 })
+        : Response.json(runOptions);
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      return Response.json({ runId: 'run-99', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const telemetry = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+  await telemetry.ready;
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Traced retry');
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+    'Work item #99 was created, but its run could not be started. The work item will not be created again.',
+  ));
+
+  recordingRetry = true;
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-99');
+  recordingRetry = false;
+
+  await telemetry.flush();
+  const launchSpans = ingestedRecords.filter(
+    (record): record is Extract<BrowserIngestRecord, { signal: 'trace' }> =>
+      record.signal === 'trace' && record.name === 'ui.action.run.launch',
+  );
+  expect(launchSpans).toHaveLength(1);
+  const expectedTracePattern = new RegExp(`^00-${launchSpans[0]!.traceId}-[0-9a-f]{16}-01$`);
+  expect(retryTraceparents.map((entry) => entry.url)).toEqual([
+    '/api/connections/c1/run-options',
+    '/api/auth/csrf',
+    '/api/connections/c1/runs',
+  ]);
+  for (const entry of retryTraceparents) {
+    expect(entry.traceparent).toMatch(expectedTracePattern);
+  }
+
+  // Also verify implicit context.active() fallback in launchPendingIssueRun across await readRunOptions.
+  const implicitHeaders: (string | null)[] = [];
+  recordingRetry = true;
+  retryTraceparents.length = 0;
+  let directTraceId = '';
+  await trace.getTracer(BROWSER_TRACER_NAME).startActiveSpan('ui.action.direct_parent', async (span) => {
+    directTraceId = span.spanContext().traceId;
+    try {
+      await launchPendingIssueRun(
+        {
+          connection: connections[0]!,
+          issue: { ...sampleIssue, key: '100', run: null, launch: { available: true } },
+          requestId: 'req-direct',
+          launch: undefined,
+          error: '',
+        },
+        new AbortController().signal,
+        () => false,
+      );
+    } finally {
+      span.end();
+    }
+  });
+  implicitHeaders.push(...retryTraceparents.map((entry) => entry.traceparent));
+  expect(implicitHeaders).toHaveLength(3);
+  for (const header of implicitHeaders) {
+    expect(header).toMatch(new RegExp(`^00-${directTraceId}-[0-9a-f]{16}-01$`));
+  }
+});
+
+it('resets stale receipts and rotates batch when selecting files on a new connection', async () => {
+  const conn1 = connections[0]!;
+  const conn2 = { ...conn1, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const staleBatch = '11111111-1111-4111-8111-111111111111' as ReturnType<typeof crypto.randomUUID>;
+  const stalePinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/stale.png`;
+  const freshPinned = `https://github.com/contoso/other/raw/${'b'.repeat(40)}/attachments/fresh.png`;
+  const uploadedPayloads: { url: string; body: Record<string, unknown> }[] = [];
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      uploadedPayloads.push({ url, body });
+      return Response.json({
+        id: 'fresh-receipt',
+        url: freshPinned,
+        previewUrl: '/api/connections/c2/attachments/fresh-receipt/preview',
+        mimeType: 'image/png',
+        sizeBytes: 68,
+        displayName: 'fresh.png',
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const composer = reactiveComposerState<ComposerDraftState>({
+    creating: true,
+    targetConnectionId: conn2.id,
+    prompt: '',
+    title: 'Fresh connection upload',
+    body: '',
+    labels: [],
+    receipts: [{
+      id: 'stale-receipt',
+      url: stalePinned,
+      previewUrl: '/api/connections/c1/attachments/stale-receipt/preview',
+      mimeType: 'image/png',
+      sizeBytes: 68,
+      displayName: 'stale.png',
+    }],
+    recoveries: [],
+    uploadsPending: 0,
+    batch: staleBatch,
+    connectionId: conn1.id,
+    createBusy: false,
+    createError: '',
+  });
+
+  const key2 = JSON.stringify(['issue', conn2.repoId, conn2.id]);
+  instance = mount(IssueComposerPanel, {
+    target,
+    context: shellContext({}),
+    props: {
+      uid: 'reset-batch-test',
+      composer,
+      githubTargets: [conn1, conn2],
+      selectedCreateConn: conn2,
+      editingKey: key2,
+      composerKey: key2,
+      unsafeToLeave: false,
+      runStartBusy: false,
+      hasScopedStarts: false,
+      signedOut: false,
+      lifetime: new AbortController().signal,
+      onDiscard: () => {},
+      onIssueCreated: async () => {},
+    },
+  });
+
+  const bytes = Uint8Array.from(
+    atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+    (c) => c.charCodeAt(0),
+  );
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'fresh.png', { type: 'image/png' }));
+  const picker = target.querySelector('input[type=file]') as HTMLInputElement;
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+
+  await vi.waitFor(() => expect(uploadedPayloads).toHaveLength(1));
+  expect(uploadedPayloads[0]!.url).toBe('/api/connections/c2/attachments');
+  expect(uploadedPayloads[0]!.body['batchId']).not.toBe(staleBatch);
+  expect(composer.batch).toBe(uploadedPayloads[0]!.body['batchId']);
+  await vi.waitFor(() => expect(composer.receipts.map((r) => r.id)).toEqual(['fresh-receipt']));
+  expect(composer.connectionId).toBe('c2');
+});
+
+it('blocks createWorkItem when referencedReceipts belong to a different connection', async () => {
+  const conn1 = connections[0]!;
+  const conn2 = { ...conn1, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
+  let issueCreatePosts = 0;
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issueCreatePosts += 1;
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: '' } }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  let sawCreateBusy = false;
+  let notify = () => {};
+  const subscribe = createSubscriber((update) => { notify = update; });
+  const rawComposer: ComposerDraftState = {
+    creating: true,
+    targetConnectionId: conn2.id,
+    prompt: '',
+    title: 'Cross-connection publish attempt',
+    body: `Screenshot from c1: ![screenshot](${pinned})`,
+    labels: [],
+    receipts: [{
+      id: 'c1-receipt',
+      url: pinned,
+      previewUrl: '/api/connections/c1/attachments/c1-receipt/preview',
+      mimeType: 'image/png',
+      sizeBytes: 68,
+      displayName: 'screen.png',
+    }],
+    recoveries: [],
+    uploadsPending: 0,
+    batch: '22222222-2222-4222-8222-222222222222',
+    connectionId: conn1.id,
+    createBusy: false,
+    createError: '',
+  };
+  const composer = new Proxy(rawComposer, {
+    get(obj, key, receiver) { subscribe(); return Reflect.get(obj, key, receiver); },
+    set(obj, key, value, receiver) {
+      if (key === 'createBusy' && value === true) sawCreateBusy = true;
+      const ok = Reflect.set(obj, key, value, receiver);
+      notify();
+      return ok;
+    },
+  });
+
+  const key2 = JSON.stringify(['issue', conn2.repoId, conn2.id]);
+  instance = mount(IssueComposerPanel, {
+    target,
+    context: shellContext({}),
+    props: {
+      uid: 'cross-conn-guard-test',
+      composer,
+      githubTargets: [conn1, conn2],
+      selectedCreateConn: conn2,
+      editingKey: key2,
+      composerKey: key2,
+      unsafeToLeave: false,
+      runStartBusy: false,
+      hasScopedStarts: false,
+      signedOut: false,
+      lifetime: new AbortController().signal,
+      onDiscard: () => {},
+      onIssueCreated: async () => {},
+    },
+  });
+
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'Return to the original repository or remove its screenshots before publishing.',
+  );
+  expect(sawCreateBusy).toBe(false);
+  expect(issueCreatePosts).toBe(0);
 });

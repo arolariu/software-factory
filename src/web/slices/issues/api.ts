@@ -1,4 +1,4 @@
-import type { Context } from '@opentelemetry/api';
+import { context, type Context } from '@opentelemetry/api';
 import type { ApiDto } from '../../../shared/api/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import {
@@ -300,8 +300,9 @@ export async function launchPendingIssueRun(
   isCancelled: () => boolean,
   traceContext?: Context,
 ): Promise<{ runId: string; attempted: PendingRunStart } | null> {
+  const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
-  const options = pending.launch ? undefined : await readRunOptions(id, null, signal, traceContext);
+  const options = pending.launch ? undefined : await readRunOptions(id, null, signal, parentCtx);
   const launch: RunLaunchInput | undefined =
     pending.launch ?? (options && defaultRunLaunch(options));
   if (!launch) throw new Error('Run options unavailable');
@@ -311,7 +312,7 @@ export async function launchPendingIssueRun(
     id,
     { startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch },
     signal,
-    traceContext,
+    parentCtx,
   );
   if (isCancelled()) return null;
   return { runId: confirmedRunId(receipt), attempted };
@@ -320,7 +321,7 @@ export async function launchPendingIssueRun(
 /** Wraps `runPendingStart` inside `ui.action.run.launch` telemetry, swallowing handled UI errors. */
 export async function runTracedPendingStart(
   pending: PendingRunStart,
-  execute: (pending: PendingRunStart) => Promise<void>,
+  execute: (pending: PendingRunStart, traceContext: Context) => Promise<void>,
 ): Promise<void> {
   try {
     await trackAction(
@@ -330,7 +331,7 @@ export async function runTracedPendingStart(
         'connection.id': pending.connection.id,
         ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
       },
-      () => execute(pending),
+      (ctx) => execute(pending, ctx),
     );
   } catch {
     // pendingRun.error is already set by runPendingStart.

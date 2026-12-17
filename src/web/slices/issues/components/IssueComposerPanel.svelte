@@ -261,6 +261,10 @@
   async function createWorkItem(launch: RunLaunchInput | undefined, shouldStart: boolean): Promise<void> {
     if (submitDisabled || hasScopedStarts || !selectedCreateConn) return;
     const conn = selectedCreateConn;
+    if (referencedReceipts.length && composer.connectionId !== conn.id) {
+      attachmentError = 'Return to the original repository or remove its screenshots before publishing.';
+      return;
+    }
     const title = composer.title.trim();
     composer.createBusy = true; composer.createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
