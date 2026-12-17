@@ -879,6 +879,7 @@ describe('scanArchitectureViolations', () => {
     };
 
     const requiredNonSrcTestInputs = [
+      '.containerignore',
       'scripts/desktop-targets.json',
       'scripts/package-desktop-sidecar.sh',
       'AGENTS.md',
