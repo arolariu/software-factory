@@ -6,7 +6,7 @@ import {
   type RecordedCloudOutcomeDto,
 } from '../../../shared/slices/tasks/schemas.js';
 import { bearerHeaders } from '../../core/provider/http.js';
-import { isGitHubName } from '../identity/github-hosts.js';
+import { isGitHubName } from '../identity/module.js';
 import { verifiedCloudSessionUrl } from './cloud-session-link.js';
 import { CLOUD_STATUS_TIMEOUT_MS, GITHUB_AGENTS_API_VERSION } from './constants.js';
 

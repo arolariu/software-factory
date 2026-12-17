@@ -6,6 +6,7 @@ import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas
 import AppShell from '../../shell/AppShell.svelte';
 import { shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
+import { checkDeviceFlowAction } from './api.js';
 import SettingsPage from './SettingsPage.svelte';
 import '../../portal.css';
 
@@ -1542,4 +1543,66 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
   await expect.element(page.getByRole('tab', { name: 'Agentic Runs' })).toHaveAttribute('aria-selected', 'true');
   await openTab('Managed Runtimes');
   await expect.element(page.getByRole('tab', { name: 'Managed Runtimes' })).toHaveAttribute('aria-selected', 'true');
+});
+
+it('updates flowState to ready before complete rejects and preserves repo URL, phase, and phaseWidth across device flows', async () => {
+  await page.viewport(1080, 720);
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path === '/api/authorization/flows' && init?.method === 'POST') {
+      return json({ flowId: 'flow-conflict', browserInstructions: { userCode: 'WXYZ-9876' } });
+    }
+    if (path === '/api/authorization/flows/flow-conflict') {
+      return json({ state: 'ready' });
+    }
+    if (path === '/api/authorization/flows/flow-conflict/complete' && init?.method === 'POST') {
+      return Response.json(
+        { type: 'about:blank', title: 'Conflict', status: 409, code: 'CONNECTION_ACCOUNT_CONFLICT', requestId: 'req-1' },
+        { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+      );
+    }
+    if (path === '/api/authorization/flows/flow-conflict/cancel' && init?.method === 'POST') {
+      return noContent();
+    }
+    if (path === '/api/authorization/flows/flow-pending') {
+      return json({ state: 'pending' });
+    }
+    return base(url, init);
+  });
+
+  expect(await checkDeviceFlowAction('flow-pending', new AbortController().signal, async () => {})).toBe('pending');
+
+  mountSetup();
+  await expect.element(page.getByRole('tab', { name: 'Connections' })).toHaveAttribute('aria-selected', 'true');
+
+  // Select Reviewer phase and resize Phase index width in Agentic Runs.
+  await openTab('Agentic Runs');
+  await openTab('Reviewer');
+  await expect.element(page.getByRole('tab', { name: 'Reviewer' })).toHaveAttribute('aria-selected', 'true');
+  const divider = page.getByRole('separator', { name: 'Phase index width' });
+  const initialWidth = Number(divider.element().getAttribute('aria-valuenow'));
+  divider.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  await vi.waitFor(() => expect(Number(divider.element().getAttribute('aria-valuenow'))).toBeGreaterThan(initialWidth));
+  const resizedWidth = divider.element().getAttribute('aria-valuenow')!;
+
+  // Type a repository URL in Connections and start a device flow (unmounting tab panels).
+  await openTab('Connections');
+  await page.getByLabelText('GitHub repository URL').fill('https://github.com/arolariu/preserved-repo');
+  await page.getByRole('button', { name: 'Connect repository' }).click();
+  await expect.element(page.getByText('WXYZ-9876')).toBeVisible();
+  await expect.element(page.getByText('Authorization: pending')).toBeVisible();
+
+  // Check approval: GET resolves ready, POST /complete rejects with 409; flowState must reflect ready.
+  await page.getByRole('button', { name: 'Check approval' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
+  await expect.element(page.getByText('Authorization: ready')).toBeVisible();
+
+  // Cancel the flow: Connections and Agentic Runs remount with typed repo, selected phase, and phaseWidth intact.
+  await page.getByRole('button', { name: 'Cancel authorization' }).click();
+  await expect.element(page.getByLabelText('GitHub repository URL')).toHaveValue('https://github.com/arolariu/preserved-repo');
+  await openTab('Agentic Runs');
+  await expect.element(page.getByRole('tab', { name: 'Reviewer' })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByRole('separator', { name: 'Phase index width' })).toHaveAttribute('aria-valuenow', resizedWidth);
 });

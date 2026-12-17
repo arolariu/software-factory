@@ -23,6 +23,8 @@
     busy,
     runDefaultsStatus,
     runDefaultsDirty,
+    phase = $bindable(),
+    phaseWidth = $bindable(),
     runWorkMode = $bindable(),
     plannerModel = $bindable(),
     implementerModel = $bindable(),
@@ -41,6 +43,8 @@
     busy: boolean;
     runDefaultsStatus: 'hidden' | 'failed' | 'ready';
     runDefaultsDirty: boolean;
+    phase: PhaseTab;
+    phaseWidth: number;
     runWorkMode: string;
     plannerModel: string;
     implementerModel: string;
@@ -54,8 +58,6 @@
     onLoadoutsSummary: (summary: LoadoutsSummary | null | undefined) => void;
   } = $props();
 
-  let phase = $state<PhaseTab>('planner');
-  let phaseWidth = $state(DEFAULT_PHASE_PANE_WIDTH_PX);
   const split = $derived(width >= SETTINGS_SPLIT_MIN_WIDTH_PX);
   const runModelsNote = $derived(RUN_MODELS_HELP[runModelsState]);
   const phaseModels = $derived({

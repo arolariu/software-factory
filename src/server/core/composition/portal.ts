@@ -9,11 +9,15 @@ import {
   createArtifactsModule,
   createArtifactVisualUploader,
 } from '../../slices/artifacts/module.js';
-import { createCopilotCatalog, type CatalogInspection } from '../../slices/identity/copilot-catalog.js';
-import { openCredentialVault, type CredentialVault } from '../../slices/identity/credentials.js';
-import { parseIdentityConfig } from '../../slices/identity/github-hosts.js';
-import { createIdentity } from '../../slices/identity/module.js';
-import { createOAuthTransport } from '../../slices/identity/oauth.js';
+import {
+  createCopilotCatalog,
+  createIdentity,
+  createOAuthTransport,
+  openCredentialVault,
+  parseIdentityConfig,
+  type CatalogInspection,
+  type CredentialVault,
+} from '../../slices/identity/module.js';
 import { createInsightsModule } from '../../slices/insights/module.js';
 import {
   createIssuesModule,
@@ -30,15 +34,19 @@ import {
   type RepositoryAccess,
   type RepositoryAutoSyncPolicy,
 } from '../../slices/repositories/module.js';
-import { createGitHubPort } from '../../slices/runs/github/github-port.js';
-import { appendVisualEvidenceBonus } from '../../slices/runs/instructions/visual-evidence-policy.js';
-import { createRuns, type RunsOptions } from '../../slices/runs/module.js';
+import {
+  appendVisualEvidenceBonus,
+  createGitHubPort,
+  createRuns,
+  type RunsOptions,
+} from '../../slices/runs/module.js';
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import { createTasksModule } from '../../slices/tasks/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import {
   CREDENTIAL_VAULT_FILENAME,
+  DEFAULT_GITHUB_API_ORIGIN,
   INVALID_CREDENTIAL_KEY_MESSAGE,
   INVALID_IDENTITY_CONFIG_MESSAGE,
   REPOSITORY_CURSORS_HMAC_DOMAIN,
@@ -497,7 +505,7 @@ export function createConfiguredPortal(
       const { connection, token } = resolved;
       const origin =
         connection.target.host === 'github.com'
-          ? 'https://api.github.com'
+          ? DEFAULT_GITHUB_API_ORIGIN
           : `https://api.${connection.target.host}`;
       const rest = createGitHubRest({ token, fetcher: request, origin });
       const github = createGitHubPort({

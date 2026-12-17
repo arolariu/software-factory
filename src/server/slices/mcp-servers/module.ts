@@ -2,6 +2,7 @@ import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import type { ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
+import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import {
   createGuardedTransport,
   ListingFailure,
@@ -81,6 +82,8 @@ export interface McpServersModuleOptions {
   readonly clock?: (() => number) | undefined;
   /** Optional UUID generator override. */
   readonly newId?: (() => string) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 /** Public cross-slice domain module surface produced by {@link createMcpServersModule}. */
@@ -98,6 +101,7 @@ export function createMcpServersModule(options: McpServersModuleOptions): McpSer
     assertOwner: options.assertOwner,
     clock: options.clock,
     newId: options.newId,
+    audit: options.audit,
   });
   if (options.release !== undefined) {
     servers.seedBuiltIn(options.release);

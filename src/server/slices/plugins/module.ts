@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import {
   createPluginStore,
   type PluginMcpServerPort,
@@ -44,6 +45,8 @@ export interface PluginsModuleOptions {
   readonly clock?: (() => number) | undefined;
   /** Optional UUID generator override. */
   readonly newId?: (() => string) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 /** Public cross-slice domain module surface produced by {@link createPluginsModule}. */
@@ -57,6 +60,7 @@ export function createPluginsModule(options: PluginsModuleOptions): PluginsModul
     assertOwner: options.assertOwner,
     clock: options.clock,
     newId: options.newId,
+    audit: options.audit,
   });
   return { plugins };
 }

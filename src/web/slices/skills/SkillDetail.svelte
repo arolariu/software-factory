@@ -11,7 +11,7 @@
   import SkillFileBrowser from './components/SkillFileBrowser.svelte';
   import SkillInfographicPanel from './components/SkillInfographicPanel.svelte';
   import SkillVersionDiff from './components/SkillVersionDiff.svelte';
-  import { SKILL_DETAIL_LAYERS, SKILLS_API_PATH } from './constants.js';
+  import { DEFAULT_SKILL_TREE_WIDTH_PX, SKILL_DETAIL_LAYERS, SKILLS_API_PATH } from './constants.js';
   import { analyzeSkillMarkdown, summarizeBundle, type SkillDraft } from './infographic.js';
   import SkillEditor from './SkillEditor.svelte';
 
@@ -40,6 +40,10 @@
   const layerOrder = $derived((Object.keys(SKILL_DETAIL_LAYERS) as Layer[]).filter((key) => key !== 'edit' || detail?.skill.origin === 'owner'));
   let inspectedFile = $state<string>('SKILL.md');
   let opened = $state(['SKILL.md']);
+  let treeWidth = $state(DEFAULT_SKILL_TREE_WIDTH_PX);
+  let flat = $state(false);
+  let wrap = $state(true);
+  let larger = $state(false);
   let focused = $state(false);
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
@@ -414,7 +418,8 @@
           <SkillInfographicPanel mode="inspection" {uid} versionNumber={version.version} isDraft={Boolean(activeDraft)} {workingFiles} />
         {:else if activeLayer === 'files'}
           <SkillFileBrowser {uid} {skill} {version} {workingFiles} {working} originals={activeDraft?.originals ?? version.files}
-            {inspectedFile} {openFiles} bind:focused {busy} onOpenFile={openFile} onUpdateFile={updateFile} />
+            {inspectedFile} {openFiles} bind:treeWidth bind:flat bind:wrap bind:larger bind:focused {busy}
+            onOpenFile={openFile} onUpdateFile={updateFile} />
         {:else}
           <SkillFileBrowser mode="raw" {uid} {version} {workingFiles} skillMdBytes={bundle.skillMdBytes} {rawSkillMd} onOpenFile={openFile} />
         {/if}

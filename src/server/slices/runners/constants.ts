@@ -1,5 +1,17 @@
-import { DEFAULT_ACCOUNT_SESSION_LIMIT, MAX_PAIRING_TICKET_LENGTH } from '../../../shared/slices/runners/constants.js';
+import {
+  DEFAULT_ACCOUNT_SESSION_LIMIT,
+  MAX_AUDIT_ERROR_CODE_LENGTH,
+  MAX_AUDIT_SERVER_ID_LENGTH,
+  MAX_AUDIT_TOOL_NAME_LENGTH,
+  MAX_PAIRING_TICKET_LENGTH,
+} from '../../../shared/slices/runners/constants.js';
 import { localSessionEventKinds, type LocalFailureCategory } from '../runs/types.js';
+
+export {
+  MAX_AUDIT_ERROR_CODE_LENGTH,
+  MAX_AUDIT_SERVER_ID_LENGTH,
+  MAX_AUDIT_TOOL_NAME_LENGTH,
+};
 
 /** Prefix prepended to base64url-encoded BYOC pairing tickets. */
 export const PAIRING_TICKET_PREFIX = 'sf-pair-1.';
@@ -110,15 +122,6 @@ export const VALID_BYOC_ERROR_CATEGORIES: ReadonlySet<string> = new Set<LocalFai
   'interrupted',
   'unknown',
 ]);
-
-/** Maximum character length stored for `server_id` in `byoc_tool_audit`. */
-export const MAX_AUDIT_SERVER_ID_LENGTH = 128;
-
-/** Maximum character length stored for `tool_name` in `byoc_tool_audit`. */
-export const MAX_AUDIT_TOOL_NAME_LENGTH = 256;
-
-/** Maximum character length stored for `error_code` in `byoc_tool_audit`. */
-export const MAX_AUDIT_ERROR_CODE_LENGTH = 80;
 
 /** Maximum link frame payload size (`1 MiB`) bridged over `factory-gateway` stdio. */
 export const MAX_LINK_FRAME_BYTES = 1 << 20;

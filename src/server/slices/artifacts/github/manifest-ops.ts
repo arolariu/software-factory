@@ -10,6 +10,7 @@ import {
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,
 } from '../../../../shared/slices/artifacts/branch-metadata.js';
+import { MAX_DRIFT_VALIDATION_ERROR_LENGTH } from '../../../../shared/slices/artifacts/constants.js';
 import {
   ARTIFACT_MANIFEST_PATH,
   assertArtifactPath,
@@ -465,7 +466,7 @@ export async function inspectAllJobsAt(
         entry,
         bytes,
         valid: false,
-        validationError: check.reason.slice(0, 1000),
+        validationError: check.reason.slice(0, MAX_DRIFT_VALIDATION_ERROR_LENGTH),
       });
     }
   }
@@ -485,7 +486,7 @@ export async function inspectAllJobsAt(
     }
     if (target && target.valid && !referencedPathExists) {
       target.valid = false;
-      target.validationError = integrity.reason.slice(0, 1000);
+      target.validationError = integrity.reason.slice(0, MAX_DRIFT_VALIDATION_ERROR_LENGTH);
     }
   }
 

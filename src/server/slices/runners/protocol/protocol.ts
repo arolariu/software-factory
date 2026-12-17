@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   createSdkEventNormalizer,
   type SdkEventNormalizer,
-} from '../../runs/activity/normalize.js';
-import type { ActivityIngestPort } from '../../runs/activity/types.js';
+} from '../../runs/module.js';
+import type { ActivityIngestPort } from '../../runs/types.js';
 import {
   HEARTBEAT_INTERVAL_SECS,
   MAX_BLOB_CHUNK_BYTES,

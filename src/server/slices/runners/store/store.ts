@@ -1,6 +1,8 @@
 import type SQLite from 'better-sqlite3';
-import type { CredentialVault } from '../../identity/credentials.js';
-import { createRunnerCopilotGrantStore } from '../../identity/runner-grants.js';
+import {
+  createRunnerCopilotGrantStore,
+  type CredentialVault,
+} from '../../identity/module.js';
 import type {
   ByocSettingsRecord,
   ClaimPairingResult,

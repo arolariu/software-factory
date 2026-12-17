@@ -1,15 +1,15 @@
-import type {
-  ToolAuditEntry,
-  ToolAuditOutcome,
-  ToolAuditSink,
-  ToolCallOutcome,
+import {
+  MAX_AUDIT_ERROR_CODE_LENGTH,
+  MAX_AUDIT_SERVER_ID_LENGTH,
+  MAX_AUDIT_TOOL_NAME_LENGTH,
+  type ToolAuditEntry,
+  type ToolAuditOutcome,
+  type ToolAuditSink,
+  type ToolCallOutcome,
 } from '../runners/types.js';
 import {
   AUDIT_CONTROL_CHARS_PATTERN,
   DEFAULT_SANITIZED_ERROR_MAX_LENGTH,
-  MAX_AUDIT_ERROR_CODE_LENGTH,
-  MAX_AUDIT_SERVER_ID_LENGTH,
-  MAX_AUDIT_TOOL_NAME_LENGTH,
   SECRET_REDACTED_TOKEN,
 } from './constants.js';
 

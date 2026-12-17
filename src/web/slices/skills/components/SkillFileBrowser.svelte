@@ -7,6 +7,7 @@
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import FileTree from '../../../shell/ui/FileTree.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
+  import { DEFAULT_SKILL_TREE_WIDTH_PX } from '../constants.js';
   import {
     bundleLinks,
     formatBytes,
@@ -15,7 +16,15 @@
   } from '../infographic.js';
   import { asLf, skillMdText } from '../SkillEditor.svelte';
 
-  type Props =
+  type DisplayStateProps = {
+    treeWidth?: number;
+    flat?: boolean;
+    wrap?: boolean;
+    larger?: boolean;
+    focused?: boolean;
+  };
+
+  type Props = DisplayStateProps & (
     | {
         mode?: 'files';
         uid: string;
@@ -26,7 +35,6 @@
         originals: SkillFile[];
         inspectedFile: string;
         openFiles: string[];
-        focused?: boolean;
         busy: boolean;
         onOpenFile: (path: string) => void;
         onUpdateFile: (file: SkillFile) => void;
@@ -36,7 +44,6 @@
         uid: string;
         version: SkillVersionFiles;
         workingFiles: SkillFile[];
-        focused?: boolean;
         onOpenFile: (path: string) => void;
       }
     | {
@@ -46,17 +53,20 @@
         workingFiles: SkillFile[];
         skillMdBytes: number;
         rawSkillMd: string;
-        focused?: boolean;
         onOpenFile: (path: string) => void;
-      };
+      }
+  );
 
-  let { focused = $bindable(false), ...props }: Props = $props();
+  let {
+    treeWidth = $bindable(DEFAULT_SKILL_TREE_WIDTH_PX),
+    flat = $bindable(false),
+    wrap = $bindable(true),
+    larger = $bindable(false),
+    focused = $bindable(false),
+    ...props
+  }: Props = $props();
 
-  let treeWidth = $state(183);
   let explorerWidth = $state(0);
-  let flat = $state(false);
-  let wrap = $state(true);
-  let larger = $state(false);
 
   const selectedFileObj = $derived(
     props.mode === undefined || props.mode === 'files'
@@ -130,7 +140,7 @@
           label="Bundle tree width"
           min={148}
           max={explorerWidth - 248}
-          initial={183}
+          initial={DEFAULT_SKILL_TREE_WIDTH_PX}
           value={treeWidth}
           onResize={(n) => { treeWidth = n; }}
         />

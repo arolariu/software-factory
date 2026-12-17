@@ -1,9 +1,9 @@
+import { redactSecrets } from '../../core/security/activity-redact.js';
 import {
   escapeJsonUntrusted,
   fenceUntrusted,
-  isSafeRepoRelativePath,
-} from '../runs/instructions/primitives.js';
-import { redactSecrets } from '../runs/runtimes/factory-managed/redact.js';
+} from '../../core/security/text-neutralizer.js';
+import { isSafeRepoRelativePath } from '../runs/module.js';
 import {
   BUILTIN_TOOL_CALL_ID_TTL_MS,
   MAX_FINDINGS_PER_RUN,

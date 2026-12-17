@@ -288,12 +288,14 @@ export const checkDeviceFlowAction = (
   flowId: string,
   signal: AbortSignal,
   onReady: (ctx: Context) => Promise<void>,
+  onState?: (state: FlowStatus['state']) => void,
 ) =>
   trackAction(
     'ui.action.auth.device_flow_complete',
     { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'flow.id': flowId },
     async (ctx) => {
       const { state } = await fetchDeviceFlowStatus(flowId, signal, ctx);
+      onState?.(state);
       if (state === 'ready') {
         await completeDeviceAuthorizationFlow(flowId, signal, ctx);
         await onReady(ctx);

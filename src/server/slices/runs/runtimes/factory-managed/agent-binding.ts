@@ -28,6 +28,7 @@ export interface ResolvedPhaseAgent {
   rulesDir: string;
 }
 
+/** Copilot SDK `session.create` configuration binding a factory-managed turn to its bundled phase agent and skills. */
 export interface PhaseSessionAgentConfig {
   enableConfigDiscovery: false;
   enableSkills: true;

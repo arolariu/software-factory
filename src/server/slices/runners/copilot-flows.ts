@@ -5,9 +5,12 @@ import type { FlowStart, FlowStatus } from '../../../shared/slices/runners/schem
 import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation, domainSyncOperation, recordAuthFlow } from '../../core/telemetry/domain.js';
 import { logEvent } from '../../core/telemetry/logger.js';
-import type { Tokens } from '../identity/credentials.js';
-import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
-import { sessionHash, type SetupStore } from '../settings/setup.js';
+import {
+  githubDeviceApproval,
+  type createGitHubDeviceFlow,
+  type Tokens,
+} from '../identity/module.js';
+import { sessionHash, type SetupStore } from '../settings/module.js';
 import {
   GITHUB_TOKEN_ENDPOINT,
   ROTATION_TIMEOUT_MS,

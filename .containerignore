@@ -632,6 +632,8 @@ src/server/slices/runs/store/**
 !src/server/slices/runs/store/telemetry-costs-queries.ts
 !src/server/slices/settings/
 src/server/slices/settings/**
+!src/server/slices/settings/audit-store.test.ts
+!src/server/slices/settings/audit-store.ts
 !src/server/slices/settings/authorization.test.ts
 !src/server/slices/settings/authorization.ts
 !src/server/slices/settings/constants.ts

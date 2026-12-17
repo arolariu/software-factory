@@ -11,7 +11,7 @@ import {
 } from '../../../../shared/slices/artifacts/manifest.js';
 import { observeMetadataOutbox } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
-import type { FactoryInstanceStore } from '../../settings/instance.js';
+import type { FactoryInstanceStore } from '../../settings/module.js';
 import {
   DEFAULT_ACTIVE_BRANCH_POLL_MS,
   DEFAULT_IDLE_BRANCH_POLL_MS,

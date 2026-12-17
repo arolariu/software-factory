@@ -1,6 +1,9 @@
 /** Fallback origin passed to session/CSRF guards when `buildApp` runs without a configured portal. */
 export const UNCONFIGURED_PORTAL_ORIGIN = 'https://unconfigured.invalid';
 
+/** Canonical REST API base URL for `github.com` repository connections. */
+export const DEFAULT_GITHUB_API_ORIGIN = 'https://api.github.com';
+
 /** HMAC-SHA256 domain-separation label deriving the repository pagination cursor signing key from the vault key. */
 export const REPOSITORY_CURSORS_HMAC_DOMAIN = 'software-factory/repository-cursors/v1';
 

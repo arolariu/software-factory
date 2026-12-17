@@ -158,21 +158,45 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('forbids server/slices/<A> from importing server/slices/<B>/{store,routes} internals while allowing module, type-only store ports, tests, and standalone entrypoints', () => {
+  it('handles nested ${...} template literals containing apostrophes, braces, and escapes before an illegal import', () => {
     const root = makeTempRoot();
     writeTree(root, {
-      'src/server/slices/beta/store.ts': 'export interface BetaStore { readonly ok: boolean }\nexport const createBetaStore = () => ({ ok: true });\n',
+      'src/server/slices/runs/module.ts': 'export const createRuns = () => ({});\n',
+      'src/server/core/http/nested-template.ts': [
+        'const label = `outer \\` $literal ${{ ok: true, msg: `inner didn\'t fail` }.msg} end`;',
+        "import { createRuns } from '../../slices/runs/module.js';",
+        'export const ref = [label, createRuns];',
+      ].join('\n'),
+      'src/server/core/http/unterminated-template.ts': 'export const raw = `unterminated',
+    });
+
+    const violations = scanArchitectureViolations({ rootDir: root });
+    expect(violations).toEqual([
+      expect.objectContaining({
+        rule: 'no-core-or-shell-to-slices-import',
+        file: 'src/server/core/http/nested-template.ts',
+        importSpecifier: '../../slices/runs/module.js',
+      }),
+    ]);
+  });
+
+  it('forbids server/slices/<A> from importing server/slices/<B> outside <B>/module.js and <B>/types.js while allowing tests and standalone entrypoints', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/server/slices/beta/types.ts': 'export interface BetaStore { readonly ok: boolean }\n',
+      'src/server/slices/beta/store.ts': "import type { BetaStore } from './types.js';\nexport const createBetaStore = (): BetaStore => ({ ok: true });\n",
       'src/server/slices/beta/store/queries.ts': 'export const selectBeta = () => [];\n',
-      'src/server/slices/beta/branch-store.ts': 'export const createBranchStore = () => ({});\n',
+      'src/server/slices/beta/helper.ts': 'export const formatBeta = () => "beta";\n',
       'src/server/slices/beta/routes.ts': 'export const registerBetaRoutes = () => {};\n',
       'src/server/slices/beta/module.ts': "import { createBetaStore } from './store.js';\nexport const beta = createBetaStore;\n",
       'src/server/slices/alpha/bad-store.ts': "import { createBetaStore } from '../beta/store.js';\nexport const x = createBetaStore;\n",
+      'src/server/slices/alpha/bad-type-store.ts': "import type { BetaStore } from '../beta/store.js';\nexport type T = BetaStore;\n",
       'src/server/slices/alpha/bad-nested-store.ts': "import { selectBeta } from '../beta/store/queries.js';\nexport const x = selectBeta;\n",
-      'src/server/slices/alpha/bad-named-store.ts': "import { createBranchStore } from '../beta/branch-store.js';\nexport const x = createBranchStore;\n",
+      'src/server/slices/alpha/bad-helper.ts': "import { formatBeta } from '../beta/helper.js';\nexport const x = formatBeta;\n",
       'src/server/slices/alpha/bad-routes.ts': "import '../beta/routes.js';\n",
       'src/server/slices/alpha/good-module.ts': [
         "import { beta } from '../beta/module.js';",
-        "import { type BetaStore } from '../beta/store.js';",
+        "import { type BetaStore } from '../beta/types.js';",
         'export type Port = BetaStore;',
         'export const m = beta;',
       ].join('\n'),
@@ -185,10 +209,11 @@ describe('scanArchitectureViolations', () => {
 
     const violations = scanArchitectureViolations({ rootDir: root });
     expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
-      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-named-store.ts' },
+      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-helper.ts' },
       { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-nested-store.ts' },
       { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-routes.ts' },
       { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-store.ts' },
+      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-type-store.ts' },
     ]);
   });
 
@@ -236,12 +261,16 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/routes.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/settings/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/settings/schemas.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/audit-store.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/module.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/routes.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/settings/desktop-sidecar.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/settings/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/settings/SettingsPage.svelte'))).toBe(true);
+    expect(
+      readFileSync(resolve(repoRoot, 'src/web/slices/settings/SettingsPage.svelte'), 'utf8').split(/\r?\n/).length,
+    ).toBeLessThan(500);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/overview/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/overview/OverviewPage.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/information/constants.ts'))).toBe(true);
@@ -737,5 +766,46 @@ describe('scanArchitectureViolations', () => {
 
       expect([...allowedSet].sort()).toEqual([...expectedSet].sort());
     }
+  });
+
+  it('ensures every relative Markdown link targeting src/... in live repository docs resolves on disk', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    const collectMarkdownFiles = (dir: string, out: string[] = []): string[] => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) collectMarkdownFiles(full, out);
+        else if (entry.isFile() && entry.name.endsWith('.md')) out.push(full);
+      }
+      return out;
+    };
+
+    const topLevelDocs = ['AGENTS.md', 'GLOSSARY.md', 'CONTRIBUTING.md', 'PRODUCT.md', 'README.md'].map((name) =>
+      resolve(repoRoot, name),
+    );
+    const docsRootFiles = readdirSync(resolve(repoRoot, 'docs'), { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+      .map((entry) => resolve(repoRoot, 'docs', entry.name));
+    const architectureDocs = collectMarkdownFiles(resolve(repoRoot, 'docs/architecture'));
+
+    const brokenLinks: string[] = [];
+    const linkPattern = /\[[^\]]+\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g;
+
+    for (const mdPath of [...topLevelDocs, ...docsRootFiles, ...architectureDocs]) {
+      const content = readFileSync(mdPath, 'utf8');
+      for (const match of content.matchAll(linkPattern)) {
+        const href = match[1]!;
+        if (/^(?:https?:|mailto:)/i.test(href)) continue;
+        const targetAbs = resolve(dirname(mdPath), href);
+        const relTarget = targetAbs
+          .slice(repoRoot.length + 1)
+          .replaceAll('\\', '/');
+        if ((relTarget === 'src' || relTarget.startsWith('src/')) && !existsSync(targetAbs)) {
+          const relDoc = mdPath.slice(repoRoot.length + 1).replaceAll('\\', '/');
+          brokenLinks.push(`${relDoc} -> ${href} (${relTarget})`);
+        }
+      }
+    }
+
+    expect(brokenLinks).toEqual([]);
   });
 });

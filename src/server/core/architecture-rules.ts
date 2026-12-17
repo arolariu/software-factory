@@ -126,8 +126,35 @@ function consumeRegexLiteral(scriptText: string, start: number): number | null {
 
 function maskCommentsAndStrings(scriptText: string): { masked: string; strings: readonly string[] } {
   const strings: string[] = [];
+  const templateBraceDepths: number[] = [];
+  let braceDepth = 0;
   let out = '';
   let idx = 0;
+
+  function consumeTemplateSpan(start: number): void {
+    let pos = start;
+    while (pos < scriptText.length) {
+      const ch = scriptText[pos]!;
+      if (ch === '\\') {
+        pos += 2;
+        continue;
+      }
+      if (ch === '`') {
+        out += ' __TPL__ ';
+        idx = pos + 1;
+        return;
+      }
+      if (ch === '$' && scriptText[pos + 1] === '{') {
+        out += ' __TPL__ (';
+        templateBraceDepths.push(braceDepth);
+        idx = pos + 2;
+        return;
+      }
+      pos += 1;
+    }
+    out += ' __TPL__ ';
+    idx = scriptText.length;
+  }
 
   while (idx < scriptText.length) {
     const ch = scriptText[idx]!;
@@ -158,12 +185,25 @@ function maskCommentsAndStrings(scriptText: string): { masked: string; strings: 
       continue;
     }
     if (ch === '`') {
-      let end = idx + 1;
-      while (end < scriptText.length && scriptText[end] !== '`') {
-        end += scriptText[end] === '\\' ? 2 : 1;
+      consumeTemplateSpan(idx + 1);
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      out += ch;
+      idx += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (templateBraceDepths.length > 0 && braceDepth === templateBraceDepths.at(-1)) {
+        templateBraceDepths.pop();
+        out += ')';
+        consumeTemplateSpan(idx + 1);
+        continue;
       }
-      out += ' __TPL__ ';
-      idx = end < scriptText.length ? end + 1 : end;
+      if (braceDepth > 0) braceDepth -= 1;
+      out += ch;
+      idx += 1;
       continue;
     }
     if (ch === '/' && canStartRegexLiteral(out)) {
@@ -235,20 +275,8 @@ function collectFiles(dir: string, files: Set<string>): void {
   }
 }
 
-function stripModuleExtension(subpath: string): string {
-  return subpath.replace(/\.(?:[cm]?[jt]sx?|svelte)$/, '');
-}
-
-function isRoutesInternal(subpath: string): boolean {
-  const normalized = stripModuleExtension(subpath);
-  const base = normalized.split('/').at(-1)!;
-  return normalized === 'routes' || normalized.startsWith('routes/') || base.endsWith('-routes') || base.endsWith('-route');
-}
-
-function isStoreInternal(subpath: string): boolean {
-  const normalized = stripModuleExtension(subpath);
-  const base = normalized.split('/').at(-1)!;
-  return normalized === 'store' || normalized.startsWith('store/') || base.endsWith('-store');
+function isAllowedCrossSliceTarget(subpath: string): boolean {
+  return subpath === 'module.js' || subpath === 'types.js';
 }
 
 function isStandaloneSliceEntrypoint(sliceName: string, subpath: string): boolean {
@@ -271,8 +299,8 @@ function isAllowedCoreOrShellImporter(tierPath: string, fileName: string): boole
  * 1. Non-test, non-SQL implementation files must not exceed `maxImplementationLines` (excluding `src/web/portal.css`).
  * 2. Pass-through `index.ts` barrel files are forbidden.
  * 3. `src/web/**` (excluding `*.e2e.test.ts`) must never import `src/server/**`.
- * 4. `core/` and `shell/` (excluding `server/core/composition/**` and `web/shell/AppShell.*`) must never import `slices/`.
- * 5. `server/slices/<A>/**` (excluding tests and standalone CLI/proof/trial entrypoints) must never import `server/slices/<B>/{store,routes}` internals.
+ * 4. `core/` and `shell/` (excluding `server/core/composition/**`, `web/shell/AppShell.*`, and `web/shell/** -> import type ... from shared/slices/**`) must never import `slices/`.
+ * 5. `server/slices/<A>/**` (excluding tests and standalone CLI/proof/trial entrypoints) importing from `server/slices/<B>/**` may only target `<B>/module.js` or `<B>/types.js`.
  */
 export function scanArchitectureViolations(options: ScanArchitectureOptions): ArchitectureViolation[] {
   const absRoot = resolve(options.rootDir);
@@ -394,13 +422,13 @@ export function scanArchitectureViolations(options: ScanArchitectureOptions): Ar
           if (
             sourceSlice !== targetSlice &&
             !isStandaloneSliceEntrypoint(sourceSlice, sourceSubpath) &&
-            (isRoutesInternal(targetSubpath) || (!imp.typeOnly && isStoreInternal(targetSubpath)))
+            !isAllowedCrossSliceTarget(targetSubpath)
           ) {
             violations.push({
               rule: 'no-cross-slice-internal-import',
               file: displayPath,
               importSpecifier: imp.specifier,
-              message: `Server slice "${sourceSlice}" ("${displayPath}") must not import sibling slice "${targetSlice}" internal "${imp.specifier}".`,
+              message: `Server slice "${sourceSlice}" ("${displayPath}") must only import sibling slice "${targetSlice}" via "${targetSlice}/module.js" or "${targetSlice}/types.js" (found "${imp.specifier}").`,
             });
           }
         }

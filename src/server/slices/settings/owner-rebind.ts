@@ -5,10 +5,15 @@ import type SQLite from 'better-sqlite3';
 import { lockDataDirectory } from '../../core/persistence/instance-lock.js';
 import { hasCurrentSchema } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
-import { createGitHubDeviceFlow, githubDeviceApproval } from '../identity/device-flow.js';
-import { createRegistry, type Registration } from '../identity/github-hosts.js';
-import { createIdentitySessionPort, type IdentitySessionPort } from '../identity/module.js';
-import { createOAuthTransport } from '../identity/oauth.js';
+import {
+  createGitHubDeviceFlow,
+  createIdentitySessionPort,
+  createOAuthTransport,
+  createRegistry,
+  githubDeviceApproval,
+  type IdentitySessionPort,
+  type Registration,
+} from '../identity/module.js';
 import {
   CANDIDATE_GITHUB_CLIENT_ID_PATTERN,
   DEVICE_SLOW_DOWN_BACKOFF_MS,

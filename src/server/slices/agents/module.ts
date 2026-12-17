@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { builtInAgents, type BuiltInAgent } from './builtins.js';
 import { createAgentGenerator, type AgentGenerator, type AgentGeneratorOptions } from './generation.js';
 import { createAgentGitMirror, type AgentGitMirror } from './git-mirror.js';
@@ -50,6 +51,8 @@ export interface AgentsModuleOptions {
   readonly clock?: (() => number) | undefined;
   /** Optional UUID generator override. */
   readonly newId?: (() => string) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
   /** Optional Copilot token resolver enabling AI `.agent.md` proposal generation. */
   readonly generation?: AgentGeneratorOptions | undefined;
 }
@@ -71,6 +74,7 @@ export function createAgentsModule(options: AgentsModuleOptions): AgentsModule {
     clock: options.clock,
     newId: options.newId,
     git,
+    audit: options.audit,
   });
   if (options.release !== undefined) {
     agents.seedBuiltIns(options.builtIns ?? builtInAgents, options.release);

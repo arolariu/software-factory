@@ -17,15 +17,19 @@ const fake = vi.hoisted(() => ({
   fetcher: undefined as typeof fetch | undefined,
   catalog: undefined as unknown,
 }));
-vi.mock('../../slices/runs/module.js', () => ({
-  createRuns: (opts: { fetcher: typeof fetch; catalog?: unknown }) => {
-    fake.fetcher = opts.fetcher;
-    fake.catalog = opts.catalog;
-    return {
-      port: {}, hydrateCosts: fake.hydrate, recoverInterrupted: fake.recover, runNext: fake.runNext, close: fake.close,
-    };
-  },
-}));
+vi.mock('../../slices/runs/module.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../slices/runs/module.js')>();
+  return {
+    ...actual,
+    createRuns: (opts: { fetcher: typeof fetch; catalog?: unknown }) => {
+      fake.fetcher = opts.fetcher;
+      fake.catalog = opts.catalog;
+      return {
+        port: {}, hydrateCosts: fake.hydrate, recoverInterrupted: fake.recover, runNext: fake.runNext, close: fake.close,
+      };
+    },
+  };
+});
 
 it('serves readiness while startup hydration is waiting, and starts only one pass', async () => {
   const pending = Promise.withResolvers<void>();

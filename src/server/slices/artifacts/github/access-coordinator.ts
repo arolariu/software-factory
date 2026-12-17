@@ -5,7 +5,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { domainScope } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
-import { isGitHubName } from '../../identity/github-hosts.js';
+import { isGitHubName } from '../../identity/module.js';
 import type { ArtifactBranchRecord, ArtifactRepositoryAccess } from '../types.js';
 import {
   GITHUB_ARTIFACT_HOST_PATTERN,

@@ -24,8 +24,9 @@ import type {
   CreateAgent,
 } from '../../../shared/slices/agents/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { recordAudit, runCapabilityOp } from '../../core/security/customization-audit.js';
+import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { logEvent } from '../../core/telemetry/logger.js';
+import { createCustomizationAuditSink } from '../settings/module.js';
 import { builtInAgents, type BuiltInAgent } from './builtins.js';
 import { DEFAULT_AGENT_PAGE_LIMIT, MAX_AGENT_PAGE_LIMIT } from './constants.js';
 import type { AgentGitMirror } from './git-mirror.js';
@@ -93,6 +94,8 @@ export interface AgentStoreDeps {
   readonly newId?: (() => string) | undefined;
   /** Optional local Git mirror committing `.agent.md` changes to `software-factory/agents`. */
   readonly git?: AgentGitMirror | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 const sortKeyExpr = `(CASE a.origin WHEN 'builtin' THEN '0' ELSE '1' END || '-' ||
@@ -139,6 +142,7 @@ function parse(agentMd: string): ParsedAgent {
 /** Creates the SQLite-backed store managing built-in and owner-authored `.agent.md` definitions. */
 export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
   const { assertOwner, clock = Date.now, newId = randomUUID, git } = deps;
+  const audit = deps.audit ?? createCustomizationAuditSink(db);
   const branch = git?.branch ?? AGENT_GIT_BRANCH;
   const byId = db.prepare<[string], AgentRecord & { sort_key: string }>(`${latest} WHERE a.id = ?`);
   const byName = db.prepare<[string], AgentRecord & { sort_key: string }>(`${latest} WHERE lower(a.name) = lower(?)`);
@@ -279,7 +283,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
       ...gitMeta,
       at,
     });
-    recordAudit(db, { actor: requester.id, action, objectType: 'agent', objectId: id, version: 1 }, at);
+    audit({ actor: requester.id, action, objectType: 'agent', objectId: id, version: 1 }, at);
     return { detail: detailOf(find(id)), version: 1, created: true };
   }
 
@@ -360,8 +364,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
                 ...gitMeta,
                 at,
               });
-              recordAudit(
-                db,
+              audit(
                 {
                   actor: requester.id,
                   action: 'AGENT_VERSION_ADDED',
@@ -419,8 +422,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
             const agent = editable(id);
             git?.deleteFile(agent.git_path, `Delete agent ${agent.name}`);
             deleteAgent.run(id);
-            recordAudit(
-              db,
+            audit(
               { actor: requester.id, action: 'AGENT_DELETED', objectType: 'agent', objectId: id },
               clock(),
             );
@@ -480,8 +482,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
             gitCommitSha: commitSha,
             at,
           });
-          recordAudit(
-            db,
+          audit(
             {
               actor: 'release',
               action: 'BUILT_IN_SEEDED',

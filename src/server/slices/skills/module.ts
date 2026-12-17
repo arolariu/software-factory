@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
 import { createSkillGenerator, type SkillGenerator, type SkillGeneratorOptions } from './generation.js';
 import { createSkillStore, type SkillStore } from './store.js';
@@ -53,6 +54,8 @@ export interface SkillsModuleOptions {
   readonly clock?: (() => number) | undefined;
   /** Optional UUID generator override. */
   readonly newId?: (() => string) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
   /** Optional Copilot token resolver enabling AI `SKILL.md` proposal generation. */
   readonly generation?: SkillGeneratorOptions | undefined;
 }
@@ -69,6 +72,7 @@ export function createSkillsModule(options: SkillsModuleOptions): SkillsModule {
     assertOwner: options.assertOwner,
     clock: options.clock,
     newId: options.newId,
+    audit: options.audit,
   });
   if (options.release !== undefined) {
     skills.seedBuiltIns(options.builtIns ?? builtInSkills, options.release);

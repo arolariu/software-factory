@@ -1,4 +1,5 @@
 import type SQLite from 'better-sqlite3';
+import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import {
   createLoadoutStore,
   type LoadoutPluginsPort,
@@ -50,6 +51,8 @@ export interface LoadoutsModuleOptions {
   readonly servers: LoadoutServersPort;
   /** Optional clock override (ms). */
   readonly clock?: (() => number) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 /** Public cross-slice domain module surface produced by {@link createLoadoutsModule}. */
@@ -67,7 +70,7 @@ export function createLoadoutsModule(options: LoadoutsModuleOptions): LoadoutsMo
     options.skills,
     options.servers,
     options.plugins,
-    { clock: options.clock },
+    { clock: options.clock, audit: options.audit },
   );
   const runLoadouts = createRunLoadoutStore(options.db, {
     skills: options.skills,

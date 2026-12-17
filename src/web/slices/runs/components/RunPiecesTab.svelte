@@ -1,6 +1,7 @@
 <script lang="ts">
   import { pieceStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
+  import { MAX_PIECE_REVIEW_ROUNDS } from '../constants.js';
   import type { RunDetail } from '../control-room-client.js';
   import { pieceChecksText, pieceCreditsText, type Piece } from '../model.js';
 
@@ -64,9 +65,9 @@
               <td class:failed-text={checks.failed} class="nowrap">{checks.text}</td>
               <td class="nowrap">
                 {#if piece.review}
-                  {`${piece.review.verdict === 'approve' ? 'Approved' : 'Changes'} · r${Math.max(1, piece.round)}/2`}
+                  {`${piece.review.verdict === 'approve' ? 'Approved' : 'Changes'} · r${Math.max(1, piece.round)}/${MAX_PIECE_REVIEW_ROUNDS}`}
                 {:else if piece.round > 0}
-                  {`Round ${piece.round} of 2`}
+                  {`Round ${piece.round} of ${MAX_PIECE_REVIEW_ROUNDS}`}
                 {:else}
                   <span class="muted">—</span>
                 {/if}

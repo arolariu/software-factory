@@ -26,18 +26,21 @@
   import RuntimesSettingsTab from './components/RuntimesSettingsTab.svelte';
   import SetupClaimPanel from './components/SetupClaimPanel.svelte';
   import {
-    ARTIFACT_POLL_INTERVAL_MS, COMPUTE_BADGES, MANAGEMENT_TELEMETRY_COMPONENT,
+    ARTIFACT_POLL_INTERVAL_MS, COMPUTE_BADGES, DEFAULT_PHASE_PANE_WIDTH_PX, MANAGEMENT_TELEMETRY_COMPONENT,
     MAX_ARTIFACT_POLL_ATTEMPTS, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
   } from './constants.js';
   import type {
     ArtifactBranchAction, CatalogModel, CopilotCatalogInspection, DeviceApprovalFlow,
-    RunDefaults, RunModelsState, RuntimeTab, StatusBadge,
+    PhaseTab, RunDefaults, RunModelsState, RuntimeTab, StatusBadge,
   } from './types.js';
 
   const shell = useShell();
   const { initialHash = location.hash, onSignOut }: { initialHash?: string; onSignOut: () => Promise<void> } = $props();
 
   let activeTab = $state<SettingsTab>('connections');
+  let repo = $state('');
+  let phase = $state<PhaseTab>('planner');
+  let phaseWidth = $state(DEFAULT_PHASE_PANE_WIDTH_PX);
   let runtime = $state<RuntimeTab>('github');
   let width = $state(0);
   let loadoutsSummary = $state<LoadoutsSummary | null>();
@@ -311,10 +314,10 @@
   };
 
   const check = (current: DeviceApprovalFlow) => void perform(async () => {
-    flowState = await checkDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => {
+    await checkDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => {
       flow = undefined; postConnectPoll = true; artifactPollAttempts = 0;
       await load(ctx); shell.refreshSession?.();
-    });
+    }, (next) => { flowState = next; });
   });
 
   const cancel = (current: DeviceApprovalFlow) => void perform(() =>
@@ -395,15 +398,15 @@
 
       <div class="ledger">
         <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
-          {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy}
+          {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy} bind:repo
           onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
           onStartFlow={start} onDisconnectConnection={disconnectConnection} onRunArtifactBranchAction={runArtifactBranchAction}
           onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
           onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}
-          {runDefaultsDirty} bind:runWorkMode bind:plannerModel bind:implementerModel bind:reviewerModel bind:mergerModel
-          {stagedModelNote} {runModels} {runModelsState} {loadoutsSummary} onSaveRunDefaults={saveRunDefaults}
-          onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
+          {runDefaultsDirty} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
+          bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState} {loadoutsSummary}
+          onSaveRunDefaults={saveRunDefaults} onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
         <RuntimesSettingsTab active={activeTab === 'runtimes'} bind:runtime bind:teamRunsMode bind:visualEvidenceEnabled
           bind:factoryManagedMaxConcurrent bind:deviceLabel {busy} {runnersData} {relaySettings} {loadoutsSummary}
           onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)}

@@ -22,14 +22,14 @@ import {
   type RuntimeFactory,
 } from '../../../core/copilot/runtime.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { sha256Hex } from '../../../core/security/digest.js';
-import { logEvent } from '../../../core/telemetry/logger.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
-import { fenceUntrusted, neutralizeGitHubText } from '../../runs/instructions/shared-instructions.js';
+import { sha256Hex } from '../../../core/security/digest.js';
+import { fenceUntrusted, neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
+import { logEvent } from '../../../core/telemetry/logger.js';
 import {
   selectRepositoryDocumentation,
   type RepositoryDocumentationEntry,
-} from '../../repositories/documentation/selection.js';
+} from '../../repositories/module.js';
 import { readCopilotUsage } from '../../tasks/module.js';
 import {
   DEFAULT_EXECUTION_TIMEOUT_MS,

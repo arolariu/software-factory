@@ -5,12 +5,14 @@ import {
   type JobRunExternalRef,
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { logEvent } from '../../../core/telemetry/logger.js';
-import { isCopilotLogin } from '../../runs/evidence.js';
-import { createAgentTasks } from '../../runs/github/agent-tasks.js';
-import { createGitHubPort } from '../../runs/github/github-port.js';
 import { createGitHubRest, lookup } from '../../../core/provider/github-rest.js';
-import { neutralizeGitHubText } from '../../runs/instructions/shared-instructions.js';
+import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
+import { logEvent } from '../../../core/telemetry/logger.js';
+import {
+  createAgentTasks,
+  createGitHubPort,
+  isCopilotLogin,
+} from '../../runs/module.js';
 import type { AgentTask, PullInfo } from '../../runs/types.js';
 import {
   AGENT_TASKS_API_VERSION,

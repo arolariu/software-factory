@@ -1,13 +1,13 @@
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
+import { redactSecrets } from '../../core/security/activity-redact.js';
 import {
   domainSyncOperation,
   recordSessionFinished,
   recordSessionStarted,
 } from '../../core/telemetry/domain.js';
-import { redactSecrets } from '../runs/runtimes/factory-managed/redact.js';
-import type { LocalSessionEventKind } from '../runs/types.js';
 import type { McpGateway } from '../mcp-gateway/module.js';
+import type { LocalSessionEventKind } from '../runs/types.js';
 import {
   CONSOLE_TRUNCATION_SUFFIX,
   MAX_CONSOLE_PAYLOAD_BYTES,

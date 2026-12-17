@@ -51,3 +51,12 @@ export const RUNNER_COPILOT_GRANT_STATES = ['active', 'needs_reauth', 'revoked']
 
 /** Runtime readiness states reported by the `factory-gateway` child supervisor. */
 export const GATEWAY_STATES = ['ready', 'starting', 'unavailable'] as const;
+
+/** Maximum character length stored for `server_id` in `byoc_tool_audit`. */
+export const MAX_AUDIT_SERVER_ID_LENGTH = 128;
+
+/** Maximum character length stored for `tool_name` in `byoc_tool_audit`. */
+export const MAX_AUDIT_TOOL_NAME_LENGTH = 256;
+
+/** Maximum character length stored for `error_code` in `byoc_tool_audit`. */
+export const MAX_AUDIT_ERROR_CODE_LENGTH = 80;

@@ -1,8 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import { ApiFailure } from '../../../core/http/problems.js';
-import type { CredentialVault, Tokens } from '../../identity/credentials.js';
-import { createRunnerCopilotGrantStore } from '../../identity/runner-grants.js';
+import {
+  createRunnerCopilotGrantStore,
+  type CredentialVault,
+  type Tokens,
+} from '../../identity/module.js';
 import {
   COPILOT_FLOW_BINDING_PREFIX,
   DEFAULT_BYOC_SETTINGS_VALUES,

@@ -1,12 +1,3 @@
-/** Maximum character length stored for `serverId` in MCP tool audit entries. */
-export const MAX_AUDIT_SERVER_ID_LENGTH = 128;
-
-/** Maximum character length stored for `toolName` in MCP tool audit entries. */
-export const MAX_AUDIT_TOOL_NAME_LENGTH = 256;
-
-/** Maximum character length stored for `errorCode` in MCP tool audit entries. */
-export const MAX_AUDIT_ERROR_CODE_LENGTH = 80;
-
 /** Default maximum character length for sanitized upstream MCP error messages. */
 export const DEFAULT_SANITIZED_ERROR_MAX_LENGTH = 512;
 

@@ -12,11 +12,11 @@ import type {
   MetadataStore,
   MetadataSyncService,
 } from '../artifacts/module.js';
-import { createFactoryInstanceStore, type FactoryInstanceStore } from '../settings/instance.js';
-import type { TeamRunSettings } from '../settings/types.js';
+import { createFactoryInstanceStore, type FactoryInstanceStore, type TeamRunSettings } from '../settings/module.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
 import { createActivityEventBus, type ActivityEventBus } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
+import { createSdkEventNormalizer, type RawSdkEvent, type SdkEventNormalizer } from './activity/normalize.js';
 import { createRunsByocBridge, type RunsByocBridge, type RunsByocDeps } from './byoc-bridge.js';
 import { createRunCapabilities, type CatalogModel } from './capabilities.js';
 import {
@@ -26,7 +26,15 @@ import {
 } from './commands/commands.js';
 import { RUN_REQUEST_KEY_DOMAIN } from './constants.js';
 import { createRunEngine } from './engine/engine.js';
+import { isCopilotLogin } from './evidence.js';
+import { createAgentTasks } from './github/agent-tasks.js';
+import { createGitHubPort } from './github/github-port.js';
 import { hydrateCosts } from './hydrate-costs.js';
+import { isSafeRepoRelativePath } from './instructions/primitives.js';
+import {
+  appendVisualEvidenceBonus,
+  classifyFrontendWorkItem,
+} from './instructions/visual-evidence-policy.js';
 import { createRunPullReads } from './pull-reads.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
@@ -45,10 +53,25 @@ import {
 import { createRunBranchSync } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
 import { createRunEffects } from './store/run-effects.js';
-import { createRunStore } from './store/store.js';
+import { createRunStore, rescheduleVisualEvidenceHeldRuns } from './store/store.js';
 import type { InsightsSourcePort, RunRecord, RunSyncMode } from './types.js';
+import { durableUsage } from './usage.js';
 
-export type { RunsByocBridge, RunsByocDeps };
+export {
+  appendVisualEvidenceBonus,
+  classifyFrontendWorkItem,
+  createAgentTasks,
+  createGitHubPort,
+  createSdkEventNormalizer,
+  durableUsage,
+  isCopilotLogin,
+  isSafeRepoRelativePath,
+  rescheduleVisualEvidenceHeldRuns,
+  type RawSdkEvent,
+  type RunsByocBridge,
+  type RunsByocDeps,
+  type SdkEventNormalizer,
+};
 
 /** Runtime configuration options passed to {@link createRuns}. */
 export interface RunsOptions {

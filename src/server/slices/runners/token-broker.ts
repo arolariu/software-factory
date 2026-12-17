@@ -1,6 +1,5 @@
 import { domainOperation } from '../../core/telemetry/domain.js';
-import type { Tokens } from '../identity/credentials.js';
-import type { ActiveRunnerGrant } from '../identity/runner-grants.js';
+import type { ActiveRunnerGrant, Tokens } from '../identity/module.js';
 import {
   COPILOT_REFRESH_THRESHOLD_MS,
   DEFAULT_TOKEN_TTL_SECS,

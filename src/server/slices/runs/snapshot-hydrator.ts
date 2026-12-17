@@ -8,7 +8,8 @@ import {
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { MetadataSyncService } from '../artifacts/module.js';
-import type { FactoryInstanceStore } from '../settings/instance.js';
+import type { RepositoryAccess } from '../repositories/types.js';
+import type { FactoryInstanceStore } from '../settings/module.js';
 import type { RunConnection } from './capabilities.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
 import type { RunEffects } from './store/run-effects.js';
@@ -20,7 +21,6 @@ import type {
   HydrateRunResult,
   RunStore,
 } from './store/store.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
 import type { ActivityIngestPort } from './activity/types.js';
 import { neutralizeGitHubText } from './instructions/shared-instructions.js';
 import { verifiedSessionUrl } from './session-url.js';

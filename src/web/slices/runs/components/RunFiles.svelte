@@ -3,6 +3,7 @@
   import { problemCode } from '../../../shell/http/client.js';
   import FileTree from '../../../shell/ui/FileTree.svelte';
   import { readRunPullFile } from '../api.js';
+  import { RUN_FILES_LINES_PER_PAGE } from '../constants.js';
   import type { LivePull } from '../model.js';
 
   const { runId, pull, selectedPath, onSelect, onRevisionChanged }: {
@@ -27,7 +28,7 @@
   let page = $state(0);
   const content = $derived(diff ? evidence?.diff : evidence?.source);
   const lines = $derived(content?.state === 'text' && content.text ? content.text.split('\n') : []);
-  const perPage = 500;
+  const perPage = RUN_FILES_LINES_PER_PAGE;
 
   $effect(() => {
     void retry;

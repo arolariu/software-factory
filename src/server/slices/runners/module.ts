@@ -10,11 +10,14 @@ import type {
   ArtifactBranchStore,
   ArtifactGitHubService,
 } from '../artifacts/module.js';
-import type { CredentialVault, Tokens } from '../identity/credentials.js';
-import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
+import type {
+  createGitHubDeviceFlow,
+  CredentialVault,
+  Tokens,
+} from '../identity/module.js';
 import type { RunLoadoutStore } from '../loadouts/module.js';
 import type { McpGateway } from '../mcp-gateway/module.js';
-import type { SetupStore } from '../settings/setup.js';
+import type { SetupStore } from '../settings/module.js';
 import {
   DEFAULT_ARTIFACT_RETRY_INTERVAL_MS, DEFAULT_CLOSE_DELAY_MS, DEFAULT_COPILOT_POLL_INTERVAL_MS,
   DEFAULT_INSTANCE_NAME, DEFAULT_PAIRING_SWEEP_INTERVAL_MS, DEFAULT_SCHEDULER_INTERVAL_MS,

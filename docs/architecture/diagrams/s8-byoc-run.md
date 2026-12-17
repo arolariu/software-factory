@@ -7,8 +7,8 @@ sequenceDiagram
   autonumber
   actor Owner
   participant Portal
-  participant Engine as Run engine &amp; runs/byoc
-  participant Byoc as BYOC module<br/>leases, scheduler, token broker, mcp-gateway
+  participant Engine as Run engine &amp; runs/runtimes/byoc
+  participant Byoc as Runners &amp; MCP gateway<br/>slices/runners, slices/mcp-gateway
   participant Runner as Runner<br/>factory-runner
   participant Session as Session container<br/>copilot-cli 1.0.117
   participant Platform as GitHub API &amp; Git
@@ -42,7 +42,7 @@ sequenceDiagram
     Runner->>Session: Checkout branch, run implementer container with pinned /loadout/plugin &amp; MCP shim
     opt Agent calls remote HTTPS MCP tool
       Session->>Runner: &lt;server&gt;__&lt;tool&gt;
-      Runner->>Byoc: tool.call -&gt; src/server/mcp-gateway/ (schema-hash check, vault secrets)
+      Runner->>Byoc: tool.call -&gt; src/server/slices/mcp-gateway/ (schema-hash check, vault secrets)
       Byoc-->>Runner: Tool result (metadata logged to byoc_tool_audit)
       Runner-->>Session: Tool result
     end

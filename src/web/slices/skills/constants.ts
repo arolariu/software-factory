@@ -10,6 +10,9 @@ export const MAX_GENERATED_SKILL_MD_CHARS = 262_144;
 /** Chunk size in bytes used when converting `Uint8Array` buffers into base64 strings. */
 export const BASE64_ENCODE_CHUNK_BYTES = 0x8000;
 
+/** Default initial width (px) of the resizable bundle file tree column in `SkillDetail`. */
+export const DEFAULT_SKILL_TREE_WIDTH_PX = 183;
+
 /** OS and version-control directory/file names stripped from browser folder uploads before reading. */
 export const SKILL_PICKER_CLUTTER_NAMES = [
   '.git',

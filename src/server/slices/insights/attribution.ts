@@ -24,7 +24,7 @@ import {
   type SessionUsage,
   type WorkMode,
 } from '../runs/types.js';
-import { durableUsage } from '../runs/usage.js';
+import { durableUsage } from '../runs/module.js';
 import {
   MAX_INSIGHTS_RUN_POINTS,
   MAX_INSIGHTS_TOP_RUNS,

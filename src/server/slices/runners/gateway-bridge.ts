@@ -3,7 +3,7 @@ import type { GatewayStatusDto, LinkPath } from '../../../shared/slices/runners/
 import { sha256Hex } from '../../core/security/digest.js';
 import { domainSyncOperation } from '../../core/telemetry/domain.js';
 import { logEvent } from '../../core/telemetry/logger.js';
-import type { Tokens } from '../identity/credentials.js';
+import type { Tokens } from '../identity/types.js';
 import type { RunLoadoutStore } from '../loadouts/module.js';
 import type { McpGateway } from '../mcp-gateway/module.js';
 import {

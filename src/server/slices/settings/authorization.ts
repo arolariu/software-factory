@@ -5,15 +5,17 @@ import { GITHUB_DEVICE_VERIFICATION_URL } from '../../../shared/slices/settings/
 import type { FlowStatus } from '../../../shared/slices/settings/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { logEvent } from '../../core/telemetry/logger.js';
-import type { CredentialVault, Tokens } from '../identity/credentials.js';
-import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
-import type { Registry } from '../identity/github-hosts.js';
 import {
+  purposeOf,
   RepositoryAuthorizationDenied,
+  type createGitHubDeviceFlow,
   type createOAuthTransport,
+  type CredentialVault,
+  type Intent,
+  type Registry,
+  type Tokens,
   type VerifiedAuthorization,
-} from '../identity/oauth.js';
-import { purposeOf, type Intent } from '../identity/records.js';
+} from '../identity/module.js';
 import {
   ADMISSION_WINDOW_MS,
   DEVICE_FLOW_SWEEP_BATCH_LIMIT,

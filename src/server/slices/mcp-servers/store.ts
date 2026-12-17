@@ -7,8 +7,9 @@ import type {
   McpServerSaved, McpServerVersion, SecretStatus, ToolListing,
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { recordAudit, runCapabilityOp } from '../../core/security/customization-audit.js';
+import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { logEvent } from '../../core/telemetry/logger.js';
+import { createCustomizationAuditSink } from '../settings/module.js';
 import { builtInServer } from './builtins.js';
 import {
   DEFAULT_MCP_SERVER_PAGE_LIMIT, MAX_LISTED_TOOLS, MAX_MCP_SERVER_PAGE_LIMIT,
@@ -65,6 +66,8 @@ export interface McpServerStoreDeps {
   readonly clock?: (() => number) | undefined;
   /** Optional UUID generator override. */
   readonly newId?: (() => string) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 /** Resolved `(serverId, version)` endpoint, header map, and vault secret readiness for the Factory MCP gateway. */
@@ -181,6 +184,7 @@ function listedTools(tools: readonly ListedToolInput[]): ToolDefinition[] {
  */
 export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, deps: McpServerStoreDeps) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
+  const audit = deps.audit ?? createCustomizationAuditSink(db);
   const all = db.prepare<[], ServerRecord>(`${latest} ORDER BY s.name`);
   const byId = db.prepare<[string], ServerRecord>(`${latest} WHERE s.id = ?`);
   const byName = db.prepare<[string], ServerRecord>(`${latest} WHERE lower(s.name) = lower(?)`);
@@ -334,7 +338,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       if ((server.archived_at !== null) !== archive) {
         const at = clock();
         setArchivedAt.run(archive ? at : null, id);
-        recordAudit(db, { actor: requester.id, action, objectType: 'mcp_server', objectId: id }, at);
+        audit({ actor: requester.id, action, objectType: 'mcp_server', objectId: id }, at);
       }
       return detailOf(find(id));
     }).immediate(), id);
@@ -365,7 +369,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         const at = clock();
         insertServer.run(id, definition.name, 'owner', at);
         appendVersion(id, 1, contentOf(definition), { author: 'owner', sourceRelease: null, note: input.note ?? null, at });
-        recordAudit(db, { actor: requester.id, action: 'SERVER_CREATED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
+        audit({ actor: requester.id, action: 'SERVER_CREATED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
         return { detail: detailOf(find(id)), version: 1, created: true };
       }).immediate());
     },
@@ -380,7 +384,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         const version = server.version + 1;
         const at = clock();
         appendVersion(id, version, content, { author: 'owner', sourceRelease: null, note: input.note ?? null, at });
-        recordAudit(db, { actor: requester.id, action: 'SERVER_VERSION_ADDED', objectType: 'mcp_server', objectId: id, version }, at);
+        audit({ actor: requester.id, action: 'SERVER_VERSION_ADDED', objectType: 'mcp_server', objectId: id, version }, at);
         return { detail: detailOf(find(id)), version, created: true };
       }).immediate(), id);
     },
@@ -396,7 +400,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
           if (server.loadouts > 0) throw new ApiFailure('SERVER_IN_USE');
           const stored = secretsOfServer.all(id).map((secret) => secret.vault_ref);
           deleteServer.run(id);
-          recordAudit(db, { actor: requester.id, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: id }, clock());
+          audit({ actor: requester.id, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: id }, clock());
           return stored;
         }).immediate();
         for (const ref of refs) vault.delete(ref);
@@ -422,7 +426,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
           for (const [name, value] of Object.entries(secretValues)) {
             upsertSecret.run(id, name, put(binding(id, name), value), content.target, at);
           }
-          recordAudit(db, { actor: requester.id, action: 'SERVER_IMPORTED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
+          audit({ actor: requester.id, action: 'SERVER_IMPORTED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
           return id;
         });
         return { servers, created };
@@ -445,7 +449,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         const previous = secretNamed.get(id, name);
         const at = clock();
         upsertSecret.run(id, name, put(binding(id, name), value), server.target, at);
-        recordAudit(db, { actor: requester.id, action: 'SECRET_SET', objectType: 'mcp_server', objectId: id, version: server.version }, at);
+        audit({ actor: requester.id, action: 'SECRET_SET', objectType: 'mcp_server', objectId: id, version: server.version }, at);
         return previous?.vault_ref;
       });
       if (replaced !== undefined) vault.delete(replaced);
@@ -458,7 +462,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         const secret = secretNamed.get(id, name);
         if (!secret) throw new ApiFailure('NOT_FOUND');
         deleteSecretRow.run(id, name);
-        recordAudit(db, { actor: requester.id, action: 'SECRET_DELETED', objectType: 'mcp_server', objectId: id }, clock());
+        audit({ actor: requester.id, action: 'SECRET_DELETED', objectType: 'mcp_server', objectId: id }, clock());
         return secret.vault_ref;
       }).immediate();
       vault.delete(ref);
@@ -472,7 +476,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         if (!secret) throw new ApiFailure('NOT_FOUND');
         if (secret.confirmed_target === server.target) return;
         confirmTarget.run(server.target, id, name);
-        recordAudit(db, {
+        audit({
           actor: requester.id, action: 'SECRET_CONFIRMED', objectType: 'mcp_server', objectId: id, version: server.version,
         }, clock());
       }).immediate();
@@ -521,7 +525,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
           listed_at: at, accepted_at: unchanged ? at : null,
         };
         insertListing.run(listing.id, id, listing.listed_version, listing.target, source, listing.tools_json, at, listing.accepted_at);
-        recordAudit(db, {
+        audit({
           actor: requester.id, action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: id, version: server.version,
         }, at);
         return toListing(listing, unchanged ? listing : accepted);
@@ -538,7 +542,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         if (listing.accepted_at === null) {
           const at = clock();
           markAccepted.run(at, listing.id);
-          recordAudit(db, {
+          audit({
             actor: requester.id, action: 'LISTING_ACCEPTED', objectType: 'mcp_server', objectId: id, version: listing.listed_version,
           }, at);
         }
@@ -559,7 +563,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         const version = (existing?.version ?? 0) + 1;
         if (!existing) insertServer.run(id, builtInServer.name, 'builtin', at);
         appendVersion(id, version, builtInContent, { author: 'release', sourceRelease: release, note: null, at });
-        recordAudit(db, { actor: 'release', action: 'BUILT_IN_SEEDED', objectType: 'mcp_server', objectId: id, version }, at);
+        audit({ actor: 'release', action: 'BUILT_IN_SEEDED', objectType: 'mcp_server', objectId: id, version }, at);
       }).immediate();
     },
 
@@ -586,7 +590,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
           if (!sameContent(existingOwned, content)) {
             const nextVer = existingOwned.version + 1;
             appendVersion(existingOwned.id, nextVer, content, { author: 'owner', sourceRelease: null, note: null, at });
-            recordAudit(db, {
+            audit({
               actor, action: 'SERVER_VERSION_ADDED', objectType: 'mcp_server', objectId: existingOwned.id, version: nextVer,
             }, at);
           }
@@ -606,7 +610,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
           for (const [secName, secVal] of Object.entries(secretValues)) {
             upsertSecret.run(id, secName, put(binding(id, secName), secVal), content.target, at);
           }
-          recordAudit(db, { actor, action: 'SERVER_IMPORTED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
+          audit({ actor, action: 'SERVER_IMPORTED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
         }
       }
 
@@ -617,7 +621,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         } else {
           for (const secret of secretsOfServer.all(prev.id)) staleVaultRefs.push(secret.vault_ref);
           deleteServer.run(prev.id);
-          recordAudit(db, { actor, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: prev.id }, at);
+          audit({ actor, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: prev.id }, at);
         }
       }
       return staleVaultRefs;
@@ -631,7 +635,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         if (archivedAt === null && activeNames && !activeNames.has(server.name.toLowerCase())) continue;
         if ((server.archived_at !== null) !== (archivedAt !== null)) {
           setArchivedAt.run(archivedAt, server.id);
-          recordAudit(db, { actor, action, objectType: 'mcp_server', objectId: server.id }, at);
+          audit({ actor, action, objectType: 'mcp_server', objectId: server.id }, at);
         }
       }
     },
@@ -723,7 +727,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         };
         insertListing.run(listing.id, serverId, listing.listed_version, listing.target, listing.source, listing.tools_json, at,
           listing.accepted_at);
-        recordAudit(db, { actor: 'gateway', action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: serverId, version }, at);
+        audit({ actor: 'gateway', action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: serverId, version }, at);
         return { listing: toListing(listing, unchanged ? listing : baseline), diff };
       }).immediate();
     },

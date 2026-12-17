@@ -16,7 +16,7 @@ import {
 } from '../../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
-import type { FactoryInstanceStore } from '../../settings/instance.js';
+import type { FactoryInstanceStore } from '../../settings/module.js';
 import {
   DEFAULT_DEVICE_FALLBACK_NAME,
   METADATA_BASE_BACKOFF_MS,

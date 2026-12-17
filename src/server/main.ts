@@ -28,7 +28,7 @@ import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
-import { inspectCatalogWithSdk } from './slices/identity/copilot-catalog.js';
+import { inspectCatalogWithSdk } from './slices/identity/module.js';
 import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
 import {
   openManagementRuntime,
@@ -42,7 +42,7 @@ import {
   OwnerAppError,
   rebindManagedOwner,
 } from './slices/settings/module.js';
-import { parseRepositoryAutoSyncPolicy } from './slices/repositories/sync.js';
+import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
 import { cloudTrialOrigin, type TrialTarget } from './slices/tasks/module.js';
 
 await backendTelemetryReady;
@@ -62,6 +62,7 @@ interface StartupOptions {
   attachTelemetryFile?: boolean;
 }
 
+/** Optional telemetry and stdio stream overrides supplied to {@link runCli}. */
 export interface CliRuntimeOptions {
   telemetry?: BackendTelemetry;
   stdout?: TelemetryStdoutStream;
@@ -106,6 +107,7 @@ function isDataDirFsError(error: unknown): boolean {
     && dataDirErrorCodes.has((error as { code: string }).code);
 }
 
+/** Maps a known startup exception or invariant failure to its machine-readable reason code. */
 export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
   if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
@@ -140,6 +142,7 @@ function desktopChannel(token: string): NonNullable<BuildAppOptions['allowReques
   };
 }
 
+/** Asserts `/data` is a private (`0700`) container mount backed by ext4, XFS, Btrfs, or ZFS. */
 export function verifyContainerData(dataDir: string, mode: number, mountInfo: string): void {
   const filesystem = mountInfo.split('\n')
     .findLast((line) => line.split(' ')[4] === '/data')?.split(' - ')[1]?.split(' ')[0];
@@ -175,6 +178,7 @@ function parsePort(value: string): number {
   return Number(value);
 }
 
+/** Parses and validates an optional `FACTORY_GATEWAY_PORT` UDP port string (`1..65535`). */
 export function parseGatewayPort(value: string | undefined): number | null {
   if (value === undefined) return null;
   if (!/^[0-9]+$/.test(value)) throw new Error(invalidGatewayPort);
@@ -202,6 +206,7 @@ function withSpan<T>(
   });
 }
 
+/** Locks the data directory, migrates SQLite, composes the Factory runtime, and binds the HTTP listener. */
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
   const { desktop, cloudTrial, management: managed } = options;
@@ -328,6 +333,7 @@ export async function startServer(options: StartupOptions) {
   });
 }
 
+/** Parses CLI flags and environment variables, executes operator subcommands, or starts the Factory server. */
 export async function runCli(
   env = process.env,
   args = process.argv,

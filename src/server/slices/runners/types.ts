@@ -6,19 +6,24 @@ import type {
   RunnerPlatform,
   RunnerState,
 } from '../../../shared/slices/runners/schemas.js';
-import type { RawSdkEvent } from '../runs/activity/normalize.js';
+import type {
+  RunnerCopilotGrantState,
+  RunnerCopilotGrantStore,
+  Tokens,
+} from '../identity/module.js';
+import type { RunLoadoutRole } from '../loadouts/module.js';
 import type {
   LocalFailureCategory,
   LocalPassKind,
   LocalSessionEventKind,
+  RawSdkEvent,
 } from '../runs/types.js';
-import type { Tokens } from '../identity/credentials.js';
-import type {
-  RunnerCopilotGrantState,
-  RunnerCopilotGrantStore,
-} from '../identity/runner-grants.js';
-import type { RunLoadoutRole } from '../loadouts/module.js';
 
+export {
+  MAX_AUDIT_ERROR_CODE_LENGTH,
+  MAX_AUDIT_SERVER_ID_LENGTH,
+  MAX_AUDIT_TOOL_NAME_LENGTH,
+} from '../../../shared/slices/runners/constants.js';
 export type {
   LinkPath,
   PairingState,

@@ -13,8 +13,9 @@ import type {
   SkillVersionFiles,
 } from '../../../shared/slices/skills/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { recordAudit, runCapabilityOp } from '../../core/security/customization-audit.js';
+import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { logEvent } from '../../core/telemetry/logger.js';
+import { createCustomizationAuditSink } from '../settings/module.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
 import { DEFAULT_SKILL_PAGE_LIMIT, MAX_SKILL_PAGE_LIMIT } from './constants.js';
 import {
@@ -86,6 +87,8 @@ export interface SkillStoreDeps {
   readonly clock?: (() => number) | undefined;
   /** Optional UUID generator override. */
   readonly newId?: (() => string) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 const latest = `SELECT s.id, s.name, s.origin, s.archived_at, v.version, v.content_hash, v.description, v.hidden_characters,
@@ -121,6 +124,7 @@ function parse(files: readonly SkillFileInput[]): ParsedSkill {
 /** Creates the SQLite-backed store managing built-in and owner-authored skills and versions. */
 export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
+  const audit = deps.audit ?? createCustomizationAuditSink(db);
   const all = db.prepare<[], SkillRecord>(latest);
   const byId = db.prepare<[string], SkillRecord>(`${latest} WHERE s.id = ?`);
   const byName = db.prepare<[string], SkillRecord>(`${latest} WHERE lower(s.name) = lower(?)`);
@@ -202,7 +206,7 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
     const at = clock();
     insertSkill.run(id, parsed.name, 'owner', at);
     appendVersion(id, 1, parsed, { author: 'owner', sourceRelease: null, note, at });
-    recordAudit(db, { actor: requester.id, action, objectType: 'skill', objectId: id, version: 1 }, at);
+    audit({ actor: requester.id, action, objectType: 'skill', objectId: id, version: 1 }, at);
     return { detail: detailOf(find(id)), version: 1, created: true };
   }
 
@@ -223,7 +227,7 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
             if ((skill.archived_at !== null) !== archive) {
               const at = clock();
               setArchivedAt.run(archive ? at : null, id);
-              recordAudit(db, { actor: requester.id, action, objectType: 'skill', objectId: id }, at);
+              audit({ actor: requester.id, action, objectType: 'skill', objectId: id }, at);
             }
             return detailOf(find(id));
           })
@@ -297,8 +301,7 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
                 note: input.note ?? null,
                 at,
               });
-              recordAudit(
-                db,
+              audit(
                 { actor: requester.id, action: 'SKILL_VERSION_ADDED', objectType: 'skill', objectId: id, version },
                 at,
               );
@@ -348,8 +351,7 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
             const skill = editable(id);
             if (skill.loadouts > 0) throw new ApiFailure('SKILL_IN_USE');
             deleteSkill.run(id);
-            recordAudit(
-              db,
+            audit(
               { actor: requester.id, action: 'SKILL_DELETED', objectType: 'skill', objectId: id },
               clock(),
             );
@@ -374,8 +376,7 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
           const version = (existing?.version ?? 0) + 1;
           if (!existing) insertSkill.run(id, parsed.name, 'builtin', at);
           appendVersion(id, version, parsed, { author: 'release', sourceRelease: release, note: null, at });
-          recordAudit(
-            db,
+          audit(
             { actor: 'release', action: 'BUILT_IN_SEEDED', objectType: 'skill', objectId: id, version },
             at,
           );

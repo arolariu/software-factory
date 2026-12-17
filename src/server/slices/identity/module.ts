@@ -39,6 +39,7 @@ import type {
   CopilotLaunchAccount,
   IdentityConnectionSummary,
   IdentityPort,
+  IdentityProvider,
   IdentityRepositoryContext,
   IdentitySessionPort,
   OwnerAliasResolution,
@@ -47,7 +48,39 @@ import type {
   Tokens,
 } from './types.js';
 
-export { createIdentitySessionPort, type IdentitySessionPort };
+export {
+  createCopilotCatalog,
+  inspectCatalogWithSdk,
+  type CatalogInspection,
+} from './copilot-catalog.js';
+export { openCredentialVault, type CredentialVault } from './credentials.js';
+export { createGitHubDeviceFlow, githubDeviceApproval } from './device-flow.js';
+export {
+  createRegistry,
+  isGitHubName,
+  parseIdentityConfig,
+  type Registry,
+} from './github-hosts.js';
+export {
+  createOAuthTransport,
+  RepositoryAuthorizationDenied,
+  type VerifiedAuthorization,
+} from './oauth.js';
+export { purposeOf, type Intent } from './records.js';
+export {
+  createRunnerCopilotGrantStore,
+  type ActiveRunnerGrant,
+  type RunnerCopilotGrantState,
+  type RunnerCopilotGrantStore,
+} from './runner-grants.js';
+export {
+  createIdentitySessionPort,
+  type IdentityProvider,
+  type IdentitySessionPort,
+  type Registration,
+  type RepoTarget,
+  type Tokens,
+};
 
 type Transport = Pick<
   ReturnType<typeof createOAuthTransport>,

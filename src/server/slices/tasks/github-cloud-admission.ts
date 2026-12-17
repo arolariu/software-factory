@@ -4,7 +4,7 @@ import type { CopilotCatalogResponse } from '../../../shared/slices/identity/sch
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import type { StartTask, TaskOptionsDto } from '../../../shared/slices/tasks/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryAccess } from '../repositories/types.js';
 import type { probeCloudTaskWithSdk } from './cloud-launch.js';
 import { CLOUD_TRIAL_ORIGIN, GITHUB_DECIMAL_ID_PATTERN } from './constants.js';
 import { isLaunchChoice, launchPreferences } from './launch-preferences.js';

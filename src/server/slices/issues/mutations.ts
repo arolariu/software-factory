@@ -12,7 +12,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
-import { appendVisualEvidenceBonus as defaultAppendVisualEvidenceBonus } from '../runs/instructions/visual-evidence-policy.js';
+import { appendVisualEvidenceBonus as defaultAppendVisualEvidenceBonus } from '../runs/module.js';
 import {
   validateIssueAttachments,
   type ArtifactEffect,

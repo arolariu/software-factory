@@ -20,8 +20,9 @@ import type {
   PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { recordAudit, runCapabilityOp } from '../../core/security/customization-audit.js';
+import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { readZipArchive, writeZipArchive, ZipArchiveError } from '../../core/security/zip-archive.js';
+import { createCustomizationAuditSink } from '../settings/module.js';
 import { DEFAULT_PLUGIN_PAGE_LIMIT, MAX_PLUGIN_PAGE_LIMIT } from './constants.js';
 import {
   buildLoadoutPreview,
@@ -117,6 +118,8 @@ export interface PluginStoreDeps {
   readonly clock?: (() => number) | undefined;
   /** Optional UUID generator override. */
   readonly newId?: (() => string) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 const latestQuery = `SELECT p.id, p.name, p.description, p.source_kind, p.archived_at,
@@ -179,6 +182,7 @@ export function createPluginStore(
   deps: PluginStoreDeps,
 ) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
+  const audit = deps.audit ?? createCustomizationAuditSink(db);
 
   const all = db.prepare<[], PluginRecord>(latestQuery);
   const byId = db.prepare<[string], PluginRecord>(`${latestQuery} WHERE p.id = ?`);
@@ -429,8 +433,7 @@ export function createPluginStore(
                 at,
                 archive ? undefined : activeOwnedServerNames(plugin),
               );
-              recordAudit(
-                db,
+              audit(
                 {
                   actor: requester.id,
                   action: archive ? 'PLUGIN_ARCHIVED' : 'PLUGIN_RESTORED',
@@ -505,8 +508,7 @@ export function createPluginStore(
             at,
             put,
           );
-          recordAudit(
-            db,
+          audit(
             { actor: requester.id, action: 'PLUGIN_CREATED', objectType: 'plugin', objectId: id, version: 1 },
             at,
           );
@@ -573,8 +575,7 @@ export function createPluginStore(
               put,
               plugin.archived_at,
             );
-            recordAudit(
-              db,
+            audit(
               {
                 actor: requester.id,
                 action: 'PLUGIN_VERSION_ADDED',
@@ -674,8 +675,7 @@ export function createPluginStore(
             put,
             target.archived_at,
           );
-          recordAudit(
-            db,
+          audit(
             {
               actor: requester.id,
               action: 'PLUGIN_VERSION_ADDED',
@@ -709,8 +709,7 @@ export function createPluginStore(
           at,
           put,
         );
-        recordAudit(
-          db,
+        audit(
           { actor: requester.id, action: 'PLUGIN_CREATED', objectType: 'plugin', objectId: id, version: 1 },
           at,
         );
@@ -760,8 +759,7 @@ export function createPluginStore(
               }
               const vaultRefs = servers.collectOwnedServerVaultRefs(id);
               deletePlugin.run(id);
-              recordAudit(
-                db,
+              audit(
                 { actor: requester.id, action: 'PLUGIN_DELETED', objectType: 'plugin', objectId: id },
                 clock(),
               );

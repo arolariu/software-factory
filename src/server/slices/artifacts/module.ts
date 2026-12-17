@@ -6,7 +6,7 @@ import type {
   ArtifactBranchStatus,
 } from '../../../shared/slices/artifacts/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { FactoryInstanceStore } from '../settings/instance.js';
+import type { FactoryInstanceStore } from '../settings/module.js';
 import { validateAttachmentImage } from './attachments/image-validation.js';
 import {
   validateIssueAttachments,

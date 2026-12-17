@@ -4,10 +4,12 @@ import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { createAgentGenerator, createAgentsModule } from '../../slices/agents/module.js';
-import { openCredentialVault } from '../../slices/identity/credentials.js';
-import { createGitHubDeviceFlow } from '../../slices/identity/device-flow.js';
-import { createRegistry } from '../../slices/identity/github-hosts.js';
-import { createRunnerCopilotGrantStore } from '../../slices/identity/runner-grants.js';
+import {
+  createGitHubDeviceFlow,
+  createRegistry,
+  createRunnerCopilotGrantStore,
+  openCredentialVault,
+} from '../../slices/identity/module.js';
 import { createLoadoutsModule } from '../../slices/loadouts/module.js';
 import { createMcpGateway, type McpGateway } from '../../slices/mcp-gateway/module.js';
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
@@ -18,11 +20,12 @@ import {
   parseAdvertiseAddresses,
   type RunnersModule,
 } from '../../slices/runners/module.js';
-import { rescheduleVisualEvidenceHeldRuns } from '../../slices/runs/store/store.js';
+import { rescheduleVisualEvidenceHeldRuns } from '../../slices/runs/module.js';
 import {
   assertInstanceOwner,
   assertManagementData,
   createAuthorizationService,
+  createCustomizationAuditSink,
   createManagementSettings,
   loadOrInitializeVaultKey,
   managementOrigin,
@@ -131,25 +134,29 @@ export function openManagementRuntime(
       ? (() => {
           const release = options.release ?? DEFAULT_MANAGEMENT_RELEASE;
           const assertOwner = (requester: Requester) => assertInstanceOwner(db, requester);
-          const { skills } = createSkillsModule({ db, assertOwner, release });
+          const audit = createCustomizationAuditSink(db);
+          const { skills } = createSkillsModule({ db, assertOwner, release, audit });
           const { agents } = createAgentsModule({
             db,
             assertOwner,
             release,
             agentsGitDir: join(dataDir, AGENTS_GIT_DIRNAME),
+            audit,
           });
           const { servers, listTools } = createMcpServersModule({
             db,
             vault,
             assertOwner,
             release,
+            audit,
           });
-          const { plugins } = createPluginsModule({ db, vault, servers, assertOwner });
+          const { plugins } = createPluginsModule({ db, vault, servers, assertOwner, audit });
           const { loadouts, runLoadouts } = createLoadoutsModule({
             db,
             skills,
             plugins,
             servers,
+            audit,
           });
           return { assertOwner, skills, agents, servers, plugins, loadouts, runLoadouts, listTools };
         })()

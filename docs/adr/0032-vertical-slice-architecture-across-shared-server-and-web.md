@@ -61,12 +61,17 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
    `src/shared/slices/**` are permitted for global shell chrome.
 9. `src/web/**` (excluding `*.e2e.test.ts`) MUST NOT import from `src/server/**`.
 10. `src/server/slices/<A>/**` (excluding colocated tests and standalone CLI, proof or
-    trial entrypoints) MUST NOT import runtime internals from
-    `src/server/slices/<B>/{routes,store}`. Cross-slice collaboration MUST pass through
-    narrow `module.ts` or `types.ts` ports injected by `src/server/core/composition/`.
+    trial entrypoints) MUST NOT import from `src/server/slices/<B>/**` except `<B>/module.js`
+    or `<B>/types.js`. Cross-slice collaboration MUST pass through narrow `module.ts` or
+    `types.ts` ports wired by `src/server/core/composition/`.
 11. Each slice's `store/` MUST remain the sole writer of its owned tables in
     `factory.sqlite`; central forward-only migrations remain registered in
     `src/server/core/persistence/migrations.ts` ([ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)).
+    As a documented transactional exception, `src/server/slices/identity/store.ts` retains
+    the atomic OAuth/device-flow connection-and-grant upsert across `repositories`,
+    `repo_connections`, `connection_access` and `delegated_grants` alongside
+    `src/server/slices/repositories/`, while customization slices record metadata-only
+    audit rows into `management_audit` through `src/server/slices/settings/`.
 
 ### File naming, size ceilings and enforcement
 

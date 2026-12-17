@@ -15,9 +15,8 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { domainSyncOperation } from '../../core/telemetry/domain.js';
 import { logEvent } from '../../core/telemetry/logger.js';
-import type { Tokens } from '../identity/credentials.js';
-import { githubDeviceApproval } from '../identity/device-flow.js';
-import { sessionHash, type SetupStore } from '../settings/setup.js';
+import { githubDeviceApproval, type Tokens } from '../identity/module.js';
+import { sessionHash, type SetupStore } from '../settings/module.js';
 import {
   HTTPS_RELAY_URL_REGEX,
   ONLINE_WINDOW_MS,

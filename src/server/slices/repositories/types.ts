@@ -2,7 +2,7 @@ import type { IssueDetailDto, IssueUpdatedDto, IssuesSnapshotDto, UpdateIssueDto
 import type { Requester } from '../../../shared/core/types.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import type { ApiFailure } from '../../core/http/problems.js';
-import type { IdentityProvider, RepoTarget } from '../identity/github-hosts.js';
+import type { IdentityProvider, RepoTarget } from '../identity/types.js';
 
 /** Resolved connection context and grant metadata authorizing provider operations on one repository. */
 export interface RepositoryAccess {

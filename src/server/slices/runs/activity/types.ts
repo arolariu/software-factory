@@ -117,6 +117,7 @@ export interface ActivityEventQuery {
 
 export type ActivityLevelCounts = Record<ActivityLevelName, number>;
 
+/** Synchronous ingestion port persisting normalized activity events and publishing post-commit notifications. */
 export interface ActivityIngestPort {
   record(input: ActivityEventInput): ActivityEventRecord | null;
   recordMany(inputs: readonly ActivityEventInput[]): ActivityEventRecord[];

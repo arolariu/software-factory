@@ -18,7 +18,7 @@
     StatusFamily,
   } from '../types.js';
 
-  const {
+  let {
     active,
     me,
     settings,
@@ -28,6 +28,7 @@
     catalog,
     runDefaultsReady,
     busy,
+    repo = $bindable(),
     onToggleRepositoryAuth,
     onSignOut,
     onStartFlow,
@@ -46,6 +47,7 @@
     catalog: CopilotCatalogInspection | undefined;
     runDefaultsReady: boolean;
     busy: boolean;
+    repo: string;
     onToggleRepositoryAuth: () => void;
     onSignOut: () => void;
     onStartFlow: (intent: AuthorizationIntent) => void;
@@ -55,8 +57,6 @@
     onSetDefaultCopilotAccount: (accountId: string | null) => void;
     onAssignCatalogModelToPhases: (model: CatalogModel) => void;
   } = $props();
-
-  let repo = $state('');
 
   function ownerInitials(name: string): string {
     const parts = name.trim().split(/[\s-]+/).filter(Boolean);

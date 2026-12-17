@@ -1,10 +1,13 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
-import type { CredentialVault } from '../identity/credentials.js';
-import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
-import type { Registry } from '../identity/github-hosts.js';
-import type { IdentitySessionPort } from '../identity/module.js';
-import type { createOAuthTransport } from '../identity/oauth.js';
+import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
+import type {
+  createGitHubDeviceFlow,
+  createOAuthTransport,
+  CredentialVault,
+  IdentitySessionPort,
+  Registry,
+} from '../identity/module.js';
 import { createAuthorizationService, type AuthorizationService } from './authorization.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from './instance.js';
 import { assertInstanceOwner } from './owner.js';
@@ -12,6 +15,8 @@ import { createManagementSettings, type ManagementSettings } from './settings.js
 import { createSetupStore, type SetupStore } from './setup.js';
 import type { AuthorizationIdentityPort } from './types.js';
 
+export type { CustomizationAuditSink };
+export { createCustomizationAuditSink, recordAudit } from './audit-store.js';
 export { createAuthorizationService, type AuthorizationService, type AuthorizationServiceOptions } from './authorization.js';
 export {
   createFactoryInstanceStore,

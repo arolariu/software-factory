@@ -1,4 +1,3 @@
-import type SQLite from 'better-sqlite3';
 import { domainSyncOperation, recordCapabilityOperation } from '../telemetry/domain.js';
 
 /** Machine-readable customization mutation action recorded in `management_audit`. */
@@ -47,13 +46,8 @@ export interface AuditEntry {
   version?: number | null;
 }
 
-/** Inserts a metadata-only customization audit row into `management_audit` at epoch millisecond `at`. */
-export function recordAudit(db: SQLite.Database, entry: AuditEntry, at: number): void {
-  db.prepare(
-    `INSERT INTO management_audit (actor,action,object_type,object_id,object_version,occurred_at)
-    VALUES (?,?,?,?,?,?)`,
-  ).run(entry.actor, entry.action, entry.objectType, entry.objectId, entry.version ?? null, at);
-}
+/** Synchronous port recording secret-free customization audit entries inside an active SQLite transaction. */
+export type CustomizationAuditSink = (entry: AuditEntry, at: number) => void;
 
 /** Executes a synchronous customization operation inside a `capability.operation` span and records outcome metrics. */
 export function runCapabilityOp<T>(

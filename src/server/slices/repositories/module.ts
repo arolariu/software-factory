@@ -10,6 +10,7 @@ import type { MetadataStore } from '../artifacts/module.js';
 import type { IdentityConnectionSummary } from '../identity/types.js';
 import { createAccessChecks, recentCheck, type AccessCheckPorts } from './access-checks.js';
 import { createRepositoryProvider } from './adapters.js';
+import { numeric } from './client.js';
 import { PORTAL_DOC_DEADLINE_MS } from './constants.js';
 import { createCursorCodec, type CursorCodec } from './cursors.js';
 import {
@@ -57,6 +58,7 @@ export {
   createRepositoryProvider,
   createRepositoryService,
   defaultRepositoryAutoSyncPolicy,
+  numeric,
   parseRepositoryAutoSyncPolicy,
   recentCheck,
   selectRepositoryDocumentation,

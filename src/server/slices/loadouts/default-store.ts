@@ -8,7 +8,7 @@ import type {
   RolePreview,
 } from '../../../shared/slices/loadouts/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { recordAudit } from '../../core/security/customization-audit.js';
+import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import {
   builtInServer,
   requiredTools,
@@ -16,6 +16,7 @@ import {
   type ServerSnapshot,
 } from '../mcp-servers/module.js';
 import type { LatestPluginVersion } from '../plugins/module.js';
+import { createCustomizationAuditSink } from '../settings/module.js';
 import type { LatestSkillVersion } from '../skills/module.js';
 import { DEFAULT_ROLE_BUILT_IN_SKILLS, LOADOUT_ROLES } from './constants.js';
 
@@ -38,6 +39,8 @@ export interface LoadoutServersPort {
 export interface LoadoutStoreDeps {
   /** Optional clock override returning epoch milliseconds. */
   readonly clock?: (() => number) | undefined;
+  /** Optional audit sink recording metadata-only rows into `management_audit`. */
+  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 type SkillVersions = ReadonlyMap<string, LatestSkillVersion>;
@@ -270,6 +273,7 @@ export function createLoadoutStore(
   deps: LoadoutStoreDeps = {},
 ) {
   const { clock = Date.now } = deps;
+  const audit = deps.audit ?? createCustomizationAuditSink(db);
   const settingsOf = db.prepare<[string], { version: number }>(
     'SELECT version FROM default_loadout_settings WHERE user_id = ?',
   );
@@ -356,8 +360,7 @@ export function createLoadoutStore(
               insertTool.run(requester.id, role, serverId, name);
             }
           }
-          recordAudit(
-            db,
+          audit(
             {
               actor: requester.id,
               action: 'DEFAULT_LOADOUTS_UPDATED',

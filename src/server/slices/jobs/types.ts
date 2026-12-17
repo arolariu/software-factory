@@ -24,8 +24,10 @@ import type {
 import type { Runtime, RuntimeFactory } from '../../core/copilot/runtime.js';
 import type { ApiFailure } from '../../core/http/problems.js';
 import type { ArtifactGitHubService } from '../artifacts/module.js';
-import type { RepositoryDocumentationEntry } from '../repositories/documentation/selection.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type {
+  RepositoryAccess,
+  RepositoryDocumentationEntry,
+} from '../repositories/types.js';
 
 /** Execution runtime identifier on a job contract. */
 export type JobRuntime = JobContractDocument['runtime'];

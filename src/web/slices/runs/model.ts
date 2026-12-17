@@ -1,4 +1,4 @@
-import { RUN_DETAIL_TABS } from './constants.js';
+import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
 import {
   conflictStageLabel,
   formatCreditsCompact,
@@ -299,7 +299,7 @@ export function buildStations(
       label: 'Review',
       state: reviewState,
       fact: activePiece
-        ? `piece ${activePiece.ordinal} · ${activePiece.round} of 2 rounds`
+        ? `piece ${activePiece.ordinal} · ${activePiece.round} of ${MAX_PIECE_REVIEW_ROUNDS} rounds`
         : !finished
           ? 'after build'
           : approvals
@@ -492,7 +492,7 @@ export function activePieceProgress(pieces: readonly Piece[], state: RunDetail['
     return {
       active: true,
       label: `${current.ordinal} of ${pieces.length}`,
-      round: `${current.round} of 2 used`,
+      round: `${current.round} of ${MAX_PIECE_REVIEW_ROUNDS} used`,
     };
   }
   const ready = pieces.filter((piece) => piece.state === 'ready' || piece.state === 'merged').length;

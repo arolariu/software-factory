@@ -3,9 +3,11 @@ import type { AuthorizationIntent } from '../../../shared/slices/identity/schema
 import type { TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
 import type { BackendTelemetry } from '../../core/telemetry/sdk.js';
-import type { Intent } from '../identity/records.js';
-import type { VerifiedAuthorization } from '../identity/oauth.js';
-import type { Registration } from '../identity/types.js';
+import type {
+  Intent,
+  Registration,
+  VerifiedAuthorization,
+} from '../identity/module.js';
 
 /** Raised when the configured GitHub App Client ID does not match the bound Factory owner registration. */
 export class OwnerAppError extends Error {}

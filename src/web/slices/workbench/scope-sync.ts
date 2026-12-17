@@ -304,6 +304,7 @@ export async function syncConnections(
   detailed?: false,
   options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<string>;
+/** Triggers `POST /api/connections/:id/sync` across `targets` and reports summary or per-connection outcomes. */
 export async function syncConnections(
   targets: readonly Connection[],
   signal: AbortSignal,

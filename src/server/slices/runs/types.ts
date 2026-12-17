@@ -36,6 +36,7 @@ export {
   type ActivityLevelCounts,
   type ActivityIngestPort,
 } from './activity/types.js';
+export type { RawSdkEvent, SdkEventNormalizer } from './activity/normalize.js';
 
 /** Backward-compatible camelCase alias for {@link RUN_LIMITS}. */
 export const runLimits = RUN_LIMITS;
@@ -542,6 +543,7 @@ export type CopilotReviewObservation =
   | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
   | { status: 'skipped'; reason: CopilotReviewProblem };
 
+/** Repository-scoped GitHub REST and GraphQL port driving issue, PR, check, review, and merge operations. */
 export interface GitHubPort {
   viewer(): Promise<{ login: string; id: string }>;
   repository(): Promise<{ id: string; defaultBranch: string; canPush: boolean }>;
@@ -586,11 +588,13 @@ export interface GitHubPort {
   installationPermissions(): Promise<Readonly<Record<string, string>> | null>;
 }
 
+/** Read-only port observing GitHub Copilot cloud agent tasks associated with a repository. */
 export interface AgentTasksPort {
   task(taskId: string): Promise<AgentTask | null>;
   tasksSince(creatorId: string, since: number): Promise<AgentTask[]>;
 }
 
+/** Optional SDK session port driving interactive multi-turn agent passes on a target branch. */
 export interface SessionPort {
   start(
     input: {

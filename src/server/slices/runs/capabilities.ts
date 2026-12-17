@@ -7,7 +7,7 @@ import type {
   StartRunDto,
 } from '../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { RepositoryAccess } from '../repositories/provider.js';
+import type { RepositoryAccess } from '../repositories/types.js';
 import type { ByocRunOptionRunner } from '../runners/module.js';
 import type { TeamRunSettings } from '../settings/types.js';
 import { marker } from './instructions/shared-instructions.js';

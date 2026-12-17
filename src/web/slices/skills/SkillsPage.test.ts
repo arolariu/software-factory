@@ -1599,3 +1599,54 @@ it('hides an inline diff on the annotated plate and shows empty state when origi
   expect(fieldMessage({ field: 'files[2]', code: 'PATH_INVALID' })).toContain('File 3');
   expect(fieldMessage({ field: 'x', code: 'UNKNOWN_SKILL_CODE' })).toBe('UNKNOWN_SKILL_CODE');
 });
+
+it('preserves bundle display toggles and tree width when switching away from Bundle files and returning', async () => {
+  await page.viewport(1080, 720);
+  const files = [
+    { path: 'SKILL.md', text: tabs },
+    { path: 'scripts/check.sh', text: 'echo ok\n' },
+  ];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions, [
+      summary(2, {
+        files: [
+          { path: 'SKILL.md', encoding: 'text', bytes: tabs.length },
+          { path: 'scripts/check.sh', encoding: 'text', bytes: 8 },
+        ],
+      }),
+    ])),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, files, 'Use tabs.\n')),
+  });
+
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('tab', { name: /Bundle files/ }).click();
+
+  const listBtn = page.getByRole('button', { name: 'List', exact: true });
+  const wrapBtn = page.getByRole('button', { name: 'Wrap lines', exact: true });
+  const largerBtn = page.getByRole('button', { name: 'Larger text', exact: true });
+  await expect.element(listBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect.element(wrapBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(largerBtn).toHaveAttribute('aria-pressed', 'false');
+
+  await listBtn.click();
+  await wrapBtn.click();
+  await largerBtn.click();
+
+  const divider = page.getByRole('separator', { name: 'Bundle tree width' });
+  const initialWidth = Number(divider.element().getAttribute('aria-valuenow'));
+  divider.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  await vi.waitFor(() => expect(Number(divider.element().getAttribute('aria-valuenow'))).toBeGreaterThan(initialWidth));
+  const resizedWidth = divider.element().getAttribute('aria-valuenow')!;
+
+  // Unmount SkillFileBrowser by switching to Playbook and Raw SKILL.md, then return to Bundle files.
+  await page.getByRole('tab', { name: 'Playbook' }).click();
+  await page.getByRole('tab', { name: /Raw SKILL\.md/ }).click();
+  await page.getByRole('tab', { name: /Bundle files/ }).click();
+
+  await expect.element(page.getByRole('button', { name: 'List', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByRole('button', { name: 'Wrap lines', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect.element(page.getByRole('button', { name: 'Larger text', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByRole('separator', { name: 'Bundle tree width' })).toHaveAttribute('aria-valuenow', resizedWidth);
+});
