@@ -110,4 +110,37 @@ describe('tooling scripts', () => {
     });
     expect(distAfterOut.trim()).toBe('from-dist --flag,3');
   });
+
+  it('strips --noErrorTruncation only for @typescript/native/bin/tsc invocations in run-svelte-check.mjs', async () => {
+    const runSvelteCheckPath = resolve(repoRoot, 'scripts/run-svelte-check.mjs');
+    const { stripTsgoNoErrorTruncation } = (await import(pathToFileURL(runSvelteCheckPath).href)) as {
+      stripTsgoNoErrorTruncation: (argv: string[]) => string[];
+    };
+    const tsgoArgv = [
+      'node',
+      'C:\\repo\\node_modules\\@typescript\\native\\bin\\tsc',
+      '-p',
+      '.svelte-check/tsconfig.json',
+      '--pretty',
+      'true',
+      '--noErrorTruncation',
+      '--incremental',
+    ];
+    expect(stripTsgoNoErrorTruncation(tsgoArgv)).toEqual([
+      'node',
+      'C:\\repo\\node_modules\\@typescript\\native\\bin\\tsc',
+      '-p',
+      '.svelte-check/tsconfig.json',
+      '--pretty',
+      'true',
+      '--incremental',
+    ]);
+
+    const otherArgv = ['node', 'C:\\repo\\other-tool.js', '--noErrorTruncation'];
+    expect(stripTsgoNoErrorTruncation(otherArgv)).toEqual([
+      'node',
+      'C:\\repo\\other-tool.js',
+      '--noErrorTruncation',
+    ]);
+  });
 });

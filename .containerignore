@@ -1165,6 +1165,7 @@ scripts/**
 !scripts/package-desktop-sidecar.sh
 !scripts/prove-team-runs.sh
 !scripts/run-parallel.mjs
+!scripts/run-svelte-check.mjs
 !scripts/run-ts-entry.mjs
 !scripts/ts-loader.mjs
 !AGENTS.md

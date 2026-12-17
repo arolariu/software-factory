@@ -244,6 +244,14 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
+  it('treats *.test-helper.ts files as test files for line limits and cross-slice test setup', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/server/core/persistence/test-db.test-helper.ts': lines(1200),
+    });
+    expect(scanArchitectureViolations({ rootDir: root })).toEqual([]);
+  });
+
   it('enforces zero violations across the entire src/ tree, exact top-level tier directories, and composition budgets', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
