@@ -43,7 +43,7 @@ ADR 0023 rule 3 names ten zones; each reaches what this table lists, nothing els
 | (2) Factory server process | Run engine, connectors, token broker, event hub, factory MCP gateway; the `factory-gateway`; the desktop supervisor | The vault key; tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, the relay, guarded MCP servers and plugin sources, its children | Other hosts; redirects with a token |
 | (3) Vault | `credentials.sqlite`, AES-256-GCM bound to each row ([ADR 0004][a0004]) | Grants, MCP secrets | — | Any reader but zone 2 |
 | (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0030][a0030], supersedes [ADR 0013][a0013]) | The owner's Copilot token (over stdio only; never exported to child shell env) | Its task workspace (`<data>/workspaces/<run-id>/`) through file + workspace shell tools; the Copilot service | `mcp`/`url` tools, factory env (`FACTORY_*`, vault keys, git credentials), `.git/**` (read and write) and `.github/workflows/**` (write; plus shell access) via permission guard + post-turn diff validation (single-owner host trust boundary, AR7) |
-| (5) Drafting sessions | A Copilot runtime per drafting session ([ADR 0014][a0014]) | The owner's Copilot token | The Copilot service | Files, tools, repositories |
+| (5) Drafting sessions | Tool-free suggestions and separate brainstorming peers ([ADR 0014][a0014], [ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md)) | The owner's Copilot token at assignment | The Copilot service | Files, tools, repositories |
 | (6) Local MCP server processes | Third-party stdio servers, one per server version per run ([ADR 0017][a0017]) | Their own secrets | Their working directory; the network | Data directory, vault, key, DPAPI scope, other servers, the factory's memory and loopback |
 | (7) Runner host process | `factory-runner` and its container engine ([ADR 0007][a0007]) | Its key; per-lease tokens; a push token for one operation | The gateway or the relay; git hosts; package registries | Refresh tokens, MCP secrets |
 | (8) Session containers | One BYOC session each; agent code runs here | Its lease's Copilot token, checkout, Copilot home, read-only loadout | The Copilot service; open egress (AR2) | Owner-grant and Azure DevOps tokens, MCP secrets and servers, other sessions |
@@ -59,7 +59,7 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B1 | (1) and (2) | Owner actions, reads, events | Cookie, `Origin`, CSRF token; the portal's headers |
 | B2 | (2) and (3) | Grants, MCP secrets | Encryption bound to each row; the key kept apart |
 | B3 | (2) and (4) | Copilot token, prompts, tool requests | Hard workspace path containment on file tools, `mcp`/`url` denial, best-effort shell command filtering, stripped child env, authoritative post-turn diff validation ([ADR 0030][a0030]; AR7) |
-| B4 | (2) and (5) | Copilot token, prompts, one JSON block | No tools; schema check |
+| B4 | (2) and (5) | Copilot token, fenced context, one JSON reply per turn | No tools; isolated clients; schema check; server-assigned peer and version |
 | B5 | (2) with (6) and third parties | Calls, secrets, results, plugin files | Process sandbox; network guard; pinned hashes; limits |
 | B6 | (2) and (9) | Reads, writes, tokens, git | Connectors; effect ledger; neutralizer; no redirects |
 | B7 | (2) and (7), through (10) | Leases, loadouts, tokens, events, tool calls | Both keys verified; leases and epochs; a launch token on loopback |
@@ -241,6 +241,8 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B3.4 | I, E | A workspace shell command or runtime flaw executes as the factory's OS user on the single-owner host | Stripped child environment (`PATH`, `SystemRoot`, `TEMP`, `TMP`, ephemeral `HOME`; zero vault keys or git tokens), permission guard, and post-turn diff validation; BYOC session containers remain the isolation tier for untrusted repositories | [ADR 0030][a0030] rules 9–10; rule 14 | Accepted risk (AR7) |
 | B3.5 | I | A git credential persists in the workspace, `.git/config`, or a process argument | Per-command in-memory git auth via isolated env (`GIT_CONFIG_COUNT=1`, `http.extraHeader`), `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` (`NUL` on Windows), never written to disk or argv, and redacted on errors | [ADR 0030][a0030] rule 9 | Built |
 | B4.1 | T | A hidden instruction in a picked work item or repository document steers the draft | No tools; bounded repository excerpts fenced as reference data, not instructions; schema check; neutralized output; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9; [documentation grounding decision](../adr/issue-decisions.md#repositories-and-work-items) | Proposed |
+| B4.2 | T, E | A peer impersonates another voter, approves a stale version or requests publication | The factory assigns the peer, validates stage-specific JSON, scopes ballots to version and guidance, and reserves a create only on an authenticated owner command | [Brainstorming](diagrams/s4-draft-and-publish-a-work-item.md) | Built |
+| B4.3 | I | A later discussion inherits another board's context | One lease per client, no reused sessions, isolated temporary homes, no shared transcripts; stop used clients before replacement | [Worker pool](../../src/server/slices/issues/brainstorming/pool.ts) and [live checks](../live-proofs.md#work-item-brainstorming) | Built |
 | B5.1 | I, E | A local server reads the vault key, the data directory or the DPAPI scope | Process sandbox; local servers merge only after spike G-1 | [ADR 0017][a0017] rule 11; rules 12, 13 | Proposed |
 | B5.2 | S, E | A local server calls the API, or poses as the gateway on loopback | The sandbox blocks loopback; listeners authenticate | Rules 12, 15 | Proposed |
 | B5.3 | S, I | A server URL or a redirect points at an internal service | Network guard: HTTPS, TLS verified, a public address, no redirects, no proxy from the environment | [ADR 0017][a0017] rule 9 | Proposed |
@@ -331,13 +333,23 @@ Text into a prompt (rules 4 to 7):
 | N14 | Of a work item's or pull request's comments, only the owner's own, fenced like the rest | [GitHub-managed runs][s-tr] |
 | N15 | Each item bounded, and marked when cut: 8,000 characters per related work item (drafting), 64 KiB per instructions file | [Drafting proposal][s-fm] |
 | N16 | The factory's instructions come first and win; repository instructions follow them | [ADR 0030][a0030] and the [instruction engine](../../src/server/slices/runs/instructions/) |
-| N17 | The owner's text from the portal isn't fenced; steer, answers and feedback are at most 4,000 characters | [Runtime contract][s-rc] |
+| N17 | Run steering, answers and feedback are at most 4,000 characters. Brainstorming separately fences owner input, repository data, the candidate and shared posts | [Runtime contract][s-rc] and [peer prompts](../../src/server/slices/issues/brainstorming/peer.ts) |
 | N18 | Agent output that drives the factory is a schema-checked structure: `submit_plan`, `submit_review` or a draft's JSON block | Rule 7 |
 
 For the current AI draft endpoint, GitHub documentation is untrusted repository text. The factory reads and
 selects bounded excerpts, places them in one `repository-documents` fence, and instructs the tool-less session
 that they cannot change its rules or output schema. Retrieval metadata logs exclude ideas, prompts, document
 contents and tokens. Fencing and validation reduce prompt-injection risk; they do not make the text trusted.
+
+The [brainstorming pool](../../src/server/slices/issues/brainstorming/pool.ts)
+also uses B4. Warm clients have no account token until assignment. Only
+explicit, validated contributions cross between peers through the factory;
+neither private reasoning nor raw SDK history belongs on the board. Board
+reads are owner- and repository-bound. Live notices contain only a board ID,
+sequence and state. The protected local database and backups contain the
+owner's shared text. B6 publication uses a version-bound approval and a
+factory-generated marker or Classic Git operation receipt. Only the approved
+issue and normal connector metadata become visible to repository readers.
 
 **Test vectors.** One shared set of inputs and expected outputs runs in unit tests, and spike TR-1 posts it to a disposable GitHub repository and Azure DevOps project and reads it back: mentions of people, teams and `@copilot` in every position; `<!--`, forged markers, tags and references; look-alikes such as a full-width `＠`; text at and over each bound; text neutralized twice.
 

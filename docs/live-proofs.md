@@ -10,6 +10,22 @@ approved for these checks. Do not use production grants or repositories.
 Keep receipts, keys, addresses and device codes private. The examples use
 `$proof_dir` for an existing private directory **outside** the checkout.
 
+## Work-item brainstorming
+
+After `npm run build`, `npm run test:browser -- Brainstorm.e2e.test.ts`
+uses deterministic peers, a disposable Classic Git tracker and an injected
+GitHub transport. It exercises the portal, approval, lost-response recovery
+and privacy of the discussion. It does **not** verify live Copilot entitlement,
+model concurrency or real GitHub writes.
+
+With separate approval, repeat [the flow](operations.md#brainstorm-a-work-item)
+on desktop and in the container against a disposable repository. Verify blank
+workers make no idle model calls, both chosen models and efforts are honored,
+two peers overlap, cancellation releases capacity and a later discussion
+does not inherit context. Keep a test objection open to check the three-round
+pause. Check one issue and no extra run after approval and a lost response.
+Capture only counts, timings, versions and outcomes, never board text or grants.
+
 ## Factory-managed workspace
 
 In a source checkout on Node 24, the script executes `src/server/` TypeScript

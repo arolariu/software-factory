@@ -84,7 +84,9 @@ export function registerBrainstormRoutes(registrar: RouteRegistrar, options: Iss
     });
     response.flushHeaders();
     timer = setInterval(() => {
-      void guards.requireRead(request).then(() => {
+      void guards.requireRead(request).then(({ requester: current }) => {
+        if (closed) return;
+        send(service.read(current, id, key, cursor));
         if (!closed && !response.write(': keepalive\n\n')) close();
       }).catch(close);
     }, 15_000).unref();

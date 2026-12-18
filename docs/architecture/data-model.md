@@ -69,12 +69,21 @@ still checks for pending controls on existing tasks.
 
 ## Work-item brainstorming
 
-Version 51 adds Issues-owned, installation-local boards. The original owner,
-connection generation and repository identify the scope; reconnecting does not
-transfer a board. Shared posts, versions and ballots are application data, not
-SDK history. Keep archives and unresolved publication evidence. After 30 days
-remove published content in batches, retaining command and publication receipts.
-An interrupted discussion pauses; a dispatched, unconfirmed create is uncertain.
+[Migration 51](../../src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql)
+adds Issues-owned, installation-local boards. Each pins the owner, original
+connection generation, provider, repository and Copilot account. Reconnecting
+does not transfer access. Shared posts, immutable versions and votes are
+application records, not SDK history. A vote counts only for the current
+version and guidance sequence. A request receipt binds the owner and request
+ID to a fingerprint; each board has at most one publication record.
+
+On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
+An undispatched reservation returns to ready; a dispatched, unconfirmed create
+is uncertain. The [service](../../src/server/slices/issues/brainstorming/service.ts)
+prunes up to 50 boards on startup and hourly. After 30 days from confirmation
+it clears the seed, title, posts, votes and versions, retaining the board
+identity, roster and receipts. Archives and unresolved publications do not
+expire. Protect backups separately: pruning the database does not edit them.
 
 ## Runs
 

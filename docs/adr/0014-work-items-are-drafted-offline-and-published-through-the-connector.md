@@ -12,7 +12,8 @@ amended_by: ["0035"]
 > **Proposal.** “Offline” refers to the session having no repository tools, not to
 > network access. [S4](../architecture/diagrams/s4-draft-and-publish-a-work-item.md)
 > shows the current composer, including optional documentation reads and attachment
-> writes before publication. Persistent conversations are not implemented.
+> writes before publication. Only [brainstorms](0035-work-item-brainstorms-use-a-private-message-board.md)
+> currently persist a discussion, not ordinary drafts.
 
 The owner writes a new work item in the factory with Copilot's help, as a draft that lives only in the factory. The draft talks to factory-managed offline local sessions that have no tools and no customizations; everything they know arrives in the prompt, from the sync snapshot and from the owner. Every accepted edit, by the owner or by the session, is a new version. When the owner clicks **Create**, the factory publishes that version through the connector as one effect in the effect ledger, so the work item is created exactly once, even across a restart.
 
@@ -76,7 +77,7 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 
 ## Diagrams
 
-- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [M3 · Draft states](../architecture/diagrams/m3-draft-states.md)
+- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [M3 · Brainstorm states](../architecture/diagrams/m3-draft-states.md)
 
 ## Amendments
 

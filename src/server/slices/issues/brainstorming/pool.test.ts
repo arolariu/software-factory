@@ -58,3 +58,40 @@ it('tears down the other sessions if the last worker cannot join', async () => {
   expect(pool.available()).toBe(3);
   await pool.close();
 });
+
+it('does not refill a slot whose previous process could not be stopped', async () => {
+  let spawned = 0;
+  const pool = createBrainstormPool(async () => {
+    const id = ++spawned;
+    return {
+      async ping() {},
+      async open() { return { ask: vi.fn() }; },
+      async close() { if (id === 1) throw new Error('Stop unconfirmed'); },
+    };
+  });
+  await pool.warm();
+  const lease = pool.acquire(2);
+  await expect(lease.release()).rejects.toThrow('DRAFT_UNKNOWN');
+  await expect(lease.open(roster.slice(0, 2), 'test', new AbortController().signal)).rejects.toThrow('BRAINSTORM_CHANGED');
+  expect(pool.available()).toBe(2);
+  expect(spawned).toBe(4);
+  await pool.close();
+});
+
+it('drains late workers during shutdown even if another slot never started', async () => {
+  const ready = Promise.withResolvers<void>();
+  let spawned = 0, live = 0;
+  const pool = createBrainstormPool(async () => {
+    if (++spawned === 1) throw new Error('Unavailable worker');
+    await ready.promise;
+    live++;
+    return { async ping() {}, async open() { throw new Error('Not available'); }, async close() { live--; } };
+  });
+  const warm = pool.warm();
+  const closing = pool.close();
+  ready.resolve();
+  await Promise.all([warm, closing]);
+  expect(live).toBe(0);
+  expect(pool.available()).toBe(0);
+  expect(() => pool.acquire(2)).toThrow('BRAINSTORM_BUSY');
+});

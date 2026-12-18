@@ -24,8 +24,10 @@ it('warms an isolated client, confines the session and accepts only the requeste
     '{\n  "text": "Consider all pages."\n}', '{"verdict":"object","explanation":"Page limit missing"}',
     '{"summary":"Covers pagination","draft":{"title":"Export","body":"All pages","labels":["UI"]}}',
     '{"text":"Extra field","private":"excluded"}', 'not json',
+    '{"text":"fixture-sensitive-value"}', 'x'.repeat(100_001),
+    '{"summary":"Changed","draft":{"title":"Export","body":"All pages","labels":["unavailable"]}}',
   ];
-  const send = vi.fn(async () => ({ data: { content: replies.shift()! } }));
+  const send = vi.fn(async () => replies.length ? { data: { content: replies.shift()! } } : undefined);
   const stopped = vi.fn(async () => {});
   const factory = createSdkWorkerFactory(async config => {
     home = config.baseDirectory;
@@ -47,7 +49,7 @@ it('warms an isolated client, confines the session and accepts only the requeste
   try {
     await worker.ping();
     expect(send).not.toHaveBeenCalled();
-    const peer = await worker.open(resolveRoster(options, input)[0]!, 'test', signal);
+    const peer = await worker.open(resolveRoster(options, input)[0]!, 'fixture-sensitive-value', signal);
     const common: Omit<PeerRequest, 'stage'> = {
       context: { repoName: 'sample', input: input.seed, availableLabels: ['ui'], recentIssues: [] },
       posts: [], current: null, round: 1, omitted: false,
@@ -55,10 +57,83 @@ it('warms an isolated client, confines the session and accepts only the requeste
     expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({ text: 'Consider all pages.', credits: 0.5 });
     expect(await peer.ask({ ...common, stage: 'review' }, signal)).toMatchObject({ verdict: 'object', credits: 0 });
     expect(await peer.ask({ ...common, stage: 'revise' }, signal)).toMatchObject({ draft: { labels: ['ui'] } });
-    for (let i = 0; i < 2; i++) {
-      await expect(peer.ask({ ...common, stage: 'contribute' }, signal)).rejects.toThrow('DRAFT_INVALID_RESPONSE');
+    for (const stage of ['contribute', 'contribute', 'contribute', 'contribute', 'revise', 'review'] as const) {
+      await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow('DRAFT_INVALID_RESPONSE');
     }
+    expect(send).toHaveBeenCalledTimes(9);
   } finally { await worker.close(); }
   expect(stopped).toHaveBeenCalledOnce();
+  expect(existsSync(home)).toBe(false);
+});
+
+it('disconnects a session that finishes opening after a cancelled lease has already been released', async () => {
+  const starting = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  let connected = false;
+  const factory = createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      await starting.promise;
+      connected = true;
+      return {
+        async sendAndWait() { throw new Error('no turns allowed'); },
+        async disconnect() { connected = false; }, async abort() {},
+        rpc: { usage: { getMetrics: async () => null } },
+      };
+    },
+  }));
+  const worker = await factory();
+  const opening = worker.open(resolveRoster(options, input)[0]!, 'fixture', controller.signal);
+  controller.abort();
+  await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
+  await worker.close();
+  starting.resolve();
+  await starting.promise;
+  await vi.waitFor(() => expect(connected).toBe(false));
+});
+
+it.each([true, false])('waits for interrupted work to stop before receiving guidance (abort confirmed: %s)', async confirmed => {
+  const aborted = Promise.withResolvers<void>();
+  let sends = 0;
+  const factory = createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      return {
+        async sendAndWait() {
+          if (++sends === 1) await aborted.promise;
+          return { data: { content: '{"text":"Use all pages."}' } };
+        },
+        async disconnect() {}, async abort() { await aborted.promise; if (!confirmed) throw new Error('No acknowledgement'); },
+        rpc: { usage: { getMetrics: async () => null } },
+      };
+    },
+  }));
+  const worker = await factory();
+  try {
+    const end = new AbortController(), redirect = new AbortController();
+    const peer = await worker.open({ peer: 1, model: 'gpt-5', reasoningEffort: null, credits: null }, 'fixture', end.signal);
+    const request: PeerRequest = {
+      context: { repoName: 'sample', input: input.seed, recentIssues: [] },
+      stage: 'contribute', posts: [], current: null, round: 1, omitted: false,
+    };
+    const first = peer.ask(request, redirect.signal);
+    redirect.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    const next = peer.ask({ ...request, round: 2 }, end.signal);
+    expect(sends).toBe(1);
+    aborted.resolve();
+    if (confirmed) await expect(next).resolves.toMatchObject({ text: 'Use all pages.', credits: null });
+    else await expect(next).rejects.toThrow('DRAFT_CANCELLED');
+    expect(sends).toBe(confirmed ? 2 : 1);
+  } finally { await worker.close(); }
+});
+
+it('cleans the isolated home even when SDK startup fails before the first session', async () => {
+  let home = '';
+  const factory = createSdkWorkerFactory(async config => {
+    home = config.baseDirectory;
+    throw new Error('Client unavailable');
+  });
+  await expect(factory()).rejects.toThrow('Client unavailable');
   expect(existsSync(home)).toBe(false);
 });

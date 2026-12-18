@@ -110,3 +110,47 @@ it('ends an unresponsive round at three minutes and releases all workers', async
     expect(f.release).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
 });
+
+it('never settles a partial team, a reply for the wrong stage, or a draft exceeding connector limits', async () => {
+  const missing = scenario(3);
+  missing.peers.pop();
+  await missing.run();
+  expect(missing.read()).toMatchObject({ state: 'paused', problem: 'BRAINSTORM_BUSY', votes: [] });
+  expect(missing.calls).toHaveLength(0);
+
+  const wrong = scenario(2);
+  wrong.peers[0]!.ask = async () => ({ stage: 'review', verdict: 'agree', explanation: 'Premature', credits: null });
+  await wrong.run();
+  expect(wrong.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', votes: [] });
+
+  const oversize = scenario(2);
+  const original = oversize.peers[0]!.ask;
+  oversize.peers[0]!.ask = (request, signal) => request.stage === 'revise'
+    ? Promise.resolve({ stage: 'revise', summary: 'New body', credits: null,
+        draft: { title: 'Export', body: 'X'.repeat(20_000), labels: ['ui'] } })
+    : original(request, signal);
+  await oversize.run();
+  expect(oversize.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', current: null, votes: [] });
+});
+
+it('preserves owner messages and the latest blocker when a long board drops optional context', async () => {
+  const f = scenario(3, true);
+  const propose = f.peers[1]!.ask;
+  f.peers[1]!.ask = (request, signal) => request.stage === 'contribute'
+    ? Promise.resolve({ stage: 'contribute', text: 'x'.repeat(1_000), credits: null })
+    : propose(request, signal);
+  for (let i = 0; i < 6; i++) {
+    f.store.command(f.binding, f.id, { action: 'post', text: 'a'.repeat(4_000), requestId: `idea-${i}`, expectedSequence: f.read().sequence });
+  }
+  await f.run();
+  for (let n = 0; n < 5; n++) {
+    f.store.command(f.binding, f.id, { action: 'continue', requestId: `more-${n}`, expectedSequence: f.read().sequence });
+    await f.run();
+  }
+  const last = f.calls.at(-1)!.request;
+  expect(last.omitted).toBe(true);
+  expect(last.posts.filter(p => p.kind === 'guidance')).toHaveLength(6);
+  expect(last.posts.filter(p => p.kind === 'object')).toMatchObject([{ peer: 1, round: 7, text: 'Check limits' }]);
+  expect(last.posts.filter(p => p.kind === 'proposal' && p.round === 8)).toHaveLength(3);
+  expect(JSON.stringify(last.posts).length).toBeLessThanOrEqual(32_000);
+});

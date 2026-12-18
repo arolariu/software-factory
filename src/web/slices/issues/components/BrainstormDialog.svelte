@@ -3,6 +3,7 @@
   import type {
     BrainstormCommandDto, BrainstormDetailDto, BrainstormOptionsDto, BrainstormSummaryDto, StartBrainstormDto,
   } from '../../../../shared/slices/issues/brainstorm.js';
+  import { BRAINSTORM_ROUNDS } from '../../../../shared/slices/issues/constants.js';
   import type { DraftIssueDto, IssueCreatedDto } from '../../../../shared/slices/issues/schemas.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import DialogShell from '../../../shell/feedback/DialogShell.svelte';
@@ -30,6 +31,7 @@
   const signal = $derived(AbortSignal.any([controller.signal, lifetime]));
   let busy = $state(false);
   let error = $state('');
+  let revoked = $state(false);
   let options = $state.raw<BrainstormOptionsDto>();
   let history = $state.raw<BrainstormSummaryDto[]>([]);
   let cursor = $state<string | null>(null);
@@ -51,18 +53,24 @@
   const main = $derived(options?.models.find(m => m.id === mainId));
   const otherModels = $derived(options?.models.filter(m => main?.family && m.family && m.family !== main.family) ?? []);
   const other = $derived(otherModels.find(m => m.id === otherId));
+  const effortUnavailable = $derived((effort && !main?.reasoning.includes(effort)) ||
+    (cross && otherEffort && !other?.reasoning.includes(otherEffort)));
   const capacity = $derived(!!options && options.available >= agents);
-  const hasText = $derived(idea.trim() || seed?.title?.trim() || seed?.body?.trim());
-  const canStart = $derived(options?.availability.available && options.accountId && main && hasText &&
-    (!cross || other) && capacity && !busy);
+  const maxTurns = $derived((2 * agents + 1) * BRAINSTORM_ROUNDS);
+  const proposedSeed = $derived(draftSeed());
+  const canStart = $derived(options?.availability.available && options.accountId && main && proposedSeed &&
+    (!cross || other) && !effortUnavailable && capacity && !busy);
 
   function fail(problem: unknown) {
     if (signal.aborted) return;
     if (accessProblem(problem) || problemCode(problem) === 'NOT_FOUND') {
-      stopWatching?.();
+      revoked = true;
+      controller.abort();
       board = undefined;
       history = [];
       options = undefined;
+      idea = '';
+      attempt = undefined;
     }
     error = boardProblem(problemCode(problem));
   }
@@ -88,6 +96,7 @@
   }
 
   async function refresh(key: string) {
+    if (board?.publication) return;
     if (reading) { dirty = true; return reading; }
     reading = (async () => {
       do {
@@ -95,10 +104,20 @@
         const next = await readBoard(connection.id, key, signal, board);
         if (signal.aborted) return;
         board = next;
-        if (next.publication && publishRequested) {
+        if (next.publication) {
+          stopWatching?.();
+          polling = false;
+          error = '';
+          if (!publishRequested) return;
           publishRequested = false;
-          const result = await fetchIssueDetail(connection.id, next.publication.key, signal);
-          if (!signal.aborted) onPublished({ issue: result.issue, description: result.description });
+          try {
+            const result = await fetchIssueDetail(connection.id, next.publication.key, signal);
+            if (!signal.aborted) onPublished({ issue: result.issue, description: result.description });
+          } catch (problem) {
+            if (accessProblem(problem)) throw problem;
+            error = 'The issue was created. Sync the repository to refresh the Issues list.';
+          }
+          return;
         }
       } while (dirty && !signal.aborted);
     })().finally(() => { reading = undefined; });
@@ -107,7 +126,7 @@
 
   async function enter(key: string) {
     await refresh(key);
-    if (signal.aborted || !board) return;
+    if (signal.aborted || !board || board.publication) return;
     stopWatching?.();
     stopWatching = watchBoard(connection.id, key, board.sequence,
       () => { void refresh(key).catch(fail); }, signal, () => { polling = true; });
@@ -133,10 +152,9 @@
   }
 
   async function start() {
-    const input = draftSeed();
-    if (!input || !canStart || !options?.accountId || !main) return;
+    if (!proposedSeed || !canStart || !options?.accountId || !main) return;
     const config = {
-      accountId: options.accountId, agents, seed: input,
+      accountId: options.accountId, agents, seed: proposedSeed,
       primary: { model: main.id, ...(effort && { reasoningEffort: effort }) },
       ...(cross && other && { secondary: { model: other.id, ...(otherEffort && { reasoningEffort: otherEffort }) } }),
     };
@@ -162,6 +180,7 @@
       if (!signal.aborted) await refresh(key);
       return !signal.aborted;
     } catch (problem) {
+      if (board?.publication && !accessProblem(problem)) return true;
       fail(problem);
       if (board && !signal.aborted) await refresh(key).catch(fail);
       return false;
@@ -180,7 +199,9 @@
   width={board ? '840px' : '660px'} {onClose}>
   <div class="content">
     {#if error}<p class="notice" role="alert">{error}</p>{/if}
-    {#if board}
+    {#if revoked}
+      <p class="muted">Reopen Brainstorms after restoring access.</p>
+    {:else if board}
       {#if polling}<p class="muted" role="status">Live updates disconnected. Checking every five seconds.</p>{/if}
       <BrainstormBoard {board} {busy} local={connection.provider === 'local_git'} onCommand={command} />
     {:else if seed}
@@ -198,7 +219,7 @@
           <select id={`${uid}-agents`} bind:value={agents} disabled={busy}>
             <option value={2}>2</option><option value={3}>3</option>
           </select>
-          <span class="muted" data-numeric>{options.available} of {options.total} agents available</span>
+          <span class="muted" data-numeric>{`${options.available} of ${options.total} agents available`}</span>
           <button class="quiet-action" type="button" disabled={busy} onclick={() => void load()}>Refresh availability</button>
         </div>
         {#if !capacity}<p role="status" class="muted">{boardProblem('BRAINSTORM_BUSY')}</p>{/if}
@@ -206,20 +227,20 @@
           <div><label for={`${uid}-model`}>Model</label>
             <select id={`${uid}-model`} value={mainId} disabled={busy} onchange={e => {
               mainId = e.currentTarget.value; effort = ''; otherEffort = '';
-              otherId = otherModels[0]?.id ?? ''; if (!otherId) cross = false;
+              otherId = otherModels[0]?.id ?? '';
             }}>
               {#if !main}<option value="">Choose an available model</option>{/if}
               {#each options.models as m}<option value={m.id}>{m.name}</option>{/each}
             </select>
           </div>
           <div><label for={`${uid}-effort`}>Reasoning effort</label>
-            <select id={`${uid}-effort`} bind:value={effort} disabled={busy || !main?.reasoning.length}>
+            <select id={`${uid}-effort`} bind:value={effort} disabled={busy || (!effort && !main?.reasoning.length)}>
               <option value="">Model default</option>
               {#each main?.reasoning ?? [] as choice}<option>{choice}</option>{/each}
             </select>
           </div>
         </div>
-        <label class="row"><input type="checkbox" disabled={busy || !otherModels.length} bind:checked={cross} />
+        <label class="row"><input type="checkbox" disabled={busy || (!cross && !otherModels.length)} bind:checked={cross} />
           Include a second model family</label>
         {#if !otherModels.length}
           <p class="muted">A second enabled, recognizable model family is needed for cross-family review.</p>
@@ -233,17 +254,21 @@
               </select>
             </div>
             <div><label for={`${uid}-other-effort`}>Second reasoning effort</label>
-              <select id={`${uid}-other-effort`} bind:value={otherEffort} disabled={busy || !other?.reasoning.length}>
+              <select id={`${uid}-other-effort`} bind:value={otherEffort} disabled={busy || (!otherEffort && !other?.reasoning.length)}>
                 <option value="">Model default</option>
                 {#each other?.reasoning ?? [] as choice}<option>{choice}</option>{/each}
               </select>
             </div>
           </div>
         {/if}
-        {#if main}
+        {#if effortUnavailable}
+          <p role="alert">A selected reasoning effort is no longer available. Choose a supported effort or Model default.</p>
+        {/if}
+        {#if main && (!cross || other)}
           <div class="summary">
-            <strong>{cross ? agents - 1 : agents} × {main.name}{cross && other ? ` + 1 × ${other.name}` : ''}</strong>
-            <p>Everyone proposes and reviews. Discussion continues after you close this dialog, until agreement or three rounds.</p>
+            <strong>{cross && other ? `${agents - 1} × ${main.name} + 1 × ${other.name}` : `${agents} × ${main.name}`}</strong>
+            <p>{`Everyone proposes and reviews. Up to ${maxTurns} model turns across ${BRAINSTORM_ROUNDS} rounds.`}</p>
+            <p>Closing this dialog keeps the discussion going until agreement or the round limit.</p>
           </div>
         {/if}
       {:else if busy}
@@ -276,7 +301,7 @@
     {/if}
   </div>
   {#snippet footer()}
-    {#if seed && !board}
+    {#if !revoked && seed && !board}
       <button type="button" onclick={onClose}>Cancel</button>
       <button type="button" class="primary" disabled={!canStart} onclick={() => void start()}>Start brainstorming</button>
     {:else if board}

@@ -21,6 +21,12 @@ erDiagram
   repository_sources ||--o{ repository_rows : contains
   repo_connections ||--o| artifact_branches : tracks
   repo_connections ||--o{ attachment_batches : scopes
+  repo_connections ||--o{ issue_brainstorms : scopes
+  issue_brainstorms ||--o{ issue_brainstorm_posts : orders
+  issue_brainstorms ||--o{ issue_brainstorm_versions : proposes
+  issue_brainstorm_versions ||--o{ issue_brainstorm_votes : receives
+  issue_brainstorms ||--o{ issue_brainstorm_requests : deduplicates
+  issue_brainstorms ||--o| issue_brainstorm_publications : reserves
   repo_connections ||--o{ runs : scopes
   runs ||--o{ run_plan_revisions : proposes
   runs ||--o{ run_local_history : preserves
@@ -39,11 +45,13 @@ erDiagram
   runs ||--o{ byoc_tool_audit : audits
 ```
 
-This is a subset of `factory.sqlite` (schema `v50`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v51`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
 Hosted connector bindings retain profile and connection generations; replacing a
 profile or grant does not transfer historical work to its replacement.
+The [brainstorm scope](../data-model.md#work-item-brainstorming) is a logical
+binding to the original connection generation, not a cascading foreign key.
 Linked intents pin the original session and profile generation without a cascading
 session foreign key; their device codes and checkpointed tokens remain in the vault.
 The [data model](../data-model.md) lists the other tables, branch namespaces and

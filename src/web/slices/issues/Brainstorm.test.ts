@@ -16,13 +16,14 @@ const models = [
   { id: 'claude', name: 'Claude', family: 'anthropic', reasoning: ['high'], defaultReasoning: null },
 ];
 let cleanup: () => Promise<void>;
-afterEach(async () => { await cleanup(); vi.unstubAllGlobals(); });
+afterEach(async () => { await cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-async function open(local = false) {
+type Transport = (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
+async function open(local = false, respond?: Transport) {
   const target = document.createElement('div');
   document.body.append(target);
   const writes: Array<{ url: string; input: Record<string, unknown> }> = [];
-  const control = { state: 'discussing', sequence: 2, available: 3, models, fail: false, closed: false };
+  const control = { state: 'discussing', sequence: 2, available: 3, models, fail: false, closed: false, respond };
   let source: EventTarget | undefined;
   vi.stubGlobal('EventSource', class extends EventTarget {
     constructor() { super(); source = this; control.closed = false; }
@@ -43,6 +44,9 @@ async function open(local = false) {
     } : null,
   });
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && !url.endsWith('/options')) writes.push({ url, input: JSON.parse(String(init.body)) });
+    const response = control.respond?.(url, init);
+    if (response) return response;
     if (url === '/api/connections') return Response.json({ items: local ? [{ ...connections[0], provider: 'local_git', host: 'local' }] : connections });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
@@ -53,7 +57,6 @@ async function open(local = false) {
     });
     if (init?.method === 'POST') {
       const input = JSON.parse(String(init.body));
-      writes.push({ url, input });
       if (control.fail) return Response.json({ code: 'BRAINSTORM_BUSY' }, { status: 409 });
       if (url.endsWith('/commands')) {
         control.state = ({ archive: 'archived', resume: 'paused', approve: 'published', pause: 'paused' } as Record<string, string>)[input.action] ?? 'discussing';
@@ -68,7 +71,7 @@ async function open(local = false) {
   const instance = mount(IssuesPage, { target, context: shellContext({}) });
   cleanup = async () => { await unmount(instance); target.remove(); };
   await button('New work item').click();
-  return { control, writes, change(state: string) {
+  return { control, writes, detail, disconnect: () => source?.dispatchEvent(new Event('error')), change(state: string) {
     control.state = state;
     control.sequence++;
     source?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id: 'board', state, sequence: control.sequence }) }));
@@ -85,6 +88,7 @@ it('opens without a title, configures two families, and never submits the compos
   await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
   await expect.element(page.getByLabelText('Second model', { exact: true })).toHaveValue('claude');
   await page.getByLabelText('Second reasoning effort').selectOptions('high');
+  await expect.element(page.getByText(/up to 21 model turns/i)).toBeVisible();
   await button('Start brainstorming').click();
   await expect.element(tab(/Message board/)).toBeVisible();
   expect(writes).toHaveLength(1);
@@ -98,6 +102,52 @@ it('opens without a title, configures two families, and never submits the compos
   expect(control.closed).toBe(true);
   expect(writes.map(w => w.input['action'])).toEqual([undefined, 'post']);
   await expect.element(button('Generate with AI')).toBeVisible();
+});
+
+it('keeps a confirmed issue and the Sync remedy when a lost reply is followed by a failed detail read', async () => {
+  const { control, detail, writes, disconnect } = await open();
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Unrelated draft');
+  control.state = 'uncertain';
+  let reads = 0;
+  control.respond = url => {
+    if (url.endsWith('/commands')) {
+      control.state = 'published';
+      control.sequence++;
+      return Promise.reject(new TypeError('Response lost'));
+    }
+    if (url.includes('/brainstorms/board')) {
+      reads++;
+      return Response.json({ ...detail(), problem: control.state === 'uncertain' ? 'ISSUE_UPDATE_UNCERTAIN' : null });
+    }
+    if (url.endsWith('/issues/42')) return new Response(null, { status: 503 });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText(/Creation is unconfirmed/)).toBeVisible();
+  await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  disconnect();
+  disconnect();
+  await expect.element(page.getByText(/Live updates disconnected/)).toBeVisible();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(reads).toBe(2);
+  await button('Recheck').click();
+  await expect.element(page.getByRole('link', { name: 'GitHub issue #42' })).toHaveAttribute('href', sampleIssue.url);
+  const notice = page.getByText(/issue was created.*Sync/);
+  await expect.element(notice).toBeVisible();
+  const before = reads;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reads).toBe(before);
+  await expect.element(page.getByText(/Live updates disconnected/)).not.toBeInTheDocument();
+  await expect.element(notice).toBeVisible();
+  await expect.element(button('Recheck')).not.toBeInTheDocument();
+  await closeDialog();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reads).toBe(before);
+  expect(writes.map(w => w.input['action'])).toEqual(['recheck']);
+  await expect.element(title).toHaveValue('Unrelated draft');
 });
 
 it('requires the work item tab and agreement, then approves only its version via Classic Git', async () => {
@@ -134,6 +184,9 @@ it('keeps the original draft, exposes capacity and model limits, and reopens arc
   await button('Brainstorm with AI').click();
   await expect.element(page.getByRole('checkbox', { name: 'Include a second model family' })).toBeDisabled();
   await expect.element(page.getByText(/1 of 3 agents available/)).toBeVisible();
+  await expect.element(page.getByText(/up to 15 model turns/i)).toBeVisible();
+  await page.getByLabelText('Model', { exact: true }).selectOptions('gpt-4');
+  await expect.element(page.getByLabelText('Reasoning effort', { exact: true })).toBeDisabled();
   await expect.element(button('Start brainstorming')).toBeDisabled();
   await closeDialog();
   control.state = 'archived';
@@ -145,6 +198,34 @@ it('keeps the original draft, exposes capacity and model limits, and reopens arc
   await expect.element(title).toHaveValue('Original draft');
   expect(writes).toHaveLength(1);
   expect(writes[0]?.input['action']).toBe('resume');
+});
+
+it('requires an explicit choice when refresh removes the selected effort or second family', async () => {
+  const { control, writes } = await open();
+  await page.getByLabelText('Title', { exact: true }).fill('Export orders');
+  await page.getByLabelText('Description (Markdown)').fill('All filtered pages.');
+  await button('Brainstorm with AI').click();
+  const effort = page.getByLabelText('Reasoning effort', { exact: true });
+  await effort.selectOptions('high');
+  const cross = page.getByRole('checkbox', { name: 'Include a second model family' });
+  await cross.click();
+  await page.getByLabelText('Second reasoning effort').selectOptions('high');
+  control.models = [{ ...models[0]!, reasoning: ['low'] }];
+  await button('Refresh availability').click();
+  await expect.element(page.getByText(/second enabled, recognizable model family/)).toBeVisible();
+  await expect.element(button('Start brainstorming')).toBeDisabled();
+  await expect.element(cross).toBeEnabled();
+  await cross.click();
+  await expect.element(button('Start brainstorming')).toBeDisabled();
+  await effort.selectOptions('low');
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.input).toMatchObject({
+    primary: { model: 'gpt-5', reasoningEffort: 'low' },
+    seed: { title: 'Export orders', body: 'All filtered pages.' },
+  });
+  expect(writes[0]?.input).not.toHaveProperty('secondary');
 });
 
 it('resets an incompatible effort and keeps unsent guidance when another tab reaches consensus', async () => {
@@ -171,4 +252,348 @@ it('resets an incompatible effort and keeps unsent guidance when another tab rea
   await expect.element(field).toHaveValue('Include all matches.');
   await button('Refine for one round').click();
   await vi.waitFor(() => expect(writes[2]?.input).toMatchObject({ action: 'refine', text: 'Include all matches.' }));
+});
+
+it('recovers from unavailable setup without losing a body-only draft or starting an unselected model', async () => {
+  const { control, writes } = await open();
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('Export matching rows');
+  control.respond = url => url.endsWith('/options') ? Response.json({
+    accountId: null, models: [], total: 3, available: 0, availability: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' },
+  }) : undefined;
+  await button('Brainstorm with AI').click();
+  await expect.element(page.getByText(/Connect your Copilot account/)).toBeVisible();
+  await expect.element(button('Start brainstorming')).toBeDisabled();
+  control.respond = undefined;
+  await button('Retry setup').click();
+  await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
+  control.models = [models[1]!, { ...models[2]!, id: 'claude-new', name: 'Claude New' }];
+  await button('Refresh availability').click();
+  await expect.element(button('Start brainstorming')).toBeDisabled();
+  await page.getByLabelText('Model', { exact: true }).selectOptions('gpt-4');
+  await page.getByLabelText('Second model', { exact: true }).selectOptions('claude-new');
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(writes[0]?.input).toMatchObject({
+    seed: { body: 'Export matching rows', labels: [] }, primary: { model: 'gpt-4' }, secondary: { model: 'claude-new' },
+  });
+  await closeDialog();
+  await expect.element(body).toHaveValue('Export matching rows');
+});
+
+it('isolates a paginated archive from a previous repository and drops late responses on retarget', async () => {
+  const late = Promise.withResolvers<Response>();
+  const first = { id: 'board', title: 'Storefront search', state: 'paused', updatedAt: at, sequence: 2 };
+  const second = { ...first, id: 'other', title: 'Release notes', state: 'archived' };
+  let pageTwo = false;
+  let oldView: AbortSignal | null | undefined;
+  const { writes } = await open(false, (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [
+      ...connections, { ...connections[0], id: 'c2', repoId: 'r2', name: 'contoso/other' },
+    ] });
+    if (url.endsWith('/c1/issues/brainstorms')) {
+      oldView = init?.signal;
+      return late.promise;
+    }
+    if (url.endsWith('/c2/issues/brainstorms')) return Response.json({ items: [second], nextCursor: 'other' });
+    if (url.endsWith('/c2/issues/brainstorms?cursor=other')) {
+      pageTwo = true;
+      return Response.json({ items: [second, first], nextCursor: null });
+    }
+    if (url.endsWith('/c2/issues/brainstorms/board?afterSeq=0')) return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+    return undefined;
+  });
+  await button('Brainstorms').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabelText('Repository').selectOptions('c2');
+  await expect.element(dialog.getByRole('button', { name: /Release notes/ })).toBeVisible();
+  expect(oldView?.aborted).toBe(true);
+  late.resolve(Response.json({ items: [{ ...first, title: 'Private old title' }], nextCursor: null }));
+  await button('Load more').click();
+  await expect.element(dialog.getByRole('button', { name: /Storefront search/ })).toBeVisible();
+  expect(pageTwo).toBe(true);
+  expect(dialog.getByRole('button', { name: /Release notes/ }).elements()).toHaveLength(1);
+  await expect.element(page.getByText('Private old title')).not.toBeInTheDocument();
+  await dialog.getByRole('button', { name: /Storefront search/ }).click();
+  await expect.element(page.getByText(/access to the original repository/)).toBeVisible();
+  await expect.element(page.getByText('Release notes')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
+it('retires in-flight board reads on access loss, even if a late page still returns private content', async () => {
+  const { control, change, detail } = await open();
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await page.getByLabelText('Message the agents').fill('Respect the page limit');
+  const late = Promise.withResolvers<Response>();
+  let reading: AbortSignal | null | undefined;
+  control.respond = (url, init) => {
+    if (url.endsWith('/commands')) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+    if (url.includes('/brainstorms/board?')) { reading = init?.signal; return late.promise; }
+    return undefined;
+  };
+  change('discussing');
+  await vi.waitFor(() => expect(reading?.aborted).toBe(false));
+  await button('Post message').click();
+  await expect.element(page.getByText(/access to the original repository/)).toBeVisible();
+  late.resolve(Response.json(detail()));
+  expect(reading?.aborted).toBe(true);
+  expect(control.closed).toBe(true);
+  await expect.element(page.getByRole('log')).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('Message the agents')).not.toBeInTheDocument();
+});
+
+it('distinguishes pausing before a candidate from an exhausted discussion and stops at Archive', async () => {
+  const { control, writes, detail, change } = await open();
+  let problem: string | null = null;
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), current: null, previous: null, votes: [], problem,
+    roster: [
+      { peer: 1, model: 'gpt-5', reasoningEffort: 'high', credits: 1.5 },
+      { peer: 2, model: 'claude', reasoningEffort: null, credits: null },
+    ],
+  }) : undefined;
+  await button('Brainstorm with AI').click();
+  await page.getByLabelText('What are you exploring?').fill('All orders');
+  await button('Start brainstorming').click();
+  await expect.element(page.getByText('1.5 measured credits (partial)')).toBeVisible();
+  const messages = page.getByRole('log', { name: 'Shared messages' });
+  await expect.element(messages.getByText(/Agent 2.*claude/)).toBeVisible();
+  await expect.element(messages.getByText(/Round 2.*Proposal/)).toBeVisible();
+  await tab(/Work item/).click();
+  await expect.element(page.getByText('No draft yet.')).toBeVisible();
+  await button('Pause').click();
+  await tab(/Message board/).click();
+  await page.getByLabelText('Message the agents').fill('Check the sort order');
+  await expect.element(button('Continue one round')).toBeDisabled();
+  await page.getByLabelText('Message the agents').fill('');
+  await button('Continue one round').click();
+  await expect.element(button('Pause')).toBeVisible();
+  problem = 'BRAINSTORM_CONTEXT_FULL';
+  change('paused');
+  await expect.element(page.getByText(/start with a shorter brief/)).toBeVisible();
+  await expect.element(button('Continue one round')).toBeDisabled();
+  problem = null;
+  await button('Archive').click();
+  await expect.element(button('Resume')).toBeVisible();
+  await expect.element(page.getByLabelText('Message the agents')).not.toBeInTheDocument();
+  expect(writes.map(w => w.input['action'])).toEqual([undefined, 'pause', 'continue', 'archive']);
+});
+
+it('catches up across pages without scrolling away from older posts or counting repeated notices', async () => {
+  const { control, detail, change } = await open();
+  const posts = Array.from({ length: 22 }, (_, n) => ({
+    sequence: n + 1, round: 1, peer: 1, kind: 'proposal', text: `Proposal number ${n + 1}`, version: 1, at,
+  }));
+  control.sequence = 20;
+  const delayed = Promise.withResolvers<Response>();
+  control.respond = url => {
+    if (!url.includes('/brainstorms/board?')) return;
+    const start = Number(new URL(url, location.href).searchParams.get('afterSeq'));
+    if (start === 20) return delayed.promise;
+    const end = start === 0 ? 10 : control.sequence;
+    return Response.json({ ...detail(), posts: posts.slice(start, end), nextCursor: start === 0 ? end : null });
+  };
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText('Proposal number 20')).toBeVisible();
+  const log = page.getByRole('log').element();
+  await vi.waitFor(() => expect(log.scrollTop).toBeGreaterThan(0));
+  log.scrollTop = 0;
+  log.dispatchEvent(new Event('scroll'));
+  change('discussing');
+  const pending = { ...detail(), posts: [posts[20]] };
+  change('discussing');
+  delayed.resolve(Response.json(pending));
+  await expect.element(button('Jump to 2 new messages')).toBeVisible();
+  expect(log.scrollTop).toBe(0);
+  expect(page.getByText('Proposal number 21').elements()).toHaveLength(1);
+  await button('Jump to 2 new messages').click();
+  expect(log.scrollTop).toBeGreaterThan(0);
+  await expect.element(button('Jump to 2 new messages')).not.toBeInTheDocument();
+});
+
+it('opens a retained hosted receipt after discussion expiry without subscribing or offering another create', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'published';
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), current: null, previous: null, posts: [], votes: [],
+    publication: { key: '42', url: sampleIssue.url, missingLabels: [], unverified: ['labels'] },
+  }) : undefined;
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText(/Check these fields on the issue: labels/)).toBeVisible();
+  await expect.element(page.getByText('No shared messages.')).toBeVisible();
+  await tab(/Work item/).click();
+  await expect.element(page.getByText(/discussion is no longer retained/)).toBeVisible();
+  await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
+  await expect.element(button('Refine')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
+it('rejects a stale approval and shows the new direction without inventing votes or replaying the write', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'ready';
+  await page.getByLabelText('Title', { exact: true }).fill('Download');
+  await page.getByLabelText('Description (Markdown)').fill('Download orders');
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Verify scope');
+  await button('Brainstorm with AI').click();
+  await button('Start brainstorming').click();
+  await button('Review work item').click();
+  expect(writes[0]?.input['seed']).toEqual({ title: 'Download', body: 'Download orders', prompt: 'Verify scope', labels: [] });
+  control.respond = url => {
+    if (url.endsWith('/commands')) {
+      control.sequence++;
+      control.state = 'paused';
+      return Response.json({ code: 'BRAINSTORM_NO_CONSENSUS' }, { status: 409 });
+    }
+    if (url.includes('/brainstorms/board?')) {
+      const next = detail();
+      return Response.json({ ...next, current: { ...next.current, labels: [] }, previous: null, votes: [],
+        roster: next.roster.map(member => ({ ...member, credits: 0.25 })) });
+    }
+    return undefined;
+  };
+  const approve = button('Approve and create GitHub issue');
+  await approve.click();
+  await expect.element(page.getByText(/discussion changed/)).toBeVisible();
+  await expect.element(page.getByText('No votes on the current direction yet.')).toBeVisible();
+  await expect.element(page.getByText('Labels: None')).toBeVisible();
+  await expect.element(page.getByText('0.5 measured credits', { exact: true })).toBeVisible();
+  await expect.element(approve).not.toBeInTheDocument();
+  expect(writes).toHaveLength(2);
+});
+
+it.each(['accepted', 'lost'])('honors live confirmation before the %s approval response and clears the originating draft', async outcome => {
+  const { control, change, writes } = await open();
+  control.state = 'ready';
+  const pending = Promise.withResolvers<Response>();
+  control.respond = url => url.endsWith('/commands') ? pending.promise : undefined;
+  await page.getByLabelText('Title', { exact: true }).fill('Export orders');
+  await button('Brainstorm with AI').click();
+  await button('Start brainstorming').click();
+  await button('Review work item').click();
+  await button('Approve and create GitHub issue').click();
+  await vi.waitFor(() => expect(writes.at(-1)?.input['action']).toBe('approve'));
+  change('published');
+  await expect.element(page.getByRole('link', { name: 'GitHub issue #42' })).toBeVisible();
+  await expect.element(button('New work item')).toHaveAttribute('aria-expanded', 'false');
+  if (outcome === 'lost') pending.reject(new TypeError('Connection closed'));
+  else pending.resolve(Response.json({ id: 'board', sequence: control.sequence }, { status: 202 }));
+  await tab(/Message board/).click();
+  await expect.element(page.getByRole('dialog').getByRole('alert')).not.toBeInTheDocument();
+  await closeDialog();
+  await button('New work item').click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('');
+  expect(writes.map(w => w.input['action'])).toEqual([undefined, 'approve']);
+});
+
+it('keeps unsent text on validation failure and when a conflicting owner message wins', async () => {
+  const { control, writes } = await open();
+  let code = 'DRAFT_INVALID_INPUT';
+  control.respond = url => url.endsWith('/commands') ? Response.json({ code }, { status: 409 }) : undefined;
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  const field = page.getByLabelText('Message the agents');
+  await field.fill('Keep the original order');
+  await button('Post message').click();
+  await expect.element(page.getByText(/Remove sensitive information/)).toBeVisible();
+  await expect.element(field).toHaveValue('Keep the original order');
+  code = 'BRAINSTORM_CHANGED';
+  await button('Post message').click();
+  await expect.element(page.getByText(/Review the latest version/)).toBeVisible();
+  await expect.element(field).toHaveValue('Keep the original order');
+  expect(writes.map(w => w.input['action'])).toEqual(['post', 'post']);
+});
+
+it('removes the board rather than showing private confirmation when the detail read loses access', async () => {
+  const { control } = await open();
+  control.state = 'ready';
+  control.respond = url => url.endsWith('/issues/42') ? Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 }) : undefined;
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await button('Review work item').click();
+  await button('Approve and create GitHub issue').click();
+  await expect.element(page.getByText(/Reopen Brainstorms after restoring access/)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'GitHub issue #42' })).not.toBeInTheDocument();
+  await expect.element(tab(/Work item/)).not.toBeInTheDocument();
+});
+
+it.each(['setup', 'start', 'publication'] as const)('ignores late %s results after Close and keeps the replacement draft', async stage => {
+  const { control, writes } = await open();
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Initial idea');
+  const delayed = Promise.withResolvers<Response>();
+  let pending: AbortSignal | null | undefined;
+  control.state = 'ready';
+  const suffix = { setup: '/options', start: '/brainstorms', publication: '/issues/42' }[stage];
+  control.respond = (url, init) => {
+    if (!url.endsWith(suffix)) return undefined;
+    pending = init?.signal;
+    return delayed.promise;
+  };
+  await button('Brainstorm with AI').click();
+  if (stage !== 'setup') await button('Start brainstorming').click();
+  if (stage === 'publication') {
+    await button('Review work item').click();
+    await button('Approve and create GitHub issue').click();
+  }
+  await vi.waitFor(() => expect(pending?.aborted).toBe(false));
+  await closeDialog();
+  expect(pending?.aborted).toBe(true);
+  await title.fill('Different idea');
+  control.respond = undefined;
+  delayed.resolve(Response.json(stage === 'publication' ? { issue: sampleIssue, description: { format: 'markdown', content: 'Published' } }
+    : stage === 'start' ? { id: 'board', sequence: 1 } : { models }));
+  await button('Brainstorms').click();
+  await expect.element(page.getByRole('button', { name: /Export orders/ })).toBeVisible();
+  await closeDialog();
+  await expect.element(title).toHaveValue('Different idea');
+  expect(writes.some(w => w.url.endsWith('/runs'))).toBe(false);
+});
+
+it('rejects a mismatched room response, then reads only the selected board after retry', async () => {
+  const { control, detail, writes } = await open();
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), id: 'wrong' }) : undefined;
+  await button('Brainstorms').click();
+  const saved = page.getByRole('button', { name: /Export orders/ });
+  await saved.click();
+  await expect.element(page.getByText(/request could not be completed/)).toBeVisible();
+  await expect.element(page.getByRole('log')).not.toBeInTheDocument();
+  control.respond = undefined;
+  await button('Retry').click();
+  await saved.click();
+  await expect.element(page.getByText('Check pagination')).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
+it('uses a single polling loop without EventSource and shows actionable pause reasons without starting work', async () => {
+  const { control, detail, writes } = await open();
+  vi.stubGlobal('EventSource', undefined);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  control.state = 'paused';
+  let problem = 'DRAFT_CANCELLED';
+  let reads = 0;
+  control.respond = url => {
+    if (!url.includes('/brainstorms/board?')) return;
+    reads++;
+    return Response.json({ ...detail(), problem });
+  };
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText(/discussion was interrupted/)).toBeVisible();
+  const situations = [
+    ['DRAFT_TIMEOUT', /timed out/], ['DRAFT_INVALID_RESPONSE', /invalid response/],
+    ['DRAFT_QUOTA', /quota/], ['DRAFT_AUTH', /Copilot account/], ['MODELS_UNAVAILABLE', /selected Copilot models/],
+  ] as const;
+  for (const [reason, remedy] of situations) {
+    problem = reason;
+    control.sequence++;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect.element(page.getByText(remedy)).toBeVisible();
+  }
+  await closeDialog();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(reads).toBe(situations.length + 1);
+  expect(writes).toHaveLength(0);
 });

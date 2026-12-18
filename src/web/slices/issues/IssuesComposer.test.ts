@@ -682,6 +682,9 @@ it('preserves exact label choices across field generation, enhancement, undo and
   await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
   await expect.element(page.getByText('Whole-draft AI considers the first 10 labels. Your full selection will be preserved.')).toBeVisible();
+  const brainstorm = page.getByRole('button', { name: 'Brainstorm with AI' });
+  await expect.element(brainstorm).toBeDisabled();
+  await expect.element(brainstorm).toHaveAccessibleDescription(expect.stringContaining('10 labels'));
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));

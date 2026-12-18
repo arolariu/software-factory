@@ -65,9 +65,15 @@ is visible to repository readers.
   without depending on a live model session.
 - **Cost:** even a small group consumes multiple model calls and local
   resources. Recovery on a new installation requires the factory backup.
-- **Follow-up:** before shipping, prove isolated warm capacity, recovery and
-  publication on both connectors. Update the data model, trust flows and
-  drafting diagrams with the implemented behavior.
+- **Follow-up:** before shipping, complete the [live proofs](../live-proofs.md#work-item-brainstorming).
+  Simulated peers cannot establish account entitlement, quota or real concurrency.
+
+## Diagrams
+
+- [S4 · Drafting and publication](../architecture/diagrams/s4-draft-and-publish-a-work-item.md)
+  and [M3 · Brainstorm states](../architecture/diagrams/m3-draft-states.md)
+- [E1 · Data model](../architecture/diagrams/e1-data-model.md) and
+  [T1 · Trust boundaries](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md)
 
 ## References
 

@@ -5,6 +5,7 @@ import { createRouteRegistrar } from '../../../core/http/route-builder.js';
 import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import type { BrainstormNoticeDto, StartBrainstormDto } from '../../../../shared/slices/issues/brainstorm.js';
+import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormService } from './service.js';
 import { registerBrainstormRoutes } from './routes.js';
 import { createBrainstormStore } from './store.js';
@@ -18,20 +19,31 @@ function setup() {
   const db = openMigratedTestDb();
   const store = createBrainstormStore(db);
   const wait = Promise.withResolvers<void>();
-  const control = { generation: 1, enabled: true, model: true, allowed: true, calls: 0, signal: undefined as AbortSignal | undefined };
+  const control = {
+    generation: 1, host: 'github.com', connected: true, enabled: true, model: true,
+    access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
+    writes: 0,
+  };
+  const publisher = createBrainstormPublisher({
+    store, prepareCandidate: draft => draft, localItems: () => undefined, sync() {},
+    async publishHosted(_binding, _draft, _intent, recheck) {
+      if (!recheck) { control.writes++; throw new Error('Lost reply'); }
+      return { key: '42', url: 'https://github.com/example/app/issues/42', missingLabels: [], unverified: [] };
+    },
+  });
   const service = createBrainstormService({
-    store,
+    store, publisher,
     identity: {
-      repositoryContext: () => ({
+      repositoryContext: () => !control.connected ? undefined : ({
         id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g',
-        provider: 'github', scope: 'sample', target: { host: 'github.com', scope: 'sample', name: 'app', project: null },
+        provider: 'github', scope: 'sample', target: { host: control.host, scope: 'sample', name: 'app', project: null },
       }),
-      readGrant: () => control.allowed ? 'valid' : 'denied',
-      copilotAccounts: () => ({ defaultAccountId: 'a', items: control.enabled
+      readGrant: () => control.access,
+      copilotAccounts: () => ({ defaultAccountId: null, items: control.enabled
         ? [{ id: 'a', accountLabel: 'Account', host: 'github.com', state: 'connected', entitlement: 'verified' }] : [] }),
       readCopilotToken: async () => 'test',
     },
-    catalog: async () => ({ models: control.model ? ['gpt-5', 'claude-sonnet'].map(id => ({
+    catalog: async () => ({ models: control.model ? ['gpt-5', 'claude-sonnet', 'custom', 'auto'].map(id => ({
       id, name: id, policy: 'enabled' as const, reasoning: ['high'], defaultReasoning: 'high',
     })) : null }),
     workerFactory: async () => ({
@@ -49,7 +61,6 @@ function setup() {
     }),
     loadDraftContext: async (_owner, _id, seed) => ({ repoName: 'sample', recentIssues: [], input: seed }),
     prepareCandidate: draft => draft,
-    publisher: { approve: vi.fn(), recheck: vi.fn() },
   });
   onTestFinished(async () => { wait.resolve(); await service.close(); db.close(); });
   return { service, control, wait };
@@ -90,11 +101,11 @@ it('stops an in-flight discussion on access loss without accepting the result', 
   const { service, control, wait } = setup();
   const { id } = await service.start(owner, 'c', input);
   await vi.waitFor(() => expect(control.calls).toBe(2));
-  control.allowed = false;
+  control.access = 'denied';
   expect(() => service.read(owner, 'c', id)).toThrow('ACCESS_DENIED');
   wait.resolve();
   await vi.waitFor(() => expect(control.signal?.aborted).toBe(true));
-  control.allowed = true;
+  control.access = 'valid';
   expect(service.read(owner, 'c', id)).toMatchObject({ state: 'paused', current: null, votes: [] });
 });
 
@@ -109,8 +120,89 @@ it('refuses unavailable account or catalog without creating boards or billing se
   expect(control.calls).toBe(0);
 });
 
-it('replays the latest notice without discussion text, serves scoped reads and closes the stream on logout', async () => {
-  const { service, wait } = setup();
+it('does not transfer authorization across a catalog request, a denied host or a lost Copilot account', async () => {
+  const { service, control, wait } = setup();
+  control.connected = false;
+  expect(() => service.list(owner, 'c')).toThrow('NOT_FOUND');
+  control.connected = true;
+  control.access = 'unverified';
+  expect(() => service.list(owner, 'c')).toThrow('ACCESS_UNVERIFIED');
+  control.access = 'valid';
+  control.host = 'enterprise.example';
+  expect(() => service.list(owner, 'c')).toThrow('CAPABILITY_UNAVAILABLE');
+  control.host = 'github.com';
+  const pending = service.start(owner, 'c', input);
+  control.generation++;
+  await expect(pending).rejects.toThrow('ACCESS_UNVERIFIED');
+  const choices = await service.options(owner, 'c');
+  expect(choices.models.map(m => [m.id, m.family])).toEqual([
+    ['gpt-5', 'openai'], ['claude-sonnet', 'anthropic'], ['custom', null],
+  ]);
+  const { id } = await service.start(owner, 'c', input);
+  await vi.waitFor(() => expect(control.calls).toBe(2));
+  control.enabled = false;
+  wait.resolve();
+  await vi.waitFor(() => expect(service.read(owner, 'c', id)).toMatchObject({
+    state: 'paused', problem: 'COPILOT_REAUTH_REQUIRED', current: null,
+  }));
+  expect(control.calls).toBe(2);
+});
+
+it('revalidates the pinned team on continuation and never issues an extra turn or create on replay', async () => {
+  const { service, control, wait } = setup();
+  const team = { ...input, agents: 3 as const, primary: { model: 'gpt-5', reasoningEffort: 'high' } };
+  const [first, replay] = await Promise.all([service.start(owner, 'c', team), service.start(owner, 'c', team)]);
+  expect(first).toEqual(replay);
+  const { id } = first;
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(control.calls).toBe(3));
+  await expect(service.command(owner, 'c', id, {
+    action: 'continue', expectedSequence: read().sequence, requestId: 'too-early',
+  })).rejects.toThrow('BRAINSTORM_BUSY');
+  await service.command(owner, 'c', id, { action: 'pause', expectedSequence: read().sequence, requestId: 'pause' });
+  await vi.waitFor(async () => expect((await service.options(owner, 'c')).available).toBe(3));
+  const next = { action: 'continue', expectedSequence: read().sequence, requestId: 'next' } as const;
+  control.model = false;
+  await expect(service.command(owner, 'c', id, next)).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  expect(read().state).toBe('paused');
+  control.model = true;
+  wait.resolve();
+  const accepted = await service.command(owner, 'c', id, next);
+  expect(await service.command(owner, 'c', id, next)).toEqual(accepted);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.calls).toBe(10);
+  expect(read().roster.map(p => [p.model, p.reasoningEffort])).toEqual([
+    ['gpt-5', 'high'], ['claude-sonnet', null], ['gpt-5', 'high'],
+  ]);
+  const approve = { action: 'approve', version: 1, expectedSequence: read().sequence, requestId: 'approve' } as const;
+  await service.command(owner, 'c', id, approve);
+  expect(read().state).toBe('uncertain');
+  await service.command(owner, 'c', id, { action: 'recheck', expectedSequence: read().sequence, requestId: 'recover' });
+  await service.command(owner, 'c', id, approve);
+  expect(read()).toMatchObject({ state: 'published', publication: { key: '42' } });
+  expect(control.writes).toBe(1);
+  expect(control.calls).toBe(10);
+});
+
+it('only refines a ready board and releases the entire team when a stale refinement loses the race', async () => {
+  const { service, control, wait } = setup();
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', {
+    requestId: 'new', seed: { body: 'Report metrics' }, accountId: 'a', agents: 2, primary: { model: 'gpt-5' },
+  });
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  const refine = { action: 'refine', text: 'Include a chart', expectedSequence: read().sequence, requestId: 'more' } as const;
+  await service.command(owner, 'c', id, refine);
+  await vi.waitFor(() => expect(read().current?.version).toBe(2));
+  await expect(service.command(owner, 'c', id, { ...refine, requestId: 'stale' })).rejects.toThrow('BRAINSTORM_CHANGED');
+  expect((await service.options(owner, 'c')).available).toBe(3);
+  expect(control.calls).toBe(10);
+  expect(read().roster.map(p => p.credits)).toEqual([5, 5]);
+});
+
+async function portal() {
+  const { service, wait, control } = setup();
   const app = Fastify();
   const sseRegistry = createSseSessionRegistry();
   const origin = 'https://factory.example';
@@ -124,6 +216,32 @@ it('replays the latest notice without discussion text, serves scoped reads and c
   const headers = { cookie: 'factory_session=sample', origin, 'x-csrf-token': 'csrf' };
   const root = '/api/connections/c/issues/brainstorms';
   const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
+  return { service, wait, control, app, sseRegistry, host, headers, root, post };
+}
+
+it('closes an idle live view after repository access changes, even without a new board post', async () => {
+  const { service, wait, control, app, host, headers, root, post } = await portal();
+  wait.resolve();
+  const id = (await post(root, input)).json().id;
+  await vi.waitFor(() => expect(service.read(owner, 'c', id).state).toBe('ready'));
+  const path = `${root}/${id}`;
+  const current = (await app.inject({ url: path, headers })).json();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const stream = await fetch(`${host}${path}/stream?afterSeq=0`, {
+      headers: { ...headers, 'Last-Event-ID': String(current.sequence) }, signal: AbortSignal.timeout(5_000),
+    });
+    const reader = stream.body!.getReader();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(': keepalive\n\n');
+    control.generation++;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await reader.read()).done).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it('replays the latest notice without discussion text, serves scoped reads and closes the stream on logout', async () => {
+  const { service, wait, app, sseRegistry, host, headers, root, post } = await portal();
   expect((await post(`${root}/options`, {})).json().available).toBe(3);
   const started = await post(root, input);
   expect(started.statusCode).toBe(202);
