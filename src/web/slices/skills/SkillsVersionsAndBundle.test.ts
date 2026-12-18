@@ -14,6 +14,23 @@ afterEach(resetSkillsTestHarness);
 
 const crlf = (text: string) => text.replaceAll('\n', '\r\n');
 
+it('keeps a repair-only built-in inspectable without offering an owner edit or invalid duplication', async () => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'GET /api/settings/skills/factory-planner-id': () => json(detailOf(planner)),
+    'GET /api/settings/skills/factory-planner-id/versions/2': () => json({
+      version: 2, body: 'Plan.', frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR',
+      files: [{ path: 'SKILL.md', text: '---\nname: factory-planner\ndescription: Plan\nextra: &old text\n---\nPlan.' }],
+    }),
+  });
+  await open(mountSkills(), planner.name);
+  await expect.element(page.getByText(/v2 needs repair.*Update the factory/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeDisabled();
+  await page.getByRole('tab', { name: /Raw SKILL\.md/ }).click();
+  await expect.element(page.getByText(/extra: &old/)).toBeVisible();
+});
+
 it('shows repair-only YAML, keeps companions through a conflict and can revisit the original', async () => {
   const legacy = tabs.replace('description:', 'extra: &ignored text\ndescription:');
   const companion = { path: 'notes.md', text: 'Keep this.\r\n' };
