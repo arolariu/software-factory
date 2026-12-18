@@ -20,7 +20,11 @@
   function pagePath(current: Route) {
     if (current.page === 'not-found') return '/[...missing=portal]';
     if (current.page === 'run-detail') return '/runs/[runId=opaque]';
-    if (current.page === 'workbench') return '/connections';
+    if (current.page === 'workbench') {
+      if (!current.connectionId) return '/connections';
+      return router.url.pathname.split('/')[3]
+        ? '/connections/[connectionId=opaque]/[view=workbench]' : '/connections/[connectionId=opaque]';
+    }
     return portalPath(router.url.pathname);
   }
   const path = $derived(pagePath(route));

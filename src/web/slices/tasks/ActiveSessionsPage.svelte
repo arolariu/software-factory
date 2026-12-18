@@ -9,6 +9,7 @@
   } from '../../../shared/slices/tasks/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { readPortal, requestVersion } from '../../shell/http/client.js';
+  import type { Source } from '../../shell/http/route-read.svelte.js';
   import { pageTitles } from '../../shell/routing/routes.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { listKeys } from '../../shell/ui/keys.js';
@@ -26,6 +27,7 @@
   } from './constants.js';
   import { readActiveSessions } from './report-read.svelte.js';
 
+  const { read }: { read: Source<ActiveSessionSummary> } = $props();
   const shell = useShell();
 
   type Session = ActiveSessionSummary['sessions'][number];
@@ -40,7 +42,7 @@
   let checkingCloud = $state(false);
   let recordableOutcome = $state<CloudTaskStatusDto['recordableOutcome']>();
   const detailVersion = requestVersion();
-  const report = readActiveSessions(closeTask);
+  const report = readActiveSessions(() => read, closeTask);
   const results = $derived(report.data);
   const repositories = $derived(new Map(results?.repositories.map((repo) => [repo.id, repo.name])));
   const unchecked = $derived(results?.unchecked ?? []);

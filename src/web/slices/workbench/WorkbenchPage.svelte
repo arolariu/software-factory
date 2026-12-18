@@ -1,25 +1,25 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
-  import type { IssueDetailDto, IssuesSnapshotDto } from '../../../shared/slices/issues/schemas.js';
-  import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
-  import type { ConnectionsDto, OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+  import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+  import type { OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
   import IssueTaskLaunch, { type StartAttempt } from '../tasks/IssueTaskLaunch.svelte';
   import ActiveRuns from '../runs/components/ActiveRuns.svelte';
   import { reasonText } from '../runs/labels.js';
   import RunLaunch from '../runs/components/RunLaunch.svelte';
-  import { readRuns } from '../runs/api.js';
   import { LAST_WORKBENCH_STORAGE_KEY } from '../../shell/constants.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
+  import { bindRouteRead } from '../../shell/http/route-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import { viewTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { listKeys } from '../../shell/ui/keys.js';
   import { safeMarkdown, sanitizeHtml } from '../../shell/ui/markdown.js';
   import When from '../../shell/ui/When.svelte';
+  import { readSnapshot, type Connection, type Snapshot, type WorkbenchData, type workbenchSource } from './api.js';
   import {
     WORKBENCH_PR_ORIGIN_LABELS,
     WORKBENCH_PROBLEM_MESSAGES,
@@ -29,19 +29,11 @@
     WORKBENCH_SYNC_STATE_NOTES,
   } from './constants.js';
 
-  type Connection = ConnectionsDto['items'][number];
-  type Snapshot = IssuesSnapshotDto | PullRequestsResponseDto;
   type IssueRow = IssueDetailDto['issue'];
-  const readLocation = (url: URL) => {
-    const path = url.pathname.split('/');
-    const kind = path[3] === 'pull-requests' ? 'pull-requests' as const : path[3] === 'runs' ? 'runs' as const : 'issues' as const;
-    return { id: path[2], kind, closed: url.searchParams.get('state') === 'closed', run: url.searchParams.get('run') };
-  };
+  const { connectionId, kind, read: request }: ReturnType<typeof workbenchSource> = $props();
   const shell = useShell();
-  let address = untrack(() => shell.url.href);
-  let view = $state(readLocation(new URL(address)));
-  const kind = $derived(view.kind);
-  const closed = $derived(view.closed);
+  const closed = $derived(shell.url.searchParams.get('state') === 'closed');
+  const focusRunId = $derived(shell.url.searchParams.get('run'));
   const filter = $derived(closed ? 'closed' : kind === 'issues' ? 'open' : 'active');
   const repoPath = (id: string) => `/connections/${encodeURIComponent(id)}`;
   const runPath = (id: string, runId: string) => `${repoPath(id)}/runs?${new URLSearchParams({ run: runId })}`;
@@ -58,17 +50,16 @@
   const syncNotes = new SvelteMap<string, string>();
   const startAttempts = new SvelteMap<string, StartAttempt>();
   const runsOffered = new SvelteMap<string, boolean>();
-  let runsReload = $state(0);
-  let busy = $state(true);
+  let firstRuns = $state.raw<WorkbenchData['runs']>();
+  let paging = $state(false);
   let commentBusy = $state(false);
   let syncing = $state(false);
   const detailVersion = requestVersion();
-  const listVersion = requestVersion();
-  const syncPollMs = WORKBENCH_SYNC_POLL_MS;
-  const viewVersion = requestVersion();
   const origins = WORKBENCH_PR_ORIGIN_LABELS;
-  const lifetime = new AbortController();
+  let listSignal: AbortSignal;
   let syncPoll: ReturnType<typeof setTimeout> | undefined;
+  let previousView: string | undefined;
+  let previousAccess: number | undefined;
   // The scoped repository's name; null under All, or while the shell can't name the scope.
   const scopeName = $derived(shell.scope === null ? null : shell.scopeName);
 
@@ -113,30 +104,6 @@
     return block && { text: reasonText(block.code), runId: block.runId };
   }
 
-  async function list(repo: Connection, cursor?: string) {
-    // Active runs loads its own list; reloading it means mounting it again.
-    if (kind === 'runs') {
-      runsReload++;
-      return;
-    }
-    const ticket = listVersion.next();
-    const query = new URLSearchParams({ state: filter });
-    if (cursor) query.set('cursor', cursor);
-    const result = await read<Snapshot>(`/api${repoPath(repo.id)}/${kind}?${query}`);
-    if (!listVersion.current(ticket)) return;
-    if (cursor && result.items && snapshot?.items) {
-      snapshot = { ...result, items: [...snapshot.items, ...result.items] } as Snapshot;
-    } else snapshot = result;
-    if (!cursor && result.freshness === 'syncing' && listVersion.current(ticket)) {
-      clearTimeout(syncPoll);
-      syncPoll = setTimeout(() => {
-        if (selected?.id === repo.id && snapshot?.freshness === 'syncing' && listVersion.current(ticket)) {
-          void list(repo);
-        }
-      }, syncPollMs);
-    }
-  }
-
   function clearAccess(error: unknown, repo?: Connection) {
     const code = accessProblem(error);
     if (!code) return false;
@@ -145,7 +112,10 @@
       if (key.startsWith(`${encodeURIComponent(repo.id)}/`)) startAttempts.delete(key);
     }
     if (!repo || selected?.id === repo.id || code === 'AUTH_REQUIRED') {
-      listVersion.next();
+      lifetime.cancel();
+      clearTimeout(syncPoll);
+      paging = false;
+      firstRuns = undefined;
       snapshot = undefined;
       closeDetail();
       alert = message(error);
@@ -154,17 +124,10 @@
     return true;
   }
 
-  async function run(action: () => Promise<void>, repo?: Connection) {
-    const ticket = viewVersion.next();
-    busy = true;
-    alert = '';
-    try { await action(); }
-    catch (error) {
-      if (!clearAccess(error, repo) && viewVersion.current(ticket)) {
-        if (snapshot?.items) snapshot = { ...snapshot, freshness: 'stale' } as Snapshot;
-        alert = message(error);
-      }
-    } finally { if (viewVersion.current(ticket)) busy = false; }
+  function listFailed(error: unknown) {
+    if (clearAccess(error, selected)) return;
+    if (snapshot?.items) snapshot = { ...snapshot, freshness: 'stale' } as Snapshot;
+    alert = message(error);
   }
 
   function closeDetail() {
@@ -176,30 +139,77 @@
     commentBusy = false;
   }
 
-  function selectView() {
-    selected = view.id ? repos.find((repo) => encodeURIComponent(repo.id) === view.id)
-      : repos.find((repo) => repo.repoId === shell.scope) ?? repos[0];
-    viewVersion.next();
-    listVersion.next();
-    closeDetail();
-    snapshot = undefined;
-    alert = '';
-    busy = false;
-    const repo = selected;
-    if (repo?.state === 'connected') {
-      void probeRuns(repo);
-      void run(() => list(repo), repo);
+  const lifetime = bindRouteRead<WorkbenchData>('factory:workbench', () => {
+    const load = request;
+    const id = connectionId;
+    const tab = kind;
+    const showClosed = closed;
+    const scope = id ? null : shell.scope;
+    const access = shell.accessVersion;
+    return (signal) => {
+      const selection = JSON.stringify([id, tab, showClosed, scope]);
+      const changed = selection !== previousView || access !== previousAccess;
+      clearTimeout(syncPoll);
+      paging = false;
+      alert = '';
+      if (access !== previousAccess) {
+        repos = [];
+        runsOffered.clear();
+      }
+      if (changed) {
+        selected = undefined;
+        firstRuns = undefined;
+        snapshot = undefined;
+        closeDetail();
+      }
+      previousView = selection;
+      previousAccess = access;
+      return load(id, tab, showClosed, scope, signal, repos.length ? repos : undefined, changed);
+    };
+  }, async (outcome) => {
+    if (!outcome.ok) return listFailed(outcome.error);
+    const { connections, selected: repo, runs, snapshot: pending, signal } = outcome.value;
+    repos = connections;
+    selected = repo;
+    listSignal = signal;
+    if (!repo) return;
+    const probe = runs?.then((result) => {
+      if (signal.aborted) return;
+      if (result.ok) runsOffered.set(repo.id, true);
+      else if (problemCode(result.error) === 'CAPABILITY_UNAVAILABLE') runsOffered.set(repo.id, false);
+      else clearAccess(result.error, repo);
+    });
+    if (!pending) {
+      await probe;
+      if (!signal.aborted) firstRuns = runs;
+      return;
     }
-  }
+    const result = await pending;
+    if (signal.aborted) return;
+    if (!result.ok) return listFailed(result.error);
+    snapshot = result.value;
+    if (snapshot.freshness === 'syncing') {
+      syncPoll = setTimeout(() => {
+        if (!signal.aborted) void lifetime.refresh();
+      }, WORKBENCH_SYNC_POLL_MS);
+    }
+  });
+  const busy = $derived(lifetime.pending || paging);
+  onDestroy(() => clearTimeout(syncPoll));
 
-  async function probeRuns(repo: Connection) {
+  async function loadMore(repo: Connection, cursor: string) {
+    if (kind === 'runs') return;
+    const signal = listSignal;
+    paging = true;
+    alert = '';
     try {
-      await readRuns(repo.id, null, lifetime.signal);
-      runsOffered.set(repo.id, true);
+      const result = await readSnapshot(repo.id, kind, closed, signal, cursor);
+      if (signal.aborted) return;
+      snapshot = result.items && snapshot?.items
+        ? { ...result, items: [...snapshot.items, ...result.items] } as Snapshot : result;
     } catch (error) {
-      if (problemCode(error) === 'CAPABILITY_UNAVAILABLE') runsOffered.set(repo.id, false);
-      else clearAccess(error, repo);
-    }
+      if (!signal.aborted) listFailed(error);
+    } finally { if (!signal.aborted) paging = false; }
   }
 
   function navigate(event: MouseEvent) {
@@ -209,24 +219,7 @@
   }
 
   $effect(() => {
-    const url = shell.url;
-    if (url.href === address) return;
-    address = url.href;
-    view = readLocation(url);
-    untrack(selectView);
-  });
-
-  $effect(() => {
-    const id = view.id;
-    if (id) sessionStorage.setItem(LAST_WORKBENCH_STORAGE_KEY, `/connections/${id}/${kind}?state=${filter}`);
-  });
-
-  onMount(() => {
-    void run(async () => {
-      repos = (await read<ConnectionsDto>('/api/connections')).items;
-      selectView();
-    });
-    return () => { clearTimeout(syncPoll); lifetime.abort(); };
+    if (connectionId) sessionStorage.setItem(LAST_WORKBENCH_STORAGE_KEY, `${repoPath(connectionId)}/${kind}?state=${filter}`);
   });
 
   async function readIssue(repo: Connection, key: string, cursor?: string) {
@@ -278,7 +271,7 @@
           const note = syncStates[operation.state];
           if (note) {
             syncNotes.set(repo.id, note);
-            if (selected?.id === repo.id) await run(() => list(repo), repo);
+            if (selected?.id === repo.id) await lifetime.refresh();
             return;
           }
           await new Promise<void>((resolve) => setTimeout(resolve, WORKBENCH_SYNC_POLL_MS));
@@ -325,7 +318,7 @@
         <a onclick={navigate} href={`${repoPath(repo.id)}/pull-requests?state=closed`} aria-current={closed && kind === 'pull-requests' ? 'page' : undefined}>Closed PRs</a>
       </nav>
       <div class="actions">
-        <button type="button" disabled={busy} onclick={() => { closeDetail(); void run(() => list(repo), repo); }}>Refresh list</button>
+        <button type="button" disabled={busy} onclick={() => { closeDetail(); void lifetime.refresh(); }}>Refresh list</button>
         <button class="primary" type="button" disabled={busy || syncing} onclick={() => void sync(repo)}>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v5h-5M4 19v-5h5m-4.1-4a7.5 7.5 0 0 1 12.7-3L20 10M4 14l2.4 3a7.5 7.5 0 0 0 12.7-3"/></svg>
           Sync
@@ -339,9 +332,9 @@
     {#if kind === 'runs'}
       {#if runsOffered.get(repo.id) === false}
         <div class="state-panel"><p class="state-heading">Team runs aren't available for this repository.</p></div>
-      {:else if !alert}
-        {#key runsReload}
-          <ActiveRuns connectionId={repo.id} lifetime={lifetime.signal} focusRunId={view.run}
+      {:else if !alert && firstRuns}
+        {#key firstRuns}
+          <ActiveRuns connectionId={repo.id} lifetime={lifetime.signal} {focusRunId} firstPage={firstRuns}
             onAccessLost={(error) => clearAccess(error, repo)} />
         {/key}
       {/if}
@@ -422,7 +415,7 @@
       </ul>
       {#if snapshot.nextCursor}
         {@const cursor = snapshot.nextCursor}
-        <button type="button" disabled={busy} onclick={() => void run(() => list(repo, cursor), repo)}>Load more</button>
+        <button type="button" disabled={busy} onclick={() => void loadMore(repo, cursor)}>Load more</button>
       {/if}
     {:else if snapshot?.items}
       <div class="state-panel"><p class="state-heading">No records match this view.</p><p class="muted">Try another tab or Sync to check for new activity.</p></div>

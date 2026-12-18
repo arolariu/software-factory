@@ -71,6 +71,61 @@ it.each([['issues', 'factory:issues'], ['pull-requests', 'factory:pulls']])(
   },
 );
 
+it('allows refreshing the workbench after access is lost while loading a cursor', async () => {
+  const depends = vi.fn();
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({
+      items: [{ id: 'r.1', name: 'Factory', repoId: 'r1', access: 'checked', provider: 'github', state: 'connected' }],
+    });
+    if (url.startsWith('/api/connections/r.1/runs?')) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
+    if (url.startsWith('/api/connections/r.1/issues?')) {
+      requests.push(url);
+      if (url.endsWith('&cursor=next')) return new Response(null, { status: 403 });
+      return Response.json({ items: [{ key: '42', title: 'Review work', assignees: [], launch: { available: true } }],
+        freshness: 'current', nextCursor: 'next', fetchedAt: null });
+    }
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', '/connections/r.1/tasks?state=closed');
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await page.getByRole('button', { name: 'Load more' }).click();
+  await expect.element(page.getByText(/Repository access was denied/)).toBeVisible();
+  expect(page.getByText('Review work').elements()).toHaveLength(0);
+  const refresh = page.getByRole('button', { name: 'Refresh list' });
+  await expect.element(refresh).toBeEnabled();
+  await refresh.click();
+  await expect.element(page.getByText('Review work')).toBeVisible();
+  const first = '/api/connections/r.1/issues?state=closed';
+  expect(requests).toEqual([first, `${first}&cursor=next`, first]);
+  expect(depends.mock.calls).toEqual([['factory:workbench'], ['factory:workbench']]);
+});
+
+it('keeps status filtering local and retires session details on an unauthorized refresh', async () => {
+  const depends = vi.fn();
+  let reports = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/active-sessions' && ++reports === 1) return Response.json({
+      repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
+      sessions: [{ repoId: 'r1', sessionId: 'a', owner: { kind: 'task', taskId: 'a' },
+        workItemKey: '7', title: 'Factory task', state: 'waiting_input', issueUrl: null }],
+    });
+    if (url === '/api/tasks/a') return Response.json({ task: { state: 'waiting_input' }, pendingQuestion: { text: 'Which file?' } });
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', '/active-sessions');
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await page.getByRole('button', { name: 'Needs your answer 1' }).click();
+  await page.getByRole('button', { name: 'View task' }).click();
+  await expect.element(page.getByText('Which file?')).toBeVisible();
+  expect(reports).toBe(1);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText(/Access to this view is no longer authorized/)).toBeVisible();
+  expect(page.getByText('Which file?').elements()).toHaveLength(0);
+  expect(reports).toBe(2);
+  expect(depends.mock.calls).toEqual([['factory:active-sessions'], ['factory:active-sessions']]);
+});
+
 it('retries a failed route once and does not refetch it on mount', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {

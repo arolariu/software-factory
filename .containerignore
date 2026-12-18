@@ -903,15 +903,19 @@ src/web/routes/[[]...missing=portal]/**
 !src/web/routes/active-sessions/
 src/web/routes/active-sessions/**
 !src/web/routes/active-sessions/+page.svelte
+!src/web/routes/active-sessions/+page.ts
 !src/web/routes/connections/
 src/web/routes/connections/**
 !src/web/routes/connections/+page.svelte
+!src/web/routes/connections/+page.ts
 !src/web/routes/connections/[[]connectionId=opaque]/
 src/web/routes/connections/[[]connectionId=opaque]/**
 !src/web/routes/connections/[[]connectionId=opaque]/+page.svelte
+!src/web/routes/connections/[[]connectionId=opaque]/+page.ts
 !src/web/routes/connections/[[]connectionId=opaque]/[[]view=workbench]/
 src/web/routes/connections/[[]connectionId=opaque]/[[]view=workbench]/**
 !src/web/routes/connections/[[]connectionId=opaque]/[[]view=workbench]/+page.svelte
+!src/web/routes/connections/[[]connectionId=opaque]/[[]view=workbench]/+page.ts
 !src/web/routes/information/
 src/web/routes/information/**
 !src/web/routes/information/+page.svelte
@@ -1347,6 +1351,7 @@ src/web/slices/tasks/**
 !src/web/slices/tasks/report-read.svelte.ts
 !src/web/slices/workbench/
 src/web/slices/workbench/**
+!src/web/slices/workbench/api.ts
 !src/web/slices/workbench/constants.ts
 !src/web/slices/workbench/scope-sync.ts
 !src/web/slices/workbench/WorkbenchPage.svelte

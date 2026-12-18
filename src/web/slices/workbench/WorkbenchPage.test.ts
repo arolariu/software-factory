@@ -7,6 +7,8 @@ import type {
 } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
 import { createNavigation, type Navigation } from '../../shell/routing/navigation.test-helper.js';
+import { routeOf } from '../../shell/routing/routes.js';
+import { readWorkbench } from './api.js';
 import {
   getBrowserTelemetry,
   initBrowserTelemetry,
@@ -19,6 +21,11 @@ let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
 let navigation: Navigation | undefined;
+const props = {
+  read: readWorkbench,
+  get connectionId() { return routeOf(navigation?.url ?? new URL(location.href)).connectionId; },
+  get kind() { return routeOf(navigation?.url ?? new URL(location.href)).view ?? 'issues'; },
+};
 const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 const builtAt = '2026-11-26T22:00:00.000Z';
 
@@ -60,7 +67,7 @@ function browse(path: string, handler: (url: string, init?: RequestInit) => Repl
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
     /^\/api\/connections\/[^/]+\/runs\?/.test(url) ? runs(url) : handler(url, init)));
   const controller = navigation = createNavigation();
-  try { app = mount(Workbench, { target, context: shellContext({ navigate: controller.go, get url() { return controller.url; } }) }); }
+  try { app = mount(Workbench, { target, props, context: shellContext({ navigate: controller.go, get url() { return controller.url; } }) }); }
   finally { history.replaceState(null, '', previous); }
 }
 
@@ -701,6 +708,24 @@ const runDetail = {
 };
 const repositoryViews = () => page.getByRole('navigation', { name: 'Repository views' }).getByRole('link');
 
+it('uses the capability read as the first active page and expands the linked run', async () => {
+  let firstActivePageRequests = 0;
+  const run = { ...runRow, runId: 'run-1' };
+  browse('/connections/r.1/runs?run=run-1', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url === '/api/runs/run-1') return Response.json({ ...runDetail, run });
+    throw new Error(`Unexpected request: ${url}`);
+  }, () => {
+    firstActivePageRequests++;
+    return Response.json({ items: [run], nextCursor: null });
+  });
+  const focused = page.getByRole('button', { name: '#42 Document startup' });
+  await expect.element(focused).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(focused).toHaveFocus();
+  await expect.element(page.getByRole('heading', { name: 'Plan v1' })).toBeVisible();
+  expect(firstActivePageRequests).toBe(1);
+});
+
 it('shows Active runs when the connection offers runs', async () => {
   const active = [runRow];
   browse('/', (url) => {
@@ -814,7 +839,7 @@ it('reports synced, stale, unavailable, and null freshness to the shell', async 
     return new Response(null, { status: 404 });
   }));
   const controller = navigation = createNavigation();
-  app = mount(Workbench, { target, context: shellContext({ reportFreshness, navigate: controller.go, get url() { return controller.url; } }) });
+  app = mount(Workbench, { target, props, context: shellContext({ reportFreshness, navigate: controller.go, get url() { return controller.url; } }) });
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'synced', at: '2026-11-26T22:00:00.000Z' }));
   mode = 'stale';
   await press('Refresh list');
@@ -823,11 +848,13 @@ it('reports synced, stale, unavailable, and null freshness to the shell', async 
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith(null));
   await unmount(app);
   app = undefined;
+  controller.dispose();
+  navigation = undefined;
 
   reportFreshness.mockClear();
   mode = 'fail';
   history.replaceState(null, '', '/connections/r.1/issues?state=open');
-  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  app = mount(Workbench, { target, props, context: shellContext({ reportFreshness }) });
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'unavailable' }));
 });
 
@@ -846,7 +873,7 @@ it('re-reads a syncing snapshot until automatic recovery completes', async () =>
     }
     return new Response(null, { status: 404 });
   }));
-  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  app = mount(Workbench, { target, props, context: shellContext({ reportFreshness }) });
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'syncing' }));
   await vi.waitFor(() => expect(reads).toBeGreaterThan(1), { timeout: 2_000 });
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({
@@ -934,6 +961,30 @@ it('keeps the selected repository visible when the initial repository read fails
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(target.textContent).toContain('Other repo issue');
   expect(target.textContent).not.toContain('Repository access was denied');
+});
+
+it('retires a syncing snapshot read when the owner switches repositories', async () => {
+  const other = { ...repo, id: 'r2', name: 'Other repo' };
+  const late = Promise.withResolvers<Response>();
+  let reads = 0;
+  let polling: AbortSignal | null | undefined;
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo, other] });
+    if (url === '/api/connections/r.1/issues?state=open') {
+      if (++reads === 1) return Response.json({ freshness: 'syncing', items: null, nextCursor: null, fetchedAt: null });
+      polling = init?.signal;
+      return late.promise;
+    }
+    return Response.json(snapshot([{ ...issue, title: 'Other repo issue' }]));
+  });
+  await vi.waitFor(() => expect(polling?.aborted).toBe(false), { timeout: 2500 });
+  await page.getByRole('link', { name: other.name }).click();
+  await expect.element(page.getByText('Other repo issue')).toBeVisible();
+  late.resolve(Response.json(snapshot([issue])));
+  await late.promise;
+  await tick();
+  expect(polling?.aborted).toBe(true);
+  expect(target.textContent).not.toContain(issue.title);
 });
 
 it('only displays Sync progress and completion in the repository that owns the receipt', async () => {
@@ -1037,7 +1088,7 @@ it('tells the shell about each view it moves to', async () => {
     return Response.json(snapshot([]));
   }));
   const controller = navigation = createNavigation();
-  app = mount(Workbench, { target, context: shellContext({
+  app = mount(Workbench, { target, props, context: shellContext({
     get url() { return controller.url; },
     navigate(href) { void controller.go(href); seen.push(`${location.pathname}${location.search}`); },
   }) });
@@ -1073,7 +1124,7 @@ it('hides the repository tabs and opens the scoped repository', async () => {
     if (/^\/api\/connections\/[^/]+\/runs\?/.test(url)) return runsUnavailable();
     return Response.json(snapshot([issue]));
   }));
-  app = mount(Workbench, { target, context: shellContext({ scope: 'rb', scopeName: 'web-portal' }) });
+  app = mount(Workbench, { target, props, context: shellContext({ scope: 'rb', scopeName: 'web-portal' }) });
   await expect.element(page.getByText('Document startup')).toBeVisible();
   expect(reads).toContain('/api/connections/b%3A1/issues?state=open');
   expect(reads).not.toContain('/api/connections/a/issues?state=open');
@@ -1301,7 +1352,7 @@ it('wraps Workbench repo sync in ui.action.work.repo_sync linked to POST /api/co
   await handle.ready;
 
   app = mount(Workbench, {
-    target,
+    target, props,
     context: shellContext({ scope: null, scopeName: null }),
   });
   const syncBtn = page.getByRole('button', { name: 'Sync', exact: true });

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto, RunsDto } from '../../../../shared/slices/runs/schemas.js';
 import { accessProblem } from '../../../shell/http/client.js';
+import { resolveRead } from '../../../shell/http/pending.js';
+import { readRuns } from '../api.js';
 import type { Family } from '../../../shell/ui/status-families.js';
 import ActiveRuns from './ActiveRuns.svelte';
 
@@ -69,7 +71,9 @@ function list(pages: (Page | Response)[], focusRunId: string | null = null, acce
   });
   vi.stubGlobal('fetch', fetcher);
   const onAccessLost = vi.fn((_error: unknown) => accessLost);
-  app = mount(ActiveRuns, { target, props: { connectionId: 'r.1', lifetime: new AbortController().signal, focusRunId, onAccessLost } });
+  const lifetime = new AbortController().signal;
+  const firstPage = resolveRead((signal) => readRuns('r.1', null, signal), lifetime);
+  app = mount(ActiveRuns, { target, props: { connectionId: 'r.1', lifetime, firstPage, focusRunId, onAccessLost } });
   return { cursors, fetcher, onAccessLost };
 }
 

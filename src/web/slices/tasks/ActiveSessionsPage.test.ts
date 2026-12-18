@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import ActiveSessions from './ActiveSessionsPage.svelte';
+import { readSessionReport } from './report-read.svelte.js';
 import { shellContext, type ShellPorts } from '../../shell/context.js';
 
 let target: HTMLDivElement;
@@ -34,7 +35,7 @@ function browse(
 ) {
   history.replaceState(null, '', path);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => handler(url, init)));
-  app = mount(ActiveSessions, { target, context: shellContext(shell ?? {}) });
+  app = mount(ActiveSessions, { target, props: { read: readSessionReport }, context: shellContext(shell ?? {}) });
 }
 
 async function press(label: string) {

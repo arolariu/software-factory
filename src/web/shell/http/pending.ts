@@ -7,17 +7,18 @@ export interface Pending<T> {
   cancel(): void;
 }
 
+export async function resolveRead<T>(read: Read<T>, signal: AbortSignal): Promise<Outcome<T>> {
+  try {
+    const value = await read(signal);
+    signal.throwIfAborted();
+    return { ok: true, value };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
 /** Start before mount, including a rejection handler for an abandoned navigation. */
 export function beginRead<T>(read: Read<T>): Pending<T> {
   const controller = new AbortController();
-  async function run(): Promise<Outcome<T>> {
-    try {
-      const value = await read(controller.signal);
-      controller.signal.throwIfAborted();
-      return { ok: true, value };
-    } catch (error) {
-      return { ok: false, error };
-    }
-  }
-  return { result: run(), read, signal: controller.signal, cancel: () => controller.abort() };
+  return { result: resolveRead(read, controller.signal), read, signal: controller.signal, cancel: () => controller.abort() };
 }
