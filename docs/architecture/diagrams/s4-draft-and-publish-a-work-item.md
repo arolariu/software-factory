@@ -40,6 +40,9 @@ sequenceDiagram
     end
   else Create issue or save changes
     Owner->>Portal: Publish or save
+    opt Classic Git issue creation
+      Portal->>Portal: Reuse the pending request ID only for matching submissions
+    end
     Portal->>Factory: Submit fields
     Factory->>Repo: Create or update issue
     Repo-->>Factory: Result
@@ -52,9 +55,11 @@ indented code to the browser's normal text editing.
 An empty draft closes without a prompt. Cancelling discard leaves the composer
 intact. A confirmed discard clears only the reviewed connection's draft and
 reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
-If Classic Git creation is uncertain, retrying the unchanged draft reuses its request ID
-even after navigation. Editing the publication fields, discarding the draft or losing
-access retires that ID.
+If Classic Git creation is uncertain, the connection's in-memory draft keeps the
+submitted fields and request ID. An explicit retry compares the trimmed title and
+body, labels and any attachment batch and referenced receipt IDs sent to the factory.
+Matching submissions reuse the ID even after edits or navigation. A different submission,
+successful publication, discarding the draft or losing access retires that ID.
 The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
 stores complete issues and comments on the artifact branch. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.

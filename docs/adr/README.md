@@ -49,7 +49,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output | Replaces the issue 122 proposal; extends 0023. [T2](../architecture/diagrams/t2-telemetry-flow.md) shows the SDK startup boundary. |
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
 | [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
-| [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Issue creation retries](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) preserve request IDs across navigation; [factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
+| [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Issue creation retries](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) reuse request IDs for equivalent submissions across navigation; [factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
 
 ## Superseded
 

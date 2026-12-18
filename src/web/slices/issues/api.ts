@@ -37,6 +37,7 @@ import type {
   IssueRow,
   IssuesData,
   IssueStateFilter,
+  LocalCreateRequestId,
   PendingRunStart,
 } from './types.js';
 
@@ -403,7 +404,7 @@ export function abandonAttachmentBatchInBackground(
 /** Publishes a composer work item inside the appropriate telemetry action (`issue_create` or `run.launch_custom`). */
 export function runTracedIssueCreate(input: {
   connectionId: string;
-  requestId?: string;
+  localCreateRequestId?: LocalCreateRequestId;
   title: string;
   body: string;
   labels: readonly string[];
@@ -439,14 +440,16 @@ export function runTracedIssueCreate(input: {
     let created: IssueCreatedDto;
     try {
       const payload: CreateIssueDto = { title };
-      if (input.requestId) payload.requestId = input.requestId;
       if (body.trim()) payload.body = body.trim();
       if (labels.length > 0) payload.labels = [...labels];
       if (attachmentBatchId && attachmentReceiptIds?.length) {
         payload.attachmentBatchId = attachmentBatchId;
         payload.attachmentReceiptIds = [...attachmentReceiptIds];
       }
-      created = await postCreateIssue(connectionId, payload, signal, ctx);
+      const request = input.localCreateRequestId
+        ? { ...payload, requestId: input.localCreateRequestId(payload) }
+        : payload;
+      created = await postCreateIssue(connectionId, request, signal, ctx);
     } catch (error) {
       onCreateFailed(error);
       throw error;

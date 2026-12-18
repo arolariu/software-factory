@@ -103,8 +103,8 @@ The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) can generat
 issue before the owner publishes it. **Minimize draft** cancels pending suggestions
 and keeps the editor available. The [draft store](../../src/web/slices/issues/composer-drafts.svelte.ts)
 parks editable fields and confirmed upload receipts per connection, never pending
-upload bytes. An unchanged Classic Git draft keeps its creation request ID for
-an explicit retry after navigation. **Discard draft** asks before removing
+upload bytes. A Classic Git retry reuses the creation request ID when the submitted
+fields match, even after undoing edits or navigating away. **Discard draft** asks before removing
 nonempty work and requests screenshot cleanup only for the confirmed draft.
 
 The server selects bounded excerpts from `docs/`,

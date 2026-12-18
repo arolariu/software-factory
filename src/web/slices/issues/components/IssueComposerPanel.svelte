@@ -25,7 +25,7 @@
   import {
     extractReferencedReceipts, isValidWholeDraftResponse, validateComposerFieldDraftResult,
   } from '../model.js';
-  import type { ComposerDraftField, ComposerDraftState, WholeDraftAppliedResult } from '../types.js';
+  import type { ComposerDraftField, ComposerDraftState, LocalCreateRequestId, WholeDraftAppliedResult } from '../types.js';
   import AttachmentStrip from './AttachmentStrip.svelte';
 
   let {
@@ -38,7 +38,7 @@
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
     signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean;
     discarding?: boolean; onDiscard: (trigger: HTMLButtonElement) => void;
-    localCreateRequestId: () => string;
+    localCreateRequestId: LocalCreateRequestId;
     onIssueCreated: (
       payload: {
         connection: Connection; issue: IssueCreatedDto['issue'];
@@ -333,7 +333,7 @@
     try {
       await runTracedIssueCreate({
         connectionId: conn.id, title, body: composer.body, labels: composer.labels,
-        ...(local && { requestId: localCreateRequestId() }),
+        ...(local && { localCreateRequestId }),
         ...(referencedReceipts.length > 0 && {
           attachmentBatchId: composer.batch,
           attachmentReceiptIds: referencedReceipts.map((r) => r.id),

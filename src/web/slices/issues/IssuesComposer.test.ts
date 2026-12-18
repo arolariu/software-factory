@@ -83,15 +83,23 @@ it('creates a Classic Git issue with a receipt, posts discussion and explicitly 
   }));
 });
 
-it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receipt across retries and remount until %s', async (change) => {
+async function openLocalDraft() {
   const context = shellContext({ confirm: async () => true });
   const local = { ...connections[0]!, provider: 'local_git', host: 'local' };
   const receipts: string[] = [];
+  let uploads = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [local] });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
-    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
+    if (url.endsWith('/attachments')) {
+      const id = `receipt-${++uploads}`;
+      return Response.json({
+        id, url: `https://example.test/${id}.png`, previewUrl: `/api/connections/c1/attachments/${id}/preview`,
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png',
+      });
+    }
     if (url.endsWith('/issues')) receipts.push(JSON.parse(String(init?.body)).requestId);
     return new Response(null, { status: 503 });
   });
@@ -99,7 +107,58 @@ it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receip
   await button('New work item').click();
   const title = page.getByLabelText('Title', { exact: true });
   await title.fill('Local note');
-  const create = button('Create work item');
+  return { context, local, receipts, title, create: button('Create work item') };
+}
+
+it('reuses the Classic Git creation ID for trimmed or reverted edits, not changed labels or text', async () => {
+  const { context, receipts, title, create } = await openLocalDraft();
+  const body = page.getByLabelText('Description (Markdown)');
+  const label = page.getByRole('checkbox', { name: 'bug', exact: true });
+  await body.fill('Details');
+  await create.click();
+  await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
+  await title.fill('Local note ');
+  await create.click();
+  expect(receipts[1]).toBe(receipts[0]);
+
+  await body.fill('Temporary change');
+  await label.click();
+  await button('Minimize draft').click();
+  await unmount(instance!);
+  instance = mount(IssuesPage, { target, context });
+  await button('New work item').click();
+  await body.fill('  Details\n');
+  await label.click();
+  await create.click();
+  expect(receipts[2]).toBe(receipts[0]);
+
+  await label.click();
+  await create.click();
+  expect(receipts[3]).not.toBe(receipts[2]);
+  await body.fill('Different details');
+  await create.click();
+  expect(receipts).toHaveLength(5);
+  expect(receipts[4]).not.toBe(receipts[3]);
+});
+
+it('changes the Classic Git creation ID only for referenced screenshot receipts with identical Markdown', async () => {
+  const { receipts, create } = await openLocalDraft();
+  const body = page.getByLabelText('Description (Markdown)');
+  const markdown = '![First](https://example.test/receipt-1.png)\n![Last](https://example.test/receipt-3.png)';
+  for (const count of [1, 2, 3]) {
+    await uploadScreenshot();
+    await expect.element(button(`View screenshots (${count})`)).toBeVisible();
+    await body.fill(markdown);
+    await create.click();
+    await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
+  }
+  expect(receipts).toHaveLength(3);
+  expect(receipts[1]).toBe(receipts[0]);
+  expect(receipts[2]).not.toBe(receipts[1]);
+});
+
+it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receipt across retries and remount until %s', async (change) => {
+  const { context, local, receipts, title, create } = await openLocalDraft();
   await create.click();
   await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
   await create.click();
@@ -107,7 +166,7 @@ it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receip
   expect(receipts[1]).toBe(receipts[0]);
 
   await button('Minimize draft').click();
-  await unmount(instance);
+  await unmount(instance!);
   instance = mount(IssuesPage, { target, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('Local note');

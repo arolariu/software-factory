@@ -1,4 +1,4 @@
-import type { DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
@@ -23,6 +23,8 @@ export interface IssueQueueState {
   expandedKey: string | null;
 }
 
+export type LocalCreateRequestId = (payload: Readonly<CreateIssueDto>) => string;
+
 /** Atomic composer draft snapshot stored per `(repoId, connectionId)` in shell draft memory. */
 export interface ComposerSnapshot {
   prompt: string;
@@ -32,7 +34,7 @@ export interface ComposerSnapshot {
   open: boolean;
   batch: ReturnType<typeof crypto.randomUUID>;
   receipts: AttachmentUploadResponse[];
-  pendingCreateId: string | null;
+  pendingCreate: { id: string; payload: Readonly<CreateIssueDto> } | null;
 }
 
 /** Nominal wrapper stored in `ownerDrafts.forConnection(id)` for type-safe composer draft recovery. */

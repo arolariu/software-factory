@@ -3,7 +3,7 @@ import type { ShellPorts } from '../../shell/context.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { abandonAttachmentBatchInBackground } from './api.js';
 import { composerSlotKey } from './model.js';
-import { IssueDraft, type ComposerDraftState, type ComposerSnapshot } from './types.js';
+import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type LocalCreateRequestId } from './types.js';
 
 export function hasDraftWork(c: ComposerDraftState): boolean {
   return Boolean(c.prompt || c.title || c.body || c.labels.length || c.receipts.length ||
@@ -23,15 +23,15 @@ export function createComposerDrafts(
   const owner = shell.drafts;
   let active = $state.raw<Editor | null>(null);
 
-  // A local create overrides this ID until a publishable field changes. Don't retain a serialized copy of the draft.
-  let pendingCreateId = $derived.by<string | null>(() => {
-    void state.title; void state.body; void state.labels; void state.batch; void state.receipts;
-    return null;
-  });
+  let pendingCreate: ComposerSnapshot['pendingCreate'] = null;
 
-  function localCreateRequestId() {
-    return pendingCreateId ??= crypto.randomUUID();
-  }
+  // Compare only the final submission, so edits undone before retry don't retire an uncertain write.
+  const localCreateRequestId: LocalCreateRequestId = (payload) => {
+    if (!pendingCreate || JSON.stringify(pendingCreate.payload) !== JSON.stringify(payload)) {
+      pendingCreate = { id: crypto.randomUUID(), payload };
+    }
+    return pendingCreate.id;
+  };
 
   function save() {
     if (!active) return;
@@ -42,7 +42,7 @@ export function createComposerDrafts(
     }
     store.put(key, new IssueDraft({
       prompt: state.prompt, title: state.title, body: state.body, labels: [...state.labels],
-      open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts), pendingCreateId,
+      open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts), pendingCreate,
     }));
   }
 
@@ -55,7 +55,7 @@ export function createComposerDrafts(
     state.labels = snapshot?.labels ?? [];
     state.receipts = snapshot?.receipts ?? [];
     state.batch = snapshot?.batch ?? crypto.randomUUID();
-    pendingCreateId = snapshot?.pendingCreateId ?? null;
+    pendingCreate = snapshot?.pendingCreate ?? null;
     state.connectionId = state.receipts.length && active ? active.id : '';
     state.recoveries = [];
     state.uploadsPending = 0;
