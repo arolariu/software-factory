@@ -569,6 +569,8 @@ src/server/slices/runs/github/**
 src/server/slices/runs/instructions/**
 !src/server/slices/runs/instructions/blueprint.test.ts
 !src/server/slices/runs/instructions/blueprint.ts
+!src/server/slices/runs/instructions/document-contracts.test.ts
+!src/server/slices/runs/instructions/document-contracts.ts
 !src/server/slices/runs/instructions/pass-sections.generated.ts
 !src/server/slices/runs/instructions/pass-sections.test.ts
 !src/server/slices/runs/instructions/plan-v2.test.ts

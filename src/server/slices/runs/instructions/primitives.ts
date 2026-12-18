@@ -30,12 +30,12 @@ const repoRelativePathPattern =
 
 /** Builds a TypeBox string schema requiring at least one non-whitespace character up to `maxLength`. */
 export const nonBlankString = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: '\\S' });
-/** TypeBox schema for kebab-case piece identifiers (`^[a-z][a-z0-9-]{0,31}$`). */
-export const pieceIdSchema = Type.String({ pattern: '^[a-z][a-z0-9-]{0,31}$' });
+export const pieceIdPattern = '^[a-z][a-z0-9-]{0,31}$';
+export const pieceIdSchema = Type.String({ pattern: pieceIdPattern });
 /** TypeBox schema for 7-to-64-character hexadecimal Git commit SHAs. */
 export const shaSchema = Type.String({ pattern: '^[0-9a-f]{40}$' });
-/** TypeBox schema for safe repository-relative POSIX file paths. */
-export const repoRelativePathSchema = Type.String({ minLength: 1, maxLength: 300, pattern: repoRelativePathPattern });
+export const maxRepoRelativePathChars = 300;
+export const repoRelativePathSchema = Type.String({ minLength: 1, maxLength: maxRepoRelativePathChars, pattern: repoRelativePathPattern });
 /** TypeBox enum schema for review finding severities (`high`, `medium`, `low`). */
 export const severitySchema = Type.Enum(['high', 'medium', 'low']);
 /** TypeBox schema for a single structured review finding. */
@@ -56,7 +56,7 @@ export interface ValidationDiagnostic {
 
 /** Returns `true` when `value` is a normalized repo-relative path free of traversal or `.git` segments. */
 export function isSafeRepoRelativePath(value: string): boolean {
-  if (value.length === 0 || Array.from(value).length > 300) return false;
+  if (value.length === 0 || Array.from(value).length > maxRepoRelativePathChars) return false;
   if (value.includes('\\') || /[\x00-\x1f\x7f]/.test(value)) return false;
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.startsWith('/') || /^[A-Za-z]:/.test(trimmed)) return false;

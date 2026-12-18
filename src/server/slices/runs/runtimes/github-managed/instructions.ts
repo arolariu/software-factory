@@ -7,9 +7,9 @@ import {
   type RenderInstructionResult,
   type TransportProfile,
 } from '../../instructions/blueprint.js';
+import { planContract, reviewContract } from '../../instructions/document-contracts.js';
 import {
   planProblemNote,
-  planV2Example,
   planV2Limits,
   type PlanDocumentProblem,
 } from '../../instructions/plan-v2.js';
@@ -23,7 +23,7 @@ import {
   shaSchema,
   type ValidationDiagnostic,
 } from '../../instructions/primitives.js';
-import { verdictV2Example, verdictV2Limits } from '../../instructions/verdict-v2.js';
+import { verdictV2Limits } from '../../instructions/verdict-v2.js';
 import { runLimits } from '../../types.js';
 import { documentPaths } from './documents.js';
 
@@ -489,21 +489,6 @@ function reviewVisualRules(visualEvidence: boolean, pieceVisualEvidence: boolean
   ];
 }
 
-function plannerOutputContract(issueNumber: number): NonNullable<InstructionBlueprint['outputContract']> {
-  const paths = documentPaths(issueNumber);
-  return {
-    rules: [
-      `${safeCode(paths.plan)} must include these level-2 headings outside code fences: \`## Problem\`, \`## Goals\`, \`## Non-goals\`, \`## Approach\`, \`## Risks\`, and \`## Pieces\`, plus at least one non-empty closed \`\`\`mermaid diagram block.`,
-      `${safeCode(paths.adr)} must include level-2 headings outside code fences: \`## Context\`, \`## Decision\`, \`## Alternatives\` (or \`## Alternatives considered\`), and \`## Consequences\`.`,
-      `End ${safeCode(paths.plan)} with the machine-checked v2 plan as the LAST closed \`\`\`json block (at most ${planV2Limits.maxBlockBytes.toLocaleString('en-US')} UTF-8 bytes) with no extra keys:`,
-      `Top-level keys: \`schemaVersion\` (literal \`2\`), \`issueNumber\` (literal \`${issueNumber}\`), \`summary\` (1..${planV2Limits.maxSummaryChars.toLocaleString('en-US')} chars), \`goal\` (1..${planV2Limits.maxGoalChars.toLocaleString('en-US')} chars), \`nonGoals\` (${planV2Limits.minNonGoals}..${planV2Limits.maxNonGoals} items, each 1..${planV2Limits.maxNonGoalChars} chars), \`constraints\` (0..${planV2Limits.maxConstraints} items, each 1..${planV2Limits.maxConstraintChars} chars), \`risks\` (${planV2Limits.minRisks}..${planV2Limits.maxRisks} \`{ risk, mitigation }\` objects, \`risk\` 1..${planV2Limits.maxRiskChars} chars, \`mitigation\` 1..${planV2Limits.maxMitigationChars} chars), and \`pieces\` (${planV2Limits.minPieces}..${planV2Limits.maxPieces} items).`,
-      `Each piece must have exact keys: \`id\` (\`^[a-z][a-z0-9-]{0,31}$\`, unique), \`title\` (1..${planV2Limits.maxPieceTitleChars} chars), \`scope\` (1..${planV2Limits.maxPieceScopeChars.toLocaleString('en-US')} chars), \`targetPaths\` (${planV2Limits.minTargetPaths}..${planV2Limits.maxTargetPaths} safe repo-relative paths outside ${safeCode(normalizeDir(paths.directory))}, each 1..300 chars), \`acceptanceChecks\` (${planV2Limits.minAcceptanceChecks}..${planV2Limits.maxAcceptanceChecks} items, each 1..${planV2Limits.maxAcceptanceCheckChars} chars), \`verification\` (${planV2Limits.minVerificationSteps}..${planV2Limits.maxVerificationSteps} concrete test/check steps, each 1..${planV2Limits.maxVerificationChars} chars), \`dependsOn\` (unique sibling IDs forming an acyclic DAG), and \`visualEvidenceRequired\` (boolean).`,
-    ],
-    exampleLabel: `Example trailing JSON block for ${safeCode(paths.plan)}:`,
-    exampleJson: planV2Example(issueNumber),
-  };
-}
-
 function plannerVerification(issueNumber: number, keepDraft: boolean, requireCloses: boolean): string[] {
   const paths = documentPaths(issueNumber);
   return [
@@ -541,7 +526,7 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
           ...plannerVisualRule(spec.visualEvidence),
         ],
         verification: plannerVerification(spec.issueNumber, true, true),
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -566,7 +551,7 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
           ...plannerVisualRule(spec.visualEvidence),
         ],
         verification: plannerVerification(spec.issueNumber, spec.keepDraft, false),
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -596,7 +581,7 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
           'Confirm every validation diagnostic listed above is resolved.',
           ...plannerVerification(spec.issueNumber, spec.keepDraft, false),
         ],
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -636,7 +621,7 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
           `Confirm ${safeCode(paths.plan)} has committed changes reflecting the feedback.`,
           ...plannerVerification(spec.issueNumber, spec.keepDraft, false),
         ],
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -735,21 +720,9 @@ function buildBlueprint(spec: GitHubInstructionSpec): InstructionBlueprint {
           `Confirm the trailing \`\`\`json block has exact provenance \`schemaVersion: 2\`, \`pieceId: "${spec.piece.id}"\`, \`round: ${spec.round}\`, \`headSha: "${spec.headSha}"\`, and 1:1 \`criteriaChecks\` covering indices 1..${checkCount}.`,
           'Confirm consistency: `verdict: "approve"` requires every criterion `"pass"` and `findings: []`; `verdict: "changes_requested"` requires at least one finding and is mandatory if any criterion is `"fail"`.',
         ],
-        outputContract: {
-          rules: [
-            `Write non-empty review prose in ${safeCode(spec.reviewPath)}, followed by the machine-checked v2 verdict as the LAST closed \`\`\`json block (at most ${verdictV2Limits.maxBlockBytes.toLocaleString('en-US')} UTF-8 bytes) with no extra keys:`,
-            `Required top-level keys: \`schemaVersion\` (literal \`2\`), \`pieceId\` (literal \`"${spec.piece.id}"\`), \`round\` (literal \`${spec.round}\`), \`headSha\` (literal \`"${spec.headSha}"\`), \`verdict\` (\`"approve"\` or \`"changes_requested"\`), \`criteriaChecks\` (exact 1:1 coverage of indices \`1..${checkCount}\`, each \`{ index, status: "pass" | "fail", evidence }\` with \`evidence\` 1..${verdictV2Limits.maxEvidenceChars} chars), and \`findings\` (0..${verdictV2Limits.maxFindings} objects).`,
-            `Each finding has exact keys: \`severity\` (\`"high"\`, \`"medium"\`, or \`"low"\`), optional \`criterionIndex\` (\`1..N\`), \`path\` (safe repo-relative path, 1..${verdictV2Limits.maxPathChars} chars), optional \`line\` (integer >= 1), \`summary\` (1..${verdictV2Limits.maxSummaryChars.toLocaleString('en-US')} chars), and \`suggestion\` (1..${verdictV2Limits.maxSuggestionChars.toLocaleString('en-US')} chars).`,
-            'Consistency: `"approve"` MUST have all criteria `"pass"` and `findings: []`; `"changes_requested"` MUST have at least one finding.',
-          ],
-          exampleLabel: `Example trailing JSON block for ${safeCode(spec.reviewPath)}:`,
-          exampleJson: verdictV2Example({
-            pieceId: spec.piece.id,
-            round: spec.round,
-            headSha: spec.headSha,
-            acceptanceCheckCount: checkCount,
-          }),
-        },
+        outputContract: reviewContract({
+          pieceId: spec.piece.id, round: spec.round, headSha: spec.headSha, acceptanceCheckCount: checkCount,
+        }, safeCode(spec.reviewPath)),
       };
     }
 

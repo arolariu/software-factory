@@ -5,7 +5,7 @@ import {
   type RenderInstructionResult,
 } from '../../../instructions/blueprint.js';
 import { formatTypeBoxDiagnostics } from '../../../instructions/primitives.js';
-import { verdictV2Example, verdictV2Limits } from '../../../instructions/verdict-v2.js';
+import { planContract, reviewContract } from '../../../instructions/document-contracts.js';
 import { documentPaths } from '../../github-managed/documents.js';
 import {
   canAutolink,
@@ -22,7 +22,6 @@ import {
   passSchemas,
   pieceAndPlanEntries,
   pieceProgressEntry,
-  plannerOutputContract,
   plannerVerification,
   plannerVisualRule,
   planProblemNote,
@@ -118,7 +117,7 @@ function buildBlueprint(spec: LocalInstructionSpec): InstructionBlueprint {
           ...plannerVisualRule(spec.visualEvidence),
         ],
         verification: plannerVerification(spec.issueNumber),
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -158,7 +157,7 @@ function buildBlueprint(spec: LocalInstructionSpec): InstructionBlueprint {
           `Confirm ${safeCode(paths.plan)} has working-tree changes reflecting the feedback.`,
           ...plannerVerification(spec.issueNumber),
         ],
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -193,7 +192,7 @@ function buildBlueprint(spec: LocalInstructionSpec): InstructionBlueprint {
           'Confirm every validation diagnostic listed above is resolved.',
           ...plannerVerification(spec.issueNumber),
         ],
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -218,7 +217,7 @@ function buildBlueprint(spec: LocalInstructionSpec): InstructionBlueprint {
           ...plannerVisualRule(spec.visualEvidence),
         ],
         verification: plannerVerification(spec.issueNumber),
-        outputContract: plannerOutputContract(spec.issueNumber),
+        outputContract: planContract(spec.issueNumber, paths),
       };
     }
 
@@ -315,21 +314,9 @@ function buildBlueprint(spec: LocalInstructionSpec): InstructionBlueprint {
           `Confirm the trailing \`\`\`json block has exact provenance \`schemaVersion: 2\`, \`pieceId: "${spec.piece.id}"\`, \`round: ${spec.round}\`, \`headSha: "${spec.headSha}"\`, and 1:1 \`criteriaChecks\` covering indices 1..${checkCount}.`,
           'Confirm consistency: `verdict: "approve"` requires every criterion `"pass"` and `findings: []`; `verdict: "changes_requested"` requires at least one finding and is mandatory if any criterion is `"fail"`.',
         ],
-        outputContract: {
-          rules: [
-            `Write non-empty review prose in ${safeCode(spec.reviewPath)}, followed by the machine-checked v2 verdict as the LAST closed \`\`\`json block (at most ${verdictV2Limits.maxBlockBytes.toLocaleString('en-US')} UTF-8 bytes) with no extra keys:`,
-            `Required top-level keys: \`schemaVersion\` (literal \`2\`), \`pieceId\` (literal \`"${spec.piece.id}"\`), \`round\` (literal \`${spec.round}\`), \`headSha\` (literal \`"${spec.headSha}"\`), \`verdict\` (\`"approve"\` or \`"changes_requested"\`), \`criteriaChecks\` (exact 1:1 coverage of indices \`1..${checkCount}\`, each \`{ index, status: "pass" | "fail", evidence }\` with \`evidence\` 1..${verdictV2Limits.maxEvidenceChars} chars), and \`findings\` (0..${verdictV2Limits.maxFindings} objects).`,
-            `Each finding has exact keys: \`severity\` (\`"high"\`, \`"medium"\`, or \`"low"\`), optional \`criterionIndex\` (\`1..N\`), \`path\` (safe repo-relative path, 1..${verdictV2Limits.maxPathChars} chars), optional \`line\` (integer >= 1), \`summary\` (1..${verdictV2Limits.maxSummaryChars.toLocaleString('en-US')} chars), and \`suggestion\` (1..${verdictV2Limits.maxSuggestionChars.toLocaleString('en-US')} chars).`,
-            'Consistency: `"approve"` MUST have all criteria `"pass"` and `findings: []`; `"changes_requested"` MUST have at least one finding.',
-          ],
-          exampleLabel: `Example trailing JSON block for ${safeCode(spec.reviewPath)}:`,
-          exampleJson: verdictV2Example({
-            pieceId: spec.piece.id,
-            round: spec.round,
-            headSha: spec.headSha,
-            acceptanceCheckCount: checkCount,
-          }),
-        },
+        outputContract: reviewContract({
+          pieceId: spec.piece.id, round: spec.round, headSha: spec.headSha, acceptanceCheckCount: checkCount,
+        }, safeCode(spec.reviewPath)),
       };
     }
 
