@@ -92,10 +92,12 @@ drafts:
     labels:
       - bug
       - pipeline
-    status: pending
+    status: publishing
     publishedAt: null
     publishedUrl: null
     publishedNumber: null
+    publishClaimedBy: inst-7cd322e8
+    publishClaimExpiresAt: 2026-12-18T13:37:48.259Z
   - id: draft-2
     kind: issue
     title: Verify that container-build checks detect omitted test inputs
