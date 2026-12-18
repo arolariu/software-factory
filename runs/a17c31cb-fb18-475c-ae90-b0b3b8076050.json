@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:24:37.967Z"
+    "lastHeartbeatAt": "2026-12-18T13:26:06.352Z"
   },
-  "snapshotVersion": 6,
+  "snapshotVersion": 8,
   "updatedAt": "2026-12-18T13:24:33.996Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
@@ -82,15 +82,15 @@
       "sessionUrl": null,
       "headSha": null,
       "pendingTurnId": "assign:plan:1",
-      "providerState": "queued",
-      "observedAt": "2026-12-18T13:24:37.036Z",
-      "readMarker": 1797600251249,
+      "providerState": "in_progress",
+      "observedAt": "2026-12-18T13:25:36.990Z",
+      "readMarker": 1797600307465,
       "turnEndedAt": null,
       "active": true,
       "usageSource": null,
       "usage": null,
       "createdAt": "2026-12-18T13:24:01.544Z",
-      "updatedAt": "2026-12-18T13:24:37.036Z"
+      "updatedAt": "2026-12-18T13:25:36.990Z"
     }
   ],
   "reviewRounds": [],
