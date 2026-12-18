@@ -20,12 +20,17 @@ sequenceDiagram
     Factory->>SDK: Send fenced context
     SDK-->>Factory: Structured suggestion
     Factory-->>Portal: Validated result or explicit problem
-    opt Whole-draft suggestion applied
-      Portal->>Portal: Keep the original and applied fields for comparison
+    opt Whole-draft or single-field suggestion applied
+      Portal->>Portal: Keep original and applied values for changed fields
     end
     Owner->>Portal: Review and edit
-    opt Undo would discard later edits
-      Portal->>Owner: Ask before replacing the affected fields
+    opt Undo suggestion
+      opt Undo would discard later edits
+        Portal->>Owner: Name the conflicting fields and ask first
+      end
+      opt No conflict or confirmed unchanged review
+        Portal->>Portal: Restore only affected fields without saving
+      end
     end
   end
   alt Minimize draft

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { context, type Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
   import type { DraftedIssueDto, DraftedIssueFieldDto, IssueDetailDto, IssueUpdatedDto, UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
   import { useShell } from '../../shell/context.js';
@@ -16,6 +16,7 @@
   import MarkdownField from './components/MarkdownField.svelte';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
+  import { changedFields, sameField, undoConflicts, type EditChange, type Field, type Values } from './edit-values.js';
   import {
     AI_PROGRESS_DELAYS_MS,
     COMPOSER_BODY_MAX_LENGTH,
@@ -31,8 +32,7 @@
     allowNewLabels?: boolean;
     onClose: () => void; onSaved: (issue: IssueUpdatedDto['issue'], baselineRevision: string) => void;
   } = $props();
-  type Field = 'title' | 'description' | 'labels' | 'assignees';
-  type Values = { title: string; description: string; labels: string[]; assignees: string[] };
+  type UndoTarget = 'whole' | Field;
   const uid = $props.id();
   const shell = useShell();
   const path = $derived(`/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(issueKey)}`);
@@ -52,8 +52,7 @@
   let aiStage = $state(0);
   let aiError = $state('');
   let candidate = $state<DraftedIssueDto | null>(null);
-  let wholeUndo = $state<Values | null>(null);
-  let fieldUndo = $state<Partial<Record<Field, string | string[]>>>({});
+  let undoEdits = $state.raw<Partial<Record<UndoTarget, EditChange>>>({});
   let busy = $state<Record<Field, boolean>>({ title: false, description: false, labels: false, assignees: false });
   let pending: { key: string; id: string } | undefined;
   let controller = new AbortController();
@@ -66,10 +65,7 @@
     labels: [...values.labels], assignees: [...values.assignees],
   });
   function fieldChanged(field: Field) {
-    if (field === 'labels' || field === 'assignees') {
-      return values[field].length !== baseline[field].length || values[field].some((value) => !baseline[field].includes(value));
-    }
-    return field === 'title' ? values.title.trim() !== baseline.title : values.description !== baseline.description;
+    return field === 'title' ? values.title.trim() !== baseline.title : !sameField(field, values, baseline);
   }
   const changed = $derived(fields.some((f) => fieldChanged(f.name)));
   const anyBusy = $derived(Object.values(busy).some(Boolean));
@@ -107,7 +103,7 @@
         if (field.name === 'assignees') next.assignees = field.value.map((p) => p.id);
       }
       values = copy(next); baseline = copy(next);
-      conflict = false; uncertain = false; candidate = null; wholeUndo = null; fieldUndo = {}; pending = undefined;
+      conflict = false; uncertain = false; candidate = null; undoEdits = {}; aiError = ''; pending = undefined;
     } catch {
       if (!signal.aborted) error = 'Could not load the work item. Try again.';
     } finally { loading = false; }
@@ -156,7 +152,10 @@
           body: JSON.stringify({ requestId: pending!.id, expectedRevision: detail!.edit.available ? detail!.edit.revision : '', changes }),
         }, ctx);
       });
-      if (!signal.aborted) onSaved(result.issue, detail.edit.revision);
+      if (!signal.aborted) {
+        undoEdits = {};
+        onSaved(result.issue, detail.edit.revision);
+      }
     } catch (e) {
       const code = problemCode(e);
       const terminal = writeStarted && e instanceof PortalReadError && e.effectFailed;
@@ -196,11 +195,12 @@
   }
   function applyCandidate() {
     const next = candidate!;
-    wholeUndo = copy(values);
+    const before = copy(values);
     if (fields.some((f) => f.name === 'title')) values.title = next.title;
     if (fields.some((f) => f.name === 'description')) values.description = generatedDescription(next.body);
     if (labelField?.name === 'labels') values.labels = [...new Set([...next.labels, ...values.labels.slice(COMPOSER_WHOLE_DRAFT_MAX_LABELS)])];
-    candidate = null; fieldUndo = {};
+    recordEdit('whole', before);
+    candidate = null;
   }
   async function generateField(field: Field, requestSignal?: AbortSignal) {
     const result = await trackAction('ui.action.draft.enhance_field', {
@@ -216,17 +216,66 @@
     return result.value;
   }
   function applyField(field: Field, result: unknown) {
+    const before = copy(values);
     if ((field === 'title' || field === 'description') && typeof result === 'string') {
-      fieldUndo = { ...fieldUndo, [field]: values[field] }; values[field] = field === 'description' ? generatedDescription(result) : result;
+      values[field] = field === 'description' ? generatedDescription(result) : result;
     } else if ((field === 'labels' || field === 'assignees') && Array.isArray(result) && result.every((v) => typeof v === 'string')) {
-      fieldUndo = { ...fieldUndo, [field]: [...values[field]] }; values[field] = result;
+      values[field] = [...result];
     }
+    recordEdit(field, before);
   }
-  function undoField(field: Field) {
-    const old = fieldUndo[field];
-    if ((field === 'title' || field === 'description') && typeof old === 'string') values[field] = old;
-    if ((field === 'labels' || field === 'assignees') && Array.isArray(old)) values[field] = old;
-    delete fieldUndo[field];
+  function recordEdit(target: UndoTarget, before: Values) {
+    const applied = copy(values);
+    const replaced = changedFields(before, applied);
+    if (!replaced.length) return;
+    const next = { ...undoEdits };
+    for (const field of replaced) delete next[field];
+    next[target] = { before, applied, fields: replaced };
+    undoEdits = next;
+  }
+  async function undo(target: UndoTarget) {
+    const records = undoEdits;
+    const edit = records[target];
+    const locked = () => loading || saving || uncertain || aiBusy || (target === 'whole' ? anyBusy : busy[target]);
+    if (!edit || !detail?.edit.available || signal.aborted || locked()) return;
+    const current = copy(values);
+    const conflicts = undoConflicts(edit, current).filter((field) => {
+      // A follow-up suggestion applied directly to the whole edit is still AI work until edited.
+      const followUp = records[field];
+      return target !== 'whole' || !followUp || !sameField(field, followUp.before, edit.applied) ||
+        !sameField(field, followUp.applied, current);
+    });
+    // AiAssistance removes Undo on success, leaving its adjacent Generate action.
+    const fallback = document.activeElement?.previousElementSibling;
+    if (conflicts.length) {
+      const subject = path, revision = detail.edit.revision, reviewedSignal = signal;
+      const id = connectionId, owner = shell.drafts, connection = owner.forConnection(id);
+      const scope = shell.scope, access = shell.accessVersion;
+      const confirmed = await shell.confirm?.({
+        title: target === 'whole' ? 'Undo AI changes?' : `Revert ${target}?`,
+        message: `Restoring the previous values will discard your later edits to ${conflicts.join(', ')}.`,
+        tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
+      });
+      if (!confirmed || reviewedSignal.aborted || owner !== shell.drafts || connection !== owner.forConnection(id)) return;
+      if (signal !== reviewedSignal || subject !== path || !detail?.edit.available || revision !== detail.edit.revision ||
+          scope !== shell.scope || access !== shell.accessVersion || locked() ||
+          records !== undoEdits || changedFields(current, values).length) {
+        aiError = 'The work item or your edits changed. Review the fields before undoing.';
+        return;
+      }
+    }
+    const next = { ...records };
+    delete next[target];
+    for (const field of edit.fields) {
+      if (sameField(field, values, edit.before)) continue;
+      if (field === 'labels' || field === 'assignees') values[field] = [...edit.before[field]];
+      else values[field] = edit.before[field];
+      delete next[field];
+    }
+    undoEdits = next;
+    aiError = '';
+    await tick();
+    if (!signal.aborted && document.activeElement === document.body && fallback instanceof HTMLButtonElement) fallback.focus();
   }
 </script>
 
@@ -245,10 +294,10 @@
       {:else if !detail.edit.available}<p role="status">{`Editing is unavailable (${detail.edit.reasonCode}).`}</p>
       {:else}
         <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
-          disabled={saving || anyBusy || uncertain} stage={aiStage} error={aiError} canUndo={wholeUndo !== null}
+          disabled={saving || anyBusy || uncertain} stage={aiStage} error={aiError} canUndo={!!undoEdits.whole}
           note={values.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
           onGenerate={generateWhole} onResult={(result) => { candidate = result as DraftedIssueDto; }}
-          onUndo={() => { values = copy(wholeUndo!); wholeUndo = null; }} />
+          onUndo={() => void undo('whole')} />
         {#if candidate}
           <section aria-label="Review AI draft">
             <h3>Review AI draft</h3>
@@ -292,9 +341,9 @@
             {#if field.generation === 'available'}
               <AiAssistance mode="field" field={field.name} context={fieldContext}
                 {...(field.name === 'labels' ? { options: field.options } : field.name === 'assignees' ? { options: field.options.map((p) => p.id) } : {})}
-                disabled={saving || aiBusy || uncertain} canUndo={fieldUndo[field.name] !== undefined}
+                disabled={saving || aiBusy || uncertain} canUndo={!!undoEdits[field.name]}
                 onGenerate={(s) => generateField(field.name, s)} onResult={(v) => applyField(field.name, v)}
-                onUndo={() => undoField(field.name)} onBusyChange={(value) => { busy[field.name] = value; }} />
+                onUndo={() => void undo(field.name)} onBusyChange={(value) => { busy[field.name] = value; }} />
             {/if}
           </div>
         {/each}

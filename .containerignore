@@ -1067,6 +1067,7 @@ src/web/slices/issues/**
 !src/web/slices/issues/ChoicePicker.svelte
 !src/web/slices/issues/composer-drafts.svelte.ts
 !src/web/slices/issues/constants.ts
+!src/web/slices/issues/edit-values.ts
 !src/web/slices/issues/IssueEditDialog.svelte
 !src/web/slices/issues/IssueEditDialog.test.ts
 !src/web/slices/issues/IssuesComposer.test.ts

@@ -134,7 +134,10 @@ The [drafting session](../../src/server/slices/issues/drafting/drafter.ts) has n
 tools; it still calls Copilot over the network. The portal checks the result before
 replacing fields. The [composer comparison](diagrams/s4-draft-and-publish-a-work-item.md)
 shows the applied suggestion separately from later manual edits.
-Editing an existing issue can request a suggestion for one field.
+The [issue editor](../../src/web/slices/issues/IssueEditDialog.svelte) can apply
+a reviewed draft or a single-field suggestion. Undo restores only the fields
+that suggestion changed. It asks before discarding later edits to those fields
+and never saves the issue.
 Creating an issue and starting a run are separate operations: a start failure does not
 undo the issue. Uploading screenshots can write artifacts **before** issue publication.
 

@@ -1,7 +1,10 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import AppShell from '../../shell/AppShell.svelte';
+import { createDrafts, shellContext } from '../../shell/context.js';
 import IssueEditDialog from './IssueEditDialog.svelte';
+import { connections, reactiveComposerState } from './work-pages.test-helper.js';
 
 let target: HTMLDivElement;
 let component: ReturnType<typeof mount> | undefined;
@@ -21,16 +24,32 @@ const detail = {
     { name: 'assignees', required: false, generation: 'unavailable', value: [], options: [{ id: 'alice', displayName: 'Alice' }] },
   ] },
 };
-function start(fetcher: typeof fetch) {
+function start(fetcher: typeof fetch, context = shellContext({})) {
   target = document.createElement('div'); document.body.append(target);
   vi.stubGlobal('fetch', vi.fn(fetcher));
   const onClose = vi.fn(); const onSaved = vi.fn();
-  component = mount(IssueEditDialog, { target, props: {
-    connectionId: 'c1', issueKey: '42', lifetime: new AbortController().signal, onClose, onSaved,
-  } });
-  return { onClose, onSaved };
+  const lifetime = new AbortController();
+  const props = reactiveComposerState({
+    connectionId: 'c1', issueKey: '42', lifetime: lifetime.signal, onClose, onSaved,
+  });
+  component = mount(IssueEditDialog, { target, context, props });
+  return { onClose, onSaved, lifetime, props };
 }
 const json = (value: unknown) => Response.json(value);
+const btn = (name: string) => page.getByRole('button', { name, exact: true });
+
+function suggestions(writes: string[] = []): typeof fetch {
+  return async (input, init) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'POST' || init?.method === 'PATCH') writes.push(`${init.method} ${url}`);
+    if (url.endsWith('/draft')) return json({ title: 'Suggested', body: 'Suggested body', labels: ['bug'] });
+    if (url.endsWith('/draft-field')) return json({ field: 'title', value: 'Field title' });
+    if (init?.method === 'PATCH') return json({ issue });
+    if (url.includes('/issues/42?')) return json(detail);
+    return new Response(null, { status: 404 });
+  };
+}
 
 it('previews Markdown side by side, counts nearing limits and compares only edited fields', async () => {
   await page.viewport(1280, 800);
@@ -279,6 +298,236 @@ it('stages whole draft until apply, and supports whole and field undo', async ()
   await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('Original body');
   await page.getByRole('button', { name: 'Undo title AI edit' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
+});
+
+it('undo protects a manual title and leaves unrelated changes', async () => {
+  const writes: string[] = [];
+  const ask = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  start(suggestions(writes), shellContext({ confirm: ask }));
+  const title = page.getByLabelText('Title', { exact: true });
+  const description = page.getByLabelText('Description (markdown)');
+  const assignee = page.getByRole('checkbox', { name: 'Alice' });
+  const label = page.getByRole('checkbox', { name: 'feature' });
+  await btn('Enhance with AI').click();
+  await description.fill('Edited during review');
+  await btn('Apply reviewed draft').click();
+  await title.fill('Kept');
+  await assignee.click();
+  await label.click();
+  await btn('Undo AI edit').click();
+  await expect.element(title).toHaveValue('Kept');
+  await expect.element(description).toHaveValue('Suggested body');
+  expect(ask.mock.calls[0]?.[0].message).toContain('title');
+  expect(ask.mock.calls[0]?.[0].message).not.toMatch(/description|labels|assignees/);
+  await btn('Undo AI edit').click();
+  await expect.element(title).toHaveValue('Original');
+  await expect.element(description).toHaveValue('Edited during review');
+  await expect.element(assignee).toBeChecked();
+  await expect.element(label).toBeChecked();
+  await expect.element(btn('Undo AI edit')).not.toBeInTheDocument();
+  expect(writes.filter((x) => x.startsWith('PATCH'))).toEqual([]);
+});
+
+it('rejects an old field undo answer after more typing or a second suggestion', async () => {
+  const typing = Promise.withResolvers<boolean>();
+  const replacement = Promise.withResolvers<boolean>();
+  const ask = vi.fn().mockReturnValueOnce(typing.promise).mockReturnValueOnce(replacement.promise).mockResolvedValue(true);
+  start(suggestions(), shellContext({ confirm: ask }));
+  const title = page.getByLabelText('Title', { exact: true });
+  const undo = btn('Undo title AI edit');
+  await btn('Generate title with AI').click();
+  await title.fill('Kept');
+  await undo.click();
+  await title.fill('Newer');
+  typing.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Review/);
+  await expect.element(title).toHaveValue('Newer');
+
+  await undo.click();
+  await title.fill('Before second suggestion');
+  await btn('Generate title with AI').click();
+  await expect.element(title).toHaveValue('Field title');
+  await title.fill('Newer');
+  replacement.resolve(true);
+  await tick();
+  await expect.element(title).toHaveValue('Newer');
+  await undo.click();
+  await expect.element(title).toHaveValue('Before second suggestion');
+});
+
+it('skips identical suggestions and fields already restored by hand', async () => {
+  const ask = vi.fn().mockResolvedValue(false);
+  start(suggestions(), shellContext({ confirm: ask }));
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Field title');
+  await btn('Generate title with AI').click();
+  await expect.element(btn('Generate title with AI')).toBeEnabled();
+  await expect.element(btn('Undo title AI edit')).not.toBeInTheDocument();
+  await btn('Enhance with AI').click();
+  await btn('Apply reviewed draft').click();
+  await title.fill('Field title');
+  await btn('Undo AI edit').click();
+  await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('Original body');
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it('keeps independent field undos across a whole edit and treats reordered choices as sets', async () => {
+  const ask = vi.fn().mockResolvedValue(false);
+  const people = [{ id: 'alice', displayName: 'Alice' }, { id: 'bob', displayName: 'Bob' }];
+  start(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft')) return json({ title: 'Suggested', body: 'Original body', labels: ['feature', 'bug'] });
+    if (url.endsWith('/draft-field')) {
+      const { field } = JSON.parse(String(init?.body)) as { field: string };
+      return json({ field, value: field === 'title' ? 'Field title' : field === 'labels' ? ['bug', 'feature'] : ['alice', 'bob'] });
+    }
+    return json({ ...detail, edit: { ...detail.edit, fields: [
+      ...detail.edit.fields.slice(0, 3),
+      { name: 'assignees', generation: 'available', required: false, value: [], options: people },
+    ] } });
+  }, shellContext({ confirm: ask }));
+  await btn('Generate assignees with AI').click();
+  await btn('Generate labels with AI').click();
+  await btn('Enhance with AI').click();
+  await btn('Apply reviewed draft').click();
+  await btn('Generate title with AI').click();
+  await btn('Undo AI edit').click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
+  await expect.element(btn('Undo title AI edit')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('checkbox', { name: 'feature' })).toBeChecked();
+  await btn('Undo labels AI edit').click();
+  await expect.element(page.getByRole('checkbox', { name: 'bug' })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'feature' })).not.toBeChecked();
+  expect(ask).not.toHaveBeenCalled();
+  const alice = page.getByRole('checkbox', { name: 'Alice' });
+  const bob = page.getByRole('checkbox', { name: 'Bob' });
+  await alice.click();
+  await btn('Undo assignees AI edit').click();
+  expect(ask.mock.calls[0]?.[0].message).toMatch(/assignees/);
+  await expect.element(bob).toBeChecked();
+  await alice.click();
+  await btn('Undo assignees AI edit').click();
+  await expect.element(bob).not.toBeChecked();
+  await expect.element(alice).not.toBeChecked();
+  expect(ask).toHaveBeenCalledOnce();
+  await expect.element(btn('Save changes')).toBeDisabled();
+});
+
+it.each(['missing confirmation', 'expired editor', 'changed issue', 'changed connection', 'retired connection'])(
+  'preserves manual changes on Undo with %s', async (reason) => {
+    const decision = Promise.withResolvers<boolean>();
+    const ask = vi.fn().mockReturnValue(decision.promise);
+    const drafts = createDrafts();
+    const { lifetime, props } = start(suggestions(), shellContext(reason === 'missing confirmation' ? {} : { confirm: ask, drafts }));
+    const title = page.getByLabelText('Title', { exact: true });
+    await btn('Generate title with AI').click();
+    await title.fill('Kept');
+    await btn('Undo title AI edit').click();
+    if (reason === 'expired editor') lifetime.abort();
+    if (reason === 'changed issue') props.issueKey = '43';
+    if (reason === 'changed connection') props.connectionId = 'c2';
+    if (reason === 'retired connection') drafts.retireConnection('c1');
+    decision.resolve(true);
+    await tick();
+    await expect.element(title).toHaveValue('Kept');
+    await expect.element(btn('Undo title AI edit')).toBeVisible();
+    if (reason.startsWith('changed')) await expect.element(page.getByRole('alert')).toMatchTextContent(/Review/);
+  },
+);
+
+it('clears both undo records on reload or a successful save, not a rejected save', async () => {
+  let conflict = true;
+  const reply = suggestions();
+  const { onSaved } = start(async (input, init) => init?.method === 'PATCH' && conflict
+    ? Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 }) : reply(input, init));
+  for (const reload of [true, false]) {
+    await btn('Enhance with AI').click();
+    await btn('Apply reviewed draft').click();
+    await btn('Generate title with AI').click();
+    await btn('Save changes').click();
+    if (reload) {
+      await expect.element(btn('Undo AI edit')).toBeVisible();
+      await expect.element(btn('Undo title AI edit')).toBeVisible();
+      await btn('Reload from host').click();
+      await btn('Discard edits').click();
+      await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original');
+      conflict = false;
+    } else await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    await expect.element(btn('Undo AI edit')).not.toBeInTheDocument();
+    await expect.element(btn('Undo title AI edit')).not.toBeInTheDocument();
+  }
+});
+
+it('keeps the editor open and returns focus after nested Undo prompts, including competing requests', async () => {
+  const previous = location.href;
+  history.replaceState(null, '', '/issues?repo=r1');
+  const access = Promise.withResolvers<Response>();
+  const writes: string[] = [];
+  const reply = suggestions(writes);
+  let items = connections;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/me') return json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections') return json({ items });
+    if (url === '/api/access-checks') return access.promise;
+    if (url.includes('/issues?')) return json({ freshness: 'current', fetchedAt: null, items: [issue], nextCursor: null });
+    return reply(url, init);
+  });
+  target = document.createElement('div'); document.body.append(target);
+  try {
+    component = mount(AppShell, { target });
+    await btn('Edit work item #42').click();
+    const title = page.getByLabelText('Title', { exact: true });
+    const undo = btn('Undo title AI edit');
+    const prompt = page.getByRole('dialog', { name: 'Revert title?' });
+    await btn('Enhance with AI').click();
+    await btn('Apply reviewed draft').click();
+    await btn('Generate title with AI').click();
+    await title.fill('Manual');
+    await undo.click();
+    await expect.element(prompt.getByRole('button', { name: 'Keep editing' })).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(undo).toHaveFocus();
+    await undo.click();
+    await btn('Keep editing').click();
+    await expect.element(undo).toHaveFocus();
+    await expect.element(title).toHaveValue('Manual');
+
+    const competing = btn('Undo AI edit').element() as HTMLButtonElement;
+    await undo.click();
+    competing.click();
+    await expect.element(prompt).toBeVisible();
+    for (const [width, height, zoom] of [[1080, 720, 1], [1440, 900, 1], [616, 720, 1], [390, 844, 1], [320, 640, 1], [1080, 720, 2]] as const) {
+      await page.viewport(width, height);
+      target.style.zoom = String(zoom);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+      expect(prompt.element().scrollWidth).toBeLessThanOrEqual(prompt.element().clientWidth);
+    }
+    target.style.zoom = '';
+    await btn('Discard changes').click();
+    await expect.element(title).toHaveValue('Suggested');
+    await expect.element(btn('Generate title with AI')).toHaveFocus();
+    await title.fill('Changed again');
+    await btn('Undo AI edit').click();
+    await btn('Discard changes').click();
+    await expect.element(title).toHaveValue('Original');
+    await expect.element(btn('Enhance with AI')).toHaveFocus();
+
+    const editor = page.getByRole('dialog', { name: 'Edit work item #42' }).element();
+    await btn('Generate title with AI').click();
+    await title.fill('Manual');
+    await undo.click();
+    items = [];
+    access.resolve(json({ items }));
+    await expect.poll(() => editor.isConnected).toBe(false);
+    await btn('Discard changes').click();
+    await expect.element(title).not.toBeInTheDocument();
+    expect(writes.filter((x) => x.startsWith('PATCH'))).toEqual([]);
+  } finally {
+    history.replaceState(null, '', previous);
+    sessionStorage.removeItem('factory.scope');
+    await page.viewport(1280, 720);
+  }
 });
 
 it('renders only declared fields and restores trigger focus on close', async () => {
