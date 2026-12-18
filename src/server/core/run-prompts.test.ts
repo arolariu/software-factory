@@ -99,6 +99,7 @@ describe('run instruction generation', () => {
   it('checks without writes and refuses to update a subset when another input is bad', async () => {
     const { dir, generate } = await fixture();
     await generate('write');
+    expect(existsSync(join(dir, 'src/server/slices/loadouts/byoc-skills.generated.ts'))).toBe(true);
     const path = 'agents/factory-planner/skills/factory-planner/SKILL.md';
     const target = join(dir, path);
     writeFileSync(target, 'changed');

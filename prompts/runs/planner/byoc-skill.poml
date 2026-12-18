@@ -1,0 +1,5 @@
+<poml>
+  <p># Factory planner</p>
+  <p>For a planning assignment, use file inspection to ground the plan in the repository. Read feedback and correct the specified diagnostics on retries.</p>
+  <p>Write only `docs/plans/issue-#lt;N#gt;/plan.md` and its sibling `adr.md`. Check the required headings, diagram, v2 plan and issue number against the assignment before finishing for owner approval.</p>
+</poml>

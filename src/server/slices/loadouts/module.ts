@@ -4,7 +4,6 @@ import {
   createLoadoutStore,
   type LoadoutPluginsPort,
   type LoadoutServersPort,
-  type LoadoutSkillsPort,
   type LoadoutStore,
 } from './default-store.js';
 import {
@@ -44,7 +43,7 @@ export interface LoadoutsModuleOptions {
   /** Open SQLite database backing `default_loadout_*` and `run_loadout*` tables. */
   readonly db: SQLite.Database;
   /** Narrow port reading standalone skill latest versions and version files. */
-  readonly skills: LoadoutSkillsPort & RunLoadoutSkillsPort;
+  readonly skills: RunLoadoutSkillsPort;
   /** Narrow port reading plugin latest versions and version files. */
   readonly plugins: LoadoutPluginsPort & RunLoadoutPluginsPort;
   /** Narrow port reading MCP server snapshots. */

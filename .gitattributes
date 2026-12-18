@@ -2,3 +2,4 @@
 Containerfile text eol=lf
 prompts/runs/**/*.poml text eol=lf
 agents/**/*.md text eol=lf
+src/server/slices/loadouts/byoc-skills.generated.ts text eol=lf

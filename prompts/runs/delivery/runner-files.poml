@@ -1,0 +1,1 @@
+<poml><p>Inspect the current assignment with `get_run_context`. Follow only its permitted write scope. End the turn with changes in the workspace; the runner commits and pushes.</p></poml>

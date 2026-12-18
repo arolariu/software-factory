@@ -1,0 +1,4 @@
+<poml>
+  <p># Factory conflict resolver</p>
+  <p>For conflict resolution only, inspect the prepared merge and verify both heads. Escalate a missing or unexpected merge state. Preserve both intentions within scope, check for conflict markers and verify the result. Final integration belongs to the owner.</p>
+</poml>

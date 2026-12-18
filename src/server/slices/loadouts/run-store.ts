@@ -12,9 +12,9 @@ import {
   type ServerSnapshot,
 } from '../mcp-servers/module.js';
 import { mapPluginLoadoutFile } from '../plugins/module.js';
+import { byocSkills } from './byoc-skills.generated.js';
+import type { LoadoutSkillsPort } from './default-store.js';
 import {
-  BYOC_BUILT_IN_PLANNER_SKILL_MD,
-  BYOC_BUILT_IN_REVIEWER_SKILL_MD,
   GENERATED_LOADOUT_PLUGIN_VERSION,
   LOADOUT_ROLES,
   MAX_DELIVERED_PATH_LENGTH,
@@ -68,7 +68,7 @@ export interface BlobChunk {
 }
 
 /** Narrow port reading standalone skill version files during per-run loadout pinning. */
-export interface RunLoadoutSkillsPort {
+export interface RunLoadoutSkillsPort extends LoadoutSkillsPort {
   readVersion(
     requester: Requester,
     id: string,
@@ -188,19 +188,7 @@ function adaptMarkdownForByoc(text: string): string {
     );
 }
 
-function adaptSkillFileForByoc(skillName: string, relPath: string, bytes: Buffer): Buffer {
-  if (relPath === 'SKILL.md') {
-    if (skillName === 'factory-planner') return Buffer.from(BYOC_BUILT_IN_PLANNER_SKILL_MD, 'utf8');
-    if (skillName === 'factory-reviewer') return Buffer.from(BYOC_BUILT_IN_REVIEWER_SKILL_MD, 'utf8');
-  }
-  if (relPath.toLowerCase().endsWith('.md')) {
-    const adapted = adaptMarkdownForByoc(bytes.toString('utf8'));
-    return Buffer.from(adapted, 'utf8');
-  }
-  return bytes;
-}
-
-function adaptPluginFileForByoc(deliveredPath: string, bytes: Buffer): Buffer {
+function adaptOwnerFileForByoc(deliveredPath: string, bytes: Buffer): Buffer {
   if (!deliveredPath.toLowerCase().endsWith('.md')) return bytes;
   const adapted = adaptMarkdownForByoc(bytes.toString('utf8'));
   return Buffer.from(adapted, 'utf8');
@@ -290,6 +278,8 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
           }
 
           const serverById = new Map(servers.snapshot().map((server) => [server.id, server]));
+          const versions = skills.latestVersions();
+          const factory = [...serverById.values()].find(isBuiltInFactory);
           const at = now();
           const result = {} as Record<Role, { digest: string }>;
 
@@ -309,13 +299,27 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
               pendingFiles.push({ ...file, path: safePath });
             };
 
+            const question = rolePreview.tools.some(({ serverId, name }) =>
+              serverId === factory?.id && name === 'ask_owner') ? 'ask_owner' : 'ask_user';
             for (const skill of rolePreview.skills) {
-              const version = skill.version!;
+              const current = versions.get(skill.skillId);
+              if (!current || current.id !== skill.skillId || current.name !== skill.name ||
+                  current.version !== skill.version || current.contentHash !== skill.contentHash || current.archived) {
+                throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: `roles.${role}.skills`, code: 'SKILL_MISSING' }]);
+              }
+              const version = current.version;
               const skillName = assertSafeRelativePath(skill.name);
               const versionData = skills.readVersion(requester, skill.skillId, version);
               for (const file of versionData.files) {
                 const rel = assertSafeRelativePath(file.path);
-                const bytes = adaptSkillFileForByoc(skillName, rel, fileBytes(file));
+                let bytes = fileBytes(file);
+                if (current.origin === 'owner') {
+                  bytes = adaptOwnerFileForByoc(rel, bytes);
+                } else if (rel === 'SKILL.md') {
+                  const text = byocSkills[skillName]?.[question];
+                  if (!text) throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: skillName, code: 'SKILL_MISSING' }]);
+                  bytes = Buffer.from(text, 'utf8');
+                }
                 const mode: PluginFileMode = rel.endsWith('.sh') ? '100755' : '100644';
                 pushFile({
                   path: `skills/${skillName}/${rel}`,
@@ -336,7 +340,7 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
                 const safeSource = assertSafeRelativePath(file.path);
                 const deliveredPath = mapPluginFilePath(pluginName, safeSource, file.partKind);
                 if (deliveredPath === null) continue;
-                const bytes = adaptPluginFileForByoc(deliveredPath, fileBytes(file));
+                const bytes = adaptOwnerFileForByoc(deliveredPath, fileBytes(file));
                 pushFile({
                   path: deliveredPath,
                   sha256: sha256Hex(bytes),

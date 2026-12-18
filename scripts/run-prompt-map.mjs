@@ -37,6 +37,8 @@ const evidence = {
 };
 
 export const nativeDocuments = [];
+export const byocPath = 'src/server/slices/loadouts/byoc-skills.generated.ts';
+export const byocDocuments = [];
 for (const { packageName, agentName: role, phase, skillNames } of CANONICAL_BUILT_IN_AGENT_PACKAGES) {
   const base = `agents/${packageName}`;
   const { description, policy, tools } = roles[role];
@@ -60,5 +62,16 @@ for (const { packageName, agentName: role, phase, skillNames } of CANONICAL_BUIL
       script: `${dir}/scripts/${script}`,
       ids: [`${role}/${visual ? 'evidence-skill' : 'skill'}`, ...policy, ...localTools, ...rules],
     });
+    byocDocuments.push({
+      path: byocPath,
+      metadata: {
+        name,
+        description: visual ? 'Use when visual evidence is requested in a BYOC turn without capture support.' : trigger,
+      },
+      script: `${dir}/scripts/${script}`,
+      ids: [`${role}/${visual ? 'byoc-evidence-skill' : 'byoc-skill'}`, ...policy, 'delivery/runner-files', 'shared/trust'],
+    });
   }
 }
+
+export const questions = { ask_owner: 'delivery/owner-question', ask_user: 'delivery/native-question' };
