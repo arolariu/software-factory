@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:29:16.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:35:34.397Z"
+    "lastHeartbeatAt": "2026-12-18T13:36:34.628Z"
   },
-  "snapshotVersion": 25,
-  "updatedAt": "2026-12-18T13:29:50.103Z",
+  "snapshotVersion": 33,
+  "updatedAt": "2026-12-18T13:36:33.579Z",
   "createdAt": "2026-12-18T13:29:16.456Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "planning",
+    "state": "awaiting_approval",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -64,11 +64,127 @@
     "pull": {
       "number": 164,
       "url": "https://github.com/arolariu/software-factory/pull/164",
-      "headSha": "16aea40cc4dfbbd8d52477710ac0257d08f1551b",
+      "headSha": "7dd0046112ea52cd62539116c52e74b9f40c3560",
       "draft": true
     }
   },
-  "revisions": [],
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 163,
+        "summary": "Desktop and BYOC Runner failures share a commit history but not a cause: Desktop regressed its laptop row budget after the earlier coverage deficit, while BYOC repeatedly fails Clippy on one session-manager match. Repair each root cause independently, retain all quality gates, and require successful workflow evidence on the combined revision.",
+        "goal": "Restore successful Desktop and BYOC Runner workflows without skipping, weakening or duplicating their checks.",
+        "nonGoals": [
+          "Do not add runtimes, dependencies, migrations, protocol changes, trust boundaries or feature flags.",
+          "Do not lower coverage thresholds, allow the Clippy lint or remove package and smoke checks.",
+          "Do not redesign the portal, desktop packaging or BYOC runner behavior."
+        ],
+        "constraints": [
+          "Base the work on current main after merged PRs #156 and #158.",
+          "Preserve the exact Node 24.22.3, npm 12.2.3 and Rust 1.95.0 toolchain pins and ADR 0024 exact dependency policy.",
+          "Keep server/shared and UI coverage gates at 95% for lines, statements, functions and branches.",
+          "Keep Rust formatting, Clippy with -D warnings, workspace tests, packaging and workflow checks enabled."
+        ],
+        "risks": [
+          {
+            "risk": "A density change could reintroduce horizontal overflow or harm keyboard access.",
+            "mitigation": "Keep the existing overflow and geometry assertions, exercise both desktop viewports, and inspect narrow responsive styles."
+          },
+          {
+            "risk": "The Clippy rewrite could change UTF-8 truncation or redaction semantics.",
+            "mitigation": "Preserve the exact guard behavior and add boundary tests if existing tests do not cover the affected values."
+          },
+          {
+            "risk": "A targeted check passes while a later workflow step still fails.",
+            "mitigation": "Run the complete local gates and require successful Desktop and BYOC Runner jobs on the combined revision."
+          },
+          {
+            "risk": "A transient infrastructure failure could be misclassified as a source defect.",
+            "mitigation": "Classify by first failed step and category, and only use transient rerun evidence after an unchanged revision succeeds."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "repair-byoc-lint",
+            "title": "Repair the BYOC session-manager Clippy failure",
+            "scope": "Rewrite the nested Value::String match guard in truncate_strings_in_value in the idiomatic Clippy-approved form while preserving byte-limited UTF-8 behavior. Add or retain focused tests for oversized, short and non-ASCII strings. Do not allow the lint or edit workflow thresholds.",
+            "targetPaths": [
+              "src-byoc/runner/src/session_manager.rs",
+              "src-byoc/runner/src/session_manager/tests.rs"
+            ],
+            "acceptanceChecks": [
+              "cargo clippy completes with -D warnings on the BYOC workspace",
+              "Session event string truncation still preserves valid UTF-8 and the existing redaction contract"
+            ],
+            "verification": [
+              "cargo fmt --manifest-path src-byoc/Cargo.toml --all -- --check",
+              "cargo clippy --locked --manifest-path src-byoc/Cargo.toml --workspace --all-targets -- -D warnings",
+              "cargo test --locked --manifest-path src-byoc/Cargo.toml --workspace",
+              "bash scripts/test-byoc.sh"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "repair-desktop-density",
+            "title": "Restore the Pull requests laptop row budget",
+            "scope": "Reproduce the current PullRequestsQueue Chromium failure and make the smallest component-local Svelte or CSS correction that shows 18 complete rows at 1080x720 and 24 at 1440x900. Keep the no-horizontal-overflow assertion and the existing 95% UI coverage gate.",
+            "targetPaths": [
+              "src/web/slices/pull-requests/PullRequestsPage.svelte",
+              "src/web/slices/pull-requests/PullRequestsQueue.test.ts"
+            ],
+            "acceptanceChecks": [
+              "The Pull requests table shows at least 18 complete rows at 1080x720 and 24 at 1440x900",
+              "The table region has no horizontal overflow at either desktop viewport",
+              "The browser-backed row-budget test remains enabled and meaningful"
+            ],
+            "verification": [
+              "npm exec -- vitest run --config vitest.ui.config.ts src/web/slices/pull-requests/PullRequestsQueue.test.ts",
+              "npm run check",
+              "npm run coverage"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "verify-workflows",
+            "title": "Verify and record both corrected workflows",
+            "scope": "After the two repairs are combined, run the complete workflow-equivalent local commands and obtain successful Desktop and BYOC Runner runs on the same corrected revision. Record the original first-failing steps, categories and successful run links in the pull request. If a remaining failure is transient, prove it with an unchanged-revision rerun rather than editing the check.",
+            "targetPaths": [
+              "src-byoc/runner/src/session_manager.rs",
+              "src/web/slices/pull-requests/PullRequestsPage.svelte"
+            ],
+            "acceptanceChecks": [
+              "Desktop succeeds through coverage, Rust format, Rust tests and Clippy on the corrected revision",
+              "BYOC Runner succeeds on Linux, Windows and macOS through Clippy and workspace tests",
+              "The pull request records the four original failure categories and links both successful corrected-revision runs"
+            ],
+            "verification": [
+              "npm run check",
+              "npm run coverage",
+              "cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check",
+              "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets",
+              "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+              "bash scripts/test-byoc.sh"
+            ],
+            "dependsOn": [
+              "repair-byoc-lint",
+              "repair-desktop-density"
+            ],
+            "visualEvidenceRequired": false
+          }
+        ]
+      },
+      "headSha": "7dd0046112ea52cd62539116c52e74b9f40c3560",
+      "outsideFiles": 0,
+      "decision": null,
+      "feedback": null,
+      "decidedAt": null,
+      "createdAt": "2026-12-18T13:36:33.577Z"
+    }
+  ],
   "pieces": [],
   "sessions": [
     {
@@ -81,19 +197,19 @@
       "sessionId": "4e09e2c7-dcba-4bac-944f-41fec7bf8a2b",
       "sessionUrl": null,
       "headSha": null,
-      "pendingTurnId": "assign:plan:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-18T13:35:31.900Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-18T13:36:32.989Z",
       "readMarker": 1797600604596,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-18T13:36:32.989Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 14.12844,
+        "aiCredits": 20.81907,
         "premiumRequests": null
       },
       "createdAt": "2026-12-18T13:29:17.468Z",
-      "updatedAt": "2026-12-18T13:35:31.900Z"
+      "updatedAt": "2026-12-18T13:36:33.579Z"
     }
   ],
   "reviewRounds": [],
@@ -104,16 +220,16 @@
       "source": "tasks_api",
       "sourceId": "4e09e2c7-dcba-4bac-944f-41fec7bf8a2b",
       "usage": {
-        "aiCredits": 14.12844,
+        "aiCredits": 20.81907,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 14.12844,
+        "aiCredits": 20.81907,
         "premiumRequests": null
       },
-      "observationMarker": 1797600928316,
+      "observationMarker": 1797600988924,
       "createdAt": "2026-12-18T13:30:51.507Z",
-      "updatedAt": "2026-12-18T13:35:31.901Z"
+      "updatedAt": "2026-12-18T13:36:32.989Z"
     }
   ],
   "conflictStage": null,
@@ -138,6 +254,12 @@
       "kind": "effect",
       "label": "Assigned Copilot",
       "occurredAt": "2026-12-18T13:29:19.166Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-18T13:36:33.579Z"
     }
   ]
 }
