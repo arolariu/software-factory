@@ -1315,6 +1315,7 @@ src/web/slices/workbench/**
 !src/web/slices/workbench/constants.ts
 !src/web/slices/workbench/queue-filters.svelte.ts
 !src/web/slices/workbench/queue-inspection.svelte.ts
+!src/web/slices/workbench/scope-sync.test.ts
 !src/web/slices/workbench/scope-sync.ts
 !src/web/slices/workbench/WorkbenchPage.svelte
 !src/web/slices/workbench/WorkbenchPage.test.ts

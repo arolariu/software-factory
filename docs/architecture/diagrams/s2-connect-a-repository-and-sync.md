@@ -39,7 +39,7 @@ sequenceDiagram
       Queue->>Factory: Record source problem
     end
   end
-  Portal->>Factory: Read a source
+  Portal->>Factory: Read snapshot pages (up to four repositories per tab)
   Factory-->>Portal: Source state and available results
   opt Owner chooses Retry failed syncs
     Portal->>Portal: Select confirmed failures, including partial syncs
@@ -82,6 +82,11 @@ That is not a synchronous provider fetch inside the read. Manual and automatic
 Sync share the same connection-generation guard. Tracker initialization is a
 separate write. For [Classic Git](../../operations.md#classic-git), Sync also
 checks ready runs and can record a verified manual merge. It never merges a target.
+
+Issues and Pull requests [share four reads](../../../src/web/slices/workbench/scope-sync.ts)
+per browser tab, including **Load more**. One repository holds a slot for its
+sequential pages. Leaving a view cancels only its reads, not another view's
+work or the server's Sync queue.
 
 [Sync implementation](../../../src/server/slices/repositories/sync.ts) ·
 [Artifact branch](../data-model.md#artifact-branch) · [Issue decisions](../../adr/issue-decisions.md#repositories-and-work-items)
