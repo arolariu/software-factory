@@ -226,6 +226,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       const jobsModule = deps.getJobs();
       factoryInstance.get();
       repositories.recoverInterrupted();
+      deps.getIssues().brainstorms.recoverInterrupted();
       tasksModule.recoverInterrupted();
       teamRuns?.recoverInterrupted();
       try { metadataSync.enqueueWorkItemBackfill(); }
@@ -285,7 +286,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       const teamRuns = deps.getRuns();
       const jobsModule = deps.getJobs();
       await Promise.all([
-        jobsModule.close(), running, launching, advancing, hydrating,
+        jobsModule.close(), deps.getIssues().brainstorms.close(), running, launching, advancing, hydrating,
         jobsRecovering, jobsTicking, metadataSync.stop(), ...pendingArtifactInits,
       ]);
       await teamRuns?.close?.();

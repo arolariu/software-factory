@@ -8,7 +8,7 @@ import type {
 import {
   BRAINSTORM_PAGE_SIZE, ISSUE_DRAFT_PROMPT_MAX_LENGTH, ISSUE_TITLE_MAX_LENGTH,
 } from '../../../../shared/slices/issues/constants.js';
-import type { DraftedIssueDto, DraftIssueDto } from '../../../../shared/slices/issues/schemas.js';
+import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
 import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
 import { redactSecrets } from '../../../core/security/activity-redact.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
@@ -246,7 +246,12 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   return {
     publication, start, command, replay, read, beginRound,
-    seed(binding: BoardBinding, id: string): { accountId: string; input: DraftIssueDto } {
+    pause(id: string, problem: ProblemCode) {
+      const result = db.prepare(`UPDATE issue_brainstorms SET state='paused',problem=?,sequence=sequence+1,updated_at=?
+        WHERE id=? AND state IN ('discussing','ready')`).run(problem, now(), id);
+      if (result.changes) notify(id);
+    },
+    seed(binding: BoardBinding, id: string): { accountId: string; input: StartBrainstormDto['seed'] } {
       const row = requireBoard(binding, id);
       if (!row.seed) throw new ApiFailure('BRAINSTORM_CHANGED');
       return { accountId: row.accountId, input: JSON.parse(row.seed) };
