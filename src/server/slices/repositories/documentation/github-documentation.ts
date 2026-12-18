@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { LRUCache } from 'lru-cache';
 import {
   DOC_CACHE_MAX_ENTRIES,
   DOC_HEADING_MAX_LENGTH,
@@ -121,10 +122,10 @@ export function createGitHubDocumentation(
     excerpt: limit(options.maxExcerptCharacters, DOC_MAX_EXCERPT_CHARACTERS),
   };
   const fetcher = options.fetcher ?? fetch;
-  const cache = new Map<
+  const cache = new LRUCache<
     string,
     { revision: string; entries: readonly RepositoryDocumentationEntry[] }
-  >();
+  >({ max: DOC_CACHE_MAX_ENTRIES });
   let epoch = 0;
 
   async function index(
@@ -379,9 +380,7 @@ export function createGitHubDocumentation(
       }
       signal.throwIfAborted();
       if (epoch !== startedEpoch) return unavailable();
-      cache.delete(key);
       cache.set(key, { revision, entries });
-      if (cache.size > DOC_CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
       return {
         entries: entries.map((entry) => ({ ...entry })),
         cache: 'miss',
@@ -398,7 +397,7 @@ export function createGitHubDocumentation(
       epoch++;
       const prefix =
         repositoryId !== undefined ? `${connectionId}\0${repositoryId}\0` : `${connectionId}\0`;
-      for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
+      for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
     },
   };
 }
