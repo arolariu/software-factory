@@ -21,6 +21,7 @@ import {
   recordByocValidationFailure,
   retireByocSession,
   type ByocPhaseContext,
+  type InstructionPin,
 } from './context.js';
 import { readPlanDocumentsFromGitHub, validatePushedCompare } from './github-validator.js';
 import { watchByocPull } from './watch.js';
@@ -112,11 +113,11 @@ function launchPlannerLease(
     headMustExist: boolean;
     allowedWritePrefixes: string[];
     prompt: string;
+    pin: InstructionPin;
     retirePrevious?: SessionRecord;
     markCorrectionUsed?: boolean;
   },
 ): void {
-  const loadoutDigest = ctx.loadoutDigest(ctx.run.id, 'planner');
   const launched = ctx.store.atomic(() => {
     const current = ctx.store.run(ctx.run.id);
     if (!current || !planningStates.includes(current.state) || !current.runnerId) return null;
@@ -169,7 +170,7 @@ function launchPlannerLease(
       reasoningEffort: launched.run.planner.reasoningEffort ?? '',
       instructions: '',
       prompt: appendByocToolGuidance(input.prompt, 'planner', input.allowedWritePrefixes),
-      loadoutDigest,
+      loadoutDigest: input.pin.digest,
       author: ctx.author,
       commitMessage: plannerCommitMessage(input.passKind, launched.run.parentIssueNumber),
       pushBranch: true,
@@ -246,6 +247,7 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
     };
   }
 
+  const pin = ctx.instructionPin(run.id, 'planner');
   const rendered = renderLocalInstruction(spec);
   if (!rendered.ok) {
     hold(ctx, 'PLANNING_FAILED', instructionTooLarge);
@@ -254,6 +256,7 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
 
   launchPlannerLease(ctx, {
     passKind,
+    pin,
     branchName,
     baseSha: defaultBranchInfo.sha,
     turnBaseSha,
@@ -348,6 +351,7 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
         giveUp(ctx, planner, 'PLANNING_FAILED', missingBaseBranchNote);
         return;
       }
+      const pin = ctx.instructionPin(run.id, 'planner');
       const fixRendered = renderLocalInstruction({
         pass: 'planner_fix',
         issueNumber: run.parentIssueNumber,
@@ -364,6 +368,7 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
       }
       launchPlannerLease(ctx, {
         passKind: 'planner_fix',
+        pin,
         branchName,
         baseSha: defaultBranchInfo.sha,
         turnBaseSha: resultSha,

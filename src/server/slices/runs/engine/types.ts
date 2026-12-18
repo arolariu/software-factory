@@ -1,4 +1,3 @@
-import type { RunLoadoutRole } from '../../loadouts/module.js';
 import type { ActivityIngestPort } from '../activity/types.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { FiledPieceIssue, Phase, PhaseContext, WorkModeStrategy } from '../phase.js';
@@ -22,7 +21,7 @@ export interface LocalEngineDeps {
 /** BYOC runner runtime dependencies injected into {@link createRunEngine}. */
 export interface ByocEngineDeps {
   byoc: ByocRuntimePort;
-  loadoutDigest: (runId: string, role: RunLoadoutRole) => string;
+  instructionPin: ByocPhaseContext['instructionPin'];
   onTerminal?: (runId: string) => void;
   timeoutSecs?: number;
 }

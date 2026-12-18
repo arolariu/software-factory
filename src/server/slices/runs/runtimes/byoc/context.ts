@@ -1,6 +1,7 @@
+import { ApiFailure } from '../../../../core/http/problems.js';
 import type { ByocLeaseRole, ByocModule } from '../../../runners/module.js';
 import type { RunStore } from '../../store/store.js';
-import type { RunLoadoutRole } from '../../../loadouts/module.js';
+import type { RunLoadoutRole, RunLoadoutStore } from '../../../loadouts/module.js';
 import type { EffectsRunner } from '../../effects-runner.js';
 import type { LocalAuthor } from '../factory-managed/context.js';
 import { redactAndTruncate } from '../factory-managed/redact.js';
@@ -20,11 +21,34 @@ export type ByocRuntimePort = Pick<
   'enqueueLease' | 'getActiveLeaseForSession' | 'revokeRunLeases' | 'listOpenQuestions'
 >;
 
+export interface InstructionPin {
+  readonly digest: string;
+  readonly builtinTools: readonly string[];
+}
+
+export function resolveInstructionPin(
+  loadouts: Pick<RunLoadoutStore, 'getDigest' | 'getManifest'>,
+  runId: string,
+  role: RunLoadoutRole,
+): InstructionPin {
+  const digest = loadouts.getDigest(runId, role);
+  if (!digest) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+  const manifest = loadouts.getManifest(runId, role, digest);
+  if (!manifest || manifest.digest !== digest || !manifest.builtinTools.includes('get_run_context')) {
+    throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+  }
+  // Mirror factory_tools.rs: the catalogue also declares submission tools which no runner role can use.
+  const builtinTools = manifest.builtinTools.filter((name) =>
+    name === 'get_run_context' || name === 'ask_owner' || name === 'report_finding' ||
+    (name === 'report_progress' && (role === 'implementer' || role === 'resolver')));
+  return { digest, builtinTools };
+}
+
 export interface ByocPhaseContext {
   run: RunRecord;
   github: GitHubPort;
   byoc: ByocRuntimePort;
-  loadoutDigest: (runId: string, role: RunLoadoutRole) => string;
+  instructionPin: (runId: string, role: RunLoadoutRole) => InstructionPin;
   store: RunStore;
   effects: EffectsRunner;
   phaseCtx: PhaseContext;

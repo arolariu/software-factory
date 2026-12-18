@@ -538,6 +538,8 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
   const failureGuidance = conflictFailureGuidance(latestFailed?.problemCode ?? null)?.guidance ?? null;
 
+  // Conflict resolution uses the implementer's lease and its exact pinned loadout.
+  const pin = ctx.instructionPin(currentRun.id, 'implementer');
   const rendered = renderLocalInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
@@ -566,9 +568,6 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     `## BYOC Conflict Resolution Step`,
     `- Merge \`origin/${currentRun.defaultBranch}\` (commit \`${baseInfo.sha}\`) into \`${branchName}\` inside the container workspace, resolve all conflicts, verify no conflict markers remain, and leave the resolved repository ready for the runner to commit and push.`,
   ].join('\n');
-
-  // Preflight Ruling 4: resolve_conflicts enqueues a BYOC lease with role 'implementer' and the implementer's pinned loadout digest.
-  const loadoutDigest = ctx.loadoutDigest(currentRun.id, 'implementer');
 
   const launched = store.atomic(() => {
     const latest = store.run(currentRun.id);
@@ -652,7 +651,7 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
       reasoningEffort: reasoningEffort ?? '',
       instructions: '',
       prompt: appendByocToolGuidance(byocMergePrompt, 'implementer'),
-      loadoutDigest,
+      loadoutDigest: pin.digest,
       author: ctx.author,
       commitMessage: conflictCommitMessage(launched.run, pull),
       pushBranch: true,

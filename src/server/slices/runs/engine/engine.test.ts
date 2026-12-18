@@ -3444,7 +3444,7 @@ it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualE
         revokeRunLeases,
         listOpenQuestions: vi.fn(() => []),
       },
-      loadoutDigest: () => 'digest-1',
+      instructionPin: () => ({ digest: 'digest-1', builtinTools: ['get_run_context'] }),
       onTerminal,
     },
     byocPhases: { byocPlanning: byocPlanningSpy },
@@ -4331,7 +4331,7 @@ it('handles rejected revokeRunLeases during cancelRun for BYOC runs without unha
         revokeRunLeases,
         listOpenQuestions: vi.fn(() => []),
       },
-      loadoutDigest: () => 'd'.repeat(64),
+      instructionPin: () => ({ digest: 'd'.repeat(64), builtinTools: ['get_run_context'] }),
     },
   });
 

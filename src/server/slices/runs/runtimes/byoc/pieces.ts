@@ -30,6 +30,7 @@ import {
   recordByocValidationFailure,
   retireByocSession,
   type ByocPhaseContext,
+  type InstructionPin,
 } from './context.js';
 import { readReviewDocumentFromGitHub, validatePushedCompare } from './github-validator.js';
 import { watchByocPull } from './watch.js';
@@ -216,6 +217,7 @@ function launchPieceLease(
     baseSha: string;
     headSha: string;
     prompt: string;
+    pin: InstructionPin;
     commitMessage: string;
     allowedWritePrefixes?: string[];
     piecePatch?: PiecePatch;
@@ -223,7 +225,6 @@ function launchPieceLease(
     followUpRoundAttempt?: number;
   },
 ): void {
-  const loadoutDigest = ctx.loadoutDigest(ctx.run.id, input.role);
   const launched = ctx.store.atomic(() => {
     if (!isWorking(ctx)) return null;
     const currentRun = ctx.store.run(ctx.run.id) as RunRecord;
@@ -289,7 +290,7 @@ function launchPieceLease(
       reasoningEffort: launched.choice.reasoningEffort ?? '',
       instructions: '',
       prompt: appendByocToolGuidance(input.prompt, input.role, input.allowedWritePrefixes),
-      loadoutDigest,
+      loadoutDigest: input.pin.digest,
       author: ctx.author,
       commitMessage: input.commitMessage,
       pushBranch: true,
@@ -312,6 +313,7 @@ async function requestImplementation(ctx: ByocPhaseContext, piece: PieceRecord, 
     return;
   }
 
+  const pin = ctx.instructionPin(run.id, 'implementer');
   const rendered = renderLocalInstruction({
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
@@ -339,6 +341,7 @@ async function requestImplementation(ctx: ByocPhaseContext, piece: PieceRecord, 
     piece,
     role: 'implementer',
     passKind: 'implement_piece',
+    pin,
     branchName: pull.headRef || byocBranchName(run.parentIssueNumber, run.id),
     baseSha,
     headSha: pull.headSha,
@@ -460,6 +463,7 @@ async function requestReview(
   const prev = previousReviewPath(run.parentIssueNumber, piece.pieceId, rounds);
   const planDir = documentPaths(run.parentIssueNumber).directory;
 
+  const pin = ctx.instructionPin(run.id, 'reviewer');
   const rendered = renderLocalInstruction({
     pass: 'review_piece',
     issueNumber: run.parentIssueNumber,
@@ -487,6 +491,7 @@ async function requestReview(
     piece,
     role: 'reviewer',
     passKind: 'review_piece',
+    pin,
     branchName: pull.headRef || byocBranchName(run.parentIssueNumber, run.id),
     baseSha,
     headSha: pull.headSha,
@@ -668,6 +673,7 @@ async function requestFix(
     return;
   }
 
+  const pin = ctx.instructionPin(run.id, 'implementer');
   const rendered = renderLocalInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
@@ -696,6 +702,7 @@ async function requestFix(
     piece,
     role: 'implementer',
     passKind: 'fix_piece',
+    pin,
     branchName: pull.headRef || byocBranchName(run.parentIssueNumber, run.id),
     baseSha,
     headSha: pull.headSha,

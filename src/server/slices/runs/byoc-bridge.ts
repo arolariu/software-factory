@@ -18,7 +18,7 @@ import { MAX_BYOC_NORMALIZERS } from './constants.js';
 import { captureCost, costObservationMarker } from './costs.js';
 import type { ByocEngineDeps } from './engine/engine.js';
 import { toByocQuestionDto } from './reads.js';
-import { byocBranchName, type ByocRuntimePort } from './runtimes/byoc/context.js';
+import { byocBranchName, resolveInstructionPin, type ByocRuntimePort } from './runtimes/byoc/context.js';
 import { isTerminal } from './states.js';
 import type { RunEffects } from './store/run-effects.js';
 import type { RunStore } from './store/store.js';
@@ -46,7 +46,7 @@ export interface RunsByocDeps {
   byoc: () => ByocModule | undefined;
   mcpGateway?: () => Pick<McpGateway, 'closeForRun'> | undefined;
   loadouts?: Pick<LoadoutStore, 'preview'>;
-  runLoadouts?: Pick<RunLoadoutStore, 'pinForRun' | 'getDigest'>;
+  runLoadouts?: Pick<RunLoadoutStore, 'pinForRun' | 'getDigest' | 'getManifest'>;
   onBridgeReady?: (bridge: RunsByocBridge) => void;
 }
 
@@ -531,10 +531,9 @@ export function createRunsByocBridge(deps: CreateRunsByocBridgeDeps) {
     byocDeps && byocRuntimeAdapter
       ? {
           byoc: byocRuntimeAdapter,
-          loadoutDigest(runId, role) {
-            const digest = byocDeps.runLoadouts?.getDigest(runId, role);
-            if (!digest) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-            return digest;
+          instructionPin(runId, role) {
+            if (!byocDeps.runLoadouts) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+            return resolveInstructionPin(byocDeps.runLoadouts, runId, role);
           },
           onTerminal(runId) {
             byocDeps.mcpGateway?.()?.closeForRun(runId);

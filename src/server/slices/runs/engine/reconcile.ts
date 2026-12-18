@@ -215,7 +215,7 @@ export function createReconcileHelpers(
       run,
       github,
       byoc: byoc!.byoc,
-      loadoutDigest: byoc!.loadoutDigest,
+      instructionPin: byoc!.instructionPin,
       store,
       effects: runner,
       phaseCtx,

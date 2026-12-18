@@ -129,7 +129,7 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
       run: latestRun,
       github: ports.github,
       byoc,
-      loadoutDigest: (_runId, role) => `digest-${role}`,
+      instructionPin: (_runId, role) => ({ digest: `digest-${role}`, builtinTools: ['get_run_context'] }),
       store,
       effects: runner,
       phaseCtx,

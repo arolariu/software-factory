@@ -8,7 +8,7 @@ import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
 import type { Plan } from '../../types.js';
-import { byocBranchName, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
+import { byocBranchName, resolveInstructionPin, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
 import { byocPlanning } from './planning.js';
 
 const databases: SQLite.Database[] = [];
@@ -158,7 +158,7 @@ function makeFixture() {
       run: latestRun,
       github: ports.github,
       byoc,
-      loadoutDigest: (_runId, role) => `digest-${role}`,
+      instructionPin: (_runId, role) => ({ digest: `digest-${role}`, builtinTools: ['get_run_context', 'ask_owner'] }),
       store,
       effects: runner,
       phaseCtx,
@@ -185,6 +185,37 @@ function makeFixture() {
 }
 
 describe('byocPlanning', () => {
+  it.each(['missing digest', 'missing manifest', 'different digest', 'missing required tool'])(
+    'refuses a pin with %s without launching a turn',
+    async (problem) => {
+      const { store, byoc, run, makeCtx } = makeFixture();
+      const ctx = makeCtx();
+      ctx.instructionPin = (runId, role) => resolveInstructionPin({
+        getDigest: () => problem === 'missing digest' ? null : 'bound',
+        getManifest: () => problem === 'missing manifest' ? null : {
+          digest: problem === 'different digest' ? 'changed' : 'bound',
+          builtinTools: problem === 'missing required tool' ? [] : ['get_run_context'],
+          files: [], mcpTools: [],
+        },
+      }, runId, role);
+      await expect(byocPlanning(ctx)).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+      expect(byoc.enqueueLease).not.toHaveBeenCalled();
+      expect(store.sessions(run.id)).toHaveLength(0);
+    },
+  );
+
+  it('intersects pinned factory tools with the actual runner role policy', () => {
+    const tools = ['get_run_context', 'submit_plan', 'submit_review', 'report_progress', 'unavailable'];
+    const pins = {
+      getDigest: () => 'bound',
+      getManifest: () => ({ digest: 'bound', builtinTools: tools, files: [], mcpTools: [] }),
+    };
+    expect(resolveInstructionPin(pins, 'run', 'planner').builtinTools).toEqual(['get_run_context']);
+    expect(resolveInstructionPin(pins, 'run', 'reviewer').builtinTools).toEqual(['get_run_context']);
+    expect(resolveInstructionPin(pins, 'run', 'implementer').builtinTools).toEqual(['get_run_context', 'report_progress']);
+    expect(resolveInstructionPin(pins, 'run', 'resolver').builtinTools).toEqual(['get_run_context', 'report_progress']);
+  });
+
   it('enqueues planner lease with allowedWritePrefixes, validates pushed plan via GitHub API, opens draft PR through run_effects, and transitions to awaiting_approval', async () => {
     const { store, effects, ports, byoc, leases, run, makeCtx } = makeFixture();
     const expectedBranch = byocBranchName(42, run.id);
