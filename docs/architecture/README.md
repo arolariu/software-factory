@@ -301,6 +301,16 @@ that version as historical if another version has since been saved. The editor
 compares edits with the selected version and restores it on **Discard edits**.
 Saving from a historical version creates a new version.
 
+**Run now** uses the latest saved job. If the contract, instructions or change note
+has unsaved edits, or the owner is inspecting an older version, the portal
+[reviews the last observed definition](../../src/web/slices/jobs/job-confirmations.ts):
+repository, branch, instruction version, runtime and output, including any tracking
+issue. **Run saved job** leaves the edits in place. The portal rechecks the
+selection, access, saved revision and availability after confirmation and after
+fetching CSRF. The trigger takes a request ID, not a version lock. If the outcome
+is unknown, use **Sync** and check **Last job runs** before starting another run.
+See [manual and scheduled job claims](diagrams/s15-job-claims.md).
+
 ## Building blocks
 
 Code across `src/shared/`, `src/server/` and `src/web/` is organized into vertical slices

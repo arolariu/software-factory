@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { studioSave } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
@@ -11,7 +12,9 @@
   import {
     describeCron,
     formatShortDate,
+    hasRunningExecution,
     healthMetaText,
+    isRepoReadyForJobs,
     outputPolicyHints,
     outputPolicyLabels,
     repoBranchLabel,
@@ -40,14 +43,12 @@
     initializableRepos = [],
     job = null,
     selectedJobRepo = null,
-    contract = null,
+    contract = $bindable(null),
     contractDirty = false,
     savedChanges = [],
     selectedTemplate = undefined,
     templateConnectionId = $bindable(''),
     newJob = $bindable(),
-    selectedJobBranchReady = false,
-    selectedJobRunning = false,
     nextUpcomingRun = undefined,
     confirmingDelete = $bindable(false),
     onKeepContract,
@@ -82,8 +83,6 @@
     selectedTemplate?: JobTemplate;
     templateConnectionId?: string;
     newJob?: NewJobFormState;
-    selectedJobBranchReady?: boolean;
-    selectedJobRunning?: boolean;
     nextUpcomingRun?: string | undefined;
     confirmingDelete?: boolean;
     onKeepContract?: () => void;
@@ -94,12 +93,21 @@
     onSubmitNewJob?: (event: SubmitEvent) => void;
     onCancelNewJob?: () => void;
     onMarkNewJobEdited?: () => void;
-    onRunNow?: () => void;
+    onRunNow?: () => Promise<void>;
     onTogglePause?: () => void;
     onConfirmDelete?: () => void;
     onOpenTemplates?: () => void;
     onOpenBlankJob?: () => void;
   } = $props();
+
+  let jobHeading = $state<HTMLHeadingElement>();
+  async function runNow(trigger: HTMLButtonElement) {
+    await onRunNow?.();
+    await tick();
+    if (trigger.isConnected && document.activeElement === document.body) {
+      (trigger.disabled ? jobHeading : trigger)?.focus();
+    }
+  }
 
   const cronState = $derived(contract ? describeCron(contract.cron) : { valid: false, text: '' });
   const modelOptions = $derived.by(() => {
@@ -125,10 +133,12 @@
 
 {#if mode === 'header' && job}
   {@const latestVersion = job.versions.at(-1)?.version ?? 0}
+  {@const selectedJobBranchReady = !!selectedJobRepo && isRepoReadyForJobs(selectedJobRepo)}
+  {@const selectedJobRunning = hasRunningExecution([job])}
   <div class="inspector-head">
     <div class="title-block">
       <div class="title-line">
-        <h2>{job.name}</h2>
+        <h2 tabindex="-1" bind:this={jobHeading}>{job.name}</h2>
         <span class="chip mono">{`v${latestVersion}`}</span>
         <StatusChip status={{ family: job.status === 'active' ? 'ready' : 'waiting', label: job.status === 'active' ? 'Active' : 'Paused' }} />
       </div>
@@ -136,7 +146,7 @@
     </div>
     <div class="head-actions">
       <button type="button" disabled={busy || selectedJobRunning || !selectedJobBranchReady}
-        {@attach tooltip(runNowTitle(selectedJobRunning, selectedJobBranchReady))} onclick={onRunNow}>Run now</button>
+        {@attach tooltip(runNowTitle(selectedJobRunning, selectedJobBranchReady))} onclick={(event) => runNow(event.currentTarget)}>Run now</button>
       <button type="button" disabled={busy} onclick={onTogglePause}>{job.status === 'active' ? 'Pause' : 'Resume'}</button>
       {#if confirmingDelete}
         <button type="button" class="confirm-delete" disabled={busy} onclick={onConfirmDelete}>Confirm delete</button>
@@ -558,6 +568,7 @@
     gap: var(--space-3);
   }
   .inspector-head h2 { margin: 0; font-size: var(--text-section); font-weight: 700; }
+  .inspector-head h2:focus { outline: 2px solid var(--link); outline-offset: 2px; }
   .inspector-head p { margin: var(--space-1) 0 0; }
   .title-block { flex: 1; min-inline-size: 200px; }
   .title-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

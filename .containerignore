@@ -1094,6 +1094,7 @@ src/web/slices/jobs/**
 !src/web/slices/jobs/api.test.ts
 !src/web/slices/jobs/api.ts
 !src/web/slices/jobs/constants.ts
+!src/web/slices/jobs/job-confirmations.ts
 !src/web/slices/jobs/JobsPage.e2e.test.ts
 !src/web/slices/jobs/JobsPage.svelte
 !src/web/slices/jobs/JobsPage.test.ts
