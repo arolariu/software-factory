@@ -287,12 +287,18 @@ describe('byocPieces', () => {
     expect(store.rounds(run.id, 'p1')[0]!.state).toBe('posted');
 
     // 5. Act on verdict -> enqueue fix_piece
+    store.updatePiece(run.id, 'p1', { retryGuidance: 'Check the cursor boundary.' });
     await byocPieces(makeCtx(), onAllReady);
     expect(vi.mocked(byoc.enqueueLease).mock.calls[2]![0]).toMatchObject({
       role: 'implementer',
       passKind: 'fix_piece',
     });
     expect(store.pieces(run.id)[0]!.state).toBe('revising');
+    const fixPrompt = vi.mocked(byoc.enqueueLease).mock.calls[2]![0].offer.prompt;
+    expect(fixPrompt.includes('<untrusted-data source="requester-guidance">\nCheck the cursor boundary.')).toBe(true);
+    expect(fixPrompt.includes('piece-p1-round-1.md') && fixPrompt.includes('criteriaChecks[].evidence')).toBe(true);
+    expect(fixPrompt.includes('check-scope.mjs') || fixPrompt.includes('--allow-empty-fix')).toBe(false);
+    expect(store.pieces(run.id)[0]!.retryGuidance).toBeNull();
     const fixSession = store.activeSession(run.id, 'implementer', 'p1')!;
 
     // 6. Fixer pushes fix

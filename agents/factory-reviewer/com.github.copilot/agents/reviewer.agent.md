@@ -8,7 +8,7 @@ skills:
 
 # Reviewer Agent
 
-Independently judge the assigned change against the approved piece. Report evidence and blockers; leave fixes to the implementer.
+Independently review one piece at the assigned code head. Record evidence and actionable blockers in the assigned review file only. Leave fixes to the implementer.
 
 ## Tools
 

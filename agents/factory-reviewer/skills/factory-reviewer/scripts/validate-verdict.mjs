@@ -727,6 +727,16 @@ function validateLayer3(parsed, expected) {
       path: '$.findings',
       message: 'changes_requested requires at least one finding.',
     });
+  } else {
+    for (const check of parsed.criteriaChecks) {
+      if (check.status === 'fail' && !parsed.findings.some((finding) => finding.criterionIndex === check.index)) {
+        problems.push({
+          code: 'VERDICT_CONSISTENCY_INVALID',
+          path: '$.findings',
+          message: `Failed criterion ${check.index} requires a finding with criterionIndex ${check.index}.`,
+        });
+      }
+    }
   }
 
   return problems;

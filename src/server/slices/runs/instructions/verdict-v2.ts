@@ -175,11 +175,12 @@ export function verdictProblemNote(
   return clipNote(`${base} ${detail}`);
 }
 
-/** Validates review prose, trailing v2 verdict JSON, provenance, and 1:1 criteria coverage. */
+/** Recorded reviews may predate mandatory finding links; keep all other v2 checks on recovery. */
 export function validateReviewDocument(input: {
   text: string | null;
   expected: ExpectedReview;
-}): { ok: true; verdict: VerdictV2 } | { ok: false; problem: VerdictDocumentProblem; diagnostics: ValidationDiagnostic[] } {
+}, source: 'submission' | 'history' = 'submission'):
+  { ok: true; verdict: VerdictV2 } | { ok: false; problem: VerdictDocumentProblem; diagnostics: ValidationDiagnostic[] } {
   const { text, expected } = input;
 
   // Layer 1: file presence, trailing closed JSON block, and non-empty prose above it.
@@ -353,6 +354,16 @@ export function validateReviewDocument(input: {
       path: '$.findings',
       message: 'changes_requested requires at least one finding.',
     });
+  } else if (source !== 'history') {
+    for (const check of parsed.criteriaChecks) {
+      if (check.status === 'fail' && !parsed.findings.some((finding) => finding.criterionIndex === check.index)) {
+        consistencyErrors.push({
+          code: 'VERDICT_CONSISTENCY_INVALID',
+          path: '$.findings',
+          message: `Failed criterion ${check.index} requires a finding with criterionIndex ${check.index}.`,
+        });
+      }
+    }
   }
   if (consistencyErrors.length > 0) {
     return {

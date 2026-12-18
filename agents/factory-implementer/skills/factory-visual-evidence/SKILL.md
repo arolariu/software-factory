@@ -15,7 +15,7 @@ When the assignment requests matched screenshots or correction of missing eviden
 
 2. Save distinct real images under `.software-factory/visual-evidence/`. Use PNG, JPEG, WebP or GIF up to 10,485,760 bytes each. Provide descriptive Before and After labels.
 
-3. Run `node <skill-dir>/scripts/stage-evidence.mjs --workspace <workspace> --before <before-file> --before-alt "<before-alt>" --after <after-file> --after-alt "<after-alt>"`.
+3. Before running the assigned `stage-evidence.mjs` command, append your captured paths with `--before` and `--after` and descriptive text with `--before-alt` and `--after-alt`. Quote each value safely.
 
 - Complete only when the script exits 0 and the staged files are untracked. The factory validates and publishes them.
 - Stop when required context is missing or the view cannot be captured. Call `ask_requester` instead of supplying a placeholder.

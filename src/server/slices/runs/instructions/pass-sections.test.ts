@@ -170,6 +170,31 @@ describe('run pass catalogue', () => {
     expect(verification.includes('available evidence')).toBe(true);
     expect(/review the diff (?:when|if) available/i.test(verification)).toBe(true);
     expect(/request missing evidence before writing a verdict/i.test(text)).toBe(true);
+    expect(/no shell/i.test(text) && text.includes('ask_user') && !text.includes('ask_owner')).toBe(true);
+    expect(/never invent.*(?:failure|defect)/i.test(text) && /not proof a command ran/i.test(text)).toBe(true);
+    expect(/trigger.*impact/i.test(verification) && /verification step/i.test(verification)).toBe(true);
+    expect(/independent blocking regression/i.test(text) && /do not fix/i.test(text)).toBe(true);
+  });
+
+  it('limits supporting edits to the approved checks and orders work before required gates', () => {
+    for (const spec of [{ ...work, pass: 'implement_piece' as const }, { ...fix, pass: 'fix_piece' as const }]) {
+      for (const result of [
+        renderGitHubInstruction({ ...spec, keepDraft: true }), renderLocalInstruction(spec),
+        renderByocInstruction(spec, reducedPin, []),
+      ]) {
+        const text = briefing(result, spec.pass);
+        const opening = text.slice(0, text.indexOf('## Context'));
+        expect(/each unlisted.*acceptance check/i.test(opening) && /new run.*approval/i.test(opening)).toBe(true);
+        const verification = text.slice(text.indexOf('## Verification'), text.indexOf('# Output Format'));
+        expect(/focused checks.*required gates/i.test(verification)).toBe(true);
+        expect(/retry.*only after.*correction/i.test(verification)).toBe(true);
+        if (spec.pass === 'fix_piece') {
+          expect(opening.includes('criteriaChecks[].evidence') && /never manufacture a diff/i.test(opening)).toBe(true);
+        } else {
+          expect(/empty change fails/i.test(opening)).toBe(true);
+        }
+      }
+    }
   });
 
   it('takes BYOC write scope from the assignment, not get_run_context', () => {

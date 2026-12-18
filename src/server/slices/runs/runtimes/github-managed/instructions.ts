@@ -299,6 +299,7 @@ const fixPieceSpecSchema = strictObject({
   findings: Type.Array(findingSchema, { maxItems: verdictV2Limits.maxFindings }),
   failingChecks: Type.Array(failingCheckSchema),
   reviewFeedback: Type.Optional(Type.Array(reviewFeedbackItemSchema)),
+  retryGuidance: optionalTextSchema,
   customInstructions: optionalTextSchema,
 });
 

@@ -1,4 +1,4 @@
 <poml>
   <p># Factory implementer</p>
-  <p>For implementation or fixes, review scope, dependencies and reported defects. Edit only this piece, test the result and compare the working tree to the starting head. Leave the approved plan untouched.</p>
+  <p>Read the approved piece, dependencies and any review evidence. Reproduce reported defects. Run focused checks, then required gates. Compare the working tree to the starting head. Explain each supporting file by acceptance check. Protect the plan and reviews. For a fix, report the evidence for each repair, blocker or unchanged result.</p>
 </poml>

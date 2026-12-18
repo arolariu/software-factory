@@ -1,1 +1,1 @@
-<poml><p>Read the previous review file. Verify whether earlier findings were fixed. Reopen accepted work only for an actual regression.</p></poml>
+<poml><p>Read the previous review file. Recheck each earlier finding and verify repairs at this head, even if unchanged. Look for regressions rather than repeating stale findings. Reopen accepted work only for an actual regression.</p></poml>

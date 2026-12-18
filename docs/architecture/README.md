@@ -265,6 +265,16 @@ checks the blueprint, fences untrusted inputs and measures the complete
 Markdown instruction, including BYOC tool and scope guidance. Only eligible
 narrative text may be shortened. Plan and verdict validators, write guards
 and owner decisions still determine whether the run can proceed.
+
+The local scope command compares a piece with its prepared commit. Only a
+fix command permits an empty diff; this helper does not authorize publication.
+For new reviews the [verdict validator](../../src/server/slices/runs/instructions/verdict-v2.ts)
+requires a finding linked by `criterionIndex` for every failed acceptance check.
+An independent blocking regression need not reference a criterion. The fixer
+gets the review path for the full evidence, plus fenced findings, check failures,
+native feedback and guidance when available. Classic Git recovery still verifies
+older verdicts against the recorded documents without requiring new links.
+
 The [resolver handoff](runtime-capability-matrix.md#instruction-handoff)
 distinguishes a repair on a GitHub PR from a prepared merge on a runner.
 

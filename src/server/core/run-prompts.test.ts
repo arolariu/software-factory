@@ -202,7 +202,7 @@ describe('run instruction generation', () => {
     expect(digest(catalogue)).toBe(before);
   });
 
-  it('reports all conflict handoffs affected by owner retry guidance', async () => {
+  it('reports every conflict and piece fix handoff affected by owner retry guidance', async () => {
     const { dir, generate } = await fixture();
     await generate('write');
     const retry = join(dir, 'prompts/runs/shared/retry.poml');
@@ -212,6 +212,8 @@ describe('run instruction generation', () => {
     const affected = diagnostics.find((line) => line.includes('shared/retry -> '));
     for (const profile of ['github', 'local', 'runner']) {
       expect(affected?.includes(`${profile}:resolve_conflicts`), profile).toBe(true);
+      expect(affected?.includes(`${profile}:fix_piece`), profile).toBe(true);
+      expect(affected?.includes(`${profile}:planner_fix`), profile).toBe(false);
     }
   });
 

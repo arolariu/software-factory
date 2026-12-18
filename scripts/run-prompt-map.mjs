@@ -19,7 +19,7 @@ const roles = {
   },
   reviewer: {
     description: 'Reviews one piece at its bound commit and records a verdict for each acceptance criterion.',
-    trigger: 'Use when a piece needs an independent review or verification of previous findings at a new head.',
+    trigger: 'Use for an independent review or recheck of previous findings at the assigned code head.',
     script: 'validate-verdict.mjs',
     policy: ['shared/verdict'],
     tools: 'delivery/local-review',
@@ -127,7 +127,7 @@ function bind(profile, kind) {
   const optional = ['shared/owner'];
   if (review) optional.push('reviewer/prior');
   if (piece) optional.push('shared/verification');
-  if (merge || task === 'implement' || (profile === 'local' && (task === 'initial' || review || evidence))) {
+  if (merge || piece || (profile === 'local' && (task === 'initial' || review || evidence))) {
     optional.push('shared/retry');
   }
   if (merge) {

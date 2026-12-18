@@ -72,7 +72,9 @@ function addPieceFacts(brief: InstructionBlueprint, spec: PiecePass, format: For
     else brief.rules.push(format.visual.unexpected);
   }
   if (spec.pass === 'fix_piece') {
-    brief.context.push({ label: 'Review file', value: `${safeCode(spec.reviewPath)} (round ${spec.round})` });
+    brief.context.push({
+      label: 'Review file for prior evidence (read only)', value: `${safeCode(spec.reviewPath)} (round ${spec.round})`,
+    });
     if (spec.findings.length) brief.untrusted.push(json('review-findings', 'Findings from the piece review:', spec.findings));
     if ('reviewFeedback' in spec && spec.reviewFeedback?.length) {
       brief.untrusted.push(json('copilot-review-feedback', 'Copilot pull-request review feedback:', spec.reviewFeedback));

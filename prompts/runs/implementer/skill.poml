@@ -3,16 +3,16 @@
   <p>## When to use</p>
   <p>For a new piece or fixes requested after review or failed checks.</p>
   <p>## Steps</p>
-  <p>1. Inspect the assignment and repository. Capture the before state first when evidence is required.</p>
-  <p>2. Make a focused change and test it. Address verified findings; leave unrelated work untouched.</p>
-  <p>3. Run the assigned checks and `node #lt;skill-dir#gt;/scripts/check-scope.mjs --workspace #lt;workspace#gt; --base #lt;start-sha#gt; [--target-paths #lt;paths#gt;]` against the starting head. Stage requested evidence.</p>
+  <p>1. Read the approved scope and any review evidence. Reproduce reported defects. Capture the before state first if required.</p>
+  <p>2. Test focused changes, then run all required gates. Retry only after a relevant correction. Stage requested evidence.</p>
+  <p>3. Run the assigned `check-scope.mjs` command against its starting SHA. For each unlisted file explain which acceptance check needs it and why.</p>
   <list>
-    <item>Complete only when all acceptance checks pass, the scope check exits 0 and the working tree contains the change.</item>
+    <item>Complete only when checks pass and the scope check exits 0. Only `fix_piece` permits a verified empty diff; explain it instead of inventing a change.</item>
     <item>Stop when required context is missing or a check cannot be completed within scope. Call `ask_requester`.</item>
   </list>
   <p>## Format</p>
   <list>
     <item>Input: piece `id`, `title`, `scope`, `acceptanceChecks`, `dependsOn`; findings with `severity`, `path`, optional `line`, `summary`, `suggestion`.</item>
-    <item>Output: verified working-tree changes for one piece.</item>
+    <item>Output: one piece's working tree and verification results.</item>
   </list>
 </poml>

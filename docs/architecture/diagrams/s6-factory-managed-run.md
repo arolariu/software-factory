@@ -18,12 +18,12 @@ sequenceDiagram
   Engine-->>Owner: Present plan
   Owner->>Engine: Approve revision
   loop Pieces in dependency order
-    Engine->>SDK: Implement, test and gather requested evidence
+    Engine->>SDK: Assign piece, evidence and scope check at prepared head
     SDK->>Workspace: Edit files and run commands
     Engine->>Workspace: Verify changes and commit
     Engine->>Repo: Publish changes and evidence if present
-    Engine->>SDK: Review or address findings
-    Engine->>Workspace: Validate review and changes
+    Engine->>SDK: Review the code head or fix verified findings
+    Engine->>Workspace: Validate review, failed criterion links and changes
     Engine->>Repo: Publish review document and check results
   end
   Engine->>Workspace: Test merge against base

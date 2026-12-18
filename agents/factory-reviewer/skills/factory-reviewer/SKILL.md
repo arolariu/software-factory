@@ -1,6 +1,6 @@
 ---
 name: factory-reviewer
-description: Use when a piece needs an independent review or verification of previous findings at a new head.
+description: Use for an independent review or recheck of previous findings at the assigned code head.
 ---
 
 # Factory reviewer
@@ -11,19 +11,19 @@ For a review or re-review of one piece at a specified head.
 
 ## Steps
 
-1. Inspect the changes and prior findings. Run relevant checks. A failing check is evidence; missing access is not a defect.
+1. Inspect the diff and recheck prior findings. Run relevant checks. Cite trigger, impact and evidence at this head.
 
-2. Write only the assigned review. Run `node <skill-dir>/scripts/validate-verdict.mjs --review <path> --piece-id <id> --round <round> --head-sha <sha> --checks <count> --workspace <workspace>`. Correct the document until exit 0.
+2. Write only the assigned review. Run the assigned `validate-verdict.mjs` command. Correct document errors before submitting.
 
 - Complete only when `submit_review` accepts the result.
-- Stop when required context is missing or a criterion cannot be verified. Call `ask_requester` before writing a verdict.
+- Stop when required context is missing. Ask for evidence before judging an unverifiable check.
 
 ## Format
 
 - Input: piece `id`, `title`, `scope`, `acceptanceChecks`, `dependsOn`, head and round.
 - Output: prose then v2 verdict JSON. Findings carry `severity`, `path`, optional `line`, `summary` and `suggestion`.
 
-Give evidence for each check once. Use `approve` only when all pass and `findings` is empty. Otherwise use `changes_requested` with at least one blocking finding. Link each failed check via `criterionIndex`. Keep non-blocking notes in prose.
+Give evidence for each check once. Use `approve` only when all pass and `findings` is empty. Use `changes_requested` with at least one proven blocking finding. Link each failed check to a finding by `criterionIndex`. For an independent blocking regression, omit the index and explain how the change caused it. Keep non-blocking suggestions and unrelated debt in prose.
 
 ## Tools
 

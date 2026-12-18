@@ -53,7 +53,7 @@ function formatBundledScriptInvocation(
   wsPath: string | undefined,
 ): string | null {
   const scriptPath = oneLine(script.path);
-  const wsArg = wsPath ? oneLine(wsPath) : '<workspace>';
+  const wsArg = wsPath ? oneLine(wsPath) : '.';
 
   switch (script.name) {
     case 'validate-plan.mjs': {
@@ -70,15 +70,20 @@ function formatBundledScriptInvocation(
     }
     case 'check-scope.mjs': {
       if (spec.pass !== 'implement_piece' && spec.pass !== 'fix_piece') return null;
+      if (!spec.startSha) throw new Error('Invalid local instruction spec: $.startSha is required for check-scope.mjs.');
       const rawTargets = spec.piece.targetPaths ?? [];
-      const allShellSafe =
-        rawTargets.length > 0 && rawTargets.every((entry) => SHELL_SAFE_ARG.test(entry));
-      const targets = allShellSafe ? ` --target-paths "${rawTargets.join(',')}"` : '';
-      return `node "${scriptPath}" --workspace "${wsArg}" --base <start-sha>${targets}`;
+      let targets = '';
+      if (rawTargets.length && rawTargets.every((entry) => SHELL_SAFE_ARG.test(entry))) {
+        const paths = rawTargets.join(',');
+        // Node's parseArgs treats a separate leading-dash value as another option.
+        targets = ` --target-paths${paths.startsWith('-') ? '=' : ' '}"${paths}"`;
+      }
+      const allowEmpty = spec.pass === 'fix_piece' ? ' --allow-empty-fix' : '';
+      return `node "${scriptPath}" --workspace "${wsArg}" --base "${spec.startSha}"${targets}${allowEmpty}`;
     }
     case 'stage-evidence.mjs': {
       if (!needsVisualEvidence(spec)) return null;
-      return `node "${scriptPath}" --workspace "${wsArg}" --before <before-file> --before-alt "<before-alt>" --after <after-file> --after-alt "<after-alt>"`;
+      return `node "${scriptPath}" --workspace "${wsArg}"`;
     }
     case 'validate-verdict.mjs': {
       if (spec.pass !== 'review_piece') return null;
@@ -170,7 +175,12 @@ export function renderLocalInstruction(spec: LocalInstructionSpec): RenderInstru
     if (applicableScripts.length > 0) {
       blueprint.context.push({
         label: 'Bundled verification scripts',
-        value: applicableScripts.map((script) => `${safeCode(script.name)}: ${code(script.command)}`),
+        value: applicableScripts.map(({ name, command }) => {
+          const invocation = `${safeCode(name)}: ${code(command)}`;
+          return name === 'stage-evidence.mjs'
+            ? `${invocation} + agent-supplied arguments: \`--before\` and \`--after\` (captured paths), \`--before-alt\` and \`--after-alt\` (descriptions).`
+            : invocation;
+        }),
       });
       blueprint.verification.push(copy['delivery/local-scripts']);
     }

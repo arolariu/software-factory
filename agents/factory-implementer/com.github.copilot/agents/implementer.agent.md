@@ -9,7 +9,7 @@ skills:
 
 # Implementer Agent
 
-Follow the current assignment: implement a piece, fix findings, or repair evidence. Match the scope and acceptance checks. Use the implementation skill for code changes and the visual evidence skill only when requested.
+Implement one approved piece, fix verified defects in it or repair evidence only, as assigned. Use the implementation skill for code changes and the visual evidence skill only when requested. Leave review and publication to others.
 
 ## Tools
 

@@ -1225,7 +1225,9 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
       state: 'posted',
       verdict: changesRequestedVerdict('stream-rows', 1, planHeadSha),
     });
-    f.store.updatePiece(f.run.id, 'stream-rows', { state: 'in_review', roundsUsed: 0 });
+    f.store.updatePiece(f.run.id, 'stream-rows', {
+      state: 'in_review', roundsUsed: 0, retryGuidance: 'Test an empty stream.',
+    });
     f.fakePorts.state.checkRuns.set(planHeadSha, [
       { name: '   ', status: 'completed', conclusion: 'failure', url: 'x'.repeat(2_500) },
       { name: 'A'.repeat(350), status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/runs/3' },
@@ -1246,6 +1248,8 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
     expect(f.mockSup.launched).toHaveLength(1);
     expect(f.mockSup.launched[0]!.passKind).toBe('fix_piece');
     expect(f.mockSup.launched[0]!.prompt).toContain('Unnamed check');
+    expect(f.mockSup.launched[0]!.prompt.includes('<untrusted-data source="requester-guidance">\nTest an empty stream.')).toBe(true);
+    expect(f.piece().retryGuidance).toBeNull();
 
     // Stopping guard during fix_piece start.
     const fStop = fixture();
@@ -1291,6 +1295,14 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
 });
 
 describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
+  function expectBoundScopeCommand(launch: LocalTurnLaunch, startSha: string, fix: boolean) {
+    const command = launch.prompt.match(/`node "[^"]*check-scope\.mjs" [^`]+`/)?.[0] ?? '';
+    const hasBoundBase = command.includes(`--workspace "${launch.workspacePath}" --base "${startSha}"`);
+    const hasStartPlaceholder = launch.prompt.includes('<start-sha>');
+    expect(hasBoundBase && !hasStartPlaceholder).toBe(true);
+    expect(command.includes('--allow-empty-fix')).toBe(fix);
+  }
+
   it('runs two dependent pieces through implement -> review -> fix -> re-review -> ready -> onAllPiecesReady with zero forbidden API calls', async () => {
     const f = fixture({ plan: twoPiecePlanV2, visualEvidenceEnabled: false });
 
@@ -1299,6 +1311,7 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
     expect(f.piece('stream-rows').state).toBe('implementing');
     expect(f.piece('paged-api').state).toBe('pending');
     const impl1 = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
+    expectBoundScopeCommand(f.mockSup.launched.at(-1)!, planHeadSha, false);
     f.mockWs.workingTree.set('src/imports/parser.ts', 'export function parse() { return []; }');
     f.store.updateLocalTurn(impl1.id, { status: 'completed', endedAt: f.clock.now });
     await f.tick();
@@ -1315,12 +1328,15 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
     f.store.updateLocalTurn(rev1.id, { status: 'completed', endedAt: f.clock.now });
     await f.tick();
     expect(f.store.rounds(f.run.id, 'stream-rows')[0]!.state).toBe('posted');
+    const reviewCommit = f.current().pull!.headSha;
+    expect(reviewCommit).not.toBe(impl1Sha);
 
     // Piece 1: actOnVerdict -> fix_piece (revising)
     await f.tick();
     expect(f.piece('stream-rows').state).toBe('revising');
     expect(f.piece('stream-rows').roundsUsed).toBe(1);
     const fix1 = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
+    expectBoundScopeCommand(f.mockSup.launched.at(-1)!, reviewCommit, true);
     f.mockWs.workingTree.set('src/imports/parser.ts', 'export async function* parse() { yield 1; }');
     f.store.updateLocalTurn(fix1.id, { status: 'completed', endedAt: f.clock.now });
     await f.tick();

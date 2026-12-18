@@ -686,6 +686,7 @@ async function requestFix(
     planContext: context.planContext,
     findings: round.verdict.findings,
     failingChecks: normalizeFailingChecks(failingChecks),
+    retryGuidance: piece.retryGuidance,
     customInstructions: run.customInstructions,
   }, pin, []);
   if (!rendered.ok) {
@@ -714,6 +715,7 @@ async function requestFix(
       roundsUsed: piece.roundsUsed + 1,
       checksWaitStartedAt: null,
       blocker: null,
+      retryGuidance: null,
     },
   });
 }
