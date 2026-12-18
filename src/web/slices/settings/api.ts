@@ -1,5 +1,5 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { AuthorizationIntent, CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { AuthorizationIntent, CopilotAccountsDto, CopilotCatalogDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import {
   DEFAULT_FACTORY_MANAGED_CONCURRENT,
@@ -32,6 +32,11 @@ export async function readSettingsJson<T>(
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
+async function csrfHeaders(signal: AbortSignal, traceContext: Context) {
+  const { csrfToken } = await readSettingsJson<CsrfDto>('/api/auth/csrf', signal, undefined, traceContext);
+  return { 'X-CSRF-Token': csrfToken };
+}
+
 /**
  * Fetches `/api/auth/csrf` and performs a CSRF-authenticated JSON mutation against `path`.
  */
@@ -43,19 +48,14 @@ export async function mutateSettingsJson<T>(
   traceContext?: Context,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readSettingsJson<{ csrfToken: string }>(
-    '/api/auth/csrf',
-    signal,
-    undefined,
-    parentCtx,
-  );
+  const headers = await csrfHeaders(signal, parentCtx);
   return readSettingsJson<T>(
     path,
     signal,
     {
       method,
       headers: {
-        'X-CSRF-Token': csrfToken,
+        ...headers,
         ...(payload && { 'Content-Type': 'application/json' }),
       },
       ...(payload && { body: JSON.stringify(payload) }),
@@ -158,19 +158,23 @@ export const saveInstanceSettings = (
 export const fetchConnections = (signal: AbortSignal, traceContext?: Context) =>
   readSettingsJson<ConnectionsDto>('/api/connections', signal, undefined, traceContext);
 
-/** Revokes repository authorization (`DELETE /api/connections/:id/authorization`). */
-export const revokeConnectionAuthorization = (
+/** Revokes authorization only if the review still holds after obtaining CSRF. */
+export async function revokeConnectionAuthorization(
   connectionId: string,
   signal: AbortSignal,
-  traceContext?: Context,
-) =>
-  mutateSettingsJson<void>(
+  isCurrent: () => boolean,
+  traceContext: Context = context.active(),
+): Promise<boolean> {
+  const headers = await csrfHeaders(signal, traceContext);
+  if (signal.aborted || !isCurrent()) return false;
+  await readSettingsJson<void>(
     `/api/connections/${encodeURIComponent(connectionId)}/authorization`,
-    'DELETE',
     signal,
-    undefined,
+    { method: 'DELETE', headers },
     traceContext,
   );
+  return true;
+}
 
 /** Triggers an artifact-branch lifecycle action (`POST /api/connections/:id/artifacts/branch/:action`). */
 export const triggerArtifactBranchAction = (
@@ -427,14 +431,16 @@ export const saveRunDefaultsAction = (
 export const disconnectRepositoryAction = (
   connectionId: string,
   signal: AbortSignal,
+  isCurrent: () => boolean,
   afterDisconnect: (ctx: Context) => Promise<void>,
 ) =>
   trackAction(
     'ui.action.settings.disconnect_repo',
     { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'connection.id': connectionId },
     async (ctx) => {
-      await revokeConnectionAuthorization(connectionId, signal, ctx);
-      await afterDisconnect(ctx);
+      const revoked = await revokeConnectionAuthorization(connectionId, signal, isCurrent, ctx);
+      if (revoked) await afterDisconnect(ctx);
+      return revoked;
     },
   );
 

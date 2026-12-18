@@ -420,7 +420,7 @@ const local = {
   accountLabel: 'Classic Git', repositoryId: 'catalog', targetBranch: 'main',
 } as const;
 
-function disconnectFixture(items: ConnectionsDto['items'], readOwner?: () => Response) {
+function disconnectFixture(items: ConnectionsDto['items'], readOwner?: () => Response, readCsrf?: () => Promise<Response>) {
   const wire = signedInOwner();
   const base = wire.getMockImplementation()!;
   const writes: string[] = [];
@@ -428,6 +428,7 @@ function disconnectFixture(items: ConnectionsDto['items'], readOwner?: () => Res
     if (url === '/api/me' && readOwner) return readOwner();
     if (url === '/api/connections' || url === '/api/access-checks') return json({ items });
     if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`);
+    if (url === '/api/auth/csrf' && readCsrf) return readCsrf();
     if (url === '/api/connections/c1/authorization' && init?.method === 'DELETE') {
       items.splice(items.findIndex((item) => item.id === 'c1'), 1);
       return noContent();
@@ -508,6 +509,21 @@ it.each(['missing confirmation', 'access loss', 'remount'])('never disconnects a
   await tick();
   if (change === 'access loss') await expect.element(page.getByRole('alert')).toMatchTextContent(/review/i);
   expect(writes).toEqual([]);
+});
+
+it('does not disconnect when access retires while waiting for CSRF', async () => {
+  const drafts = createDrafts();
+  const csrf = Promise.withResolvers<Response>();
+  const readCsrf = vi.fn(() => csrf.promise);
+  const writes = disconnectFixture([hosted], undefined, readCsrf);
+  mountConnections(shellContext({ drafts, confirm: async () => true }));
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  await vi.waitFor(() => expect(readCsrf).toHaveBeenCalledOnce());
+  drafts.retireConnection('c1');
+  csrf.resolve(json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Disable repository authorization' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
 });
 
 it('retires the old owner view instead of disconnecting under a replacement session', async () => {

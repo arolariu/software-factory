@@ -390,11 +390,12 @@
       if (!Array.isArray(items)) throw new Error('Invalid repository list');
       connections = items;
       if (!current()) return changed();
-      await disconnectRepositoryAction(id, lifetime.signal, async (ctx) => {
+      const revoked = await disconnectRepositoryAction(id, lifetime.signal, valid, async (ctx) => {
         if (shell.drafts === owner && owner.forConnection(id) === store) owner.retireConnection(id);
         await load(ctx);
         shell.refreshSession?.();
       });
+      if (!revoked && !lifetime.signal.aborted) changed();
     });
     if (disconnectReview === current) disconnectReview = undefined;
     await tick();
