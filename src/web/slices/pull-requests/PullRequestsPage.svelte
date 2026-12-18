@@ -2,12 +2,13 @@
   import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
   type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
   type PullSortKey = 'default' | 'active_run' | 'ready_first' | 'title';
   const usePullQueue = defineQueue<{
     sort: PullSortKey;
-    elsewhere: string | null;
+    elsewhere: ElsewhereBookmark;
     stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRow['origin']; draftOnly: boolean;
     filtersOpen: boolean; repository: string; runFilter: string; checkFilter: string; prFilter: string; expandedKey: string | null;
   }>();
@@ -27,7 +28,6 @@
   import { listKeys, queueKeys } from '../../shell/ui/keys.js';
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
   import CopyButton from '../../shell/ui/CopyButton.svelte';
-  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import MiddleTruncate from '../../shell/ui/MiddleTruncate.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
@@ -68,7 +68,7 @@
   let stateFilter = $state<'active' | 'closed'>(saved?.stateFilter ?? 'active');
   let query = $state(saved?.query ?? '');
   let sort = $state<PullSortKey>(saved?.sort ?? 'default');
-  let elsewhere = $state(saved?.elsewhere ?? null);
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let originFilter = $state<'all' | PullRow['origin']>(saved?.originFilter ?? 'all');
   let draftOnly = $state(saved?.draftOnly ?? false);
   let filtersOpen = $state(saved?.filtersOpen ?? false);
@@ -306,7 +306,7 @@
     {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
-    {#if attention}<CrossScopeNotice {...attention} {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
+    {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
     {#if syncNote && syncScopeId === shell.scope}
       <p class="sheet notice" role="status">{syncNote}</p>
       {#if syncFailures}<details class="notice"><summary>Sync details</summary>{syncFailures}</details>{/if}

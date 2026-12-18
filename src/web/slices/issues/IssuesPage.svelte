@@ -1,8 +1,9 @@
 <script module lang="ts">
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { IssueQueueState } from './types.js';
 
-  const useIssueQueue = defineQueue<IssueQueueState & { elsewhere: string | null }>();
+  const useIssueQueue = defineQueue<IssueQueueState & { elsewhere: ElsewhereBookmark }>();
 </script>
 
 <script lang="ts">
@@ -19,7 +20,6 @@
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import Coverage from '../../shell/ui/Coverage.svelte';
-  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import { queueKeys } from '../../shell/ui/keys.js';
   import { icons } from '../../shell/ui/icons.js';
   import {
@@ -52,7 +52,7 @@
   let composerToggle = $state<HTMLButtonElement>(), discarding = $state(false);
 
   const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey, elsewhere }));
-  let sort = $state<IssueSortKey>(saved?.sort ?? 'newest'), elsewhere = $state(saved?.elsewhere ?? null);
+  let sort = $state<IssueSortKey>(saved?.sort ?? 'newest'), elsewhere = $state.raw(saved?.elsewhere ?? null);
   const initialQueue = saved ?? {
     stateFilter: 'open' as const, query: '', factoryOnly: false, hasRunOnly: false, unassignedOnly: false, expandedKey: null,
   };
@@ -414,7 +414,7 @@
     {/snippet}
   </PageHeader>
 
-  {#if attention && !loader.signedOut}<CrossScopeNotice {...attention} {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
+  {#if attention && !loader.signedOut}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
   {#if syncNote && !loader.signedOut && ('connection' in syncNote ? inCheckedScope(syncNote.connection) : syncNote.episode === currentEpisode)}
     <p class="sheet notice" role="status">{syncNote.message}</p>
     {#if 'details' in syncNote && syncNote.details}<details class="notice"><summary>Sync details</summary>{syncNote.details}</details>{/if}

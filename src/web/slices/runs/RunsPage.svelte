@@ -1,5 +1,6 @@
 <script module lang="ts">
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { RunStage } from './control-room-client.js';
 
   type SortKey = 'progress' | 'updated' | 'credits' | 'newest';
@@ -13,7 +14,7 @@
     query: string;
     sortBy: SortKey;
     finishedOpen: boolean;
-    elsewhere: string | null;
+    elsewhere: ElsewhereBookmark;
     selected: string[];
   }>();
 </script>
@@ -27,7 +28,6 @@
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
-  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import { icons } from '../../shell/ui/icons.js';
   import { listKeys } from '../../shell/ui/keys.js';
   import { runStatus } from '../../shell/ui/status-families.js';
@@ -82,7 +82,7 @@
     elsewhere,
     selected: [...selectedIds],
   }));
-  let elsewhere = $state(saved?.elsewhere ?? null);
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let stageFilter = $state<RunStage | null>(saved ? saved.stageFilter : activeStages.find((stage) => stage.id === initial.get('stage'))?.id ?? null);
   let needsOnly = $state(saved?.needsOnly ?? initial.get('needs') === '1');
   let failedChecksOnly = $state(saved?.failedChecksOnly ?? initial.get('checks') === 'failed');
@@ -429,7 +429,7 @@
     {#if scoped.otherNeedsYouRuns > 0}
       {@const attention = loader.currentAccess && loader.data ? shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data) : undefined}
       <CrossScopeNotice {...attention} more count={scoped.otherNeedsYouRuns} hasDecision={scoped.otherNeedsYouHasDecision}
-        {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />
+        {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />
     {/if}
 
     <Coverage {unchecked} checked={checkedCount} onChecked={() => void loader.load()} />

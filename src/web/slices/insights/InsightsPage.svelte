@@ -1,11 +1,12 @@
 <script module lang="ts">
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { TimeRange } from '../runs/control-room-client.js';
   import type { InsightsFilter, InsightsMetric } from './model.js';
 
   const useContributions = defineQueue<{
     range: TimeRange; metric: InsightsMetric; excludeUnknown: boolean; filter: InsightsFilter | null;
-    elsewhere: string | null;
+    elsewhere: ElsewhereBookmark;
   }>();
 </script>
 
@@ -18,7 +19,6 @@
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
-  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import { triggerDownload } from '../../shell/ui/download.js';
   import ErrorBoundary from '../../shell/ui/ErrorBoundary.svelte';
   import { timeRangeLabel, timeRanges } from '../runs/control-room-client.js';
@@ -64,7 +64,7 @@
     elsewhere,
     filter: $state.snapshot(filter),
   }));
-  let elsewhere = $state(saved?.elsewhere ?? null);
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let range = $state<TimeRange>(saved?.range ?? '7d');
   let metric = $state<InsightsMetric>(saved?.metric ?? 'credits');
   let excludeUnknown = $state(saved?.excludeUnknown ?? false);
@@ -421,7 +421,7 @@
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading insights…</p></div>
   {:else}
     <Coverage unchecked={summary.unchecked} checked={summary.repositories.length} onChecked={() => void loader.load()} />
-    {#if attention}<CrossScopeNotice {...attention} {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
+    {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
     {#if deferredRefresh}
       <div class="deferred">
         <span role="status">{deferredRefresh === 'available' ? 'New usage data available' : 'Refresh deferred'}</span>

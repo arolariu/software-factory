@@ -38,9 +38,10 @@ shared schema does not by itself make a capability available.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
   selections in memory. History records scope and an opaque return key, not
   filters, file contents or drafts. Cancelling Back or Forward returns to the
-  original entry without changing the stack. Back re-reads the queue, restores
-  the disclosure and focuses the original link if it still exists and the owner
-  hasn't moved focus. A confirmed owner change or sign-out
+  original entry without changing the stack. Back re-reads the queue and restores
+  the page and expanded **Elsewhere** list to their separate scroll positions.
+  The original link regains focus if it still exists and the owner hasn't moved
+  focus. A confirmed owner change or sign-out
   retires all buffers; a failed or malformed account read does not.
   Losing repository access retires that connection's drafts and shared
   queue snapshots without remounting unrelated settings editors.

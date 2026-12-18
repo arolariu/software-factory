@@ -1,20 +1,26 @@
+<script module lang="ts">
+  export type ElsewhereBookmark = { scope: string; scrollTop: number } | null;
+</script>
+
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { useShell } from '../context.js';
   import type { PulseRunItem } from '../shell-pulse.svelte.js';
   import { icons } from './icons.js';
   import NoticeBanner from './NoticeBanner.svelte';
 
   let { count, hasDecision, onShowAll, items = [], remember, more = false, partial = false,
-    incomplete = false, stale = false, expandedFor = $bindable(null) }: {
+    incomplete = false, stale = false, bookmark = $bindable(null) }: {
     count: number; hasDecision: boolean; onShowAll: () => void;
     items?: readonly PulseRunItem[];
     remember?: (link: HTMLAnchorElement, control?: string) => { destroy(): void };
-    more?: boolean; partial?: boolean; incomplete?: boolean; stale?: boolean; expandedFor?: string | null;
+    more?: boolean; partial?: boolean; incomplete?: boolean; stale?: boolean; bookmark?: ElsewhereBookmark;
   } = $props();
   const shell = useShell();
   const uid = $props.id();
   const scope = $derived(`${shell.accessVersion}:${shell.scope ?? ''}`);
-  const expanded = $derived(expandedFor === scope);
+  const expanded = $derived(bookmark?.scope === scope);
+  const visible = $derived(expanded && items.length > 0);
   const message = $derived(more
     ? `${count} more ${count === 1 ? 'run needs' : 'runs need'} you in other repositories.`
     : count === 1
@@ -23,6 +29,16 @@
 
   function rememberRun(link: HTMLAnchorElement) {
     return remember?.(link, 'elsewhere');
+  }
+
+  function restoreList(list: HTMLUListElement) {
+    // Restore on reveal, not on every subsequent change to the bookmark.
+    if (visible) list.scrollTop = untrack(() => bookmark!.scrollTop);
+  }
+
+  // Click capture precedes the anchor's queue snapshot even when a scroll event is still pending.
+  function rememberList(event: Event & { currentTarget: HTMLUListElement }) {
+    if (visible) bookmark = { scope, scrollTop: event.currentTarget.scrollTop };
   }
 </script>
 
@@ -40,13 +56,14 @@
       {/if}
       {#if items.length}
         <button type="button" class="quiet-action row-toggle" aria-expanded={expanded} aria-controls={uid}
-          onclick={() => { expandedFor = expanded ? null : scope; }}>
+          onclick={() => { bookmark = expanded ? null : { scope, scrollTop: 0 }; }}>
           <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
           Elsewhere
         </button>
       {/if}
     </div>
-    <ul id={uid} aria-label="Waiting runs in other repositories" hidden={!expanded || !items.length}>
+    <ul id={uid} aria-label="Waiting runs in other repositories" hidden={!visible}
+      {@attach restoreList} onscroll={rememberList} onclickcapture={rememberList}>
       {#if expanded}
         {#each items as item (item.runId)}
           <li>

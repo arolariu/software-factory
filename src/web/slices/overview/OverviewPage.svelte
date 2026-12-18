@@ -1,8 +1,9 @@
 <script module lang="ts">
   import type { RunStage, TimeRange } from '../runs/control-room-client.js';
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
-  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null; elsewhere: string | null }>();
+  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null; elsewhere: ElsewhereBookmark }>();
 </script>
 
 <script lang="ts">
@@ -18,7 +19,6 @@
   import PiecesBar from '../runs/components/PiecesBar.svelte';
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
-  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import { useShell } from '../../shell/context.js';
   import { narrowed } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
@@ -55,7 +55,7 @@
   const colorAt = (index: number) => OVERVIEW_MODEL_COLORS[Math.min(index, OVERVIEW_MODEL_COLORS.length - 1)]!;
 
   const { saved, remember } = useOverview(() => ({ range, selectedStage, elsewhere }));
-  let elsewhere = $state(saved?.elsewhere ?? null);
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let range = $state<TimeRange>(saved?.range ?? DEFAULT_OVERVIEW_RANGE);
   let selectedStage = $state<RunStage | null>(saved?.selectedStage ?? null);
   const loader = createPageLoader<RunsOverview>(
@@ -243,7 +243,7 @@
     {#if scoped.otherNeedsYouRuns > 0}
       {@const attention = loader.currentAccess && loader.data ? shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data) : undefined}
       <CrossScopeNotice {...attention} more count={scoped.otherNeedsYouRuns} hasDecision={scoped.otherNeedsYouHasDecision}
-        {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />
+        {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />
     {/if}
     <div class="columns" {@attach buffered.track}>
       <section class="sheet decision-pane" aria-labelledby={`${uid}-decision`}>

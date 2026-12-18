@@ -14,6 +14,7 @@ flowchart LR
   O & I & P & A --> Detail
   Work -->|Narrowed queue| Elsewhere["Elsewhere · waiting runs in other repositories"]
   Elsewhere -->|Open without changing scope| Detail
+  Detail -->|Back to the saved list position| Elsewhere
   Elsewhere -->|Show all repositories| Work
   Detail --> Ledger["Overview (default) · Pieces · Plan · Files · Sessions · Activity · Cost"]
   Shell --> Palette["Command palette · pages, runs, repositories and actions"]
@@ -48,7 +49,7 @@ fragments open the matching section; shortcut fragments open the rail dialog.
 Run links can select a tab by fragment and keep the originating queue's scope
 on its history entry. **Elsewhere** opens in place, using the same run summary
 as the repository picker. Back restores the queue's filters, disclosure and
-position from memory. The original link regains focus only if still available
+both scroll positions (page and list) from memory. The original link regains focus only if still available
 and the owner hasn't moved on. Back to a run URL without a fragment restores Overview.
 Unrelated fragments such as `#workspace` leave the selected tab unchanged.
 Information links can select a published topic, for

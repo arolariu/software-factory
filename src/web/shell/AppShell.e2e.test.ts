@@ -198,7 +198,15 @@ test('opening work elsewhere preserves my queue', async ({ page }) => {
     id: 'run-recovery', type: 'recheck', kind: 'action', label: 'Recovery', actionLabel: 'Recheck',
     pieceId: null, pieceOrdinal: null, since: other.updatedAt, detail: 'Change unconfirmed', externalUrl: null,
   }];
-  Object.assign(overview.summary, { runsInFlight: 17, needsYouRuns: 1, oldestWaitAt: other.updatedAt });
+  const waiting = Array.from({ length: 13 }, (_, i) => {
+    const number = 36 + i;
+    return number === 42 ? other : {
+      ...other, runId: `run-${number}`, workItemKey: String(number), title: `Review change ${number}`,
+      issueUrl: `${connections[0]!.repositoryUrl}/issues/${number}`, pull: null,
+    };
+  });
+  overview.runs.splice(0, 1, ...waiting);
+  Object.assign(overview.summary, { runsInFlight: overview.runs.length, needsYouRuns: waiting.length, oldestWaitAt: other.updatedAt });
   await page.goto('/runs?repo=r2');
   const query = page.getByRole('searchbox', { name: 'Search runs' });
   await expect(page.getByRole('link', { name: /Handle invoices/ })).toBeVisible();
@@ -210,8 +218,12 @@ test('opening work elsewhere preserves my queue', async ({ page }) => {
   await expect(page).toHaveURL(/\/runs\?repo=r2$/);
   await expect(page.getByRole('button', { name: 'All active 16' })).toBeVisible();
   await link.focus();
+  const list = page.getByRole('list', { name: 'Waiting runs in other repositories' });
+  await list.evaluate((element) => { element.scrollTop = 137; });
+  await expect(list).toHaveJSProperty('scrollTop', 137);
   await page.evaluate(() => scrollTo(0, 48));
   expect(await page.evaluate(() => scrollY)).toBe(48);
+  await expect(link).toBeInViewport({ ratio: 1 });
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/runs\/run-42#pending-run-recovery$/);
   await expect(page.getByRole('heading', { level: 1, name: /Check manifest/ })).toBeVisible();
@@ -222,8 +234,9 @@ test('opening work elsewhere preserves my queue', async ({ page }) => {
   await expect(page.getByRole('link', { name: /Handle invoices/ })).toHaveCount(0);
   await expect(elsewhere).toHaveAttribute('aria-expanded', 'true');
   await expect(link).toBeFocused();
+  await expect(list).toHaveJSProperty('scrollTop', 137);
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(48);
-  expect(await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))).not.toMatch(/catalog|elsewhere|run-42/i);
+  expect(await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))).not.toMatch(/catalog|elsewhere|run-42|scrollTop|:137\b/i);
   await fitsEachWidth(page, 'Other repositories');
   await page.setViewportSize({ width: 540, height: 360 });
   expect(await page.evaluate(scrollsSideways)).toBe(false);

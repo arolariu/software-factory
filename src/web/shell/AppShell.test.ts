@@ -400,6 +400,10 @@ it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s re
   let delayed = false;
   let items = [catalog, portal];
   const repositories = items.map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
+  const runs = Array.from({ length: 13 }, (_, i) => ({
+    runId: `waiting-${i + 1}`, repoId: portal.repoId, connectionId: portal.id, repoName: portal.name, state: 'awaiting_approval',
+    workItemKey: String(i + 1), title: 'Check returns', pendingItems: [{ kind: 'decision', id: 'plan', label: 'Review plan', since: builtAt }],
+  }));
   const path = `/${queue}?repo=ra`;
   show(path, undefined, (url) => {
     if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner' }, accounts: [] });
@@ -407,22 +411,20 @@ it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s re
     if (url === '/api/access-checks') return check.promise;
     if (url === '/api/connections' && delayed) { started.resolve(); return returning.promise; }
     if (url === '/api/runs?range=7d') return Response.json({
-      repositories, unchecked: [], summary: {
-        runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true, credits: { measured: 0, unmeasuredSessions: 0 },
+      repositories, unchecked: [], runs, summary: {
+        runsInFlight: runs.length, needsYouRuns: runs.length, needsYouHasDecision: true, credits: { measured: 0, unmeasuredSessions: 0 },
       },
-      runs: [{
-        runId: 'waiting', repoId: portal.repoId, connectionId: portal.id, repoName: portal.name, state: 'awaiting_approval',
-        workItemKey: '7', title: 'Check returns', pendingItems: [{ kind: 'decision', id: 'plan', label: 'Review plan', since: builtAt }],
-      }],
     });
-    if (url === '/api/runs/waiting') return new Response(null, { status: 404 });
+    if (url === '/api/runs/waiting-7') return new Response(null, { status: 404 });
     return connected(items)(url);
   });
   const peek = page.getByRole('button', { name: 'Elsewhere' });
   await peek.click();
+  const list = page.getByRole('list', { name: 'Waiting runs in other repositories' });
   const link = page.getByRole('link', { name: /web-portal.*#7.*Check returns/ });
+  list.element().scrollTop = 137;
   await link.click();
-  await expect.poll(where).toBe('/runs/waiting');
+  await expect.poll(where).toBe('/runs/waiting-7');
   delayed = true;
   history.back();
   await started.promise;
@@ -432,6 +434,7 @@ it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s re
   delayed = false;
   returning.resolve(Response.json({ items }));
   await expect.element(link).toBeVisible();
+  expect(list.element().scrollTop).toBe(137);
   await expect.element(next).toHaveFocus();
   items = [catalog, { ...portal, access: 'unchecked' }];
   check.resolve(Response.json({ items }));
