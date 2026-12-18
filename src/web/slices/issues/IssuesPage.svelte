@@ -28,7 +28,7 @@
   } from '../workbench/scope-sync.js';
   import {
     abandonAttachmentBatchInBackground, fetchIssueDetail, fetchMoreIssueSnapshotPages,
-    fetchScopedIssuesSnapshot, launchPendingIssueRun, logAutoSyncStartFailed,
+    launchPendingIssueRun, logAutoSyncStartFailed,
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
@@ -39,7 +39,7 @@
     applyReconciledEdits, applySavedIssueOverlay, buildCreatedIssueDetail, collectFailedRecoveryTargets,
     composerSlotKey, computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
     filterIssueRows, formatAutomaticSyncProgressLabel, issueRowId, mergeAutomaticSyncFailures,
-    mergeCreatedAndEditedRows, reconcileOpenEditedIssues, shouldPollIssuesPage,
+    mergeCreatedAndEditedRows, type readIssueQueue, shouldPollIssuesPage,
   } from './model.js';
   import {
     IssueDraft, type AutomaticSyncFailureEntry, type ComposerDraftState, type ComposerSnapshot,
@@ -47,6 +47,7 @@
     type PendingRunStart, type ScopedIssue, type SyncNote, type IssueSortKey,
   } from './types.js';
 
+  const { read }: { read: typeof readIssueQueue } = $props();
   const shell = useShell(), ownerDrafts = shell.drafts, uid = $props.id(), runReads = requestVersion();
   let drafts: ReturnType<typeof ownerDrafts.forConnection>;
   let detailController: AbortController | undefined, composerPanel = $state<IssueComposerPanel>();
@@ -64,7 +65,7 @@
   let syncingConnections = $state<string[]>([]), automaticSyncConnections = $state<string[]>([]);
   let syncNote = $state<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
   let rowsOverride = $state<ScopedIssue[] | null>(null), remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
-  let snapshotGeneration = 0, snapshotLoad = 0;
+  let snapshotGeneration = 0;
 
   let composer = $state<ComposerDraftState>({
     creating: new URLSearchParams(location.search).get('new') === '1',
@@ -94,7 +95,7 @@
     collisionBusy = true; collisionNotice = ''; collisionError = '';
     try {
       collisionNotice = await stopCollidingIssueRun(kind, localRunId, remoteRunId, loader.signal);
-      loadOverviewRuns(loader.signal); void loader.load(); shell.refreshSummary?.();
+      void loader.load(); shell.refreshSummary?.();
     } catch (error) {
       const code = problemCode(error);
       collisionError = code ? reasonText(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
@@ -102,27 +103,19 @@
   }
 
   const loader = createPageLoader<IssuesData>(
-    async (signal) => {
-      const load = ++snapshotLoad;
-      const generation = snapshotGeneration;
-      const view = stateFilter;
-      const { data, freshness, targets } = await fetchScopedIssuesSnapshot(shell.scope, view, signal);
-      if (targets.length === 0) { overviewRuns = []; return { data, freshness }; }
-      if (data.rows.some((entry) => entry.item.run)) loadOverviewRuns(signal);
-      else overviewRuns = [];
-      const reconciled = view === 'open'
-        ? await reconcileOpenEditedIssues(editedRows, targets, {
-            entries: data.rows, unsynced: data.unsynced, syncing: data.syncing, failed: data.failed, truncated: data.truncated,
-          }, signal)
-        : [];
-      signal.throwIfAborted();
-      if (load === snapshotLoad && generation === snapshotGeneration) {
+    { key: 'factory:issues', source: () => {
+      const request = read;
+      return async (signal) => {
+        const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
+        signal.throwIfAborted();
+        if (data.rows.some((entry) => entry.item.run)) loadOverviewRuns(signal);
+        else overviewRuns = [];
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
         editedRows = applied.editedRows; createdRows = applied.createdRows;
-      }
-      if (generation === snapshotGeneration) { rowsOverride = null; remainingTruncated = null; }
-      return { data, freshness };
-    },
+        rowsOverride = null; remainingTruncated = null;
+        return { data, freshness };
+      };
+    } },
     'Issues could not be loaded. Try again.',
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,

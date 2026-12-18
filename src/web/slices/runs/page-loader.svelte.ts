@@ -27,7 +27,7 @@ export type PageSource<T> = Source<Result<T>>;
  * `401` signed-out transitions, shell freshness reporting, and access-check refreshes.
  */
 export function createPageLoader<T>(
-  input: { key: ReadKey; source: () => PageSource<T> } | ((signal: AbortSignal) => Promise<Result<T>>),
+  route: { key: ReadKey; source: () => PageSource<T> },
   unavailableText: string,
   options: PageLoaderOptions<T> = {},
 ) {
@@ -36,7 +36,6 @@ export function createPageLoader<T>(
   let loading = $state(true);
   let signedOut = $state(false);
   let errorText = $state('');
-  const route = typeof input === 'function' ? { key: null, source: () => input } : input;
   const binding = bindRouteRead<Result<T>>(route.key, route.source, (outcome) => {
     loading = false;
     if (outcome.ok) {

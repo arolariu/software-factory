@@ -922,6 +922,7 @@ src/web/routes/insights/**
 !src/web/routes/issues/
 src/web/routes/issues/**
 !src/web/routes/issues/+page.svelte
+!src/web/routes/issues/+page.ts
 !src/web/routes/jobs/
 src/web/routes/jobs/**
 !src/web/routes/jobs/+page.svelte
@@ -935,6 +936,7 @@ src/web/routes/plugins/**
 !src/web/routes/pull-requests/
 src/web/routes/pull-requests/**
 !src/web/routes/pull-requests/+page.svelte
+!src/web/routes/pull-requests/+page.ts
 !src/web/routes/runs/
 src/web/routes/runs/**
 !src/web/routes/runs/+page.svelte
@@ -1228,6 +1230,7 @@ src/web/slices/pull-requests/**
 !src/web/slices/pull-requests/constants.ts
 !src/web/slices/pull-requests/PullRequestsPage.svelte
 !src/web/slices/pull-requests/PullRequestsQueue.test.ts
+!src/web/slices/pull-requests/api.ts
 !src/web/slices/repo-connectors/
 src/web/slices/repo-connectors/**
 !src/web/slices/repo-connectors/LocalGitConnect.svelte

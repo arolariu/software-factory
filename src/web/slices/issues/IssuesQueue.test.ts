@@ -1,3 +1,5 @@
+import { fetchScopedPullsSnapshot } from '../pull-requests/api.js';
+import { readIssueQueue } from './model.js';
 import { mount, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -47,7 +49,7 @@ it('adds the first label to a Classic Git issue with no existing choices', async
     });
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Edit work item #42' }).click();
   await page.getByRole('textbox', { name: 'New label' }).fill('frontend');
   await page.getByRole('button', { name: 'Add label' }).click();
@@ -75,7 +77,7 @@ it('opens a linked Classic Git issue, restricts previews to its tracker and pres
     return new Response(null, { status: 404 });
   });
   try {
-    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
     await expect.element(page.getByLabelText('Add a comment')).toBeVisible();
     expect([...target.querySelectorAll('.md-body img')].map((image) => image.getAttribute('src'))).toEqual([url]);
     expect(target.querySelector('a[href="/runs/run-1"]')?.hasAttribute('target')).toBe(false);
@@ -160,7 +162,7 @@ it('edits an open work item and refreshes the issue list after saving', async ()
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Edit work item #42' }).click();
   await page.getByLabelText('Title', { exact: true }).fill('Updated issue');
   await page.getByRole('button', { name: 'Save changes' }).click();
@@ -283,7 +285,7 @@ it('retains the saved issue over a stale snapshot and hides it outside checked s
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'Edit work item #42' }).click();
   await page.getByLabelText('Title', { exact: true }).fill('Updated issue');
   await page.getByRole('button', { name: 'Save changes' }).click();
@@ -325,7 +327,7 @@ it.each(['later revision', 'closed'] as const)('reconciles an edited issue when 
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'Edit work item #42' }).click();
   await page.getByLabelText('Title', { exact: true }).fill('Saved issue');
   await page.getByRole('button', { name: 'Save changes' }).click();
@@ -380,7 +382,7 @@ it('retains a closed overlay when the open snapshot is truncated and live reads 
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'Edit work item #42' }).click();
   await page.getByLabelText('Title', { exact: true }).fill('Saved issue');
   await page.getByRole('button', { name: 'Save changes' }).click();
@@ -403,7 +405,7 @@ it('sorts issues in place, highlights literal matches and supports keyboard labe
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [sampleIssue, older], nextCursor: null });
     return Response.json({ runs: [] });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: sampleIssue.title }).click();
   await page.getByLabelText('Sort issues').selectOptions('oldest');
   expect(target.querySelector('tbody tr')?.textContent).toContain('older');
@@ -459,7 +461,7 @@ it('selects issue views by keyboard and displays archived rows without run launc
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Open issue')).toBeVisible();
   const group = page.getByRole('group', { name: 'Issue state' });
   const open = group.getByRole('button', { name: 'Open', exact: true });
@@ -523,7 +525,7 @@ it('uses archived loading, empty, error, Sync and pagination paths', async () =>
     }
     return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Loading issues…')).toBeVisible();
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await expect.element(page.getByText('Loading issues…')).toBeVisible();
@@ -600,7 +602,7 @@ it('surfaces automatic background sync failures, supports composer field AI/labe
     return Response.json({ items: [] });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   // Automatic sync triggers for unsynced c1 + failed c2 and fails -> shows automaticSyncError banner
   await expect.element(page.getByText(/Use Sync to try again\./)).toBeVisible();
 
@@ -665,7 +667,7 @@ it('does not show the previous view while an archived read is pending or fails',
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Launchable open issue' }).click();
   await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
@@ -699,7 +701,7 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results/)).toBeVisible();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await vi.waitFor(() => expect(releasePage).toBeDefined());
@@ -735,7 +737,7 @@ it('reloads Open after creating a work item from Archived', async () => {
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('No open issues match')).toBeVisible();
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await expect.element(page.getByText('Archived work item')).toBeVisible();
@@ -780,7 +782,7 @@ it('preserves creation and run recovery when the Open reload fails', async () =>
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('No open issues match')).toBeVisible();
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await expect.element(page.getByText('Archived work item')).toBeVisible();
@@ -813,7 +815,7 @@ it('inspects without launching and returns to the issue with Escape', async () =
     return new Response(null, { status: 404 });
   });
   target.style.width = '838px';
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   const trigger = page.getByRole('button', { name: /Retain state/ });
   await trigger.click();
   await expect.element(page.getByText('Review only')).toBeVisible();
@@ -864,7 +866,7 @@ it('aggregates issues across repositories, expands details in place, creates wor
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
   await expect.element(page.getByText('contoso/catalog-api')).toBeVisible();
 
@@ -917,11 +919,11 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
     if (url === '/api/connections') return Response.json({ items: [] });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('No repositories connected')).toBeVisible();
   await unmount(instance);
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText('No repositories connected')).toBeVisible();
   await unmount(instance);
 
@@ -932,13 +934,13 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
     if (url.includes('/pull-requests?')) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
     return new Response(null, { status: 503 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/have not synced yet|has not synced yet/)).toBeVisible();
   await page.getByRole('button', { name: 'Sync now' }).click();
   await expect.element(page.getByText('Sync could not be started. Try again.')).toBeVisible();
   await unmount(instance);
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText(/have not synced yet|has not synced yet/)).toBeVisible();
   await page.getByRole('button', { name: 'Sync now' }).click();
   await expect.element(page.getByText('Sync could not be started. Try again.')).toBeVisible();
@@ -947,7 +949,7 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
   // PR filters (Factory, Mine, Draft, Closed, Search), Sync, error + Retry
   let failPrs = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    if (failPrs) { failPrs = false; return new Response(null, { status: 503 }); }
+    if (url === '/api/connections' && failPrs) { failPrs = false; return new Response(null, { status: 503 }); }
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/sync') && init?.method === 'POST') return Response.json({ operationId: 'op-1' }, { status: 202 });
@@ -963,7 +965,7 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
     }
     return new Response(null, { status: 503 });
   }));
-  instance = mount(PullRequestsPage, { target, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
   await expect.element(page.getByText('Pull requests are unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
@@ -1002,7 +1004,7 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
     if (url.includes('/c1/pull-requests?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
     return new Response(null, { status: 503 });
   }));
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
   await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
   expect(target.querySelector('.detail-meta')?.textContent).toContain('Author: Alice');
@@ -1051,7 +1053,7 @@ it('handles unsynced repos, empty connections, errors, plain/html issue bodies, 
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
   await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.element(page.getByText('Plain text issue')).toBeVisible();
@@ -1087,7 +1089,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Add a settings panel');
   await page.getByLabelText('Description (Markdown)').fill('## Summary\nAdd a panel.');
@@ -1112,7 +1114,7 @@ it('offers the unsaved work item, not the AI prompt, after an interrupted publis
     return new Response(null, { status: 404 });
   });
   try {
-    instance = mount(IssuesPage, { target, context: shellContext({ pulse }) });
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ pulse }) });
     await page.getByRole('button', { name: 'New work item' }).click();
     await page.getByLabelText(/Idea or enhancement prompt/).fill('Prompt only');
     await page.getByLabelText('Title').fill('Improve notes');
@@ -1146,7 +1148,7 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'New work item' })).toBeVisible();
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Repository').selectOptions('c2');
@@ -1205,7 +1207,7 @@ it('renders each newly created issue description immediately and keeps it throug
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'New work item' })).toBeVisible();
 
   await page.getByRole('button', { name: 'New work item' }).click();
@@ -1257,7 +1259,7 @@ it('reconciles edited newly created issues and shows automatic background sync f
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeVisible();
   await expect.element(page.getByText(/Automatic Sync did not complete/)).toBeVisible();
 });
@@ -1295,7 +1297,7 @@ it('creates an issue, edits it alongside existing rows, and handles issue detail
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
 
   // Create issue #99 (puts it in createdRows), then edit and save #99 while #42 and #43 remain in rows.
   await page.getByRole('button', { name: 'New work item' }).click();
@@ -1329,7 +1331,7 @@ it('displays a Created in Factory badge and filters issues created in Software F
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'Factory created issue' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).toBeVisible();
 

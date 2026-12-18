@@ -21,7 +21,7 @@ import {
   type SyncConnectionsResult,
   type TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
-import { fetchIssueDetail } from './api.js';
+import { fetchIssueDetail, fetchScopedIssuesSnapshot } from './api.js';
 import {
   COMPOSER_DRAFT_BODY_MAX_LENGTH,
   COMPOSER_TITLE_MAX_LENGTH,
@@ -366,6 +366,17 @@ export function computeDuplicateRunCollisions(
     }
   }
   return items;
+}
+
+export async function readIssueQueue(
+  scope: string | null, view: IssueStateFilter, edits: readonly EditedIssue[], signal: AbortSignal,
+) {
+  const { data, freshness, targets } = await fetchScopedIssuesSnapshot(scope, view, signal);
+  signal.throwIfAborted();
+  const reconciled = view === 'open' && targets.length
+    ? await reconcileOpenEditedIssues(edits, targets, { ...data, entries: data.rows }, signal)
+    : [];
+  return { data, freshness, reconciled };
 }
 
 /** Reconciles optimistic `editedRows` overlays against fresh snapshot rows and live issue reads. */

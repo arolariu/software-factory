@@ -39,7 +39,7 @@ export function createReadController<T>(apply: (outcome: Outcome<T>) => void | P
 
 /** Bind Kit's current read to a mounted view. Only the source changes start a transport. */
 export function bindRouteRead<T>(
-  key: ReadKey | null,
+  key: ReadKey,
   source: () => Source<T>,
   apply: (outcome: Outcome<T>) => void | Promise<void>,
 ) {
@@ -63,7 +63,7 @@ export function bindRouteRead<T>(
       controller.cancel();
       refreshing = true;
       try {
-        if (invalidate && key) {
+        if (invalidate) {
           await invalidate(key);
           await tick();
           await applied;

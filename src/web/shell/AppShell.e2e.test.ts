@@ -171,13 +171,13 @@ async function reviewedQueue(page: Page) {
       case '/api/me': return json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
       case '/api/auth/csrf': return json({ csrfToken: 'fixture' });
       case '/api/connections': return json({ items: [connection] });
-      case '/api/connections/c1/issues': return json({ ...snapshot, items: [issue] });
+      case '/api/connections/c1/issues': return json({ ...snapshot, items: [{ ...issue, state: url.searchParams.get('state') }] });
       case '/api/connections/c1/issues/42': return json({
         issue, description: { format: 'markdown', content: 'Schema checks' }, comments: { items: [], nextCursor: null },
         edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, value: issue.title }] },
       });
       case '/api/connections/c1/pull-requests': return json({ ...snapshot, items: [{
-        key: '84', title: run.title, url: pull.url, state: 'active', draft: true, origin: 'factory',
+        key: '84', title: run.title, url: pull.url, state: url.searchParams.get('state'), draft: true, origin: 'factory',
         sourceBranch: 'change', targetBranch: 'main', author: null, session: null,
       }] });
       case '/api/runs': return json(overview);
@@ -366,6 +366,30 @@ test('keeps the focused report control visible above the evidence grid at high z
 });
 
 for (const queue of ['issues', 'pull-requests']) {
+  test(`closed ${queue} restores without a default request or stealing focus`, async ({ page }) => {
+    await reviewedQueue(page);
+    await page.goto(`/${queue}?repo=r1`);
+    const closed = page.getByRole('button', { name: 'Closed', exact: true });
+    await closed.click();
+    await page.getByRole('button', { name: /Check manifest/ }).click();
+    await page.getByRole('link', { name: 'Open run', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+    const requestedStates: (string | null)[] = [];
+    const release = Promise.withResolvers<void>();
+    await page.route(`**/api/connections/c1/${queue}?*`, async (route) => {
+      requestedStates.push(new URL(route.request().url()).searchParams.get('state'));
+      await release.promise;
+      await route.fallback();
+    });
+    await page.goBack();
+    const palette = page.getByRole('button', { name: 'Go to a page or repository' });
+    await palette.focus();
+    release.resolve();
+    await expect(page.getByRole('link', { name: 'Open run', exact: true })).toBeVisible();
+    await expect(palette).toBeFocused();
+    expect(requestedStates).toEqual(['closed']);
+  });
+
   test(`restores the filtered ${queue} disclosure and its run link on Back`, async ({ page }) => {
     await reviewedQueue(page);
     await page.goto(`/${queue}?repo=r1`);

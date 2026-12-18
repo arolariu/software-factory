@@ -48,6 +48,29 @@ it.each([
   expect(depends.mock.calls).toEqual([[`factory:${route}`], [`factory:${route}`]]);
 });
 
+it.each([['issues', 'factory:issues'], ['pull-requests', 'factory:pulls']])(
+  'refreshes only the selected %s queue when switching to Closed', async (route, key) => {
+    const depends = vi.fn();
+    const states: string[] = [];
+    const items = [{ id: 'c1', repoId: 'r1', access: 'checked', provider: 'github', name: 'org/one',
+      repositoryUrl: 'https://github.com/org/one', accountLabel: 'owner', host: 'github.com', state: 'connected' }];
+    vi.stubGlobal('fetch', async (input: string) => {
+      if (input === '/api/connections' || input === '/api/access-checks') return Response.json({ items });
+      if (input.startsWith(`/api/connections/c1/${route}?`)) {
+        states.push(new URL(input, location.href).searchParams.get('state')!);
+        return Response.json({ items: [], nextCursor: null, fetchedAt: null, freshness: 'current' });
+      }
+      return new Response(null, { status: 401 });
+    });
+    history.replaceState(null, '', `/${route}?repo=r1`);
+    instance = mount(Portal, { target: document.body, props: { depends } });
+    await vi.waitFor(() => expect(states).toHaveLength(1));
+    await page.getByRole('button', { name: 'Closed', exact: true }).click();
+    await vi.waitFor(() => expect(states).toEqual([route === 'issues' ? 'open' : 'active', 'closed']));
+    expect(depends.mock.calls).toEqual([[key], [key]]);
+  },
+);
+
 it('retries a failed route once and does not refetch it on mount', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {

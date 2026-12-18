@@ -1,3 +1,5 @@
+import { readIssueQueue } from '../issues/model.js';
+import { fetchScopedPullsSnapshot } from './api.js';
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -34,7 +36,7 @@ it('routes both Classic Git PR links to the review in this portal without report
     if (url.includes('/runs?')) return Response.json({ runs: [] });
     return new Response(null, { status: 404 });
   });
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await page.getByRole('button', { name: pull.title }).click();
   await expect.element(page.getByText('No hosted checks')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Review local PR' })).toHaveAttribute('href', pull.url);
@@ -57,7 +59,7 @@ async function pullQueue(title = 'Adjust page size') {
     if (url === '/api/runs?range=10y') return Response.json({ runs });
     return Response.json({ freshness: 'current', fetchedAt: null, items: pulls[url.includes('/c1/') ? 0 : 1], nextCursor: null });
   });
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/web#102' })).toBeVisible();
 }
 
@@ -76,7 +78,7 @@ it('puts PRs awaiting the owner ahead of active work and leaves completed or unr
     if (url.startsWith('/api/runs')) return Response.json({ runs });
     return Response.json({ items, freshness: 'current', nextCursor: null });
   });
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByRole('link', { name: /Open run for PR .*#83/ })).toBeVisible();
   await page.getByRole('button', { name: 'Filters' }).click();
   const sort = page.getByLabelText('Sort pull requests');
@@ -99,7 +101,7 @@ it('sorts ready pull requests before drafts and copies the full source branch of
     return Response.json({ items: [samplePull, ready], freshness: 'current', nextCursor: null });
   });
   try {
-    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
     await page.getByRole('button', { name: samplePull.title }).click();
     await page.getByRole('button', { name: 'Filters' }).click();
     await page.getByLabelText('Sort pull requests').selectOptions('ready_first');
@@ -156,7 +158,7 @@ it('separates no run, awaiting approval, passed and missing checks when cross-fi
     if (url.startsWith('/api/runs?')) return Response.json({ runs });
     return Response.json({ items: pulls, freshness: 'current', fetchedAt: null, nextCursor: null });
   });
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Filters', exact: true }).click();
   const association = page.getByLabelText('Run association');
   const status = page.getByLabelText('PR status');
@@ -198,7 +200,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
   expect(runsReads).toBe(1);
@@ -207,7 +209,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   await unmount(instance);
   instance = undefined;
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
   await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
@@ -229,7 +231,7 @@ it('updates the run action when the overview arrives and disables it after a fai
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   const name = 'Open run for PR contoso/catalog-api#84';
   await expect.element(page.getByRole('button', { name })).toBeDisabled();
   delayedRuns.resolve(Response.json({ runs: [
@@ -270,7 +272,7 @@ it('single-flights stalled runs-overview reads across pull-request polls', async
       return new Response(null, { status: 404 });
     }));
 
-    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
     await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
     expect(runsReads).toBe(1);
     await vi.advanceTimersByTimeAsync(8_500);
@@ -301,7 +303,7 @@ it('opens the newest associated run and keeps unmatched pull requests disabled',
   });
   vi.stubGlobal('fetch', fetchMock);
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   const link = page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#84' });
   await expect.element(link).toHaveAttribute('href', '/runs/new%3Arun');
   await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#86' })).toHaveAttribute('href', '/runs/other');
@@ -328,7 +330,7 @@ it('opens the newest associated run and keeps unmatched pull requests disabled',
 
 it('shows signed-out panels cleanly for both Issues and Pull requests', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
   await unmount(instance);
 
@@ -361,7 +363,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Page two issue')).toBeVisible();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/outage-repo.');
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
@@ -373,7 +375,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     return new Response(null, { status: 502 });
   }));
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load pull requests for contoso/catalog-api.');
   await unmount(instance);
 
@@ -390,7 +392,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
       nextCursor: n >= 11 ? null : `cur-${n + 1}`,
     });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect.element(page.getByText('Paged issue 11')).toBeVisible();
@@ -405,7 +407,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
       nextCursor: n >= 11 ? null : `pr-cur-${n + 1}`,
     });
   }));
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect.element(page.getByText('Paged PR 11')).toBeVisible();
@@ -433,7 +435,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
       nextCursor: `cur-${n + 1}`,
     });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect.element(page.getByText('Fresh snapshot issue')).toBeVisible();
@@ -455,7 +457,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
       }
       return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
     }));
-    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
     await expect.element(page.getByText(/has not synced yet\./)).toBeVisible();
     syncedNow = true;
     await vi.advanceTimersByTimeAsync(4_500);
@@ -477,7 +479,7 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
       if (!syncedNow) return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
       return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
     }));
-    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
     await expect.element(page.getByText(/has not synced yet\./)).toBeVisible();
     syncedNow = true;
     await vi.advanceTimersByTimeAsync(4_500);
@@ -493,11 +495,11 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     return new Response(null, { status: 401 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
   await unmount(instance);
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to track pull requests')).toBeVisible();
 });
 
@@ -529,7 +531,7 @@ it('collapses PR details, shows syncing and multi-unsynced banners, and checks c
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(PullRequestsPage, { target, context: shellContext({ checkAccess }) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ checkAccess }) });
   await expect.element(page.getByText('Passing PR')).toBeVisible();
 
   // Expand then collapse the PR detail row
@@ -565,7 +567,7 @@ it('collapses PR details, shows syncing and multi-unsynced banners, and checks c
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Implement cursor pagination' }).click();
   await page.getByRole('button', { name: 'Second PR' }).click();
   await expect.element(page.getByRole('button', { name: 'Implement cursor pagination' })).toHaveAttribute('aria-expanded', 'false');
@@ -583,7 +585,7 @@ it('collapses PR details, shows syncing and multi-unsynced banners, and checks c
       if (pollPhase === 'unavailable') return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
       return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [samplePull], nextCursor: null });
     }));
-    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
     await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
     pollPhase = 'unavailable';
     await vi.advanceTimersByTimeAsync(4_500);
@@ -603,7 +605,7 @@ it('collapses PR details, shows syncing and multi-unsynced banners, and checks c
     if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
     return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
   }));
-  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText(/contoso\/catalog-api, contoso\/web have not synced yet\./)).toBeVisible();
 });
 

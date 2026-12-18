@@ -1,3 +1,4 @@
+import { readIssueQueue } from './model.js';
 import { trace } from '@opentelemetry/api';
 import { mount, unmount } from 'svelte';
 import { createSubscriber, SvelteMap } from 'svelte/reactivity';
@@ -42,7 +43,7 @@ it('shows automatic Sync progress and re-reads until the repository becomes curr
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await vi.advanceTimersByTimeAsync(4_000);
   await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
@@ -81,7 +82,7 @@ it('automatically syncs an unavailable repository once and displays recovered is
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await vi.waitFor(() => expect(operationRead).toBe(true));
   await expect.element(page.getByText('Syncing contoso/catalog-api to reload issues…')).toBeVisible();
   expect(syncRequests).toBe(1);
@@ -111,7 +112,7 @@ it('shows one safe start-failure reason and does not retry automatic Sync', asyn
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await expect.element(page.getByText(/Automatic Sync could not be started\. Use Sync to try again\./)).toBeVisible();
   expect(syncRequests).toBe(1);
@@ -142,7 +143,7 @@ it('shows one terminal operation error and exhausts retry for the failure episod
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await expect.element(page.getByText(/Automatic Sync did not complete successfully\. Use Sync to try again\./)).toBeVisible();
   expect(syncRequests).toBe(1);
@@ -170,7 +171,7 @@ it('does not render rows from the previous issue-state episode after its replace
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
   await page.getByRole('button', { name: 'Closed', exact: true }).click();
   await vi.waitFor(() => expect(issueState).toBe('closed'));
@@ -188,7 +189,7 @@ it('does not post Sync while a repository reports an existing background Sync', 
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetcher);
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeDisabled();
   expect(fetcher.mock.calls.some(([url, init]) =>
@@ -223,7 +224,7 @@ it('manual Sync targets only repositories that are not already syncing', async (
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/contoso\/web-portal has not synced yet/)).toBeVisible();
   await page.getByRole('button', { name: 'Sync now', exact: true }).click();
   await expect.element(page.getByText('Web portal issue')).toBeVisible();
@@ -252,7 +253,7 @@ it('shares the manual Sync in-flight guard and keeps manual re-entry usable', as
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   const syncNow = page.getByRole('button', { name: 'Sync now', exact: true });
   await expect.element(syncNow).toBeVisible();
   await userEvent.keyboard('s');
@@ -282,7 +283,7 @@ async function startManualSync(context = shellContext({})) {
     }, { status: 201 });
     return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   await sync.click();
   await expect.element(page.getByText(/Syncing 1 of 1 repository/)).toBeVisible();
@@ -369,7 +370,7 @@ it('does not let a superseded scope recovery consume the next scope attempt', as
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await vi.waitFor(() => expect(c1Syncs).toBe(1));
   scope = null;
   updateScope();
@@ -405,7 +406,7 @@ it('keeps aggregate freshness at syncing while another repository has cached row
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({ reportFreshness }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ reportFreshness }) });
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'syncing' }));
 });
@@ -435,7 +436,7 @@ it('creates and starts a run with defaults while disabling every create action',
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start agentic run', exact: true })).toBeVisible();
@@ -481,7 +482,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
   (custom.element() as HTMLButtonElement).click();
@@ -538,7 +539,7 @@ it('does not start after creation failure and retries only the run start after i
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry start');
   const start = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true });
@@ -589,7 +590,7 @@ it.each(['options', 'receipt'])('retires a published issue when sign-out interru
     }
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({ refreshSummary }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ refreshSummary }) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill(sampleIssue.title);
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
@@ -631,7 +632,7 @@ it('only offers a failed launch in its checked repository and retires its notice
     if (url.endsWith('/runs') && init?.method === 'POST') return new Response(null, { status: 503 });
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry here');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
@@ -674,7 +675,7 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry receipt');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
@@ -735,7 +736,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({ refreshSummary, checkAccess }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ refreshSummary, checkAccess }) });
   await expect.element(page.getByText('Launchable issue')).toBeVisible();
 
   // Clicking already-active Open button is a no-op
@@ -818,7 +819,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Launchable issue' }).click();
   await page.getByRole('button', { name: 'Second issue' }).click();
   await expect.element(page.getByText('Issue two body')).toBeVisible();
@@ -865,7 +866,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     if (url.endsWith('/issues/draft') && init?.method === 'POST') return draftDeferred.promise;
     return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/contoso\/catalog-api, contoso\/web have not synced yet\./)).toBeVisible();
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Draft idea');
@@ -909,7 +910,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
       nextCursor: n >= 25 ? null : `cur-${n + 1}`,
     });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({ scope: 'r1', scopeName: null }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ scope: 'r1', scopeName: null }) });
   await expect.element(page.getByText('r1 only', { exact: true })).toBeVisible();
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   // Load more stays truncated because 25 pages > 20; then a null-items unavailable batch clears truncation cleanly
@@ -937,7 +938,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
 
   // Non-SNAPSHOT_CHANGED error during Load more rethrows and resets loadingMore
   loadMoreFail = true;
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   const unhandled = vi.fn();
   const onRejection = (event: PromiseRejectionEvent) => { event.preventDefault(); unhandled(event.reason); };
@@ -1032,7 +1033,7 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
 
@@ -1103,7 +1104,7 @@ it('propagates ui.action.run.launch traceparent across await readRunOptions on p
   const telemetry = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   await telemetry.ready;
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Traced retry');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
