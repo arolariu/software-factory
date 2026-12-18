@@ -9,17 +9,121 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-18T09:45:15.244Z
 startedAt: 2026-12-18T09:00:15.244Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-18T09:00:57.172Z
+durationSec: 42
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 13.4166
+outcome: needs_decision
+summary: "Snapshot review identified two work items for @​arolariu: diagnose recurring Desktop and BYOC Runner CI
+  failures, and check whether container-build tests catch omitted inputs. A source-level review was not possible."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (e228187): 18 open PRs, 19 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: dae23f4a5494d5b2402f0bd31ac588a6a476c03d2afe7a5b767be081f53dd046
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2026-12-18
+
+
+    **Priority: Desktop and BYOC Runner both failed at the reported `main` head, `e228187ca634`.** The snapshot contains
+    9 Desktop failures and 6 BYOC Runner failures. Both workflows failed on four of the same commits, including commits
+    before PR #155 merged. Compare the first failing steps before attributing either failure to the vertical-slice
+    migration.
+
+
+    This review used commit, PR, issue, and workflow metadata. No checkout, source files, or run logs were available, so
+    `main` was not pulled and no code-level violation or failure cause was verified.
+
+
+    | Area | Finding and disposition |
+
+    |---|---|
+
+    | Desktop and BYOC Runner | Draft 1 tracks the recurring failures. Check for a shared cause, but keep fixes separate
+    if the logs point to different defects. |
+
+    | Container build and tests | Two December 17 commits adjusted allowed test inputs; the later one specifically added
+    `.containerignore`. Draft 2 targets whether the existing checks would catch the next omission. |
+
+    | Build and test tooling | PRs #156 and #158 both address build and test performance. Compare their clean-build and
+    isolated-test changes in review rather than opening a third tooling proposal. |
+
+    | Web portal | PRs #135, #136, and #141 already correspond to issues #131, #132, and #138. Check broad UI PR #159
+    against those changes before proposing work on the same screens. |
+
+    | Backend slices and documentation | PR #155 already decomposed several large modules and introduced architecture
+    rules; PR #157 covers documentation and dead-code cleanup. The snapshot does not establish a remaining boundary
+    violation that warrants another refactor. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Diagnose and fix recurring Desktop and BYOC Runner workflow failures
+    summary: Both workflows failed at the reported main head and on three earlier shared commits. Compare the first failing
+      steps to determine whether one fix or separate fixes are needed.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      At `e228187ca634`, both [Desktop](https://github.com/arolariu/software-factory/actions/runs/50074514249) and [BYOC
+      Runner](https://github.com/arolariu/software-factory/actions/runs/50074514324) failed. The same pairing occurred
+      at `6e714148eeeb`: [Desktop](https://github.com/arolariu/software-factory/actions/runs/49757975632) and [BYOC
+      Runner](https://github.com/arolariu/software-factory/actions/runs/49757975826). Matching commits alone do not
+      establish a shared cause.
+
+
+      **Acceptance criteria**
+
+      - Identify the first failing step and error category in each head run; compare with the earlier pair to
+      distinguish recurring errors from unrelated failures.
+
+      - Fix the confirmed cause or causes without skipping the affected checks. Coordinate with #156 or #158 if the fix
+      touches build or test tooling they change.
+
+      - Link successful Desktop and BYOC Runner runs on the corrected revision. If a failure was transient, record the
+      evidence and link a successful rerun on the unchanged revision instead.
+    labels:
+      - bug
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-2
+    kind: issue
+    title: Verify that container-build checks detect omitted test inputs
+    summary: Two successive commits adjusted allowed container test inputs, including `.containerignore`. Determine whether
+      existing checks detect such omissions and close only the demonstrated gap.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      `e0505a5a4949` adjusted allowed container test inputs; `a33ca4975365` then added `.containerignore` for test
+      parity. These fixes identify a concrete case to check, but do not prove that the current configuration duplicates
+      an input list.
+
+
+      **Acceptance criteria**
+
+      - Trace how the build selects its context and how the container-build test selects its inputs. Establish where
+      `.containerignore` is required.
+
+      - In an isolated test fixture, omit `.containerignore` and confirm whether the existing check reports the missing
+      input. If it does, link the check and close without adding another one.
+
+      - If the omission passes unnoticed, tighten the existing check so the incomplete fixture fails with the missing
+      path and the complete fixture passes. Preserve current exclusions rather than widening the build context.
+    labels:
+      - pipeline
+      - automation
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
