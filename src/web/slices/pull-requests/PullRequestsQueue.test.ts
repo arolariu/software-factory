@@ -25,14 +25,14 @@ afterEach(async () => {
   target.remove();
 });
 
-async function pullQueue(title = 'Adjust page size') {
+async function pullQueue(title = 'Adjust page size', updatedAt = '2026-12-02') {
   const repos = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' }];
   const pulls = repos.map((repo) => Array.from({ length: 16 }, (_, i) => ({
     ...samplePull, key: String(101 + i), title: `${title} ${i}`, url: `https://github.com/${repo.name}/pull/${101 + i}`,
   })));
   const runs = repos.flatMap((repo, index) => pulls[index]!.map((pull, i) => ({
     runId: `${repo.id}-${pull.key}`, connectionId: repo.id, state: 'working', stage: 'build',
-    pull: { number: Number(pull.key), url: pull.url }, createdAt: '2026-11-30', updatedAt: '2026-12-02',
+    pull: { number: Number(pull.key), url: pull.url }, createdAt: '2026-11-30', updatedAt,
     hasFailedChecks: i === index, pendingItems: [], usage: { measured: 2.3, unmeasuredSessions: 0 },
     pieces: [{ id: 'p', ordinal: 1, title: 'Request', state: 'implementing', checks: i === index ? 'failed' : 'pending' }],
   })));
@@ -121,6 +121,18 @@ it('fits the laptop row budget at both desktop widths', async () => {
     const rows = [...target.querySelectorAll('tbody tr')].map((row) => row.getBoundingClientRect());
     expect(rows.filter((rect) => rect.top >= 0 && rect.bottom <= height).length).toBeGreaterThanOrEqual(minimum);
   }
+});
+
+it('keeps older run timestamps within the table column', async () => {
+  await pullQueue('Handle import pagination for PR', '2020-12-02');
+  await page.viewport(1080, 720);
+  target.style.width = '838px';
+  const wrap = page.getByRole('region', { name: 'Pull requests table' }).element();
+  const cell = target.querySelector<HTMLElement>('td[data-label="Run age"]')!;
+  const time = cell.querySelector('time')!;
+  expect(wrap.scrollWidth).toBeLessThanOrEqual(wrap.clientWidth);
+  expect(time.getBoundingClientRect().right).toBeLessThanOrEqual(cell.getBoundingClientRect().right);
+  expect(time.getAttribute('datetime')).toBe('2020-12-02');
 });
 
 it('separates no run, awaiting approval, passed and missing checks when cross-filtering', async () => {

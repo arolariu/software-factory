@@ -442,7 +442,7 @@
                   <td data-label="Checks" class:failed={checks === 'Failed'} tabindex={run ? 0 : undefined}
                     {@attach tooltip(() => run ? checkBreakdown(run) : null)}>{run ? checks : '—'}</td>
                   <td data-label="Credits" {@attach tooltip(run?.usage?.measured === null ? 'Not yet measured' : undefined)}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
-                  <td data-label="Run age" class="muted">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
+                  <td data-label="Run age" class="muted run-age">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
                 </tr>
                 {#if isOpen}
                   <tr class="detail-row">
@@ -509,6 +509,8 @@
   .checks { width: 65px; }
   .run { width: 108px; }
   .age { width: 80px; }
+  .run-age { white-space: nowrap; }
+  .run-age :global(time) { display: inline-block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
   .failed { color: var(--red-ink); font-weight: 650; }
   .work-table :global(.status) { padding-inline: 5px; }
   .work-table a { text-decoration: none; }
@@ -534,7 +536,6 @@
     .pieces { width: 46px; }
     .checks { width: 62px; }
     .run { width: 98px; }
-    .age { width: 74px; }
     .title-cell { font-size: var(--text-label); }
   }
   @container (max-width: 795px) {
