@@ -1,0 +1,1 @@
+<poml><p>Save distinct PNG, JPEG, WebP or GIF images under `.software-factory/visual-evidence/`. Stage `.software-factory/visual-evidence/manifest.json` with "before" and "after" entries, each containing the relative image path and descriptive alt text. Keep the staging directory untracked for factory publication.</p></poml>

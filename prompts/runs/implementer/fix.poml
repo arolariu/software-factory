@@ -1,0 +1,1 @@
+<poml><task>Read the review document. Verify findings and any native review feedback against the piece. Reproduce failed checks locally without relying on access to private logs. Fix each valid problem within scope and rerun the checks.</task></poml>

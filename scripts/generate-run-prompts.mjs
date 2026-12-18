@@ -4,13 +4,23 @@ import { stringify } from 'yaml';
 import { parseAgentMd } from '../src/shared/slices/agents/format.ts';
 import { parseSkill } from '../src/server/slices/skills/format.ts';
 import { renderSection } from './poml-render.mjs';
-import { byocDocuments, byocPath, nativeDocuments, questions } from './run-prompt-map.mjs';
+import { byocDocuments, byocPath, nativeDocuments, passes, passPath, questions } from './run-prompt-map.mjs';
 
 const sourceDir = 'prompts/runs';
+const consumers = new Map();
+for (const { profile, pass, fields, optional } of passes) {
+  const ids = [...Object.values(fields).flat(), ...optional];
+  if (ids.length !== new Set(ids).size) throw new Error(`Duplicate section in ${profile}:${pass}`);
+  for (const id of ids) {
+    if (!consumers.has(id)) consumers.set(id, []);
+    consumers.get(id).push(`${profile}:${pass}`);
+  }
+}
 const sources = new Set([
   ...nativeDocuments.flatMap(({ ids }) => ids),
   ...byocDocuments.flatMap(({ ids }) => ids),
   ...Object.values(questions),
+  ...consumers.keys(),
 ]);
 const scripts = nativeDocuments.flatMap(({ script }) => script ? [script] : []);
 
@@ -60,6 +70,44 @@ function byocModule(root, sections) {
     `${JSON.stringify(skills, null, 2)};\n`;
 }
 
+const sectionLine = (id, text) => `  ${JSON.stringify(id)}: ${JSON.stringify(text)},`;
+
+function passModule(sections) {
+  const lines = [
+    generatedHeader,
+    'export interface PassSections {',
+    '  role: string;', '  objective: string;', '  rules: readonly string[];',
+    '  verification: readonly string[];', '  output: string;', '  stop: readonly string[];',
+    '}', '', 'const text = {',
+  ];
+  for (const id of [...consumers.keys()].sort()) lines.push(sectionLine(id, sections.get(id)));
+  lines.push('} as const;', '', 'export const conditionalSections = {');
+  const ref = (id) => `text[${JSON.stringify(id)}]`;
+  for (const id of [...new Set(passes.flatMap(({ optional }) => optional))].sort()) {
+    lines.push(`  ${JSON.stringify(id)}: ${ref(id)},`);
+  }
+  lines.push('} as const;');
+  for (const profile of ['github', 'local', 'runner']) {
+    const bound = new Set();
+    lines.push('', `export const ${profile}Sections = {`);
+    for (const { pass, fields } of passes.filter((item) => item.profile === profile)) {
+      if (bound.has(pass)) throw new Error(`Duplicate pass: ${profile}:${pass}`);
+      bound.add(pass);
+      lines.push(`  ${pass}: {`);
+      for (const [field, ids] of Object.entries(fields)) {
+        const values = Array.isArray(ids) ? ids : [ids];
+        if (!values.length || values.some((id) => !sections.get(id) || sections.get(id).length > (field === 'role' ? 64 : 2_000))) {
+          throw new Error(`Invalid section: ${profile}:${pass}:${field}`);
+        }
+        lines.push(`    ${field}: ${Array.isArray(ids) ? `[${ids.map(ref).join(', ')}]` : ref(ids)},`);
+      }
+      lines.push('  },');
+    }
+    lines.push('} as const satisfies Record<string, PassSections>;');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 function existingModule(root, path) {
   const parts = path.split('/');
   const file = parts.pop();
@@ -78,13 +126,14 @@ function existingModule(root, path) {
   return !!stat;
 }
 
-export async function generateRunPrompts(root, mode) {
+export async function generateRunPrompts(root, mode, report) {
   if (mode !== 'write' && mode !== 'check') throw new Error('Expected --check or --write');
   const expected = new Set([...sources].map((id) => `${sourceDir}/${id}.poml`));
   const inputs = checkTree(root, 'prompts', expected);
   const existing = checkTree(root, 'agents', new Set([...scripts, ...nativeDocuments.map((doc) => doc.path)]));
   for (const path of scripts) if (!existing.has(path)) throw new Error(`Missing script: ${path}`);
   if (existingModule(root, byocPath)) existing.add(byocPath);
+  if (existingModule(root, passPath)) existing.add(passPath);
   const sections = new Map();
   for (const id of [...sources].sort()) {
     const path = `${sourceDir}/${id}.poml`;
@@ -98,8 +147,24 @@ export async function generateRunPrompts(root, mode) {
     outputs.set(doc.path, nativeMarkdown(root, doc, sections));
   }
   outputs.set(byocPath, byocModule(root, sections));
-  const changed = [...outputs.keys()].sort().filter((path) =>
-    !existing.has(path) || readFileSync(join(root, path), 'utf8') !== outputs.get(path));
+  outputs.set(passPath, passModule(sections));
+  const changed = [...outputs.keys()].sort().filter((path) => {
+    const previous = existing.has(path) ? readFileSync(join(root, path), 'utf8') : '';
+    if (previous === outputs.get(path)) return false;
+    if (report && path === passPath) {
+      // Compare data lines, never execute a stale module to determine what changed.
+      const prior = new Set(previous.split('\n'));
+      const ids = [...consumers.keys()].filter((id) => !prior.has(sectionLine(id, sections.get(id))));
+      if (!ids.length) report(`${path}: pass bindings or formatting changed`);
+      for (const id of ids.sort()) report(`${path}: ${id} -> ${consumers.get(id).join(', ')}`);
+    } else if (report) {
+      const ids = path === byocPath
+        ? [...new Set([...byocDocuments.flatMap((doc) => doc.ids), ...Object.values(questions)])]
+        : nativeDocuments.find((doc) => doc.path === path).ids;
+      report(`${path}: ${ids.join(', ')}`);
+    }
+    return true;
+  });
   if (mode === 'write') {
     for (const path of changed) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -113,13 +178,7 @@ if (import.meta.main) {
   const mode = process.argv[2];
   try {
     if (process.argv.length !== 3 || !['--write', '--check'].includes(mode)) throw new Error('Expected --check or --write');
-    const changed = await generateRunPrompts(resolve(import.meta.dirname, '..'), mode.slice(2));
-    for (const path of changed) {
-      const ids = path === byocPath
-        ? [...new Set([...byocDocuments.flatMap((doc) => doc.ids), ...Object.values(questions)])]
-        : nativeDocuments.find((doc) => doc.path === path).ids;
-      console.log(`${path}: ${ids.join(', ')}`);
-    }
+    const changed = await generateRunPrompts(resolve(import.meta.dirname, '..'), mode.slice(2), console.log);
     console.log(`Run instructions: ${changed.length} ${mode === '--write' ? 'updated' : 'stale'}.`);
     if (mode === '--check' && changed.length) process.exitCode = 1;
   } catch (error) {

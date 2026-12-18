@@ -1,0 +1,1 @@
+<poml><p>Verify every acceptance check against the final diff. Run the repository typecheck, lint, and test checks. Build where supported. Confirm no unrelated edits or changes to the protected plan directory.</p></poml>

@@ -1,0 +1,1 @@
+<poml><p>Start at the bound head in a clean checkout. Run `git fetch` for the base and create a true merge commit containing both bound commits as ancestors. Do not rebase, squash, amend or force-push. Push only to this PR branch after checks pass and the index is resolved.</p></poml>

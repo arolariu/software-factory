@@ -131,4 +131,35 @@ describe('run instruction generation', () => {
     symlinkSync(join(dir, 'elsewhere'), shared, 'junction');
     await expect(generate('write')).rejects.toThrow(/link/i);
   });
+
+  it('changing shared/verdict affects only the review passes and their package consumers', async () => {
+    const { dir, generate } = await fixture();
+    const catalogue = 'src/server/slices/runs/instructions/pass-sections.generated.ts';
+    const path = join(dir, catalogue);
+    const passHashes = async (version: string) => {
+      const data: Record<string, Record<string, unknown>> = await import(`${pathToFileURL(path).href}?${version}`);
+      const hashes = new Map<string, string>();
+      for (const profile of ['github', 'local', 'runner']) {
+        for (const [pass, value] of Object.entries(data[`${profile}Sections`]!)) {
+          hashes.set(`${profile}:${pass}`, createHash('sha256').update(JSON.stringify(value)).digest('hex'));
+        }
+      }
+      return hashes;
+    };
+    await generate('write');
+    expect(existsSync(path)).toBe(true);
+    const previous = await passHashes('before');
+    const verdict = join(dir, 'prompts/runs/shared/verdict.poml');
+    writeFileSync(verdict, readFileSync(verdict, 'utf8').replace('</p>', ' Probe.</p>'));
+    const changed = await generate('write');
+    expect(changed).toEqual([
+      'agents/factory-reviewer/com.github.copilot/agents/reviewer.agent.md',
+      'agents/factory-reviewer/skills/factory-reviewer/SKILL.md',
+      'src/server/slices/loadouts/byoc-skills.generated.ts',
+      catalogue,
+    ]);
+    const current = await passHashes('after');
+    expect([...previous.keys()].filter((key) => previous.get(key) !== current.get(key)).sort())
+      .toEqual(['github:review_piece', 'local:review_piece', 'runner:review_piece']);
+  });
 });

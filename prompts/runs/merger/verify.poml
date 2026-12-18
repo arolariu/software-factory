@@ -1,0 +1,1 @@
+<poml><p>Check the bound commits, inspect the merge index, scan every changed file for conflict markers and run relevant builds, typechecks, lint and tests. Never bypass checks, discard unrelated changes or rewrite history.</p></poml>

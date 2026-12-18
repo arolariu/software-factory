@@ -1,0 +1,1 @@
+<poml><p>Request missing evidence before writing a verdict if a criterion cannot be judged. File inspection is not proof a command ran. A real test failure is evidence; unavailable access alone is not a defect.</p></poml>
