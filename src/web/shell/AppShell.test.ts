@@ -1027,6 +1027,31 @@ it('opens and closes the command palette on Ctrl+K and the search button, and ru
   await expect.poll(where).toBe('/insights?repo=rb');
 });
 
+it('advertises search scopes and resets the palette only on reopening or editing', async () => {
+  show('/information');
+  const trigger = page.getByRole('button', { name: 'Go to a page or repository', exact: true });
+  await expect.element(trigger).toHaveAttribute('aria-keyshortcuts', 'Control+K Meta+K');
+  await expect.element(trigger).toHaveAccessibleDescription(/pages.*runs.*repositories.*actions/i);
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  const input = dialog.getByRole('combobox', { name: 'Go to a page or repository', exact: true });
+  await expect.element(input).toHaveAccessibleDescription(/run:.*repo:.*>/);
+  for (const [width, height, zoom] of [[1080, 720, 1], [1440, 900, 1], [616, 720, 1], [390, 844, 1], [320, 640, 1], [1080, 720, 2]] as const) {
+    await page.viewport(width, height);
+    target.style.zoom = String(zoom);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+    expect(dialog.element().scrollWidth).toBeLessThanOrEqual(dialog.element().clientWidth);
+  }
+  target.style.zoom = '';
+  await input.fill('> keyboard');
+  await expect.element(dialog.getByRole('option', { name: 'Keyboard shortcuts' })).toHaveAttribute('aria-selected', 'true');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await expect.element(input).toHaveValue('');
+  await expect.element(dialog.getByRole('option', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+});
+
 it('changes the shortcut mode from the signed-out footer and restores focus', async () => {
   show('/overview');
   const trigger = page.getByRole('button', { name: 'Keyboard shortcuts', exact: true });

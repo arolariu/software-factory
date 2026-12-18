@@ -20,6 +20,11 @@ shared schema does not by itself make a capability available.
   Run detail addresses a specific run. Jobs, the customization stores, Runners and Settings
   have their own pages. The old `/statistics` URL opens Insights. The separate
   `/api/statistics` endpoint still serves task and run summaries.
+- The [command palette](../../src/web/shell/feedback/CommandPalette.svelte)
+  searches the shell's [commands](../../src/web/shell/routing/commands.ts) in memory.
+  Start with `run:` for active runs including Needs You, `repo:` for repository
+  scopes or `>` for actions. Refreshes keep the selected command by ID. If it
+  disappears, Enter does nothing until the owner chooses again or edits the search.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
   selections in memory. History records scope and an opaque return key, not
   filters, file contents or drafts. Cancelling Back or Forward returns to the

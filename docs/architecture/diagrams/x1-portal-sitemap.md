@@ -13,6 +13,8 @@ flowchart LR
   R --> Detail["Run · /runs/:runId"]
   O & I & P & A --> Detail
   Detail --> Ledger["Overview (default) · Pieces · Plan · Files · Sessions · Activity · Cost"]
+  Shell --> Palette["Command palette · pages, runs, repositories and actions"]
+  Palette -->|Select a run| Detail
   Shell --> Shortcuts["Keyboard shortcuts · dialog"]
   Shell --> Build["Reload when ready"]
   Build -->|Unsaved work| Drafts["Review drafts · dialog"]

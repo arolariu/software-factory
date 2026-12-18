@@ -39,6 +39,7 @@
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
+  import { tooltip } from './ui/tooltip.svelte.js';
   import TooltipHost from './ui/TooltipHost.svelte';
   import { createShellPulse } from './shell-pulse.svelte.js';
   import ShellActivity from './layout/ShellActivity.svelte';
@@ -606,6 +607,7 @@
       <ScopePicker {connections} {scope} repoCounts={pulse.repoCounts} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
         shortcut={shortcutLabel('R', shortcuts.mode)} />
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-label="Go to a page or repository" aria-keyshortcuts="Control+K Meta+K"
+        {@attach tooltip('Search pages, runs, repositories and actions')}
         onclick={() => { paletteOpen = true; }}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
         <span class="search-label">Go to a page or repository…</span>

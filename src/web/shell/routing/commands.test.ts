@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { buildCommands, matchCommands } from './commands.js';
+import { buildCommands, matchCommands, type Command } from './commands.js';
 import type { RailId } from './routes.js';
 import type { Connection } from './scope.js';
 
@@ -76,4 +76,24 @@ it('matches and ranks commands by prefix, word prefix, keywords, and order', () 
   expect(matchCommands(commands, 'web portal').map(({ id }) => id)).toEqual(['scope:b:1']);
   expect(matchCommands(commands, 'statistics').map(({ id }) => id)).toEqual(['page:insights']);
   expect(matchCommands(commands, 'zzz')).toEqual([]);
+});
+
+it('prefixes restrict groups before ranking', () => {
+  const commands: Command[] = [
+    { id: 'run:1', group: 'Runs', label: 'Update catalog', detail: null, keywords: '', action: { kind: 'navigate', href: '/runs/1' } },
+    { id: 'scope:a', group: 'Repositories', label: 'Catalog', detail: null, keywords: '', action: { kind: 'scope', repoId: 'ra' } },
+    { id: 'run:2', group: 'Needs You', label: 'Catalog', detail: null, keywords: 'review', action: { kind: 'navigate', href: '/runs/2' } },
+    { id: 'connect', group: 'Actions', label: 'Connect a repository', detail: null, keywords: 'settings', action: { kind: 'navigate', href: '/settings' } },
+    { id: 'page', group: 'Pages', label: 'Catalog run: history', detail: null, keywords: '', action: { kind: 'navigate', href: '/runs' } },
+  ];
+  const ids = (query: string) => matchCommands(commands, query).map(({ id }) => id);
+  expect(ids('>')).toEqual(['connect']);
+  expect(ids('  > settings  ')).toEqual(['connect']);
+  expect(ids('run:')).toEqual(['run:1', 'run:2']);
+  expect(ids('  RUN:  catalog ')).toEqual(['run:2', 'run:1']);
+  expect(ids('run:review')).toEqual(['run:2']);
+  expect(ids('repo:')).toEqual(['scope:a']);
+  expect(ids('repo:catalog')).toEqual(['scope:a']);
+  expect(ids('catalog run:')).toEqual(['page']);
+  expect(ids('catalog')).toEqual(['scope:a', 'run:2', 'page', 'run:1']);
 });
