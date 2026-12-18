@@ -103,7 +103,7 @@ export const createSdk: RuntimeFactory<CopilotRuntime> = async (options) => {
   return new CopilotClient(options);
 };
 
-function buildIsolatedCopilotEnv(): NodeJS.ProcessEnv {
+export function buildIsolatedCopilotEnv(): NodeJS.ProcessEnv {
   const isolated: NodeJS.ProcessEnv = {};
   for (const key of COPILOT_ISOLATED_ENV_KEYS) {
     isolated[key] = process.env[key];
@@ -223,7 +223,7 @@ export async function raceWithAbort<T>(pending: Promise<T>, signal?: AbortSignal
   }
 }
 
-async function deadline<T>(pending: Promise<T>, timeoutMs: number, parent?: AbortSignal): Promise<T> {
+export async function deadline<T>(pending: Promise<T>, timeoutMs: number, parent?: AbortSignal): Promise<T> {
   if (parent?.aborted) {
     void pending.catch(() => {});
     throw parent.reason;
