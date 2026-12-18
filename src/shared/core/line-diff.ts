@@ -41,13 +41,24 @@ export function lineDiff(
   const old = linesOf(before);
   const next = linesOf(after);
   if (old.length > maxLines || next.length > maxLines) return null;
-  // With no possible match the entire edit is known; avoid a quadratic search on full rewrites.
-  if (old[0] !== next[0]) {
-    const originals = new Set(old);
-    if (!next.some((line) => originals.has(line))) {
+  // A shared header or footer can hide a complete rewrite. When the middle has
+  // no possible match, avoid searching the entire edit graph for one.
+  const shorter = Math.min(old.length, next.length);
+  let start = 0;
+  let tail = 0;
+  while (start < shorter && old[start] === next[start]) start++;
+  while (start + tail < shorter && old.at(-1 - tail) === next.at(-1 - tail)) tail++;
+  if (start + tail < shorter) {
+    const removed = old.slice(start, old.length - tail);
+    const added = next.slice(start, next.length - tail);
+    const originals = new Set(removed);
+    if (!added.some((line) => originals.has(line))) {
+      const same = (text: string): DiffLine => ({ kind: 'same', text });
       return [
-        ...old.map((text): DiffLine => ({ kind: 'removed', text })),
-        ...next.map((text): DiffLine => ({ kind: 'added', text })),
+        ...old.slice(0, start).map(same),
+        ...removed.map((text): DiffLine => ({ kind: 'removed', text })),
+        ...added.map((text): DiffLine => ({ kind: 'added', text })),
+        ...old.slice(old.length - tail).map(same),
       ];
     }
   }
