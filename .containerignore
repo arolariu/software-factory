@@ -294,6 +294,9 @@ src/server/slices/issues/brainstorming/**
 !src/server/slices/issues/brainstorming/publication-store.ts
 !src/server/slices/issues/brainstorming/publisher.test.ts
 !src/server/slices/issues/brainstorming/publisher.ts
+!src/server/slices/issues/brainstorming/routes.ts
+!src/server/slices/issues/brainstorming/service.test.ts
+!src/server/slices/issues/brainstorming/service.ts
 !src/server/slices/issues/brainstorming/store.test.ts
 !src/server/slices/issues/brainstorming/store.ts
 !src/server/slices/issues/drafting/

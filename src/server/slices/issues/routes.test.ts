@@ -96,6 +96,20 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     return app;
   }
 
+  it('requires owner and CSRF for brainstorms and rejects forged publication fields before dispatch', async () => {
+    const server = await buildRoutesApp(basePort());
+    const url = '/api/connections/c1/issues/brainstorms';
+    expect((await server.inject({ url })).statusCode).toBe(401);
+    const options = { method: 'POST' as const, url: `${url}/options`, payload: {} };
+    expect((await server.inject({ ...options, headers: authHeaders })).statusCode).toBe(403);
+    expect((await server.inject({ ...options, headers: writeHeaders })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    const forged = await server.inject({
+      method: 'POST', url: `${url}/board/commands`, headers: writeHeaders,
+      payload: { action: 'approve', requestId: 'publish', expectedSequence: 2, version: 1, body: 'replacement' },
+    });
+    expect(forged.statusCode).toBe(400);
+  });
+
   it('serves issue reads, create-options, create, update, and gated close with strict validation', async () => {
     const created: IssueCreatedDto = {
       issue: sampleIssue,
