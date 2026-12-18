@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:51:11.784Z"
+    "lastHeartbeatAt": "2026-12-18T14:21:14.342Z"
   },
-  "snapshotVersion": 106,
+  "snapshotVersion": 112,
   "updatedAt": "2026-12-18T13:50:43.709Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
@@ -190,7 +190,7 @@
         "Drag persistence occurs after a settled gesture while keyboard changes and reset persist immediately"
       ],
       "dependsOn": [],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -200,16 +200,16 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 0,
-      "openFindings": null,
-      "checks": null,
-      "checksPassed": null,
-      "checksTotal": null,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-18T13:35:23.444Z",
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-18T13:45:09.401Z"
+      "updatedAt": "2026-12-18T14:21:14.133Z"
     },
     {
       "pieceId": "rail-integration",
@@ -331,7 +331,7 @@
       "attempt": 1,
       "headSha": "db9928d2088bc3f8e4dd45b7627e19d9c7d9c2a0",
       "reviewerSession": "cae67837-e9bb-4c41-ae1a-5be24920e048",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -370,15 +370,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": "pending",
+      "apiReviewStatus": "skipped",
       "apiReviewHeadSha": "3fa8ddf3b73e6941c851de275d0561362e32e1ba",
       "apiReviewProviderRef": "RR_kwDOV9a3Y87_BhrC",
       "apiReviewRequestedAt": "2026-12-18T13:51:10.355Z",
-      "apiReviewCompletedAt": null,
-      "apiReviewReason": null,
+      "apiReviewCompletedAt": "2026-12-18T14:21:13.153Z",
+      "apiReviewReason": "TIMEOUT",
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T13:45:38.286Z",
-      "updatedAt": "2026-12-18T13:51:11.208Z"
+      "updatedAt": "2026-12-18T14:21:14.133Z"
     }
   ],
   "costCheckpoints": [
@@ -546,6 +546,18 @@
       "kind": "note",
       "label": "Copilot API review: scheduled",
       "occurredAt": "2026-12-18T13:51:11.208Z"
+    },
+    {
+      "pieceId": "divider-contract",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-18T14:21:13.154Z"
+    },
+    {
+      "pieceId": "divider-contract",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-18T14:21:13.157Z"
     }
   ]
 }
