@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-18T22:35:16.998Z"
+    "lastHeartbeatAt": "2026-12-18T22:36:19.291Z"
   },
-  "snapshotVersion": 238,
-  "updatedAt": "2026-12-18T22:35:16.092Z",
+  "snapshotVersion": 240,
+  "updatedAt": "2026-12-18T22:36:17.558Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "needs_auth",
+    "state": "needs_attention",
     "resumeState": "working",
-    "attentionCode": "REAUTH_REQUIRED",
+    "attentionCode": "PIECES_BLOCKED",
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -828,18 +828,6 @@
       "pieceId": "define-url-state",
       "kind": "tool",
       "label": "Searched",
-      "occurredAt": "2026-12-13T18:13:53.937Z"
-    },
-    {
-      "pieceId": "define-url-state",
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T18:13:53.938Z"
-    },
-    {
-      "pieceId": "define-url-state",
-      "kind": "tool",
-      "label": "Searched",
       "occurredAt": "2026-12-13T18:14:02.224Z"
     },
     {
@@ -1423,6 +1411,18 @@
       "kind": "state",
       "label": "Needs auth",
       "occurredAt": "2026-12-18T22:35:16.092Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-18T22:36:16.945Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-18T22:36:17.558Z"
     }
   ]
 }
