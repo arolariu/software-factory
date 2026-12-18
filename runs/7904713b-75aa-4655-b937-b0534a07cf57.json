@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:29:16.456Z",
-    "lastHeartbeatAt": "2026-12-18T18:15:59.880Z"
+    "lastHeartbeatAt": "2026-12-18T18:16:24.004Z"
   },
-  "snapshotVersion": 198,
+  "snapshotVersion": 202,
   "updatedAt": "2026-12-18T18:15:56.607Z",
   "createdAt": "2026-12-18T13:29:16.456Z",
   "requester": {
@@ -485,15 +485,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": null,
-      "apiReviewHeadSha": null,
-      "apiReviewProviderRef": null,
-      "apiReviewRequestedAt": null,
+      "apiReviewStatus": "pending",
+      "apiReviewHeadSha": "1875cf7c225cd46c5c6b5fa88a363f4e6f346ce6",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y87_JnxF",
+      "apiReviewRequestedAt": "2026-12-18T18:16:21.222Z",
       "apiReviewCompletedAt": null,
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T18:11:22.713Z",
-      "updatedAt": "2026-12-18T18:15:56.608Z"
+      "updatedAt": "2026-12-18T18:16:22.037Z"
     }
   ],
   "costCheckpoints": [
@@ -669,6 +669,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-18T18:11:21.364Z",
       "updatedAt": "2026-12-18T18:11:22.711Z"
+    },
+    {
+      "id": "734edd0e-e8cd-4a03-a123-5c958621f309",
+      "pieceId": "repair-desktop-density",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:164:1875cf7c225cd46c5c6b5fa88a363f4e6f346ce6",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y87_JnxF",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-18T18:16:21.224Z",
+      "updatedAt": "2026-12-18T18:16:22.035Z"
     }
   ],
   "activity": [
@@ -743,6 +755,18 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-18T18:11:22.711Z"
+    },
+    {
+      "pieceId": "repair-desktop-density",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-18T18:16:22.035Z"
+    },
+    {
+      "pieceId": "repair-desktop-density",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-18T18:16:22.038Z"
     }
   ]
 }
