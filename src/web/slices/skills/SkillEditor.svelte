@@ -36,8 +36,6 @@
     submitLabel?: string;
   } = $props();
 
-  // Frontmatter runs from an opening `---` line to the next `---` or `...` line, as the server splits SKILL.md.
-  const frontmatter = /^\uFEFF?---\r?\n(?:[^\n]*\n)*?(?:---|\.\.\.)\r?(?:\n|$)/;
   const id = $props.id();
   // The editor keeps its own draft, so it only reads the files and note it opens with. SKILL.md is always text: the server refuses it
   // as base64.
@@ -97,7 +95,8 @@
       ? !('text' in before) || file.text !== before.text
       : !('base64' in before) || file.base64 !== before.base64);
   }));
-  const problems = $derived(dirty ? readFrontmatter(skillMd).problems : []);
+  const header = $derived(readFrontmatter(skillMd));
+  const problems = $derived(dirty ? header.problems : []);
 
   $effect(() => {
     const next = draft;
@@ -196,7 +195,7 @@
     <button type="button" aria-pressed={previewing} onclick={() => (previewing = !previewing)}>Preview</button>
   </div>
   {#if previewing}
-    <section class="preview" aria-label="Preview">{@html safeMarkdown(skillMd.replace(frontmatter, ''))}</section>
+    <section class="preview" aria-label="Preview">{@html safeMarkdown(header.body ?? skillMd)}</section>
   {/if}
   <h4>Other files</h4>
   <ul class="files">

@@ -60,6 +60,10 @@ it.each([
   ["'It''s MIT' # note", "It's MIT"],
   ['"a\\"b\\\\c\\nd\\te\\u0041" ', 'a"b\\c\nd\teA'],
   ['MIT # a comment', 'MIT'],
+  ['MIT\n  continued', 'MIT continued'],
+  ['\n  MIT', 'MIT'],
+  ['"\\x41"', 'A'],
+  ['|2\n  MIT', 'MIT\n'],
   ['C# and a#b', 'C# and a#b'],
   ['https://example.test/a\t', 'https://example.test/a'],
   ['|\n  one\n\n  two\n', 'one\n\ntwo\n'],
@@ -114,24 +118,22 @@ it.each([
   `${ok}\nallowed-tools:\n- Read`,
   `${ok}\nlicense: MIT\nlicense: BSD`,
   `name: ok\nname: ok\ndescription: d`,
-  `${ok}\nlicense: MIT\n  continued`,
-  `${ok}\nlicense:\n  MIT`,
   `${ok}\nlicense: 'MIT`,
   `${ok}\nlicense: 'MIT'S'`,
   `${ok}\nlicense: "MIT`,
-  `${ok}\nlicense: "\\x41"`,
   `${ok}\nlicense: "\\u0000"`,
   `${ok}\nlicense: "\\uD800"`,
   `${ok}\nlicense: MIT: yes`,
   `${ok}\nlicense: MIT:`,
   `${ok}\nlicense: @MIT`,
-  `${ok}\nlicense: |2\n  MIT`,
   `${ok}\nlicense: |\n    MIT\n  less`,
   `${ok}\nlicense: |\n      \n    MIT`,
   `${ok}\nlicense: |\n  MIT\n# a comment\n  more`,
   `${ok}\nlicense:\n  name: MIT`,
   `${ok}\ncompatibility:\n  os: linux`,
-  `${ok}\nmetadata: {author: a}`,
+  `${ok}\nextra: &ignored text`,
+  `${ok}\nextra: {hidden: *ignored}`,
+  `${ok}\nextra: [{tagged: !!str text}]`,
   `${ok}\nmetadata:\n  tags: [a]`,
   `${ok}\nmetadata:\n  tags:\n    - a`,
   `${ok}\nmetadata:\n  - a`,
@@ -148,6 +150,11 @@ it('keeps unknown keys, including lists, without interpreting them', () => {
   expect(parseSkill(skill('name: ok\ndescription: d\ntags:\n- a\n- b\nextra: [1, 2]')).name).toBe('ok');
   expect(parseSkill(skill('name: ok\ndescription: d\ntags:\n- a\n\n# a comment\n- b\nextra: [1,\n  2]')).frontmatter)
     .toStrictEqual({ name: 'ok', description: 'd' });
+});
+
+it('accepts flat inline metadata without coercing values or losing quoted empties', () => {
+  expect(parseSkill(skill(`${ok}\nlicense: ""\nmetadata: {author: a, revision: 0123, enabled: true}`)).frontmatter)
+    .toStrictEqual({ name: 'ok', description: 'd', license: '', metadata: { author: 'a', revision: '0123', enabled: 'true' } });
 });
 
 it('accepts names, descriptions and compatibility notes at their limits', () => {
@@ -271,6 +278,8 @@ it('hashes the path, encoding, byte length and bytes of each file in path order'
 });
 
 it('renames only the frontmatter name line', () => {
+  expect(renameSkill('---\r\n{ "name": "a", description: a, metadata: {name: a} }\r\n...\r\nname: a', 'b'))
+    .toBe('---\r\n{ "name": b, description: a, metadata: {name: a} }\r\n...\r\nname: a');
   expect(renameSkill('---\nname: a\ndescription: name: a\n---\nname: a', 'b')).toBe('---\nname: b\ndescription: name: a\n---\nname: a');
   const windows = '\uFEFF---\r\nmetadata:\r\n  name: a\r\nname: "a" # old\r\ndescription: d\r\n...\r\nname: a';
   const renamed = renameSkill(windows, 'b');

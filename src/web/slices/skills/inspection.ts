@@ -1,6 +1,6 @@
 import { countHidden, textInvalid } from '../../../shared/slices/agents/format.js';
+import { readSkillFrontmatter } from '../../../shared/slices/skills/frontmatter.js';
 import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
-import { readFrontmatter } from './frontmatter.js';
 import {
   bundleLinks,
   formatBytes,
@@ -17,13 +17,12 @@ export interface InspectionResult {
 }
 
 function frontmatter(text: string): InspectionResult {
-  const { name, description, compatibility, problems, invalidCompatibility } = readFrontmatter(text);
-  const valid = !problems.length && compatibility.length <= limits.compatibility && !invalidCompatibility;
+  const { ok: valid, lengths } = readSkillFrontmatter(text);
   return {
     check: 'Frontmatter',
     state: valid ? 'clear' : 'error',
     paths: valid ? [] : ['SKILL.md'],
-    summary: `${valid ? '' : 'Check YAML and required fields. '}Name ${name.length}/${limits.name}, description ${description.length}/${limits.description}, compatibility ${compatibility.length}/${limits.compatibility}`,
+    summary: `${valid ? '' : 'Check YAML and required fields. '}Name ${lengths.name}/${limits.name}, description ${lengths.description}/${limits.description}, compatibility ${lengths.compatibility}/${limits.compatibility}`,
   };
 }
 
