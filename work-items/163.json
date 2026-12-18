@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "163",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/163",
+  "title": "Diagnose and fix recurring Desktop and BYOC Runner workflow failures",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-18T13:27:52.000Z",
+  "updatedAt": "2026-12-18T13:27:52.420Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [],
+  "runs": []
+}
