@@ -8,7 +8,7 @@ import type {
   AgentVersionContent,
   AgentVersionSummary,
 } from '../../../shared/slices/agents/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { fieldMessage, generateAgent, hiddenCharactersLabel } from './api.js';
 
 let cleanup: (() => Promise<void>) | undefined;

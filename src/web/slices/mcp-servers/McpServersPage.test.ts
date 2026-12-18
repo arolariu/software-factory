@@ -10,7 +10,7 @@ import type {
   ToolDto,
   ToolListing,
 } from '../../../shared/slices/mcp-servers/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { PortalReadError, problemFields } from '../../shell/http/client.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './api.js';

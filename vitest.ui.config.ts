@@ -1,9 +1,9 @@
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { sveltekit } from '@sveltejs/kit/vite';
 import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [sveltekit({ files: { src: 'src/web' }, appDir: 'assets' })],
   optimizeDeps: { include: ['mermaid', '@opentelemetry/api', '@opentelemetry/resources', '@opentelemetry/sdk-trace'] },
   test: {
     include: ['src/web/**/*.test.ts'],

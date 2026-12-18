@@ -6,7 +6,7 @@ import type {
   TelemetryConfigResponse,
 } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
-import { createNavigation, type Navigation } from '../../shell/routing/navigation.svelte.js';
+import { createNavigation, type Navigation } from '../../shell/routing/navigation.test-helper.js';
 import {
   getBrowserTelemetry,
   initBrowserTelemetry,

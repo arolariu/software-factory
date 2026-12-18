@@ -42,6 +42,7 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await rail.getByRole('link', { name: 'Insights', exact: true }).click();
   await expect(page).toHaveURL(/\/insights$/);
   await expect(page).toHaveTitle('Insights · Software Factory');
+  expect(await page.evaluate(() => performance.getEntriesByType('navigation').length)).toBe(1);
   await expect(page.locator('body')).not.toContainText('Welcome to Vite');
   await fitsEachWidth(page, 'Insights');
   await page.setViewportSize({ width: 390, height: 720 });
@@ -78,6 +79,39 @@ test('keeps shortcuts, pairing and alternate entry points usable without signing
     await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
     await fitsEachWidth(page, name);
   }
+});
+
+test('maps direct, legacy and invalid portal URLs without issuing invalid run reads', async ({ page }) => {
+  test.setTimeout(60_000);
+  const details: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (/^\/api\/runs\//.test(pathname)) details.push(pathname);
+  });
+  const cases: [string, string[]][] = [
+    ['Overview', ['/', '/overview']], ['Runs', ['/runs']], ['Issues', ['/issues', '/connections', '/connections/r.1',
+      '/connections/r.1/issues', '/connections/r.1/tasks', '/connections/github%3A123/issues']],
+    ['Pull requests', ['/pull-requests', '/connections/r.1/pull-requests?state=active']],
+    ['Insights', ['/insights', '/statistics']], ['Active Sessions', ['/active-sessions']],
+    ['Active runs', ['/connections/r.1/runs?run=x']], ['Information', ['/information', '/information/']],
+    ['Jobs', ['/jobs', '/settings/jobs']], ['Plugins', ['/plugins', '/settings/plugins']],
+    ['Settings', ['/setup#crew', '/settings', '/settings/', '/settings/factory', '/settings/copilot', '/settings/repository']],
+    ['Agents', ['/settings/agents']], ['Skills', ['/settings/skills']], ['MCP servers', ['/settings/mcp-servers']],
+    ['Runners', ['/settings/runners']],
+    ['Page not found', ['/nowhere', '/connections/github%2F123/issues', '/connections/a/b/c',
+      '/connections/a/settings', '/runs/run%2Fbad']],
+  ];
+  for (const [heading, paths] of cases) {
+    for (const path of paths) {
+      await page.goto(path);
+      await expect(page, path).toHaveTitle(`${heading} · Software Factory`);
+      await expect(page.getByRole('heading', { level: 1, name: heading, exact: true }), path).toBeVisible();
+    }
+  }
+  expect(details).toEqual([]);
+  await page.goto('/runs/run-1');
+  await expect(page.getByRole('heading', { name: 'Sign in to open this run' })).toBeVisible();
+  expect(details).toEqual(['/api/runs/run-1']);
 });
 
 async function reviewedQueue(page: Page) {
@@ -140,6 +174,7 @@ async function reviewedQueue(page: Page) {
       case '/api/connections/c1/issues': return json({ ...snapshot, items: [issue] });
       case '/api/connections/c1/issues/42': return json({
         issue, description: { format: 'markdown', content: 'Schema checks' }, comments: { items: [], nextCursor: null },
+        edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, value: issue.title }] },
       });
       case '/api/connections/c1/pull-requests': return json({ ...snapshot, items: [{
         key: '84', title: run.title, url: pull.url, state: 'active', draft: true, origin: 'factory',
@@ -183,6 +218,34 @@ async function reviewedQueue(page: Page) {
   });
   return { path, advance: () => { headSha = 'b'.repeat(40); } };
 }
+
+test('cancels and replays a dirty multi-entry traversal without losing the forward entry', async ({ page, context }) => {
+  await reviewedQueue(page);
+  await page.goto('/overview');
+  const rail = page.getByRole('navigation', { name: 'Factory' });
+  await rail.getByRole('link', { name: 'Information' }).click();
+  await expect(page).toHaveURL(/\/information$/);
+  await rail.getByRole('link', { name: 'Issues' }).click();
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  const input = page.getByRole('dialog').getByLabel('Title', { exact: true });
+  await input.fill('private-draft');
+  const size = await page.evaluate(() => history.length);
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(input).toHaveValue('private-draft');
+  await expect(page).toHaveURL(/\/issues$/);
+  expect(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(false);
+  const other = await context.newPage();
+  await other.bringToFront();
+  await other.close();
+  expect(await page.evaluate(() => JSON.stringify([history.state, sessionStorage, localStorage]))).not.toContain('private-draft');
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page).toHaveURL(/\/overview$/);
+  expect(await page.evaluate(() => history.length)).toBe(size);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/information$/);
+});
 
 test('returns from a reviewed file to the same scoped queue', async ({ page }) => {
   const fixture = await reviewedQueue(page);

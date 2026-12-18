@@ -5,7 +5,7 @@ import type { McpServerDetail } from '../../../shared/slices/mcp-servers/schemas
 import type {
   PluginDetail, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import {
   acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
   createPlugin, deletePlugin, deletePluginServerSecret, estimateFileBytes, exportPluginUrl, formatByteCount,

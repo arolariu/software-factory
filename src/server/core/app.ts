@@ -1,5 +1,5 @@
 import { statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type SQLite from 'better-sqlite3';
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
@@ -101,8 +101,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     root: assetsRoot,
     prefix: '/assets/',
     index: false,
-    maxAge: '1y',
-    immutable: true,
+    cacheControl: false,
+    setHeaders(response, file) {
+      const fingerprinted = file.startsWith(join(assetsRoot, 'immutable') + sep);
+      response.header('Cache-Control', fingerprinted ? 'public, max-age=31536000, immutable' : 'no-cache');
+    },
   });
   app.get(
     '/healthz',

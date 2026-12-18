@@ -76,6 +76,9 @@ export interface ShellPorts {
   confirm?(request: ConfirmRequest): Promise<boolean>;
   readonly url: URL;
   readonly entry: PortalEntry;
+  readonly connectionsCount: number | null;
+  readonly copilotCount: number | null;
+  signOut(): Promise<void>;
   /** Update display state without leaving the current editor. */
   replaceView(href: string): void;
   /** Active repository `repoId` filter, or `null` when viewing all repositories. */
@@ -106,6 +109,7 @@ export interface ShellPorts {
 
 const key = Symbol('shell');
 const standalone: Omit<ShellPorts, 'drafts'> = {
+  connectionsCount: null, copilotCount: null, signOut: () => Promise.resolve(),
   get url() { return new URL(location.href); }, entry: {}, replaceView() {}, scope: null, scopeName: null, setScope() {},
   accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {}, notifyToast() {}, showToast() {}, navigate() {},
   refreshSummary() {}, refreshSession() {},

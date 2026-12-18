@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
 import { initBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
-import { createNavigation, type Navigation } from './navigation.svelte.js';
+import { createNavigation, type Navigation } from './navigation.test-helper.js';
 import { routeTemplateOf } from './routes.js';
 import { createDrafts } from '../context.js';
 
@@ -30,7 +30,7 @@ afterEach(() => {
   history.replaceState(null, '', originalUrl);
 });
 
-it('does not count scroll bookmarks as edits and retires both on lost repository access', async () => {
+it('keeps router scroll offsets separate from edits retired on lost repository access', async () => {
   navigation.dispose();
   let signedIn = true;
   const drafts = createDrafts(() => signedIn);
@@ -54,7 +54,7 @@ it('does not count scroll bookmarks as edits and retires both on lost repository
     expect(editor.hasAny()).toBe(false);
     expect(drafts.hasAny()).toBe(false);
     await traverse(1);
-    expect(navigation.scrollTarget).toBeNull();
+    expect(navigation.scrollTarget).toBe(0);
     drafts.put('job', 'edit');
     expect(drafts.hasAny()).toBe(true);
     drafts.retire();

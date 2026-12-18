@@ -5,7 +5,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import { shellContext } from '../../shell/context.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { getBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from '../pull-requests/PullRequestsPage.svelte';

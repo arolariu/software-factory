@@ -252,6 +252,15 @@ describe('scanArchitectureViolations', () => {
     expect(scanArchitectureViolations({ rootDir: root })).toEqual([]);
   });
 
+  it('keeps the portal template and route entries in the web build and generated files outside src', () => {
+    const web = resolve(import.meta.dirname, '../../web');
+    expect(readdirSync(web).sort()).toEqual([
+      'app.d.ts', 'app.html', 'hooks.client.test.ts', 'hooks.client.ts', 'hooks.ts', 'params.ts',
+      'portal.css', 'routes', 'shell', 'slices', 'theme.test.ts', 'type-floor.test.ts',
+    ]);
+    expect(existsSync(join(web, 'routes', '+layout.svelte'))).toBe(true);
+  });
+
   it('enforces zero violations across the entire src/ tree, exact top-level tier directories, and composition budgets', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
@@ -712,16 +721,6 @@ describe('scanArchitectureViolations', () => {
       'main.ts',
       'slices',
     ]);
-    expect(readdirSync(resolve(repoRoot, 'src/web')).sort()).toEqual([
-      'index.html',
-      'main.test.ts',
-      'main.ts',
-      'portal.css',
-      'shell',
-      'slices',
-      'theme.test.ts',
-      'type-floor.test.ts',
-    ]);
 
     for (const compFile of [
       'constants.ts',
@@ -742,7 +741,10 @@ describe('scanArchitectureViolations', () => {
     expect(
       readFileSync(resolve(repoRoot, 'src/server/core/composition/management-runtime.ts'), 'utf8').split(/\r?\n/).length,
     ).toBeLessThan(600);
+  });
 
+  it('keeps all source boundaries and literal container inputs aligned, including parameterized routes', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(
       scanArchitectureViolations({
         rootDir: resolve(repoRoot, 'src'),
@@ -762,6 +764,7 @@ describe('scanArchitectureViolations', () => {
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line.startsWith('!src/'));
+      // A literal '[' in a route parameter must be escaped in container glob syntax.
       const allowedSet = new Set(ignoreLines.map((line) => line.slice(1)));
 
       const expectedSet = new Set<string>();
@@ -775,7 +778,7 @@ describe('scanArchitectureViolations', () => {
       };
       walkExpected('src');
 
-      expect([...allowedSet].sort()).toEqual([...expectedSet].sort());
+      expect([...allowedSet].sort()).toEqual([...expectedSet].map((name) => name.replaceAll('[', '[[]')).sort());
     }
   });
 

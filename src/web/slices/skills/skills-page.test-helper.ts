@@ -4,7 +4,7 @@ import { page } from 'vitest/browser';
 import type {
   SkillDetail, SkillFile, SkillFrontmatter, SkillRow, SkillVersionFiles, SkillVersionSummary,
 } from '../../../shared/slices/skills/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];

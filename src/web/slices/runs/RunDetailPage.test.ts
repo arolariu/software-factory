@@ -5,7 +5,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
-import { createNavigation } from '../../shell/routing/navigation.svelte.js';
+import { createNavigation } from '../../shell/routing/navigation.test-helper.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../shared/slices/repositories/schemas.js';
@@ -7,10 +7,7 @@
   import type { McpServerPage } from '../../shared/slices/mcp-servers/schemas.js';
   import type { PluginPage } from '../../shared/slices/plugins/schemas.js';
   import type { SkillPage } from '../../shared/slices/skills/schemas.js';
-  import ActiveSessionsPage from '../slices/tasks/ActiveSessionsPage.svelte';
-  import OverviewPage from '../slices/overview/OverviewPage.svelte';
   import { formatCreditsCompact } from '../slices/runs/control-room-client.js';
-  import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
     SCOPE_STORAGE_KEY,
@@ -26,15 +23,14 @@
   import AccountMenu from './layout/AccountMenu.svelte';
   import type { Freshness as FreshnessState } from './layout/freshness.js';
   import Freshness from './layout/Freshness.svelte';
-  import PlaceholderPage from './layout/PlaceholderPage.svelte';
   import Rail, { type RailBadge } from './layout/Rail.svelte';
   import type { CopilotCredits } from './layout/rail-credits.js';
   import ScopePicker from './layout/ScopePicker.svelte';
   import TopBar from './layout/TopBar.svelte';
   import { requestAccessCheck, startAccessChecks } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
-  import { createNavigation, restoreScroll } from './routing/navigation.svelte.js';
-  import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
+  import { createNavigation, restoreScroll, type PortalRouter } from './routing/navigation.svelte.js';
+  import { lastConnectionOf, railEntries, railHref, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, type Connection } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
@@ -48,22 +44,22 @@
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
+  const { router, children }: { router: PortalRouter; children: Snippet } = $props();
   const confirmation = createConfirmController();
-  const navigation = createNavigation((reasons) => confirmation.ask({
+  const navigation = createNavigation(untrack(() => router), (reasons) => confirmation.ask({
     title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
     detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
   }), () => drafts.queues);
   const toasts = createToastQueue();
   const pulse = createShellPulse();
-  const route = $derived(routeOf(navigation.url));
+  const route = $derived(router.route);
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
-  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${navigation.visit}:${workspaceVersion}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
   // The scope this history entry showed, so Back and Forward bring it back; undefined when the shell hasn't recorded one on it.
-  const entry = $derived((navigation.state ?? {}) as PortalEntry);
+  const entry = $derived<PortalEntry>(navigation.state ?? {});
   const recorded = $derived(typeof entry.scope === 'string' || entry.scope === null ? entry.scope : undefined);
   const resolved = $derived(resolveScope({
     route, requested: requestedScope(navigation.url, route), stored: recorded === undefined ? remembered : recorded, connections,
@@ -79,6 +75,8 @@
   let me = $state<MeDto | null>(null);
   let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
+  const bookmark = $derived(entry.queue && drafts.queues.has(`queue:${entry.queue}`) ? entry.queue : '');
+  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${bookmark}:${workspaceVersion}`);
   function retireDrafts() {
     deviceLabel = '';
     pulse.clearSession();
@@ -113,19 +111,6 @@
   let shortcutsOpen = $state(false);
   let Palette = $state<typeof import('./feedback/CommandPalette.svelte').default | null>(null);
   let Shortcuts = $state<typeof import('./feedback/ShortcutsDialog.svelte').default | null>(null);
-  let RunsPage = $state<typeof import('../slices/runs/RunsPage.svelte').default | null>(null);
-  let RunDetailPage = $state<typeof import('../slices/runs/RunDetailPage.svelte').default | null>(null);
-  let IssuesPage = $state<typeof import('../slices/issues/IssuesPage.svelte').default | null>(null);
-  let PullRequestsPage = $state<typeof import('../slices/pull-requests/PullRequestsPage.svelte').default | null>(null);
-  let InsightsPage = $state<typeof import('../slices/insights/InsightsPage.svelte').default | null>(null);
-  let InformationPage = $state<typeof import('../slices/information/InformationPage.svelte').default | null>(null);
-  let JobsPage = $state<typeof import('../slices/jobs/JobsPage.svelte').default | null>(null);
-  let PluginsPage = $state<typeof import('../slices/plugins/PluginsPage.svelte').default | null>(null);
-  let SettingsPage = $state<typeof import('../slices/settings/SettingsPage.svelte').default | null>(null);
-  let AgentsPage = $state<typeof import('../slices/agents/AgentsPage.svelte').default | null>(null);
-  let SkillsPage = $state<typeof import('../slices/skills/SkillsPage.svelte').default | null>(null);
-  let McpServersPage = $state<typeof import('../slices/mcp-servers/McpServersPage.svelte').default | null>(null);
-  let RunnersPage = $state<typeof import('../slices/runners/RunnersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
@@ -279,7 +264,10 @@
     guardLeave: navigation.guardLeave,
     get url() { return navigation.url; },
     get entry() { return entry; },
-    replaceView(href) { void navigation.go(href, { replace: true, remount: false, state: entry }); },
+    get connectionsCount() { return connections?.length ?? null; },
+    get copilotCount() { return copilot?.items.length ?? null; },
+    signOut: () => signOut('Management'),
+    replaceView(href) { void navigation.go(href, { replace: true, remount: false, shallow: true, state: entry }); },
     get scope() { return scope; },
     get scopeName() { return scopeName; },
     setScope,
@@ -402,19 +390,6 @@
     });
   }
 
-  function intercept(event: MouseEvent) {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (!(event.target instanceof Element)) return;
-    const link = event.target.closest('a[href]');
-    if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download')) return;
-    // The anchor's own parts never throw: they're empty for an address that doesn't parse.
-    const { origin, pathname, search, hash } = link;
-    if (origin !== location.origin || /^\/(?:api|auth|assets)\//.test(pathname)) return;
-    if (hash && pathname === location.pathname && search === location.search) return;
-    event.preventDefault();
-    navigation.go(`${pathname}${search}${hash}`);
-  }
-
   function runCommand(command: Command): void | Promise<void> {
     switch (command.action.kind) {
       case 'navigate': navigation.go(command.action.href); break;
@@ -470,35 +445,12 @@
     }
   });
 
-  let loadingView = $state(false), viewFailed = $state(false), retryView = $state(0);
-  function loadView() {
-    if (route.page === 'runs' && !RunsPage) return import('../slices/runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
-    if (route.page === 'run-detail' && !RunDetailPage) return import('../slices/runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
-    if (route.page === 'issues' && !IssuesPage) return import('../slices/issues/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
-    if (route.page === 'pull-requests' && !PullRequestsPage) return import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
-    if (route.page === 'insights' && !InsightsPage) return import('../slices/insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
-    if (route.page === 'information' && !InformationPage) return import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
-    if (route.page === 'jobs' && !JobsPage) return import('../slices/jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
-    if (route.page === 'plugins' && !PluginsPage) return import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
-    if (route.page === 'settings' && !SettingsPage) return import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
-    if (route.page === 'agents' && !AgentsPage) return import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
-    if (route.page === 'skills' && !SkillsPage) return import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
-    if (route.page === 'mcp-servers' && !McpServersPage) return import('../slices/mcp-servers/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
-    if (route.page === 'runners' && !RunnersPage) return import('../slices/runners/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
-    return undefined;
-  }
+  let loadingView = $state(false);
   $effect(() => {
-    void retryView;
-    loadingView = viewFailed = false;
-    const pending = loadView();
-    if (!pending) return;
-    let current = true;
+    loadingView = false;
+    if (!router.loading) return;
     const delay = setTimeout(() => { loadingView = true; }, 150);
-    void pending.catch(() => {
-      clearTimeout(delay);
-      if (current) { loadingView = false; viewFailed = true; }
-    });
-    return () => { clearTimeout(delay); current = false; };
+    return () => clearTimeout(delay);
   });
 
   $effect(() => {
@@ -548,7 +500,7 @@
     if (canonical || recorded !== repoId || (route.scoped && !entry.queue)) {
       const state: PortalEntry = { scope: repoId };
       if (route.scoped) state.queue = entry.queue ?? crypto.randomUUID();
-      navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, state });
+      void navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, shallow: true, state });
     }
   });
 
@@ -590,7 +542,7 @@
 
 <svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown}
   onhashchange={() => { if (route.page === 'settings' && settingsSection(location.hash) === 'shortcuts') shortcutsOpen = true; }} />
-<svelte:document onclick={intercept} onfocusin={followFocus} />
+<svelte:document onfocusin={followFocus} />
 
 <div class="shell" class:collapsed={preferences.railCollapsed} data-density={preferences.listDensity}>
   <a class="skip" href="#workspace">Skip to workspace</a>
@@ -622,8 +574,7 @@
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} refresh={loadSession} reload={async () => { if (await navigation.confirmLeave()) location.reload(); }} />
-    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>
-    {:else if viewFailed}<div class="sheet state-panel" role="alert">This view could not load. <button type="button" onclick={() => retryView++}>Retry</button></div>{/if}
+    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>{/if}
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -632,41 +583,7 @@
     {/if}
     {#key pageKey}
       <ErrorBoundary label={route.title}>
-      {#if route.page === 'overview'}
-        <OverviewPage connectionsCount={connections?.length ?? null} copilotCount={copilot?.items.length ?? null} />
-      {:else if route.page === 'runs'}
-        {#if RunsPage}<RunsPage />{/if}
-      {:else if route.page === 'run-detail' && route.runId}
-        {#if RunDetailPage}<RunDetailPage runId={route.runId} />{/if}
-      {:else if route.page === 'issues'}
-        {#if IssuesPage}<IssuesPage />{/if}
-      {:else if route.page === 'pull-requests'}
-        {#if PullRequestsPage}<PullRequestsPage />{/if}
-      {:else if route.page === 'insights'}
-        {#if InsightsPage}<InsightsPage />{/if}
-      {:else if route.page === 'workbench'}
-        <WorkbenchPage />
-      {:else if route.page === 'active-sessions'}
-        <ActiveSessionsPage />
-      {:else if route.page === 'information'}
-        {#if InformationPage}<InformationPage />{/if}
-      {:else if route.page === 'jobs'}
-        {#if JobsPage}<JobsPage />{/if}
-      {:else if route.page === 'plugins'}
-        {#if PluginsPage}<PluginsPage />{/if}
-      {:else if route.page === 'settings'}
-        {#if SettingsPage}<SettingsPage initialHash={navigation.url.hash} onSignOut={() => signOut('Management')} />{/if}
-      {:else if route.page === 'agents'}
-        {#if AgentsPage}<AgentsPage />{/if}
-      {:else if route.page === 'skills'}
-        {#if SkillsPage}<SkillsPage />{/if}
-      {:else if route.page === 'mcp-servers'}
-        {#if McpServersPage}<McpServersPage />{/if}
-      {:else if route.page === 'runners'}
-        {#if RunnersPage}<RunnersPage />{/if}
-      {:else}
-        <PlaceholderPage {hrefs} />
-      {/if}
+        {@render children()}
       </ErrorBoundary>
     {/key}
   </main>
