@@ -53,7 +53,7 @@ export const LOADOUT_SAVE_EXPLANATIONS: Readonly<Record<string, string>> = {
 export const LOADOUT_FIELD_MESSAGES: Readonly<Record<string, string>> = {
   SKILL_UNKNOWN: 'This skill no longer exists.',
   SKILL_ARCHIVED: 'This skill is archived. Restore it in Skills, or untick it.',
-  SKILL_NEEDS_REPAIR: 'Save a corrected version in Skills, or untick this skill.',
+  SKILL_NEEDS_REPAIR: 'Untick this skill or use a corrected version. For built-ins, update the factory.',
   PLUGIN_MISSING: 'This plugin no longer exists.',
   PLUGIN_ARCHIVED: 'This plugin is archived. Restore it in Plugins, or untick it.',
   PLUGIN_SKILL_NEEDS_REPAIR: 'Correct the skill YAML in Plugins, or untick this plugin.',
@@ -70,7 +70,9 @@ export const LOADOUT_FIELD_MESSAGES: Readonly<Record<string, string>> = {
 export const LOADOUT_PROBLEM_TEMPLATES = {
   SKILL_ARCHIVED: { about: 'skill', prefix: 'Skill ', suffix: ' is archived.' },
   SKILL_MISSING: { about: 'skill', prefix: 'Skill ', suffix: ' no longer exists.' },
-  SKILL_NEEDS_REPAIR: { about: 'skill', prefix: 'Skill ', suffix: ' needs repair. Save a corrected version in Skills.' },
+  SKILL_NEEDS_REPAIR: {
+    about: 'skill', prefix: 'Skill ', suffix: ' needs repair. Untick it, correct it in Skills or update the factory for a built-in.',
+  },
   PLUGIN_ARCHIVED: { about: 'plugin', prefix: 'Plugin ', suffix: ' is archived.' },
   PLUGIN_MISSING: { about: 'plugin', prefix: 'Plugin ', suffix: ' no longer exists.' },
   PLUGIN_SKILL_NEEDS_REPAIR: {
