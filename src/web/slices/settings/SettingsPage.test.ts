@@ -1,10 +1,10 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
-import { shellContext } from '../../shell/context.js';
+import { createDrafts, shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { checkDeviceFlowAction } from './api.js';
 import SettingsPage from './SettingsPage.svelte';
@@ -411,6 +411,165 @@ it('says how long ago a quota reset passed, and gives a reset still ahead its da
   expect([...root.querySelectorAll('time')].map((time) => time.textContent)).toEqual(before);
 });
 
+const hosted = {
+  id: 'c1', repoId: 'r1', name: 'Catalog', provider: 'github', host: 'github.com',
+  repositoryUrl: 'https://github.com/org/catalog', accountLabel: 'Team', state: 'connected', access: 'checked',
+} as const;
+const local = {
+  ...hosted, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1',
+  accountLabel: 'Classic Git', repositoryId: 'catalog', targetBranch: 'main',
+} as const;
+
+function disconnectFixture(items: ConnectionsDto['items'], readOwner?: () => Response) {
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  const writes: string[] = [];
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/me' && readOwner) return readOwner();
+    if (url === '/api/connections' || url === '/api/access-checks') return json({ items });
+    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`);
+    if (url === '/api/connections/c1/authorization' && init?.method === 'DELETE') {
+      items.splice(items.findIndex((item) => item.id === 'c1'), 1);
+      return noContent();
+    }
+    return base(url, init);
+  });
+  return writes;
+}
+
+function mountConnections(context: ReturnType<typeof shellContext>) {
+  const root = document.createElement('div');
+  document.body.append(root);
+  const app = mount(SettingsPage, { target: root, context, props: { initialHash: '#connections', onSignOut: async () => {} } });
+  cleanup = async () => { await unmount(app); root.remove(); };
+}
+
+it('disconnect checks the reviewed binding', async () => {
+  const items: ConnectionsDto['items'] = [hosted];
+  const writes = disconnectFixture(items);
+  const answer = Promise.withResolvers<boolean>();
+  const ask = vi.fn().mockResolvedValueOnce(false).mockReturnValueOnce(answer.promise).mockResolvedValue(true);
+  mountConnections(shellContext({ confirm: ask }));
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  await trigger.click();
+  expect(writes).toEqual([]);
+  await trigger.click();
+  expect(ask).toHaveBeenCalledTimes(2);
+  items[0] = { ...hosted, accountLabel: 'Replacement' };
+  answer.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
+  expect(writes).toEqual([]);
+
+  await trigger.click();
+  await expect.element(page.getByText('No repositories connected yet.')).toBeVisible();
+  expect(writes).toEqual(['DELETE /api/connections/c1/authorization']);
+});
+
+it('rejects a Classic Git binding that changed and came back during review', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const watcher = {
+    ...hosted, id: 'c2', repoId: 'r2', name: 'Reports',
+    artifactBranch: {
+      connectionId: 'c2', branchName: 'tracker', ownerAlias: 'team', state: 'provisioning', reasonCode: null,
+      rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null, lastVerifiedAt: null,
+    },
+  } as const;
+  const items: ConnectionsDto['items'] = [local, watcher];
+  const writes = disconnectFixture(items);
+  const answer = Promise.withResolvers<boolean>();
+  mountConnections(shellContext({ confirm: () => answer.promise }));
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  items[0] = { ...local, repositoryId: 'replacement' };
+  await vi.advanceTimersByTimeAsync(1_500);
+  items[0] = local;
+  items.pop();
+  await vi.advanceTimersByTimeAsync(1_500);
+  await expect.element(page.getByRole('button', { name: 'Disconnect Reports' })).not.toBeInTheDocument();
+  answer.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/review/i);
+  expect(writes).toEqual([]);
+});
+
+it.each(['missing confirmation', 'access loss', 'remount'])('never disconnects after %s', async (change) => {
+  const writes = disconnectFixture([local]);
+  const drafts = createDrafts();
+  const answer = Promise.withResolvers<boolean>();
+  const context = shellContext({ drafts, ...(change !== 'missing confirmation' && { confirm: () => answer.promise }) });
+  mountConnections(context);
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  await trigger.click();
+  if (change === 'access loss') drafts.retireConnection('c1');
+  if (change === 'remount') {
+    await cleanup?.();
+    mountConnections(context);
+    await expect.element(trigger).toBeEnabled();
+  }
+  answer.resolve(true);
+  await tick();
+  if (change === 'access loss') await expect.element(page.getByRole('alert')).toMatchTextContent(/review/i);
+  expect(writes).toEqual([]);
+});
+
+it('retires the old owner view instead of disconnecting under a replacement session', async () => {
+  let owner = 'Original';
+  const writes = disconnectFixture([hosted], () => json({ user: { id: owner, displayName: owner, avatarUrl: null }, accounts: [] }));
+  mountSetup();
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  owner = 'Replacement';
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect.element(page.getByRole('main').getByText('Signed in as Replacement')).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('retires only the disconnected repository drafts even when the post-revoke read fails', async () => {
+  const drafts = createDrafts();
+  drafts.forConnection('c1').put('edit', true);
+  drafts.forConnection('c2').put('edit', true);
+  const writes = disconnectFixture([local], (): Response => writes.length ? new Response(null, { status: 503 }) : ownerResponse());
+  mountConnections(shellContext({ drafts, confirm: async () => true }));
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  await trigger.click();
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(writes).toEqual(['DELETE /api/connections/c1/authorization']);
+  expect(drafts.forConnection('c1').hasAny()).toBe(false);
+  expect(drafts.forConnection('c2').hasAny()).toBe(true);
+});
+
+it('keeps disconnect cancel-first and restores focus without sharing consent with another repository', async () => {
+  const writes = disconnectFixture([local, { ...hosted, id: 'c2', repoId: 'r2', name: 'Reports' }]);
+  mountSetup();
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  const other = page.getByRole('button', { name: 'Disconnect Reports' });
+  const dialog = page.getByRole('dialog', { name: 'Disconnect repository?' });
+  const keep = dialog.getByRole('button', { name: 'Keep connected' });
+  const disconnect = dialog.getByRole('button', { name: 'Disconnect', exact: true });
+  await trigger.click();
+  await expect.element(keep).toHaveFocus();
+  await expect.element(dialog).toMatchTextContent(/access.*Catalog.*unsaved drafts/i);
+  await expect.element(disconnect).toHaveClass('danger-solid');
+  const viewport = [innerWidth, innerHeight] as const;
+  try {
+    for (const [width, height] of [[1440, 900], [1080, 720], [616, 720], [390, 720], [320, 720], [540, 360]] as const) {
+      await page.viewport(width, height);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+      expect(disconnect.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
+    }
+  } finally { await page.viewport(...viewport); }
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await keep.click();
+  await expect.element(trigger).toHaveFocus();
+  expect(writes).toEqual([]);
+  const competing = other.element() as HTMLButtonElement;
+  await trigger.click();
+  competing.click();
+  await disconnect.click();
+  await expect.element(page.getByRole('heading', { name: 'Repository connections' })).toHaveFocus();
+  await expect.element(other).toBeEnabled();
+  expect(writes).toEqual(['DELETE /api/connections/c1/authorization']);
+});
+
 it('pairs, completes GitHub sign-in, toggles settings and manages repository authorization', async () => {
   let signed = false;
   let claimed = false;
@@ -443,7 +602,8 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
         visualEvidenceEnabled: false, instanceId: '11111111-1111-4111-8111-111111111111', deviceLabel: 'Test-Workstation',
       });
     }
-    if (path === '/api/connections') return json({ items: [{ id: 'connection', name: 'Sample', state: connection }] });
+    if (path === '/api/connections') return json({ items: [{ ...hosted, id: 'connection', name: 'Sample',
+      state: connection, access: connection === 'connected' ? 'checked' : 'denied' }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
     if (path === '/api/auth/logout') { signed = false; return noContent(); }
     if (path in loadoutReads) return json(loadoutReads[path]);
@@ -468,6 +628,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
   await click(root, 'Reconnect Sample');
   await click(root, 'Check approval');
   await click(root, 'Disconnect Sample');
+  await click(root, 'Disconnect');
   await vi.waitFor(() => expect(root.textContent).toContain('needs_auth'));
   await click(root, 'Sign out');
   await vi.waitFor(() => expect(root.textContent).toContain('Sign in with GitHub'));
@@ -565,6 +726,7 @@ it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the
   await openTab('Connections');
   expect(guarded()).toBe(true);
   await page.getByRole('button', { name: 'Disconnect Sample' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
   if (status === 'incomplete owner') {
     await expect.element(page.getByRole('alert')).toBeVisible();
     await openTab('Managed Runtimes');

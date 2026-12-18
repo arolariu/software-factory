@@ -97,6 +97,12 @@ or adopts an orphan tracker, binds the repository UUID and filesystem identity
 to the connection generation, and schedules Sync without a repository grant.
 Sync can record a proven manual merge before refreshing the local issue and PR lists.
 
+[Settings](../../src/web/slices/settings/SettingsPage.svelte) asks the owner to
+confirm a [repository disconnect](diagrams/s2-connect-a-repository-and-sync.md).
+It rechecks the owner and connection before revoking access. A changed binding
+requires another review. This guards against observed changes, not an unseen
+concurrent reconnect: the API takes a connection ID, not a generation.
+
 ### Draft and publish
 
 The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) can generate or enhance an

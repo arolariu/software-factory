@@ -38,7 +38,22 @@ sequenceDiagram
   end
   Portal->>Factory: Read a source
   Factory-->>Portal: Source state and available results
+  opt Owner chooses Disconnect in Settings
+    Portal-->>Owner: Name the repository and warn about access and unsaved drafts
+    opt Owner confirms
+      Portal->>Factory: Recheck owner and connections
+      alt Reviewed binding still current
+        Portal->>Factory: Revoke authorization for that connection
+        Portal->>Portal: Retire its drafts and refresh Settings
+      else Binding changed or unverified
+        Portal-->>Owner: Stop and request a fresh review
+      end
+    end
+  end
 ```
+
+Keeping the connection sends no revoke. Access lost independently of the
+owner's choice does not wait for this dialog.
 
 An unavailable source can trigger a bounded recovery through the existing queue.
 That is not a synchronous provider fetch inside the read. Manual and automatic

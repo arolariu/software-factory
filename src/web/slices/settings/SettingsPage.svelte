@@ -1,6 +1,6 @@
 <script lang="ts">
   import { context, type Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
   import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
@@ -22,7 +22,7 @@
     setDefaultCopilotAction, startDeviceFlowAction, toggleRepositoryPolicyAction,
   } from './api.js';
   import AgenticSettingsTab from './components/AgenticSettingsTab.svelte';
-  import ConnectionsSettingsTab from './components/ConnectionsSettingsTab.svelte';
+  import ConnectionsSettingsTab, { disconnectBinding, disconnectRequest } from './components/ConnectionsSettingsTab.svelte';
   import RuntimesSettingsTab from './components/RuntimesSettingsTab.svelte';
   import SetupClaimPanel from './components/SetupClaimPanel.svelte';
   import {
@@ -355,11 +355,51 @@
     shell.notifyToast({ kind: 'success', message: SETTINGS_SAVED_TOAST_MESSAGE });
   }, true);
 
-  const disconnectConnection = (connectionId: string) => void perform(() =>
-    disconnectRepositoryAction(connectionId, lifetime.signal, async (ctx) => {
-      await load(ctx);
+  let connectionsTab = $state<ReturnType<typeof ConnectionsSettingsTab>>();
+  let disconnectReview = $state.raw<() => boolean>();
+
+  // A later poll can restore the same values, but not the earlier consent.
+  $effect(() => {
+    if (disconnectReview && !disconnectReview()) disconnectReview = undefined;
+  });
+
+  async function reviewDisconnect(id: string): Promise<void> {
+    const connection = () => connections.find((item) => item.id === id);
+    const target = connection();
+    if (!target || !me || busy || disconnectReview) return;
+    const owner = shell.drafts, store = owner.forConnection(id), user = me.user.id;
+    const reviewed = disconnectBinding(target), access = shell.accessVersion, trigger = document.activeElement;
+    const current = () => activeTab === 'connections' && !flow && me?.user.id === user && shell.drafts === owner
+      && owner.forConnection(id) === store && shell.accessVersion === access && disconnectBinding(connection()) === reviewed;
+    disconnectReview = current;
+    const confirmed = await shell.confirm?.(disconnectRequest(target));
+    if (lifetime.signal.aborted) return;
+    const valid = () => disconnectReview === current && current();
+    const changed = () => {
+      message = 'Repository access or the connection changed. Review the connection before disconnecting.';
       shell.refreshSession?.();
-    }));
+    };
+    if (confirmed && (busy || !valid())) changed();
+    else if (confirmed) await perform(async () => {
+      const session = await readOwner(lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      if (session?.user.id !== user || !valid()) return changed();
+      const { items } = await fetchConnections(lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      if (!valid()) return changed();
+      if (!Array.isArray(items)) throw new Error('Invalid repository list');
+      connections = items;
+      if (!current()) return changed();
+      await disconnectRepositoryAction(id, lifetime.signal, async (ctx) => {
+        if (shell.drafts === owner && owner.forConnection(id) === store) owner.retireConnection(id);
+        await load(ctx);
+        shell.refreshSession?.();
+      });
+    });
+    if (disconnectReview === current) disconnectReview = undefined;
+    await tick();
+    if (!lifetime.signal.aborted) connectionsTab?.returnDisconnectFocus(trigger);
+  }
 
   const runArtifactBranchAction = (connectionId: string, action: ArtifactBranchAction) => {
     artifactPollAttempts = 0;
@@ -399,11 +439,12 @@
       </div>
 
       <div class="ledger">
-        <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
+        <ConnectionsSettingsTab bind:this={connectionsTab} active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
           {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy} bind:repo
           onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
-          onStartFlow={start} onDisconnectConnection={disconnectConnection} onRunArtifactBranchAction={runArtifactBranchAction}
+          onStartFlow={start} onDisconnectConnection={reviewDisconnect} onRunArtifactBranchAction={runArtifactBranchAction}
           onLocalConnected={async () => {
+            disconnectReview = undefined;
             connections = (await fetchConnections(lifetime.signal)).items;
             shell.refreshSession?.();
           }}
