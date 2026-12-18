@@ -174,11 +174,24 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
         }), DRAFT_SESSION_START_TIMEOUT_MS, signal);
         session = active;
         let previous = 0;
+        let interrupted: Promise<boolean> | undefined;
         return {
           async ask(input, turnSignal) {
+            if (interrupted && !(await interrupted)) throw new ApiFailure('DRAFT_CANCELLED');
             turnSignal.throwIfAborted();
-            const response = await deadline(active.sendAndWait({ prompt: promptFor(member.peer, input) },
-              FIRST_TURN_TIMEOUT_MS), FIRST_TURN_TIMEOUT_MS, turnSignal);
+            const abort = () => {
+              interrupted = deadline(active.abort(), COPILOT_FORCE_STOP_TIMEOUT_MS).then(
+                () => true, () => { recordSafeFailure('BRAINSTORM_ABORT_FAILED'); return false; },
+              );
+            };
+            turnSignal.addEventListener('abort', abort, { once: true });
+            let response;
+            try {
+              response = await deadline(active.sendAndWait({ prompt: promptFor(member.peer, input) },
+                FIRST_TURN_TIMEOUT_MS), FIRST_TURN_TIMEOUT_MS, turnSignal);
+            } finally {
+              turnSignal.removeEventListener('abort', abort);
+            }
             let credits: number | null = null;
             try {
               const usage = readCopilotUsage(await deadline(active.rpc.usage.getMetrics(), 5_000, turnSignal));

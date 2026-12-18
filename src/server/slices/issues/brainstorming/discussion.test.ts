@@ -1,0 +1,112 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { prepareIssueCandidate } from '../mutations.js';
+import { runDiscussion } from './discussion.js';
+import type { Peer, PeerReply, PeerRequest } from './peer.js';
+import { createBrainstormStore } from './store.js';
+
+function scenario(agents: 2 | 3, object = false) {
+  const db = openMigratedTestDb();
+  onTestFinished(() => { db.close(); });
+  const binding = { ownerId: 'a', connectionId: 'c', generation: 1, provider: 'github', repositoryId: 'repo' } as const;
+  const store = createBrainstormStore(db);
+  const seed = { prompt: 'Export orders' };
+  const { id } = store.start(binding, { requestId: 'start', accountId: 'account', agents, seed, primary: { model: 'm' } });
+  const calls: { peer: number; request: PeerRequest }[] = [];
+  const peers = Array.from({ length: agents }, (_, index): Peer => ({
+    async ask(request): Promise<PeerReply> {
+      calls.push({ peer: index + 1, request });
+      const { stage } = request;
+      if (stage === 'contribute') return { stage, text: 'Check the export', credits: null };
+      if (stage === 'revise') return {
+        stage, credits: null, summary: 'Clarified export',
+        draft: { title: 'Export orders', body: 'Export all pages.', labels: ['ui'] },
+      };
+      const dissent = object && index === 0;
+      return { stage, verdict: dissent ? 'object' : 'agree', explanation: dissent ? 'Check limits' : 'Complete', credits: null };
+    },
+  }));
+  const release = vi.fn(async () => {});
+  const run = (checkAccess = () => {}) => runDiscussion({
+    id, binding, store, lease: { peers, release, open: async () => {} },
+    context: { repoName: 'sample', input: seed, recentIssues: [], availableLabels: ['ui'] },
+    prepareCandidate: draft => prepareIssueCandidate(draft, 'github', true), checkAccess,
+  }, new AbortController().signal);
+  const read = () => store.read(binding, id);
+  return { run, store, id, binding, read, peers, calls, release };
+}
+
+it.each([2, 3] as const)('every one of %i peers critiques the same normalized candidate', async n => {
+  const f = scenario(n);
+  await f.run();
+  expect(f.calls).toHaveLength(n === 3 ? 7 : 5);
+  const reviews = f.calls.filter(c => c.request.stage === 'review');
+  expect(reviews.map(c => c.request.current?.version)).toEqual(n === 3 ? [1, 1, 1] : [1, 1]);
+  expect(reviews[0]!.request.current?.body).toContain('## Before and after');
+  expect(reviews[0]!.request.posts.filter(p => p.kind === 'proposal')).toHaveLength(n);
+  expect(f.read().state).toBe('ready');
+  expect(f.read().roster[0]!.credits).toBeNull();
+  expect(f.release).toHaveBeenCalledOnce();
+});
+
+it('rotates the writer, pauses after three rounds with a dissent, then runs only one more', async () => {
+  const f = scenario(3, true);
+  await f.run();
+  expect(f.read()).toMatchObject({ round: 3, remaining: 0, state: 'paused' });
+  expect(f.calls).toHaveLength(21);
+  expect(f.calls.filter(c => c.request.stage === 'revise').map(c => c.peer)).toEqual([1, 2, 3]);
+  f.store.command(f.binding, f.id, { action: 'continue', expectedSequence: f.read().sequence, requestId: 'again' });
+  await f.run();
+  expect(f.calls).toHaveLength(28);
+  expect(f.read().state).toBe('paused');
+});
+
+it.each(['post', 'pause', 'archive'] as const)('discards a late agreement after %s', async action => {
+  const f = scenario(2);
+  const delayed = Promise.withResolvers<PeerReply>();
+  const reached = Promise.withResolvers<void>();
+  const first = f.peers[0]!.ask;
+  f.peers[0]!.ask = (request, signal) => {
+    if (request.stage !== 'review' || request.round !== 1) return first(request, signal);
+    reached.resolve();
+    return delayed.promise;
+  };
+  const done = f.run();
+  await reached.promise;
+  f.store.command(f.binding, f.id, { requestId: 'act', action, expectedSequence: f.read().sequence, text: 'Include all rows' });
+  delayed.resolve({ stage: 'review', verdict: 'agree', explanation: 'Obsolete', credits: null });
+  await done;
+  expect(f.read().posts.some(p => p.text === 'Obsolete')).toBe(false);
+  expect(f.read().state).toBe(action === 'post' ? 'ready' : action === 'pause' ? 'paused' : 'archived');
+  if (action === 'post') {
+    expect(f.read().current?.version).toBe(2);
+    expect(f.calls.at(-1)?.request.posts.some(p => p.kind === 'guidance')).toBe(true);
+  }
+});
+
+it('pauses without further requests on lost access or mandatory context overflow', async () => {
+  const f = scenario(2);
+  await f.run(() => { throw new ApiFailure('ACCESS_DENIED'); });
+  expect(f.read()).toMatchObject({ state: 'paused', problem: 'ACCESS_DENIED' });
+  for (let n = 0; n < 9; n++) {
+    f.store.command(f.binding, f.id, { action: 'post', text: 'x'.repeat(4000), requestId: `add${n}`, expectedSequence: f.read().sequence });
+  }
+  f.store.command(f.binding, f.id, { action: 'continue', requestId: 'again', expectedSequence: f.read().sequence });
+  await f.run();
+  expect(f.read().problem).toBe('BRAINSTORM_CONTEXT_FULL');
+  expect(f.calls).toHaveLength(0);
+});
+
+it('ends an unresponsive round at three minutes and releases all workers', async () => {
+  const f = scenario(2);
+  vi.useFakeTimers();
+  try {
+    f.peers[0]!.ask = () => new Promise(() => {});
+    const pending = f.run();
+    await vi.advanceTimersByTimeAsync(180_000);
+    await pending;
+    expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_TIMEOUT' });
+    expect(f.release).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
