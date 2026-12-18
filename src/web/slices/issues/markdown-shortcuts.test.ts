@@ -8,6 +8,8 @@ it.each([
   ['b', 'docs', '**docs**'], ['i', 'docs', '*docs*'], ['k', 'docs', '[docs](url)'],
   ['Enter', '- [x] Done', '- [x] Done\n- [ ] '], ['Enter', '  9. Nine', '  9. Nine\n  10. '],
   ['Enter', '* ', ''], ['Enter', 'Intro\n- item', 'Intro\n- item\n- '],
+  ['Enter', '```\n- code\n```\n- item', '```\n- code\n```\n- item\n- '],
+  ['Enter', '- parent\n    - child', '- parent\n    - child\n    - '],
 ])('edits the current selection or list with %s on %s', (key, value, expected) => {
   const field = document.createElement('textarea');
   field.value = value;
@@ -18,6 +20,23 @@ it.each([
   expect(event.defaultPrevented).toBe(true);
   expect(result).toBe(expected);
   expect(field.value).toBe(expected);
+});
+
+it.each([
+  ['a fenced block with a closing fence after the caret', '```txt\n- literal code', '\n```'],
+  ['an open tilde fence', '~~~~\n~~~\n1. literal', ''],
+  ['indented code', 'Example:\n\n    - literal', ''],
+  ['tab-indented code with an empty marker', '\t* ', ''],
+  ['a fence nested in a list', '- Example\n\n  ```\n  - literal', '\n  ```'],
+  ['indented code nested in a list', '- Example\n\n      + literal', ''],
+])('leaves Enter native inside %s', (_, before, after) => {
+  const field = document.createElement('textarea');
+  field.value = before + after;
+  field.setSelectionRange(before.length, before.length);
+  const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+  expect(applyMarkdownKeydown(event, field, () => {})).toBe(false);
+  expect(event.defaultPrevented).toBe(false);
+  expect(field.value).toBe(before + after);
 });
 
 it('keeps formatting and URL paste in the browser undo history of the Markdown field', async () => {

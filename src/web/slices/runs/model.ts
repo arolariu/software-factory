@@ -59,12 +59,12 @@ export function runDestination(url: URL): TabId {
   return runHashDestination(url.hash, url.searchParams.get('tab')) ?? 'overview';
 }
 
-/** Only run anchors and tab names select a view; the legacy query applies at startup only. */
+/** No fragment means Overview. Ignore unrelated fragments; the legacy query applies at startup only. */
 export function runHashDestination(hash: string, legacyTab?: string | null): TabId | undefined {
   if (/^#piece-\d+$/.test(hash)) return 'pieces';
   if (/^#session-.+/.test(hash)) return 'sessions';
   if (hash === '#pending-plan') return 'plan';
-  const destination = legacyTab ?? hash.slice(1);
+  const destination = legacyTab ?? (hash ? hash.slice(1) : 'overview');
   return runTabs.find((tab) => tab === destination);
 }
 

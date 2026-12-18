@@ -132,7 +132,7 @@
   if (buffer) restore(buffer.fields);
   const source = $derived(currentAgentMd());
   const dirty = $derived(source !== original || !!note);
-  const problems = $derived(dirty ? readFrontmatter(source).problems : []);
+  const problems = $derived(dirty ? readFrontmatter(source, 'agent').problems : []);
 
   $effect(() => { ondirty?.(dirty); });
 

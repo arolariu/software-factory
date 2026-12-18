@@ -412,6 +412,9 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
   await page.getByRole('button', { name: 'Raw .agent.md' }).click();
   const rawInput = page.getByLabelText('.agent.md source');
   await expect.element(rawInput).toBeVisible();
+  await userEvent.fill(rawInput, '---\nname: true\ndescription: 123\n---\n');
+  await expect.element(page.getByText(/line 2.*name/i)).toBeVisible();
+  await expect.element(page.getByText(/line 3.*description/i)).toBeVisible();
   await userEvent.fill(rawInput, 'not valid frontmatter');
   await expect.element(page.getByText(/line 1.*frontmatter/i)).toBeVisible();
   await page.getByRole('button', { name: 'Structured form' }).click();

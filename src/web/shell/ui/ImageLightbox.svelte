@@ -12,9 +12,10 @@
     index = (index + delta + images.length) % images.length;
   }
   function keys(event: KeyboardEvent) {
-    if (!image || images.length < 2 || event.altKey || event.metaKey || event.ctrlKey) return;
-    if (actual && event.target === preview) return;
+    if (event.defaultPrevented || !image || images.length < 2 || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (!(event.target instanceof Element) || event.target.closest('dialog') !== preview?.closest('dialog')) return;
+    if (actual && event.target === preview) return;
     event.preventDefault();
     move(event.key === 'ArrowLeft' ? -1 : 1);
   }

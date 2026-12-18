@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import MarkdownPreview from './MarkdownPreview.svelte';
@@ -44,6 +44,31 @@ it('steps between mapped screenshots by keyboard, with an unscaled zoom option',
   await expect.element(dialog.getByRole('img', { name: 'After' })).toHaveAttribute('src', images.get('b')!);
   await userEvent.keyboard('{ArrowLeft}{Escape}');
   await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it('leaves arrows to a dialog above the lightbox and to controls that already handled them', async () => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  instance = mount(MarkdownPreview, { target, props: { markdown: '![Before](a) ![After](b)', images } });
+  await page.getByRole('button', { name: 'Enlarge Before' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Screenshot' });
+  const overlay = document.body.appendChild(document.createElement('dialog'));
+  const search = overlay.appendChild(document.createElement('input'));
+  try {
+    overlay.showModal();
+    search.value = 'query';
+    search.setSelectionRange(2, 2);
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(search.selectionStart).toBe(1);
+  } finally {
+    overlay.close();
+    overlay.remove();
+  }
+  await expect.element(dialog.getByRole('img', { name: 'Before' })).toBeVisible();
+  const handled = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+  handled.preventDefault();
+  dialog.getByRole('button', { name: 'Fit' }).element().dispatchEvent(handled);
+  await tick();
+  await expect.element(dialog.getByRole('img', { name: 'Before' })).toBeVisible();
 });
 
 it.each([1, 2])('scrolls a focused actual-size preview without stepping through %i screenshots', async (count) => {

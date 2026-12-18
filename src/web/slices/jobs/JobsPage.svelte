@@ -56,7 +56,8 @@
   const driftLifetime = new AbortController();
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
-  let syncedBaseKey = '', syncedJobKey = '', syncedInstructions = '';
+  let syncedBaseKey = '', syncedJobKey = '';
+  let syncedInstructions = $state('');
   let syncedContract = $state.raw<JobContract | null>(null);
   let newJob = $state<NewJobFormState>(createInitialNewJobForm());
   let modelCatalog = $state<string[]>([]), skillCatalog = $state<string[]>([]), mcpCatalog = $state<string[]>([]);
@@ -86,6 +87,7 @@
       ? nextScheduledRuns(draftContract.cron, draftContract.timezone) : [],
   );
   const contractDirty = $derived(Boolean(selectedJob && draftContract && !contractsEqual(draftContract, selectedJob.contract)));
+  const instructionsDirty = $derived(inspectedVersion !== null && draftInstructions !== syncedInstructions);
   const savedChanges = $derived(
     contractDirty && syncedContract && selectedJob ? contractChanges(syncedContract, selectedJob.contract) : [],
   );
@@ -442,10 +444,10 @@
               max={Math.min(MAX_CONTRACT_WIDTH, width - (split ? register + 8 : 0) - 300)} onResize={(n) => { contractWidth = n; }} />
           {/if}
           <JobInstructionStudio {uid} {job} {busy} bind:studioTab bind:editorExpanded
-            {inspectedVersion} bind:diffBaseVersion bind:draftInstructions bind:changeNote
+            {inspectedVersion} {instructionsDirty} bind:diffBaseVersion bind:draftInstructions bind:changeNote
             bind:ledgerFilter bind:selectedRunNumber {latestRun}
             onSelectVersion={(ver) => { saveBuffer(); openVersion(job, ver); }}
-            onDiscardInstructionEdits={(latestInst) => { draftInstructions = latestInst; changeNote = ''; saveBuffer(); }}
+            onDiscardInstructionEdits={() => { draftInstructions = syncedInstructions; changeNote = ''; saveBuffer(); }}
             onSaveNewVersion={(ver) => void saveNewVersion(job, ver)} />
         </div>
 

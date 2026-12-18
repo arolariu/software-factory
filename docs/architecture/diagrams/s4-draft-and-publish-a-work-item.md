@@ -35,6 +35,8 @@ sequenceDiagram
   Factory-->>Portal: Issue details or problem
 ```
 
+In both issue editors, Enter continues Markdown lists but leaves fenced and
+indented code to the browser's normal text editing.
 The server reads documentation without cloning the repository. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.
 [M3](m3-draft-states.md) covers proposed persistent drafts, not today's composer.

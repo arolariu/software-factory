@@ -239,7 +239,7 @@
       if (confirmingStop) void setStopConfirmation(false);
       else { selectedIds.clear(); anchor = undefined; }
     }
-    if (event.key.toLowerCase() !== 'x' || shortcuts.mode === 'off' || event.ctrlKey || event.metaKey ||
+    if (event.code !== 'KeyX' || shortcuts.mode === 'off' || event.ctrlKey || event.metaKey ||
       event.altKey !== (shortcuts.mode === 'modifier')) return;
     const checkbox = event.target.closest('tr')?.querySelector<HTMLInputElement>('input[type=checkbox]');
     if (checkbox && !checkbox.disabled) { event.preventDefault(); checkbox.click(); }

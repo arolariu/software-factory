@@ -1,3 +1,5 @@
+import { Lexer } from 'marked';
+
 type SetValue = (next: string) => void;
 
 function replace(event: Event, field: HTMLTextAreaElement, setValue: SetValue, start: number,
@@ -22,6 +24,13 @@ function replace(event: Event, field: HTMLTextAreaElement, setValue: SetValue, s
   return true;
 }
 
+function inCodeBlock(beforeCaret: string): boolean {
+  // List indentation can introduce either a nested list or a literal code block.
+  let block = new Lexer().blockTokens(beforeCaret).at(-1);
+  while (block?.type === 'list') block = block.items.at(-1)?.tokens.at(-1);
+  return block?.type === 'code';
+}
+
 /** Keep formatting shortcuts local to Markdown; plain Enter continues a list, not a submission. */
 export function applyMarkdownKeydown(event: KeyboardEvent, field: HTMLTextAreaElement, setValue: SetValue): boolean {
   if (field.disabled || field.readOnly || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return false;
@@ -37,7 +46,7 @@ export function applyMarkdownKeydown(event: KeyboardEvent, field: HTMLTextAreaEl
   if (event.key !== 'Enter' || start !== end) return false;
   const lineStart = value.lastIndexOf('\n', start - 1) + 1;
   const match = /^([ \t]*)([-*+]|\d{1,9}\.)[ \t]+(\[[ xX]\][ \t]+)?(.*)$/.exec(value.slice(lineStart, start));
-  if (!match) return false;
+  if (!match || inCodeBlock(value.slice(0, start))) return false;
   if (!match[4]?.trim()) {
     if (end < value.length && value[end] !== '\n') return false;
     return replace(event, field, setValue, lineStart, end, '', 0);

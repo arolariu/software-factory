@@ -657,6 +657,35 @@ it('keeps pinned evidence independent of the latest job and draft', async () => 
   await expect.element(instructions).toHaveValue('Uncommitted instructions');
 });
 
+it('keeps output controls on refresh but resets them for the same job and execution number in another repository', async () => {
+  const job = makeSeededJobs()[1]!;
+  job.executions = [makeExecution({ summary: 'Initial report.' })];
+  const repo = makeRepo({ connectionId: 'conn-2', repositoryId: 'repo-2', name: 'org/repo-b' });
+  const other = {
+    ...job, connectionId: repo.connectionId, repositoryId: repo.repositoryId, targetRepo: repo.name,
+    executions: [makeExecution({ summary: 'Separate result.' })],
+  };
+  installMockApi({ jobs: [job, other], repositories: [makeRepo(), repo] });
+  app = mount(JobsPage, { target });
+  const pinned = page.getByRole('region', { name: 'Pinned output' });
+  const search = pinned.getByRole('searchbox', { name: 'Search output' });
+  const follow = pinned.getByRole('button', { name: 'Auto-follow' });
+  await search.fill('report');
+  await follow.click();
+  job.updatedAt = '2026-12-15T10:00:00Z';
+  job.executions[0]!.summary = 'Updated report.';
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(pinned).toMatchTextContent('Updated report.');
+  await expect.element(search).toHaveValue('report');
+  await expect.element(follow).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: /pr-digest.*org\/repo-b/ }).click();
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-b');
+  await expect.element(search).toHaveValue('');
+  await expect.element(follow).toHaveAttribute('aria-pressed', 'false');
+  await expect.element(pinned.getByText('Separate result.')).toBeVisible();
+});
+
 it('renders Run Output (sanitized markdown, contextSummary, externalRef links) and resolves drafts via backend APIs', async () => {
   const seeded = makeSeededJobs();
   seeded[0]!.executions.push(makeExecution({
@@ -1366,6 +1395,51 @@ it('keeps a parked draft editable when only the job instructions advanced', asyn
   await expect.element(page.getByRole('button', { name: 'Save contract' })).toBeEnabled();
   await page.getByRole('button', { name: 'Revert' }).click();
   await expect.element(branch).toHaveValue('main');
+});
+
+it('marks and discards instruction edits against the selected historical version, not the latest', async () => {
+  const job = makeSeededJobs()[0]!;
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const tab = page.getByRole('tab', { name: /Instructions/ });
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  const note = page.getByLabelText('Version change note');
+  const discard = page.getByRole('button', { name: 'Discard edits' });
+  await page.getByRole('button', { name: 'v1', exact: true }).click();
+  await expect.element(tab).not.toHaveClass('dirty');
+  await expect.element(discard).not.toBeInTheDocument();
+  await editor.fill(job.versions[1]!.instructions);
+  await expect.element(tab).toHaveClass('dirty');
+  await note.fill('Temporary note');
+  await discard.click();
+  await expect.element(editor).toHaveValue('# Triage\n\nCheck workflows.');
+  await expect.element(note).toHaveValue('');
+  await expect.element(tab).not.toHaveClass('dirty');
+  await expect.element(page.getByText(/Viewing historical version v1/)).toBeVisible();
+});
+
+it.each(['Control', 'Meta'])('saves only valid edits to historical instructions with %s+S', async (modifier) => {
+  const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  const save = page.getByRole('button', { name: 'Save as v3' });
+  const shortcut = `{${modifier}>}s{/${modifier}}`;
+  await page.getByRole('button', { name: 'v1', exact: true }).click();
+  await expect.element(save).toBeEnabled();
+  await editor.click();
+  await userEvent.keyboard(shortcut);
+  await editor.fill(' ');
+  await expect.element(save).toBeDisabled();
+  await userEvent.keyboard(shortcut);
+  expect(calls.some(({ url }) => url.endsWith('/versions'))).toBe(false);
+
+  await editor.fill('Revised triage');
+  await page.getByLabelText('Version change note').fill('Based on v1');
+  await userEvent.keyboard(shortcut);
+  await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
+  expect(calls.find(({ url }) => url.endsWith('/versions'))?.body).toMatchObject({
+    expectedVersion: 2, instructions: 'Revised triage', note: 'Based on v1',
+  });
 });
 
 it('reopens parked instructions and their note on the original version after another job was selected', async () => {

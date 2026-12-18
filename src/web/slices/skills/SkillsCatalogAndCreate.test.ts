@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
 import { fieldMessage } from './api.js';
 import {
@@ -258,6 +258,20 @@ it('diagnoses skill frontmatter before shortcut save and removes only hidden cha
   expect(save()).toBe(false);
   await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
   expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }] }]);
+});
+
+it('saves plain boolean-like and numeric skill fields as written with Ctrl+S', async () => {
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'POST /api/settings/skills': (body) => { bodies.push(body); return saved(skill('true', { description: '123' }), 1); },
+  });
+  mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  const text = '---\nname: true\ndescription: 123\n---\nUse tabs.';
+  await page.getByLabelText('SKILL.md').fill(text);
+  await userEvent.keyboard('{Control>}s{/Control}');
+  await vi.waitFor(() => expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text }] }]));
 });
 
 it('uploads a single file as SKILL.md, whatever its name', async () => {

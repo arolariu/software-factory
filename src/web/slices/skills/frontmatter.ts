@@ -2,12 +2,14 @@ import { isNode, LineCounter, parseDocument } from 'yaml';
 import { isValidSkillName } from '../../../shared/slices/skills/skill-name.js';
 import { SKILL_BUDGET_LIMITS } from './constants.js';
 
-/** The two Markdown studios share the same slug and description rules. Never expand YAML aliases. */
-export function readFrontmatter(text: string) {
+/** Skills read plain scalars as text; agents use typed YAML. Never expand aliases. */
+export function readFrontmatter(text: string, kind: 'skill' | 'agent' = 'skill') {
   const block = /^\uFEFF?---\r?\n([\s\S]*?)^(?:---|\.\.\.)\r?$/m.exec(text);
   const lines = new LineCounter();
   const doc = block?.index === 0
-    ? parseDocument(block[1]!, { lineCounter: lines, prettyErrors: false, uniqueKeys: true }) : null;
+    ? parseDocument(block[1]!, {
+      schema: kind === 'skill' ? 'failsafe' : 'core', lineCounter: lines, prettyErrors: false, uniqueKeys: true,
+    }) : null;
   const field = (key: string) => {
     const value = doc?.get(key);
     return typeof value === 'string' ? value : '';

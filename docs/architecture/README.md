@@ -31,6 +31,8 @@ shared schema does not by itself make a capability available.
   See the [portal map](diagrams/x1-portal-sitemap.md).
 - The shell owns [confirmation and notifications](../../src/web/shell/feedback/),
   [tooltips, copy controls and view recovery](../../src/web/shell/ui/).
+  Copy failures inside a modal are announced in that dialog, not behind it.
+  A screenshot viewer handles arrow keys only in its own dialog.
   [Display preferences](../../src/web/shell/ui/preferences.svelte.ts) persist locally.
   Search terms, draft text, scroll positions and selected file paths do not.
   Run links can name a tab by fragment. Information links use a published
@@ -198,10 +200,13 @@ BYOC is a valid contract value, not an available scheduled-job executor yet.
 In the [job workspace](../../src/web/slices/jobs/JobsPage.svelte), **Last Run** follows
 the newest execution. **Last job runs** can pin an older result while the job
 continues to update. Output search and copy include both the execution summary
-and its report. Draft publication targets that execution, not whichever
+and its report. Search and auto-follow belong to one connection, job and
+execution. Draft publication targets that execution, not whichever
 one happened to finish most recently. Reopening a job restores the newest
 instruction version with unsaved edits or a change note. The editor identifies
-that version as historical if another version has since been saved.
+that version as historical if another version has since been saved. The editor
+compares edits with the selected version and restores it on **Discard edits**.
+Saving from a historical version creates a new version.
 
 ## Building blocks
 

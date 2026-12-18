@@ -500,6 +500,23 @@ it('ignores unrelated fragments but follows run tabs and anchors after a legacy 
   await follow('#overview', 'Overview');
 });
 
+it('restores Overview when Back returns from Files to the run URL without a fragment', async () => {
+  history.replaceState(null, '', '/runs/run-43');
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const overview = page.getByRole('tab', { name: 'Overview' });
+  await expect.element(overview).toHaveAttribute('aria-selected', 'true');
+  history.pushState(history.state, '', '#workspace');
+  await page.getByRole('tab', { name: 'Files' }).click();
+  expect(location.hash).toBe('#files');
+  const changed = new Promise<void>((resolve) => window.addEventListener('hashchange', () => resolve(), { once: true }));
+  history.back();
+  await changed;
+  await tick();
+  expect(location.hash).toBe('');
+  expect(overview.element()).toHaveAttribute('aria-selected', 'true');
+});
+
 it('shows dependency-only edits in the detailed plan diff, including reordered references', async () => {
   const revision = sampleDetail.revisions![1]!;
   const last = { id: 'p3', title: 'Publish metrics', scope: 'dashboard', acceptanceChecks: [], dependsOn: ['p1', 'p2'] };

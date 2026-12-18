@@ -12,7 +12,7 @@ flowchart LR
   Work --> A["Insights · /insights · export summary or loaded runs"]
   R --> Detail["Run · /runs/:runId"]
   O & I & P & A --> Detail
-  Detail --> Ledger["Overview · Pieces · Plan · Files · Sessions · Activity · Cost"]
+  Detail --> Ledger["Overview (default) · Pieces · Plan · Files · Sessions · Activity · Cost"]
   Shell --> Shortcuts["Keyboard shortcuts · dialog"]
   Shell --> Factory["Factory · unscoped"]
   Factory --> Info["Information · /information · optional record and short"]
@@ -35,7 +35,9 @@ also handles `/statistics`, `/active-sessions`, connection workbench deep links 
 settings aliases. They are not extra rail entries. The old crew and compute
 fragments open the matching section; shortcut fragments open the rail dialog.
 Run links can select a tab by fragment and keep the originating queue's scope
-on its history entry. Information links can select a published topic, for
+on its history entry. Back to a run URL without a fragment restores Overview.
+Unrelated fragments such as `#workspace` leave the selected tab unchanged.
+Information links can select a published topic, for
 example `/information?record=byoc-plan&short=1#information-report`. Searches,
 drafts, selected file paths and queue scroll offsets stay in memory. Both sign-out
 controls and user-initiated scope changes on scoped pages consult the active

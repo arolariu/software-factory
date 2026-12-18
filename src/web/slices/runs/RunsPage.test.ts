@@ -5,6 +5,7 @@ import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
 import { shellContext } from '../../shell/context.js';
+import { shortcuts, shortcutStorageKey } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import RunLaunch from './components/RunLaunch.svelte';
 import type { RunsOverview } from './control-room-client.js';
@@ -135,10 +136,33 @@ it('selects a visible range, toggles the focused row with X and clears with Esca
   await expect.element(page.getByLabelText('Select run #43')).toBeChecked();
   const primary = target.querySelector<HTMLAnchorElement>('[data-row-primary]')!;
   primary.focus();
-  primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', repeat: true, bubbles: true }));
+  primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', repeat: true, bubbles: true }));
   await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
   await userEvent.keyboard('{Escape}');
   await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+});
+
+it('selects the focused run with Option+X in Require Alt mode even when the typed character changes', async () => {
+  const saved = localStorage.getItem(shortcutStorageKey);
+  const previous = shortcuts.mode;
+  try {
+    shortcuts.set('modifier');
+    vi.stubGlobal('fetch', async () => Response.json(overview));
+    instance = mount(RunsPage, { target, context: shellContext({}) });
+    const selection = page.getByLabelText('Select run #42');
+    await expect.element(selection).toBeVisible();
+    const primary = target.querySelector<HTMLAnchorElement>('[data-row-primary]')!;
+    primary.focus();
+    await userEvent.keyboard('x');
+    await expect.element(selection).not.toBeChecked();
+    const optionX = new KeyboardEvent('keydown', { key: '\u2248', code: 'KeyX', altKey: true, bubbles: true, cancelable: true });
+    primary.dispatchEvent(optionX);
+    expect(optionX.defaultPrevented).toBe(true);
+    await expect.element(selection).toBeChecked();
+  } finally {
+    shortcuts.set(previous);
+    if (saved === null) localStorage.removeItem(shortcutStorageKey);
+  }
 });
 
 it('filters by BYOC and keeps recorded checks separate from live PR state on retry', async () => {

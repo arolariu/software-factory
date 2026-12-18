@@ -28,6 +28,7 @@
     studioTab = $bindable(),
     editorExpanded = $bindable(),
     inspectedVersion,
+    instructionsDirty,
     diffBaseVersion = $bindable(),
     draftInstructions = $bindable(),
     changeNote = $bindable(),
@@ -44,6 +45,7 @@
     studioTab: StudioTab;
     editorExpanded: boolean;
     inspectedVersion: number | null;
+    instructionsDirty: boolean;
     diffBaseVersion: number | null;
     draftInstructions: string;
     changeNote: string;
@@ -51,16 +53,12 @@
     selectedRunNumber: number | null;
     latestRun: JobExecution | undefined;
     onSelectVersion: (entry: ScheduledJob['versions'][number]) => void;
-    onDiscardInstructionEdits: (latestInstructions: string) => void;
+    onDiscardInstructionEdits: () => void;
     onSaveNewVersion: (latestVersion: number) => void;
   } = $props();
 
   const latest = $derived(job.versions.at(-1) ?? null);
   const latestVersion = $derived(latest?.version ?? 0);
-  const latestInstructions = $derived(latest?.instructions ?? '');
-  const instructionsDirty = $derived(
-    latest !== null && inspectedVersion === latestVersion && draftInstructions !== latestInstructions,
-  );
   const activeDiff = $derived.by(() => {
     if (job.versions.length < 2) return null;
     const targetVer = job.versions.at(-1)!;
@@ -171,7 +169,7 @@
         />
         <div class="foot-actions">
           {#if instructionsDirty}
-            <button type="button" onclick={() => onDiscardInstructionEdits(latestInstructions)}>Discard edits</button>
+            <button type="button" onclick={onDiscardInstructionEdits}>Discard edits</button>
           {/if}
           <button
             type="button"

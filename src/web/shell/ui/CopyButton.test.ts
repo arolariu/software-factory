@@ -51,6 +51,26 @@ it('reports clipboard rejection without announcing success', async () => {
   expect(target.textContent).not.toContain('Copied');
 });
 
+it('announces a clipboard failure inside the modal and clears it on a successful retry', async () => {
+  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new DOMException('Denied')).mockResolvedValue(undefined);
+  const notifyToast = vi.fn();
+  const dialog = document.body.appendChild(document.createElement('dialog'));
+  app = mount(CopyButton, { target: dialog, context: shellContext({ notifyToast }), props: { text: 'value' } });
+  try {
+    dialog.showModal();
+    const button = dialog.querySelector('button')!;
+    button.click();
+    await vi.waitFor(() => expect(dialog.querySelector('[role=alert]')?.textContent).toMatch(/copy.*manually/i));
+    expect(notifyToast).not.toHaveBeenCalled();
+    button.click();
+    await vi.waitFor(() => expect(button.textContent).toContain('Copied'));
+    expect(dialog.querySelector('[role=alert]')).toBeNull();
+  } finally {
+    dialog.close();
+    dialog.remove();
+  }
+});
+
 it('offers a manual fallback when clipboard access is unavailable', async () => {
   vi.stubGlobal('navigator', {});
   const notifyToast = vi.fn();
