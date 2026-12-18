@@ -42,6 +42,12 @@ describe('line-diff', () => {
     expect(formatLineDiff(oversized, oversized)).toBeNull();
   });
 
+  it('keeps matching delimiters exactly once around a completely replaced middle', () => {
+    expect(formatLineDiff('---\r\nold\r\n---\r\n', '---\nnew\n\nmore\n---\n'))
+      .toBe(' ---\n-old\n+new\n+\n+more\n ---');
+    expect(formatLineDiff('a\nb\na', 'a')).toBe(' a\n-b\n-a');
+  });
+
   it('formats unified-style line diffs with bounded context and character caps', () => {
     expect(formatLineDiff('a\nb\nc\n', 'a\nb\nc\n')).toBe('');
     expect(formatLineDiff('a\nb\nc\n', 'a\nd\nc\n')).toBe(' a\n-b\n+d\n c');
