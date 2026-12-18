@@ -13,6 +13,7 @@ import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shar
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import '../../portal.css';
 import RunnersPage from './RunnersPage.svelte';
+import { readRunners } from './api.js';
 
 const RUNNER_1 = '11111111-1111-4111-8111-111111111111';
 const RUNNER_2 = '22222222-2222-4222-8222-222222222222';
@@ -111,6 +112,7 @@ function mountPage() {
   let unsafe: () => boolean | string = () => false;
   app = mount(RunnersPage, {
     target,
+    props: { read: readRunners },
     context: shellContext({
       showToast, refreshSession, refreshSummary,
       guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; },
@@ -120,6 +122,36 @@ function mountPage() {
 }
 
 describe('RunnersPage', () => {
+  it('does not overlap a slow list poll or overwrite a relay edit made during it', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const refresh = Promise.withResolvers<Response>();
+    let reads = 0;
+    let approvalPosts = 0;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') approvalPosts++;
+      if (url !== '/api/runners') return new Response(null, { status: 404 });
+      return ++reads === 1 ? Response.json(makePayload()) : refresh.promise;
+    });
+    mountPage();
+    const input = page.getByLabelText('Account session limit');
+    await expect.element(input).toHaveValue(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toBe(2);
+    await input.fill('9');
+    await vi.advanceTimersByTimeAsync(10_000);
+    refresh.resolve(Response.json(makePayload({
+      settings: { ...defaultSettings, version: 2, accountSessionLimit: 6 }, runners: [makeRunner()],
+    })));
+    await expect.element(page.getByText('build-box-1', { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue(9);
+    expect(reads).toBe(2);
+    expect(approvalPosts).toBe(0);
+    await unmount(app!);
+    app = undefined;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reads).toBe(2);
+  });
+
   it('shows a reachable recovery when the gateway is missing', async () => {
     vi.stubGlobal('fetch', async () => Response.json(makePayload({
       gateway: { state: 'unavailable', reason: 'GATEWAY_BINARY_MISSING', endpointId: null, directAddresses: [], relayUrl: null },
@@ -615,10 +647,12 @@ describe('RunnersPage', () => {
 
     let listCalls = 0;
     let lastSignal: AbortSignal | undefined;
+    const pending = Promise.withResolvers<Response>();
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       lastSignal = init?.signal ?? undefined;
       if (url === '/api/runners') {
         listCalls += 1;
+        if (listCalls === 2) return pending.promise;
         return Response.json(makePayload());
       }
       return new Response(null, { status: 404 });
@@ -636,11 +670,13 @@ describe('RunnersPage', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(listCalls).toBe(2);
 
-    // Unmount aborts controller and stops timers
+    // Only an in-flight transport is still owned by the page at unmount.
     hidden = false;
+    expect(lastSignal?.aborted).toBe(false);
     await unmount(app!);
     app = undefined;
     expect(lastSignal?.aborted).toBe(true);
+    pending.resolve(Response.json(makePayload()));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(listCalls).toBe(2);
   });
@@ -1488,7 +1524,7 @@ describe('RunnersPage telemetry action attribution', () => {
     document.body.append(telemetryTarget);
     telemetryApp = mount(RunnersPage, {
       target: telemetryTarget,
-      props: {},
+      props: { read: readRunners },
       context: shellContext({ showToast: toastSpy, navigate: vi.fn() }),
     });
 

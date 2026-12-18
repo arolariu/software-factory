@@ -126,6 +126,48 @@ it('keeps status filtering local and retires session details on an unauthorized 
   expect(depends.mock.calls).toEqual([['factory:active-sessions'], ['factory:active-sessions']]);
 });
 
+it('loads setup once, reusing the settled signed-out layout without asking for owner settings', async () => {
+  const depends = vi.fn();
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    requests.push(url);
+    if (url === '/api/setup/status') return Response.json({
+      state: 'unclaimed', paired: false, pairingAvailable: true, signInAvailable: false,
+    });
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', '/setup');
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await page.getByLabelText('Host pairing code').fill('fixture');
+  await expect.element(page.getByRole('button', { name: 'Pair this browser' })).toBeEnabled();
+  expect(requests.filter((url) => url === '/api/me' || url === '/api/setup/status')).toEqual(['/api/me', '/api/setup/status']);
+  expect(requests).not.toContain('/api/settings/instance');
+  expect(requests).not.toContain('/api/authorization/flows');
+  expect(depends.mock.calls).toEqual([['factory:settings']]);
+});
+
+it('retries a runner read without creating a pairing or a Copilot approval', async () => {
+  const depends = vi.fn();
+  let loads = 0;
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url !== '/api/runners') return new Response(null, { status: 401 });
+    if (++loads === 1) return new Response(null, { status: 503 });
+    return Response.json({
+      gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
+      settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 }, runners: [],
+    });
+  });
+  history.replaceState(null, '', '/settings/runners');
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Add runner' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  expect(loads).toBe(2);
+  expect(depends.mock.calls).toEqual([['factory:runners'], ['factory:runners']]);
+});
+
 it('retries a failed route once and does not refetch it on mount', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {

@@ -203,7 +203,7 @@
   function loadSession() {
     retireReads();
     sessionController.abort();
-    void invalidate('factory:session');
+    return invalidate('factory:session');
   }
 
   function bindSession(reads: SessionReads) {

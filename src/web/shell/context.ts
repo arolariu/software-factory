@@ -106,7 +106,7 @@ export interface ShellPorts {
   /** Refreshes top-bar run and online-runner summary counts. */
   refreshSummary?(): void;
   /** Reloads authenticated owner, Copilot account, and connection session state. */
-  refreshSession?(): void;
+  refreshSession?(): void | Promise<void>;
 }
 
 const key = Symbol('shell');

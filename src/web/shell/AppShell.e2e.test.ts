@@ -64,6 +64,27 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await expect(page).toHaveURL(/\/insights$/);
 });
 
+test('hover does not pair or start a flow, and direct setup reads its status once', async ({ page }) => {
+  let setupReads = 0;
+  let flowStarts = 0;
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/setup/status') setupReads++;
+    if (request.method() === 'POST' && (path === '/api/authorization/flows' || path === '/api/setup/pair')) flowStarts++;
+  });
+  await page.goto('/information');
+  const settings = page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings', exact: true });
+  await settings.hover();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(setupReads).toBe(0);
+  expect(flowStarts).toBe(0);
+  await page.goto('/setup');
+  await page.getByLabel('Host pairing code').fill('fixture');
+  await expect(page.getByRole('button', { name: 'Pair this browser' })).toBeEnabled();
+  expect(setupReads).toBe(1);
+  expect(flowStarts).toBe(0);
+});
+
 test('keeps shortcuts, pairing and alternate entry points usable without signing in', async ({ page }) => {
   await page.goto('/setup');
   await expect(page.getByLabel('Host pairing code')).toBeVisible();

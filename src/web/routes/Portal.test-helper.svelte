@@ -37,7 +37,8 @@
     void revision;
     const load = loads[`.${path}/+page.ts`];
     const values = params;
-    return untrack(() => load?.({ params: values, url: router.url, depends, parent: async () => ({ session }) }) ?? {});
+    const url = untrack(() => router.url);
+    return load?.({ params: values, url, depends, parent: async () => ({ session }) }) ?? {};
   });
   async function invalidate(key: string) {
     if (key === 'factory:session') session = startSessionReads();

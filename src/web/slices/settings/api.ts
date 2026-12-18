@@ -12,10 +12,37 @@ import type {
   SetupStatus,
   UpdateInstanceSettings,
 } from '../../../shared/slices/settings/schemas.js';
+import { resolveRead } from '../../shell/http/pending.js';
+import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
+import { readRunners } from '../runners/api.js';
 import { MANAGEMENT_TELEMETRY_COMPONENT } from './constants.js';
-import type { ArtifactBranchAction, DeviceApprovalFlow, RunDefaults } from './types.js';
+import type { ArtifactBranchAction, DeviceApprovalFlow, RunDefaults, SettingsSnapshot } from './types.js';
+
+export async function readSettings(session: SessionReads, signal: AbortSignal): Promise<SettingsSnapshot> {
+  signal.throwIfAborted();
+  const setup = await fetchSetupStatus(signal);
+  const flow = setup.signInAvailable ? (await fetchActiveDeviceFlow(signal)).flow ?? undefined : undefined;
+  // A confirmed logout retires the layout before navigating back to Settings.
+  if (session.owner.signal.aborted) return { setup, flow, owner: null };
+  const identity = await session.owner.result;
+  if (!identity.ok) throw identity.error;
+  const owner = identity.value;
+  if (!owner) return { setup, flow, owner };
+  signal.throwIfAborted();
+  const settings = await fetchInstanceSettings(signal);
+  const connections = await session.connections.result;
+  if (!connections.ok) throw connections.error;
+  signal.throwIfAborted();
+  const runners = resolveRead(readRunners, signal);
+  const snapshot = { setup, flow, owner, settings, connections: connections.value.items, runners };
+  if (!settings.copilotEnabled) return snapshot;
+  const accounts = await session.accounts.result;
+  if (!accounts.ok) throw accounts.error;
+  signal.throwIfAborted();
+  return { ...snapshot, accounts: accounts.value, defaults: await resolveRead(fetchRunDefaults, signal) };
+}
 
 /**
  * Performs a traced JSON GET/request against `url`, throwing on non-2xx responses

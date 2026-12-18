@@ -952,6 +952,7 @@ src/web/routes/runs/[[]runId=opaque]/**
 !src/web/routes/settings/
 src/web/routes/settings/**
 !src/web/routes/settings/+page.svelte
+!src/web/routes/settings/+page.ts
 !src/web/routes/settings/agents/
 src/web/routes/settings/agents/**
 !src/web/routes/settings/agents/+page.svelte
@@ -961,6 +962,7 @@ src/web/routes/settings/mcp-servers/**
 !src/web/routes/settings/runners/
 src/web/routes/settings/runners/**
 !src/web/routes/settings/runners/+page.svelte
+!src/web/routes/settings/runners/+page.ts
 !src/web/routes/settings/skills/
 src/web/routes/settings/skills/**
 !src/web/routes/settings/skills/+page.svelte

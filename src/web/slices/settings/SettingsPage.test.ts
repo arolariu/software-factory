@@ -5,8 +5,10 @@ import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slic
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import { shellContext } from '../../shell/context.js';
+import { beginRead } from '../../shell/http/pending.js';
+import { startSessionReads } from '../../shell/session.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import { checkDeviceFlowAction } from './api.js';
+import { checkDeviceFlowAction, readSettings } from './api.js';
 import SettingsPage from './SettingsPage.svelte';
 import '../../portal.css';
 
@@ -1689,9 +1691,10 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
     return json({});
   }));
 
+  const read = (signal: AbortSignal) => readSettings(startSessionReads(), signal);
   let direct = mount(SettingsPage, {
     target: root,
-    props: { initialHash: '', onSignOut: async () => {} },
+    props: { read: beginRead(read), initialHash: '', onSignOut: async () => {} },
     context: shellContext({}),
   });
   cleanup = async () => {
@@ -1705,7 +1708,7 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
   signedInOwner();
   direct = mount(SettingsPage, {
     target: root,
-    props: { initialHash: '#connections', onSignOut: async () => {} },
+    props: { read: beginRead(read), initialHash: '#connections', onSignOut: async () => {} },
     context: shellContext({}),
   });
   await expect.element(page.getByRole('tab', { name: 'Connections' })).toHaveAttribute('aria-selected', 'true');

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type {
     ByocSettingsDto,
@@ -9,7 +8,7 @@
     RunnerSummaryDto,
   } from '../../../shared/slices/runners/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { requestVersion } from '../../shell/http/client.js';
+  import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
@@ -23,7 +22,6 @@
     createRunnerPairing,
     readRunnerCopilotGrant,
     readRunnerPairing,
-    readRunners,
     RunnerApiError,
     startRunnerCopilotGrant,
     unpairRunner,
@@ -74,8 +72,7 @@
   }
 
   const shell = useShell();
-  const lifetime = new AbortController();
-  const runnerReads = requestVersion();
+  const { read }: { read: Source<RunnersResponseDto> } = $props();
 
   let loadError = $state('');
   let gateway = $state<GatewayStatusDto | null>(null);
@@ -187,20 +184,27 @@
     copilotFlows = nextFlows;
   }
 
-  async function refreshRunners(showErrors = false, traceContext?: Context) {
-    const ticket = runnerReads.next();
-    await guarded(async () => {
-      const data = await readRunners(lifetime.signal, traceContext);
-      if (runnerReads.current(ticket) && !lifetime.signal.aborted) applyResponse(data);
-    }, (error) => {
-      if (!runnerReads.current(ticket)) return;
-      const accessLost = error instanceof RunnerApiError && (error.status === 401 || error.status === 403);
-      if (accessLost) settings = null;
-      if (showErrors || accessLost) {
-        gateway = null;
-        loadError = messageFor(error, 'Runners could not be loaded.');
-      }
-    });
+  let showLoadErrors = true;
+  const lifetime = bindRouteRead('factory:runners', () => read, (result) => {
+    if (result.ok) return applyResponse(result.value);
+    const error = result.error;
+    const accessLost = error instanceof RunnerApiError && (error.status === 401 || error.status === 403);
+    if (accessLost) {
+      settings = null;
+      runners = [];
+      stopPairingTimers();
+      activePairing = null;
+      for (const id of copilotTimers.keys()) removeCopilotFlow(id);
+    }
+    if (showLoadErrors || accessLost) {
+      gateway = null;
+      loadError = messageFor(error, 'Runners could not be loaded.');
+    }
+  });
+
+  function refreshRunners(showErrors = false) {
+    showLoadErrors = showErrors;
+    return lifetime.refresh();
   }
 
   async function pollCopilotFlow(runnerId: string, flowId: string) {
@@ -253,11 +257,11 @@
     clearCopilotTimer(runnerId);
     await withRunner(runnerId, () => trackAction('ui.action.runner.grant_cancel', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId, 'flow.id': flowId,
-    }, async (ctx) => {
+    }, async () => {
       await cancelRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
       removeCopilotFlow(runnerId);
       clearCopilotError(runnerId);
-      await refreshRunners(false, ctx);
+      await refreshRunners();
     }), (error) => {
       setCopilotError(runnerId, messageFor(error, 'Could not cancel Copilot approval.'));
     });
@@ -359,10 +363,10 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId, 'operation.name': 'rename',
-    }, async (ctx) => {
+    }, async () => {
       await updateRunner(runnerId, { name: renameDraft.trim() }, lifetime.signal);
       renamingId = null;
-      await refreshRunners(false, ctx);
+      await refreshRunners();
     }), (error) => {
       runnerError = messageFor(error, 'Could not rename runner.');
     });
@@ -372,9 +376,9 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId, 'operation.name': 'set_default',
-    }, async (ctx) => {
+    }, async () => {
       await updateRunner(runnerId, { isDefault: true }, lifetime.signal);
-      await refreshRunners(false, ctx);
+      await refreshRunners();
     }), (error) => {
       runnerError = messageFor(error, 'Could not set default runner.');
     });
@@ -384,11 +388,11 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.delete', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId,
-    }, async (ctx) => {
+    }, async () => {
       await unpairRunner(runnerId, lifetime.signal);
       removeCopilotFlow(runnerId);
       confirmingUnpairId = null;
-      await refreshRunners(false, ctx);
+      await refreshRunners();
       shell.refreshSession?.();
       shell.showToast('Runner unpaired.');
     }), (error) => {
@@ -397,12 +401,10 @@
   }
 
   onMount(() => {
-    void refreshRunners(true);
     listTimer = setInterval(() => {
-      if (!document.hidden) void refreshRunners();
+      if (!document.hidden && !lifetime.pending) void refreshRunners();
     }, RUNNERS_POLL_INTERVAL_MS);
     return () => {
-      lifetime.abort();
       clearInterval(listTimer);
       stopPairingTimers();
       for (const entry of copilotTimers.values()) clearInterval(entry.timer);
@@ -471,7 +473,7 @@
       </div>
     {/if}
     {#if settings}
-      <RelaySettings {settings} stale={!gateway} onSaved={async (next, ctx) => { settings = next; await refreshRunners(false, ctx); }} />
+      <RelaySettings {settings} stale={!gateway} onSaved={async (next) => { settings = next; await refreshRunners(); }} />
     {/if}
   </div>
 
