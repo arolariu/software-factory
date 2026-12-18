@@ -1,0 +1,105 @@
+import { context } from '@opentelemetry/api';
+import type {
+  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormDetailDto, BrainstormListDto,
+  BrainstormOptionsDto, BrainstormSummaryDto, StartBrainstormDto,
+} from '../../../shared/slices/issues/brainstorm.js';
+import { readPortal } from '../../shell/http/client.js';
+import type { Status } from '../../shell/ui/status-families.js';
+import { fetchCsrfToken } from './api.js';
+
+const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/brainstorms`;
+const room = (id: string, key: string) => `${root(id)}/${encodeURIComponent(key)}`;
+
+async function post<T>(url: string, input: object, signal: AbortSignal) {
+  const ctx = context.active();
+  const csrfToken = await fetchCsrfToken(signal, ctx);
+  signal.throwIfAborted();
+  return readPortal<T>(url, signal, {
+    method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, ctx);
+}
+
+export const brainstormOptions = (id: string, signal: AbortSignal) =>
+  post<BrainstormOptionsDto>(`${root(id)}/options`, {}, signal);
+export const startBrainstorm = (id: string, input: StartBrainstormDto, signal: AbortSignal) =>
+  post<BrainstormAcceptedDto>(root(id), input, signal);
+export const sendBrainstormCommand = (id: string, key: string, input: BrainstormCommandDto, signal: AbortSignal) =>
+  post<BrainstormAcceptedDto>(`${room(id, key)}/commands`, input, signal);
+export const listBrainstorms = (id: string, cursor: string | null, signal: AbortSignal) =>
+  readPortal<BrainstormListDto>(`${root(id)}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, signal);
+
+export async function readBoard(id: string, key: string, signal: AbortSignal, previous?: BrainstormDetailDto) {
+  const posts = [...(previous?.posts ?? [])];
+  let cursor = previous?.sequence ?? 0;
+  let page: BrainstormDetailDto;
+  do {
+    page = await readPortal<BrainstormDetailDto>(`${room(id, key)}?afterSeq=${cursor}`, signal);
+    if (page.id !== key || page.sequence < cursor || (page.nextCursor !== null && page.nextCursor <= cursor)) {
+      throw new Error('Invalid board cursor');
+    }
+    posts.push(...page.posts.filter(post => post.sequence > cursor));
+    cursor = page.nextCursor ?? 0;
+  } while (cursor);
+  return { ...page, posts };
+}
+
+export function watchBoard(id: string, key: string, afterSeq: number, onChange: () => void,
+  signal: AbortSignal, onPolling: () => void) {
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let source: EventSource | undefined;
+  function fallback() {
+    source?.close();
+    if (signal.aborted || poll) return;
+    onPolling();
+    poll = setInterval(onChange, 5_000);
+  }
+  if (typeof EventSource === 'function') {
+    source = new EventSource(`${room(id, key)}/stream?afterSeq=${afterSeq}`);
+    source.addEventListener('message', onChange);
+    source.addEventListener('error', fallback);
+  } else fallback();
+  function close() {
+    signal.removeEventListener('abort', close);
+    source?.removeEventListener('message', onChange);
+    source?.removeEventListener('error', fallback);
+    source?.close();
+    clearInterval(poll);
+  }
+  signal.addEventListener('abort', close, { once: true });
+  return close;
+}
+
+export const boardStatuses: Record<BrainstormSummaryDto['state'], Status> = {
+  discussing: { family: 'working', label: 'Discussing' },
+  ready: { family: 'decision', label: 'Review consensus' },
+  paused: { family: 'action', label: 'Paused' },
+  publishing: { family: 'working', label: 'Creating work item' },
+  uncertain: { family: 'action', label: 'Check creation' },
+  published: { family: 'done', label: 'Created' },
+  archived: { family: 'stopped', label: 'Archived' },
+};
+
+export function boardProblem(code?: string): string {
+  switch (code) {
+    case 'COPILOT_REAUTH_REQUIRED': case 'DRAFT_AUTH':
+      return 'Connect your Copilot account in Settings, then try again.';
+    case 'CAPABILITY_UNAVAILABLE': case 'MODELS_UNAVAILABLE': case 'INVALID_REQUEST':
+      return 'Check the selected Copilot models and reasoning effort, then try again.';
+    case 'DRAFT_QUOTA': case 'DRAFT_RATE_LIMIT': case 'RATE_LIMITED':
+      return 'Check your Copilot quota and try again later.';
+    case 'BRAINSTORM_BUSY': return 'Not enough agents are available. Wait for a discussion to pause and refresh availability.';
+    case 'BRAINSTORM_CHANGED': case 'BRAINSTORM_NO_CONSENSUS':
+      return 'The discussion changed. Review the latest version before continuing.';
+    case 'BRAINSTORM_CONTEXT_FULL':
+      return 'The discussion is too long to include every instruction. Archive it and start with a shorter brief.';
+    case 'DRAFT_INVALID_INPUT': return 'Remove sensitive information or shorten the text before posting.';
+    case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
+    case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Review the draft and continue when ready.';
+    case 'DRAFT_CANCELLED': return 'The discussion was interrupted. Continue when ready.';
+    case 'ISSUE_UPDATE_UNCERTAIN': return 'Creation is unconfirmed. Recheck the original issue instead of submitting again.';
+    case 'ACCESS_UNVERIFIED': case 'ACCESS_DENIED': case 'NOT_FOUND': case 'AUTH_REQUIRED':
+      return 'Check your sign-in and access to the original repository in Settings.';
+    default: return 'The request could not be completed. Review the latest board and try again.';
+  }
+}

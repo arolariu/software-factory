@@ -10,7 +10,7 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+  import type { DraftIssueDto, IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { createFilterReset } from '../workbench/queue-filters.svelte.js';
@@ -35,6 +35,7 @@
   import { createComposerDrafts } from './composer-drafts.svelte.js';
   import { createDiscussion } from './discussion.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
+  import BrainstormDialog from './components/BrainstormDialog.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
   import { ISSUES_POLL_MS, OVERVIEW_RUNS_WINDOW } from './constants.js';
   import IssueEditDialog from './IssueEditDialog.svelte';
@@ -140,6 +141,26 @@
   const createTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github' || c.provider === 'local_git'));
   const selectedCreateConn = $derived(createTargets.find((c) => c.id === composer.targetConnectionId) ?? createTargets[0] ?? null);
   const composerKey = $derived(composerSlotKey(selectedCreateConn));
+  let brainstorm = $state.raw<{ connection: Connection; seed?: DraftIssueDto; batch?: string }>();
+  const currentSeed = () => ({
+    prompt: composer.prompt, title: composer.title, body: composer.body, labels: [...composer.labels],
+  });
+  function openBrainstorm(connection: Connection, seed?: DraftIssueDto) {
+    brainstorm = { connection, ...(seed && { seed, batch: composer.batch }) };
+  }
+  $effect.pre(() => {
+    if (brainstorm && (loader.signedOut || !inCheckedScope(brainstorm.connection))) brainstorm = undefined;
+  });
+  function brainstormPublished(result: IssueCreatedDto) {
+    const origin = brainstorm;
+    if (!origin || !inCheckedScope(origin.connection)) return;
+    if (origin.seed && origin.batch === composer.batch && !unsafeToLeave && !composer.receipts.length &&
+        drafts.editingKey === composerSlotKey(origin.connection) && JSON.stringify(origin.seed) === JSON.stringify(currentSeed())) {
+      drafts.clear();
+    }
+    recordCreated({ connection: origin.connection, ...result });
+    shell.refreshSummary?.();
+  }
   const unsafeToLeave = $derived(Boolean(composer.uploadsPending || composer.recoveries.length || composer.createBusy || runStartBusy));
   const drafts = createComposerDrafts(shell, untrack(() => composer), () => composerPanel?.resetTransientState(), () => unsafeToLeave);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
@@ -246,6 +267,12 @@
     ctx: Context,
   ) {
     drafts.clear();
+    recordCreated(created);
+    if (created.requestId) await runPendingStart({ connection: created.connection, issue: created.issue, requestId: created.requestId, launch: created.launch, error: '' }, ctx);
+    else shell.refreshSummary?.();
+  }
+
+  function recordCreated(created: IssueCreatedDto & { connection: Connection }) {
     createdRows = [{ connection: created.connection, item: created.issue, description: created.description }, ...createdRows];
     syncNote = { connection: created.connection, message: `Created work item #${created.issue.key} in ${created.connection.name}.` };
     if (inCheckedScope(created.connection)) {
@@ -253,8 +280,6 @@
       // Reserve a requested start before the expanded row mounts its own launcher.
       void showIssue({ connection: created.connection, item: created.issue }, 'created');
     }
-    if (created.requestId) await runPendingStart({ connection: created.connection, issue: created.issue, requestId: created.requestId, launch: created.launch, error: '' }, ctx);
-    else shell.refreshSummary?.();
   }
 
   function showIssue(entry: ScopedIssue, action: 'toggle' | 'created' = 'toggle') {
@@ -401,6 +426,7 @@
           {scopeSyncing ? 'Syncing…' : 'Sync'}
         </button>
         {#if createTargets.length > 0}
+          <button type="button" onclick={() => selectedCreateConn && openBrainstorm(selectedCreateConn)}>Brainstorms</button>
           <button type="button" class="primary" data-new-issue aria-expanded={composer.creating} bind:this={composerToggle}
             disabled={composer.createBusy || runStartBusy || scopedStarts.length > 0}
             onclick={toggleComposer}>
@@ -436,9 +462,18 @@
       candidates={stateFilter === 'open' && loader.currentAccess ? rows : []}
       editingKey={drafts.editingKey} {composerKey} {unsafeToLeave} {runStartBusy} {discarding}
       localCreateRequestId={drafts.localCreateRequestId}
+      onBrainstorm={() => selectedCreateConn && openBrainstorm(selectedCreateConn, currentSeed())}
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
       onDiscard={discardComposer} onIssueCreated={handleIssueCreated} />
+  {/if}
+
+  {#if brainstorm && !loader.signedOut && inCheckedScope(brainstorm.connection)}
+    {#key brainstorm}
+      <BrainstormDialog connection={brainstorm.connection} seed={brainstorm.seed} targets={createTargets}
+        lifetime={loader.signal} onClose={() => { brainstorm = undefined; }}
+        onRepository={openBrainstorm} onPublished={brainstormPublished} />
+    {/key}
   {/if}
 
   {#if loader.signedOut}

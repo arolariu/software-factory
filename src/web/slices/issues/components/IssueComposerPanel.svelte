@@ -21,7 +21,7 @@
   } from '../api.js';
   import ChoicePicker from '../ChoicePicker.svelte';
   import {
-    COMPOSER_TITLE_MAX_LENGTH,
+    COMPOSER_DRAFT_BODY_MAX_LENGTH, COMPOSER_TITLE_MAX_LENGTH,
     COMPOSER_WHOLE_DRAFT_MAX_LABELS, DRAFT_PROBLEM_CATEGORIES,
   } from '../constants.js';
   import {
@@ -33,7 +33,7 @@
   let {
     uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey, candidates = [],
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
-    discarding = false, onDiscard, localCreateRequestId, onIssueCreated,
+    discarding = false, onDiscard, localCreateRequestId, onIssueCreated, onBrainstorm,
   }: {
     uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
     candidates?: readonly ScopedIssue[];
@@ -42,6 +42,7 @@
     signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean;
     discarding?: boolean; onDiscard: (trigger: HTMLButtonElement) => void;
     localCreateRequestId: LocalCreateRequestId;
+    onBrainstorm?: () => void;
     onIssueCreated: (
       payload: {
         connection: Connection; issue: IssueCreatedDto['issue'];
@@ -107,6 +108,11 @@
   const waiting = $derived(pending || composer.recoveries.length > 0);
   const blocked = $derived(!composer.title.trim() ? 'Enter a title first.' : !validLabels ? 'Remove unavailable labels.' : null);
   const submitDisabled = $derived(waiting || !!blocked);
+  const brainstormBlocked = $derived(composer.receipts.length
+    ? 'Brainstorming needs a text-only draft. Your uploaded screenshots stay here.'
+    : composer.body.length > COMPOSER_DRAFT_BODY_MAX_LENGTH || composer.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS
+      ? 'Brainstorming accepts up to 20,000 description characters and 10 labels.'
+      : !validLabels ? 'Remove unavailable labels.' : null);
 
   function selection() {
     return bodyInput
@@ -525,6 +531,12 @@
         {composer.createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
       </button>
       <kbd>{submitKeyLabel}</kbd>
+      {#if onBrainstorm}
+        <button type="button" disabled={waiting || !!brainstormBlocked} onclick={onBrainstorm}
+          aria-describedby={brainstormBlocked ? `${uid}-brainstorm-blocked` : undefined}>
+          Brainstorm with AI
+        </button>
+      {/if}
       <button type="submit" value="start" disabled={submitDisabled}>
         Create work item and start agentic run
       </button>
@@ -534,6 +546,9 @@
       <button type="button" class="danger-action" disabled={pending || discarding}
         onclick={(event) => onDiscard(event.currentTarget)}>Discard draft</button>
     </div>
+    {#if onBrainstorm && brainstormBlocked}
+      <p id={`${uid}-brainstorm-blocked`} class="muted">{brainstormBlocked}</p>
+    {/if}
   </form>
 {/if}
 

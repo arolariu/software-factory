@@ -1815,6 +1815,10 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   show('/issues?new=1', undefined, (url, init) => {
     if (url === '/api/me') return Response.json({ user: { id: owner, displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
+    if (url.endsWith('/brainstorms/options')) return Response.json({
+      availability: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' },
+      accountId: null, models: [], available: 0, total: 3,
+    });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/issues/draft')) {
       signal = init?.signal;
@@ -1832,6 +1836,11 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   await title.fill('Unpublished change');
   await body.fill('Original description');
   await bug.click();
+  await page.getByRole('button', { name: 'Brainstorm with AI' }).click();
+  const setup = page.getByRole('dialog', { name: 'Brainstorm with AI' });
+  await expect.element(setup.getByRole('alert')).toMatchTextContent(/Copilot account/);
+  await setup.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(title).toHaveValue('Unpublished change');
   await page.getByRole('button', { name: /Enhance with AI/ }).click();
   await vi.waitFor(() => expect(signal?.aborted).toBe(false));
   await railLink('Information').click();
