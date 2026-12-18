@@ -23,6 +23,7 @@ src/server/core/**
 !src/server/core/architecture-rules.ts
 !src/server/core/bootstrap.ts
 !src/server/core/constants.ts
+!src/server/core/run-prompts.test.ts
 !src/server/core/test-timers.test-helper.ts
 !src/server/core/tooling-scripts.test.ts
 !src/server/core/composition/
@@ -1289,6 +1290,7 @@ scripts/**
 !scripts/healthcheck.sh
 !scripts/package-desktop-sidecar.sh
 !scripts/playwright-webserver.mjs
+!scripts/poml-render.mjs
 !scripts/prove-team-runs.sh
 !scripts/run-parallel.mjs
 !scripts/run-svelte-check.mjs

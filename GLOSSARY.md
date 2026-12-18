@@ -109,6 +109,7 @@ permissions, limits and model selection.
 | **Skill** | A `SKILL.md` instruction package, optionally with supporting files. |
 | **Plugin** | A versioned bundle of agent configuration and resources delivered to BYOC sessions in `/loadout/plugin` (hooks and LSPs stripped). The factory also ships its own read-only role packages in [agents/](agents/). |
 | **Built-in** | Content supplied by the release rather than edited by the owner. |
+| **POML** | Prompt Orchestration Markup Language, the authoring format for reusable instructions in **run** passes and **built-in** agent packages. Agents receive Markdown. |
 | **MCP server** | A Model Context Protocol tool provider. Remote HTTPS MCP tools execute in BYOC runs through the Factory MCP Gateway (`src/server/slices/mcp-gateway/`) with vault secrets; local stdio MCP servers return `SANDBOX_UNAVAILABLE` pending the ADR 0023 sandbox proof. |
 | **Loadout** | The selection of skills, plugins and tools for a role. Previewed in Settings and pinned per BYOC run (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`) into a read-only `/loadout/plugin` mount. |
 | **Factory MCP gateway**, **MCP shim** | The factory-side tool broker (`src/server/slices/mcp-gateway/`) and runner-side Rust SDK tool shim described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Live for remote HTTPS MCP servers (`<server>__<tool>`, schema-hash verification, `byoc_tool_audit`); distinct from `factory-gateway`. |
