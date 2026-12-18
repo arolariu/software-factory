@@ -23,11 +23,13 @@ import { DEFAULT_ROLE_BUILT_IN_SKILLS, LOADOUT_ROLES } from './constants.js';
 /** Narrow read-only port supplying latest standalone skill versions for loadout resolution. */
 export interface LoadoutSkillsPort {
   latestVersions(): ReadonlyMap<string, LatestSkillVersion>;
+  needsSkillRepair(selected: ReadonlyMap<string, number>): ReadonlySet<string>;
 }
 
 /** Narrow read-only port supplying latest Agent Plugins 1.0 versions for loadout resolution. */
 export interface LoadoutPluginsPort {
   latestVersions(): ReadonlyMap<string, LatestPluginVersion>;
+  needsSkillRepair(selected: ReadonlyMap<string, number>): ReadonlySet<string>;
 }
 
 /** Narrow read-only port supplying MCP server snapshots for loadout resolution. */
@@ -46,6 +48,7 @@ export interface LoadoutStoreDeps {
 type SkillVersions = ReadonlyMap<string, LatestSkillVersion>;
 type PluginVersions = ReadonlyMap<string, LatestPluginVersion>;
 type Roles = DefaultLoadouts['roles'];
+type Repairs = { skills: ReadonlySet<string>; plugins: ReadonlySet<string> };
 type ChosenTool = RoleLoadout['tools'][number];
 type ResolvedTool = RolePreview['tools'][number];
 type ResolvedPlugin = NonNullable<RolePreview['plugins']>[number];
@@ -86,16 +89,29 @@ function initialRoles(skills: SkillVersions, servers: readonly ServerSnapshot[])
   }));
 }
 
-function skillRefusal(skills: SkillVersions, skillId: string): string | undefined {
-  const skill = skills.get(skillId);
-  if (skill === undefined) return 'SKILL_UNKNOWN';
-  return skill.archived ? 'SKILL_ARCHIVED' : undefined;
+function selectedVersions(roles: Roles, key: 'skills' | 'plugins', catalog: SkillVersions | PluginVersions) {
+  const selected = new Map<string, number>();
+  for (const role of LOADOUT_ROLES) {
+    for (const id of roles[role][key] ?? []) {
+      const item = catalog.get(id);
+      if (item) selected.set(id, item.version);
+    }
+  }
+  return selected;
 }
 
-function pluginRefusal(plugins: PluginVersions, pluginId: string): string | undefined {
+function skillRefusal(skills: SkillVersions, skillId: string, repairs: Repairs): string | undefined {
+  const skill = skills.get(skillId);
+  if (skill === undefined) return 'SKILL_UNKNOWN';
+  if (skill.archived) return 'SKILL_ARCHIVED';
+  return repairs.skills.has(skillId) ? 'SKILL_NEEDS_REPAIR' : undefined;
+}
+
+function pluginRefusal(plugins: PluginVersions, pluginId: string, repairs: Repairs): string | undefined {
   const plugin = plugins.get(pluginId);
   if (plugin === undefined) return 'PLUGIN_MISSING';
-  return plugin.archived ? 'PLUGIN_ARCHIVED' : undefined;
+  if (plugin.archived) return 'PLUGIN_ARCHIVED';
+  return repairs.plugins.has(pluginId) ? 'PLUGIN_SKILL_NEEDS_REPAIR' : undefined;
 }
 
 function toolRefusal(role: Role, server: ServerSnapshot | undefined, name: string): string | undefined {
@@ -118,6 +134,7 @@ function refusals(
   skills: SkillVersions,
   plugins: PluginVersions,
   servers: ReadonlyMap<string, ServerSnapshot>,
+  repairs: Repairs,
 ): FieldError[] {
   const storedSkills = new Set(stored.skills);
   const storedPlugins = new Set(stored.plugins ?? []);
@@ -126,12 +143,12 @@ function refusals(
     ...input.skills.flatMap((skillId, index) =>
       storedSkills.has(skillId)
         ? []
-        : refused(`roles.${role}.skills[${index}]`, skillRefusal(skills, skillId)),
+        : refused(`roles.${role}.skills[${index}]`, skillRefusal(skills, skillId, repairs)),
     ),
     ...(input.plugins ?? []).flatMap((pluginId, index) =>
       storedPlugins.has(pluginId)
         ? []
-        : refused(`roles.${role}.plugins[${index}]`, pluginRefusal(plugins, pluginId)),
+        : refused(`roles.${role}.plugins[${index}]`, pluginRefusal(plugins, pluginId, repairs)),
     ),
     ...input.tools.flatMap((tool, index) =>
       storedTools.has(toolKey(tool))
@@ -174,6 +191,7 @@ export function resolveRole(
   skills: SkillVersions,
   servers: readonly ServerSnapshot[],
   plugins: PluginVersions = new Map(),
+  repairs?: Repairs,
 ): RolePreview {
   const byId = new Map(servers.map((server) => [server.id, server]));
   const used = new Map<string, ServerSnapshot>();
@@ -189,6 +207,7 @@ export function resolveRole(
       return { skillId, name: skillId, version: null, contentHash: null, hiddenCharacters: 0 };
     }
     if (skill.archived) report('SKILL_ARCHIVED', skill.name);
+    if (repairs?.skills.has(skillId)) report('SKILL_NEEDS_REPAIR', skill.name);
     return {
       skillId,
       name: skill.name,
@@ -205,6 +224,7 @@ export function resolveRole(
       return { pluginId, name: pluginId, version: null, treeHash: null, hiddenCharacters: 0 };
     }
     if (plugin.archived) report('PLUGIN_ARCHIVED', plugin.name);
+    if (repairs?.plugins.has(pluginId)) report('PLUGIN_SKILL_NEEDS_REPAIR', plugin.name);
     return {
       pluginId,
       name: pluginId === plugin.id ? plugin.name : pluginId,
@@ -298,6 +318,13 @@ export function createLoadoutStore(
     'INSERT INTO default_loadout_tools (user_id, role, server_id, tool) VALUES (?, ?, ?, ?)',
   );
 
+  function repairsFor(roles: Roles, versions: SkillVersions, pluginVersions: PluginVersions): Repairs {
+    return {
+      skills: skills.needsSkillRepair(selectedVersions(roles, 'skills', versions)),
+      plugins: plugins.needsSkillRepair(selectedVersions(roles, 'plugins', pluginVersions)),
+    };
+  }
+
   function storedRoles(userId: string): Roles {
     const chosenSkills = skillRows.all(userId);
     const chosenPlugins = pluginRows.all(userId);
@@ -331,9 +358,10 @@ export function createLoadoutStore(
           const snapshot = servers.snapshot();
           const current = loadoutsOf(requester.id, () => initialRoles(versions, snapshot));
           if (input.version !== current.version) throw new ApiFailure('SETTINGS_CHANGED');
+          const repairs = repairsFor(input.roles, versions, pluginVersions);
           const byId = new Map(snapshot.map((server) => [server.id, server]));
           const invalid = LOADOUT_ROLES.flatMap((role) =>
-            refusals(role, input.roles[role], current.roles[role], versions, pluginVersions, byId),
+            refusals(role, input.roles[role], current.roles[role], versions, pluginVersions, byId, repairs),
           );
           if (invalid.length > 0) throw new ApiFailure('INVALID_LOADOUT', undefined, invalid);
           const factory = snapshot.find(isFactory);
@@ -380,8 +408,9 @@ export function createLoadoutStore(
       const pluginVersions = plugins.latestVersions();
       const snapshot = servers.snapshot();
       const { roles: chosen } = loadoutsOf(requester.id, () => initialRoles(versions, snapshot));
+      const repairs = repairsFor(chosen, versions, pluginVersions);
       return {
-        roles: perRole((role) => resolveRole(role, chosen[role], versions, snapshot, pluginVersions)),
+        roles: perRole((role) => resolveRole(role, chosen[role], versions, snapshot, pluginVersions, repairs)),
       };
     },
   };

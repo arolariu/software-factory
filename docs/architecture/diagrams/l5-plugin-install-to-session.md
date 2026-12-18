@@ -18,6 +18,8 @@ flowchart TB
     s2["(2) Imports: safe unpack, normalize<br/>to typed parts, SHA-256 tree hash"]
     s4["(4) The version becomes current,<br/>its MCP server joins the store"]
     s6["(6) Lists the server's tools<br/>and hashes each definition"]
+    check{"Standalone and embedded skill YAML<br/>valid before and after BYOC adaptation?"}
+    repair["Block new use until a corrected<br/>skill or plugin version is saved"]
     s9["(9) Pins each role's loadout:<br/>version ids and hashes"]
     s10["(10) Offers a lease to the runner"]
     s12["(12) Serves the manifest and blobs,<br/>for that lease only"]
@@ -45,7 +47,9 @@ flowchart TB
   s5 -.-> s6
   s6 -.-> s7
   s7 -.-> s8
-  s8 -.-> s9
+  s8 -.-> check
+  check -->|No| repair
+  check -->|Yes| s9
   s9 -.-> s10
   s10 -.-> s11
   s11 -.-> s12

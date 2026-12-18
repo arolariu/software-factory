@@ -147,11 +147,17 @@ export function readSkillFrontmatter(text: string): SkillHeaderResult {
   };
 }
 
+export class InvalidSkillHeader extends Error {
+  constructor() {
+    super('INVALID_SKILL');
+  }
+}
+
 /** BYOC Markdown substitutions must never rewrite skill metadata. */
 export function adaptSkillBody(text: string, adapt: (body: string) => string): string {
   const source = readSkillFrontmatter(text);
-  if (!source.ok) throw new TypeError('INVALID_SKILL');
+  if (!source.ok) throw new InvalidSkillHeader();
   const delivered = text.slice(0, source.bodyStart) + adapt(source.body);
-  if (!readSkillFrontmatter(delivered).ok) throw new TypeError('INVALID_SKILL');
+  if (!readSkillFrontmatter(delivered).ok) throw new InvalidSkillHeader();
   return delivered;
 }

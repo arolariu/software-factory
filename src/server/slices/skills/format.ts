@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { countHidden, textInvalid } from '../../../shared/slices/agents/format.js';
 import {
@@ -72,6 +73,23 @@ export function skillContentHash(files: readonly StoredFile[]): string {
 }
 
 const headerFields = (header: SkillHeaderResult) => header.problems.map(({ field, code }) => ({ field, code }));
+
+export interface StoredSkillHeader {
+  id: string;
+  encoding: string | null;
+  content: Buffer | null;
+}
+
+/** Only the owning store selects the entry documents for each requested version. */
+export function invalidSkillHeaders(rows: Iterable<StoredSkillHeader>): ReadonlySet<string> {
+  const invalid = new Set<string>();
+  for (const { id, encoding, content } of rows) {
+    if (encoding !== 'text' || !content || !isUtf8(content) || !readSkillFrontmatter(content.toString('utf8')).ok) {
+      invalid.add(id);
+    }
+  }
+  return invalid;
+}
 
 /** File errors always fail. Only an intact bundle can be inspected with a rejected header. */
 export function inspectSkillBundle(files: readonly SkillFileInput[]) {
