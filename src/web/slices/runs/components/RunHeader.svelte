@@ -1,5 +1,9 @@
 <script lang="ts">
   import { icons } from '../../../shell/ui/icons.js';
+  import { useShell } from '../../../shell/context.js';
+  import PageHeader from '../../../shell/layout/PageHeader.svelte';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import TriageStepperBar from '../../overview/TriageStepperBar.svelte';
   import { runStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -48,6 +52,9 @@
   } = $props();
 
   const run = $derived(detail.run);
+  const shell = useShell();
+  const active = $derived(shell.pulse?.activeRuns ?? []);
+  const current = $derived(active.findIndex((entry) => entry.runId === run.runId));
   const ownership = $derived(detail.ownership ?? run.ownership);
   const mirrored = $derived(ownership?.syncMode === 'mirrored');
   const mirroredActive = $derived(isMirroredRun(ownership, run.state));
@@ -59,11 +66,13 @@
   );
 </script>
 
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <a href="/runs">Runs</a>
-  <span aria-hidden="true">/</span>
-  <span class="mono" data-numeric>{`#${run.workItemKey}`}</span>
-</nav>
+<PageHeader breadcrumbs={[{ label: 'Runs', href: '/runs' }, ...(detail.meta ? [{ label: detail.meta.repoName }] : []), { label: `#${run.workItemKey}` }]}>
+  {#snippet stepper()}
+    <TriageStepperBar queue={shell.pulse?.needsYouQueue ?? []} currentRunId={run.runId} />
+    {#if current > 0}<a class="control-link" href={active[current - 1]!.href}>Previous run</a>{/if}
+    {#if current >= 0 && active[current + 1]}<a class="control-link" href={active[current + 1]!.href}>Next run</a>{/if}
+  {/snippet}
+</PageHeader>
 
 <header class="run-header">
   <div class="title-block">
@@ -71,7 +80,7 @@
       <h1><span class="mono-num" data-numeric>{`#${run.workItemKey}`}</span><span>{` ${run.title}`}</span></h1>
       <StatusChip status={headerChip} />
       {#if detail.runnerId}
-        <span class="chip mono" title={`Bound runner ${detail.runnerId}`}>{`Runner ${detail.runnerId.slice(0, 8)}`}</span>
+        <span class="chip mono" {@attach tooltip(`Bound runner ${detail.runnerId}`)}>{`Runner ${detail.runnerId.slice(0, 8)}`}</span>
       {/if}
       {#if mirroredActive}
         <span class="chip mirrored-badge">{mirroredDeviceLabel(ownership)}</span>
@@ -98,7 +107,7 @@
         {#if livePull}
           {@const diffStats = pullDiffStats(livePull)}
           <span class="mono">{`${livePull.headRef} → ${livePull.baseRef}`}</span>
-          <span class="mono" title={livePull.headSha}>Head {livePull.headSha.slice(0, 8)}</span>
+          <span class="mono" {@attach tooltip(livePull.headSha)}>Head {livePull.headSha.slice(0, 8)}</span>
           {#if diffStats}
             <span class="muted" data-numeric>{diffStats}</span>
           {/if}
@@ -222,9 +231,6 @@
 </ol>
 
 <style>
-  .breadcrumb { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-label); color: var(--muted); }
-  .breadcrumb a { color: var(--muted); text-decoration: none; }
-  .breadcrumb a:hover { color: var(--link); text-decoration: underline; }
   .run-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3) var(--space-5); }
   .title-block { display: grid; gap: var(--space-1); min-inline-size: 0; flex: 1 1 490px; }
   .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }

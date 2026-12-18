@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import { shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import AppShell from '../../shell/AppShell.svelte';
 import { getBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import IssuesPage from './IssuesPage.svelte';
@@ -173,8 +174,7 @@ it('guards dirty issue edits before a palette scope change but never delays acce
   const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other', repositoryUrl: 'https://github.com/contoso/other' };
   let items = [...connections, other];
   const access = Promise.withResolvers<Response>();
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-  vi.stubGlobal('confirm', confirm);
+  const keep = page.getByRole('button', { name: 'Keep editing' });
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return Response.json({ items });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
@@ -197,13 +197,14 @@ it('guards dirty issue edits before a palette scope change but never delays acce
     await edit.click();
     await title.fill('Keep these edits');
     await select('contoso/catalog-api');
-    expect(confirm).not.toHaveBeenCalled();
+    await expect.element(keep).not.toBeInTheDocument();
     await select('contoso/other');
-    expect(confirm).toHaveBeenCalledOnce();
+    await keep.click();
     expect(location.search).toBe('?repo=r1');
     expect(sessionStorage.getItem('factory.scope')).toBe('r1');
     await expect.element(title).toHaveValue('Keep these edits');
     await select('contoso/other');
+    await page.getByRole('button', { name: 'Discard changes' }).click();
     await expect.poll(() => location.search).toBe('?repo=r2');
     await expect.element(title).not.toBeInTheDocument();
     await edit.click();
@@ -211,7 +212,7 @@ it('guards dirty issue edits before a palette scope change but never delays acce
     items = connections;
     access.resolve(Response.json({ items }));
     await expect.element(title).not.toBeInTheDocument();
-    expect(confirm).toHaveBeenCalledTimes(2);
+    await expect.element(keep).not.toBeInTheDocument();
   } finally {
     history.replaceState(null, '', old);
     sessionStorage.removeItem('factory.scope');
@@ -222,8 +223,6 @@ it('lets the owner keep a dirty issue edit on Back, then explicitly leave', asyn
   const old = location.href;
   history.replaceState(null, '', '/information');
   history.pushState(null, '', '/issues?repo=r1');
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-  vi.stubGlobal('confirm', confirm);
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [sampleIssue], nextCursor: null });
@@ -239,9 +238,10 @@ it('lets the owner keep a dirty issue edit on Back, then explicitly leave', asyn
     const title = page.getByRole('dialog').getByLabelText('Title', { exact: true });
     await title.fill('Keep these edits');
     history.back();
-    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    await page.getByRole('button', { name: 'Keep editing' }).click();
     await expect.element(title).toHaveValue('Keep these edits');
     history.back();
+    await page.getByRole('button', { name: 'Discard changes' }).click();
     await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
     await expect.element(title).not.toBeInTheDocument();
     history.forward();
@@ -249,7 +249,7 @@ it('lets the owner keep a dirty issue edit on Back, then explicitly leave', asyn
     await expect.element(title).toHaveValue(sampleIssue.title);
     history.back();
     await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
-    expect(confirm).toHaveBeenCalledTimes(2);
+    await expect.element(page.getByRole('button', { name: 'Keep editing' })).not.toBeInTheDocument();
   } finally {
     history.replaceState(null, '', old);
     sessionStorage.removeItem('factory.scope');
@@ -390,6 +390,51 @@ it('retains a closed overlay when the open snapshot is truncated and live reads 
   mode = 'unavailable'; const before = reads; version++; updateScope();
   await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(before + 10));
   await expect.element(page.getByText('No open issues match')).toBeVisible();
+});
+
+it('sorts issues in place, highlights literal matches and supports keyboard label selection', async () => {
+  const older = { ...sampleIssue, key: '12', title: '[foo] older', createdAt: '2025-11-07T00:00:00Z', run: null };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: sampleIssue, description: { format: 'markdown', content: 'Expanded' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [sampleIssue, older], nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await page.getByLabelText('Sort issues').selectOptions('oldest');
+  expect(target.querySelector('tbody tr')?.textContent).toContain('older');
+  await expect.element(page.getByText('Expanded')).toBeVisible();
+  await page.getByLabelText('Sort issues').selectOptions('title');
+  expect(target.querySelector('tbody tr')?.textContent).toContain('older');
+  await page.getByLabelText('Sort issues').selectOptions('active_run');
+  expect(target.querySelector('tbody tr')?.textContent).toContain(sampleIssue.title);
+  await page.getByLabelText('Search issues').fill('[foo');
+  expect(target.querySelector('mark')?.textContent).toBe('[foo');
+  (document.activeElement as HTMLElement).blur();
+  await userEvent.keyboard('n');
+  const filter = page.getByRole('searchbox', { name: 'Filter Labels (optional)' });
+  await filter.fill('front');
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
+  await filter.click();
+  await userEvent.keyboard('{End}{Backspace>7/}');
+  await expect.element(filter).toHaveValue('');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
+  await userEvent.keyboard('{Backspace}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).not.toBeChecked();
+  await filter.fill('front');
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
+  await userEvent.keyboard('{ArrowUp}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toHaveFocus();
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.element(filter).toHaveFocus();
+  await userEvent.keyboard('{Control>}{Backspace}{/Control}');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
 });
 
 it('selects issue views by keyboard and displays archived rows without run launch', async () => {
@@ -1053,6 +1098,31 @@ it('publishes a frontend work item without requiring Before and after fields in 
   expect(sentPayload).toEqual({
     title: 'Add a settings panel', body: '## Summary\nAdd a panel.', labels: ['ui'],
   });
+});
+
+it('offers the unsaved work item, not the AI prompt, after an interrupted publish without retrying', async () => {
+  const pulse = createShellPulse(() => false);
+  let posts = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issues') && init?.method === 'POST') { posts++; throw new TypeError('Offline'); }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(IssuesPage, { target, context: shellContext({ pulse }) });
+    await page.getByRole('button', { name: 'New work item' }).click();
+    await page.getByLabelText(/Idea or enhancement prompt/).fill('Prompt only');
+    await page.getByLabelText('Title').fill('Improve notes');
+    await page.getByLabelText('Description (Markdown)').fill('Use plain language.');
+    await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+    await expect.element(page.getByText(/Creation was not confirmed/)).toBeVisible();
+    expect(pulse.authRescue?.unsavedText).toBe('Improve notes\n\nUse plain language.');
+    await expect.element(page.getByLabelText('Title')).toHaveValue('Improve notes');
+    expect(posts).toBe(1);
+  } finally { pulse.dispose(); }
 });
 
 it('creates a new GitHub work item inline and surfaces creation errors', async () => {

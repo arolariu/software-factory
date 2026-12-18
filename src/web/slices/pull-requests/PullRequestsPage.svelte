@@ -4,7 +4,9 @@
   import { defineQueue } from '../../shell/context.js';
 
   type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
+  type PullSortKey = 'default' | 'active_run' | 'ready_first' | 'title';
   const usePullQueue = defineQueue<{
+    sort: PullSortKey;
     stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRow['origin']; draftOnly: boolean;
     filtersOpen: boolean; repository: string; runFilter: string; checkFilter: string; prFilter: string; expandedKey: string | null;
   }>();
@@ -12,7 +14,7 @@
 
 <script lang="ts">
   import {
-    formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
+    checkBreakdown, formatCreditsCompact, isMirroredRun, isRunTerminal, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { useShell } from '../../shell/context.js';
@@ -21,12 +23,17 @@
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { icons } from '../../shell/ui/icons.js';
-  import { listKeys } from '../../shell/ui/keys.js';
+  import { listKeys, queueKeys } from '../../shell/ui/keys.js';
+  import { tooltip } from '../../shell/ui/tooltip.svelte.js';
+  import CopyButton from '../../shell/ui/CopyButton.svelte';
+  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
+  import MiddleTruncate from '../../shell/ui/MiddleTruncate.svelte';
+  import HighlightText from '../../shell/ui/HighlightText.svelte';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
   import {
-    loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections,
+    loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
     type Connection, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
@@ -55,10 +62,12 @@
   const origins = PULL_REQUEST_ORIGIN_LABELS;
 
   const { saved, remember } = usePullQueue(() => ({
-    stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey,
+    stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey, sort,
   }));
   let stateFilter = $state<'active' | 'closed'>(saved?.stateFilter ?? 'active');
   let query = $state(saved?.query ?? '');
+  let sort = $state<PullSortKey>(saved?.sort ?? 'default');
+  const attention = $derived(shell.pulse?.otherScopeNeedsYou(shell.scope));
   let originFilter = $state<'all' | PullRow['origin']>(saved?.originFilter ?? 'all');
   let draftOnly = $state(saved?.draftOnly ?? false);
   let filtersOpen = $state(saved?.filtersOpen ?? false);
@@ -70,6 +79,8 @@
   const filtering = $derived(!!(repository || runFilter || checkFilter || prFilter || query || draftOnly || originFilter !== 'all'));
   let syncing = $state(false);
   let syncNote = $state('');
+  let syncFailures = $state('');
+  let syncScopeId = $state<string | null>(null);
   let loadingMore = $state(false);
   let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
@@ -144,7 +155,7 @@
       : pieces.length && pieces.every((p) => p.checks === 'passed') ? 'Passed' : 'Unknown';
     return { ...entry, run, checks, pieces };
   }));
-  const filtered = $derived(linked.filter(({ connection, item, checks, run }) => {
+  const matching = $derived(linked.filter(({ connection, item, checks, run }) => {
     if (repository && connection.id !== repository) return false;
     if (originFilter !== 'all' && item.origin !== originFilter) return false;
     if (draftOnly && !item.draft) return false;
@@ -155,6 +166,14 @@
     if (runFilter === 'pending' && !run?.pendingItems?.length) return false;
     const q = query.trim().toLowerCase();
     return !q || `#${item.key} ${item.title} ${item.sourceBranch} ${item.targetBranch} ${connection.name}`.toLowerCase().includes(q);
+  }));
+  function priority(run: ControlRoomRun | null | undefined) {
+    return !run || isRunTerminal(run.state) ? 0 : run.pendingItems?.length ? 2 : 1;
+  }
+  const filtered = $derived(sort === 'default' ? matching : matching.toSorted((a, b) => {
+    if (sort === 'title') return a.item.title.localeCompare(b.item.title);
+    if (sort === 'ready_first') return Number(a.item.draft) - Number(b.item.draft);
+    return priority(b.run) - priority(a.run);
   }));
   $effect(() => {
     if (loader.data && repository && !scopeParts.checked.some((connection) => connection.id === repository)) repository = '';
@@ -198,13 +217,19 @@
     if (syncing || scopeParts.checked.length === 0) return;
     syncing = true;
     syncNote = '';
+    syncFailures = '';
+    syncScopeId = shell.scope;
     try {
       const targets = scopeParts.checked;
-      syncNote = await trackAction('ui.action.work.repo_sync', {
+      const result = await trackAction('ui.action.work.repo_sync', {
         'ui.component': 'PullRequestsPage',
         count: targets.length,
         ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
-      }, () => syncConnections(targets, loader.signal));
+      }, () => syncConnections(targets, loader.signal, true, {
+        onProgress: (current, total, name) => { syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`; },
+      }));
+      syncNote = result.message;
+      syncFailures = syncDetails(targets, result);
       await loader.load();
     } catch {
       syncNote = 'Sync could not be started. Try again.';
@@ -225,9 +250,9 @@
   }
 </script>
 
-<div class="work-page">
+<div class="work-page" use:queueKeys>
   <div class="query-bar">
-      <h1 title={context}>Pull requests</h1>
+      <h1 {@attach tooltip(context)}>Pull requests</h1>
       {#if loader.data}<span class="muted count-meta" data-numeric>{plural(filtered.length, 'PR', 'PRs')}</span>{/if}
       <div class="seg-toggle" role="group" aria-label="Pull request state">
         <button type="button" aria-pressed={stateFilter === 'active'} onclick={() => switchState('active')}>Active</button>
@@ -249,7 +274,7 @@
         </div>
       {/if}
       {#if !loader.signedOut && scopeParts.checked.length > 0}
-        <button type="button" onclick={() => void syncScope()} disabled={syncing}>
+        <button type="button" data-sync onclick={() => void syncScope()} disabled={syncing}>
           {syncing ? 'Syncing…' : 'Sync'}
         </button>
       {/if}
@@ -279,7 +304,11 @@
     {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
-    {#if syncNote}<p class="sheet notice" role="status">{syncNote}</p>{/if}
+    {#if attention}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
+    {#if syncNote && syncScopeId === shell.scope}
+      <p class="sheet notice" role="status">{syncNote}</p>
+      {#if syncFailures}<details class="notice"><summary>Sync details</summary>{syncFailures}</details>{/if}
+    {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
 
     {#if failedRepos.length > 0}
@@ -310,7 +339,11 @@
       </p>
     {/if}
 
-    <div class="controls-bar" id={`${uid}-filters`} hidden={!filtersOpen && !filtering}>
+    <div class="controls-bar" id={`${uid}-filters`} hidden={!filtersOpen && !filtering && sort === 'default'}>
+      <select aria-label="Sort pull requests" bind:value={sort}>
+        <option value="default">Default order</option><option value="active_run">Needs you / Active run first</option>
+        <option value="ready_first">Ready before Draft</option><option value="title">Title A–Z</option>
+      </select>
       {#if filtersOpen || originFilter === 'other' || originFilter === 'unknown'}
         <select aria-label="Origin" bind:value={originFilter}>
           <option value="all">Any origin</option>
@@ -365,9 +398,9 @@
                 <th scope="col" class="state">State</th>
                 <th scope="col" class="run">Run</th>
                 <th scope="col" class="pieces">Pieces</th>
-                <th scope="col" class="checks" aria-label="Recorded checks" title="Recorded piece checks, not live PR checks">Checks</th>
+                <th scope="col" class="checks" aria-label="Recorded checks" {@attach tooltip('Recorded piece checks, not live PR checks')}>Checks</th>
                 <th scope="col" class="credits">Credits</th>
-                <th scope="col" class="age" title="Last run update">Run age</th>
+                <th scope="col" class="age" {@attach tooltip('Last run update')}>Run age</th>
               </tr>
             </thead>
             <tbody use:listKeys>
@@ -381,20 +414,20 @@
                   : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Refresh to try again'}
                 {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
                 <tr class:open-row={isOpen}>
-                  <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" title="Review PR">{`#${pull.key}`}</a></td>
+                  <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" {@attach tooltip('Review PR')}><HighlightText text={`#${pull.key}`} {query} /></a></td>
                   <td class="title-cell">
                     <button type="button" class="row-toggle" data-row-primary aria-expanded={isOpen}
                       aria-controls={isOpen ? `${uid}-pr-${key}` : undefined} onclick={() => togglePull(entry)}>
                       <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
-                      {pull.title}
+                      <HighlightText text={pull.title} {query} />
                     </button>
                   </td>
-                  {#if shell.scope === null}<td class="muted repo-cell">{entry.connection.name}</td>{/if}
+                  {#if shell.scope === null}<td class="muted repo-cell"><HighlightText text={entry.connection.name} {query} /></td>{/if}
                   <td class="muted">{origins[pull.origin]}</td>
                   <td><StatusChip status={prChip(pull)} /></td>
                   <td>
                     {#if run}
-                      <a use:remember={key} href={`/runs/${encodeURIComponent(run.runId)}`} aria-label={runLabel} title="Open Software Factory run">
+                      <a use:remember={key} href={`/runs/${encodeURIComponent(run.runId)}`} aria-label={runLabel} {@attach tooltip('Open Software Factory run')}>
                         <StatusChip status={run.pendingItems?.[0] ? { family: pendingFamily(run.pendingItems[0].kind), label: run.pendingItems[0].label } : runStatus(run.state)} />
                       </a>
                       {#if isMirroredRun(run.ownership, run.state)}
@@ -406,8 +439,10 @@
                     {/if}
                   </td>
                   <td data-label="Pieces">{pieces.length ? `${pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length}/${pieces.length}` : '—'}</td>
-                  <td data-label="Checks" class:failed={checks === 'Failed'} title="Recorded piece checks">{local ? 'No hosted checks' : run ? checks : '—'}</td>
-                  <td data-label="Credits" title={run?.usage?.measured === null ? 'Not yet measured' : undefined}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Expose recorded checks on keyboard focus.) -->
+                  <td data-label="Checks" class:failed={checks === 'Failed'} tabindex={run ? 0 : undefined}
+                    {@attach tooltip(() => run ? checkBreakdown(run) : null)}>{local ? 'No hosted checks' : run ? checks : '—'}</td>
+                  <td data-label="Credits" {@attach tooltip(run?.usage?.measured === null ? 'Not yet measured' : undefined)}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
                   <td data-label="Run age" class="muted">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
                 </tr>
                 {#if isOpen}
@@ -416,13 +451,18 @@
                       <div class="detail-panel roomy" id={`${uid}-pr-${key}`}>
                         <div class="detail-meta">
                           <span><strong>Author:</strong>{` ${pull.author?.displayName ?? 'Unknown'}`}</span>
-                          <span><strong>Branch:</strong> <span class="mono">{`${pull.sourceBranch} → ${pull.targetBranch}`}</span></span>
+                          <span><strong>Branch:</strong> <span class="mono">{#if query.trim()}
+                            <HighlightText text={`${pull.sourceBranch} → ${pull.targetBranch}`} {query} />
+                          {:else}<MiddleTruncate text={`${pull.sourceBranch} → ${pull.targetBranch}`} maxChars={70} />{/if}</span></span>
                           {#if pull.session?.kind === 'github_cloud'}
                             <a href={pull.session.url} target="_blank" rel="noreferrer">Open Copilot session</a>
                           {/if}
                         </div>
                         <div class="detail-meta">
                           <a class="control-link" href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer">{local ? 'Review local PR' : 'Review PR'}</a>
+                          <CopyButton quiet text={pull.sourceBranch} label="Copy branch" />
+                          <CopyButton quiet text={`#${pull.key}`} label="Copy reference" />
+                          <CopyButton quiet text={pull.url} label="Copy PR link" />
                           {#if run}
                             <a class="primary" use:remember={`detail:${key}`} href={`/runs/${encodeURIComponent(run.runId)}`}>Open run</a>
                             <span>Recorded piece checks: {checks}</span>

@@ -458,8 +458,13 @@ it('warns above 25 tools and reloads after a conflicting save', async () => {
   });
   mountSetup();
   await expect.element(roleGroup('Planner').getByText('25 tools', { exact: true })).toBeVisible();
+  await expect.element(roleGroup('Planner').getByRole('meter')).toHaveAttribute('aria-valuetext', '25 / 25 tools');
+  await expect.element(serverGroup('Planner', 'bulk').getByText(/Unavailable: SANDBOX_UNAVAILABLE/)).toBeVisible();
+  expect(roleGroup('Planner').element().textContent).toContain('/loadout/plugin');
+  expect(roleGroup('Planner').element().textContent).toContain('/loadout/skills');
   expect(region().element().textContent).not.toContain(warning);
   await toolChoice('Planner', 'bulk', 'bulk_24').click();
+  await expect.element(roleGroup('Planner').getByRole('meter')).toHaveAttribute('aria-valuetext', '26 / 25 tools');
   await expect.element(roleGroup('Planner').getByText('26 tools', { exact: true })).toBeVisible();
   await expect.element(roleGroup('Planner').getByText(warning)).toBeVisible();
   await selectRole('Implementer');
@@ -798,7 +803,7 @@ it('explains a refused save with a sentence for each field', async () => {
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   const alert = region().getByRole('alert');
   const failedSave = async (attempt: number, text: string) => {
-    await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent).toContain(text));
+    await vi.waitFor(() => expect([...root.querySelectorAll('.toast[role="alert"]')].at(-1)?.textContent).toContain(text));
     expect(root.querySelector('.toast[role="status"]')).toBeNull();
     expect(recordLog).toHaveBeenCalledTimes(attempt);
     expect(recordLog).toHaveBeenLastCalledWith(expect.objectContaining({

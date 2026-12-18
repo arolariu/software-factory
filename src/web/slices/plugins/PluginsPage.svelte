@@ -27,6 +27,8 @@
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { fileDrop } from '../../shell/ui/file-drop.js';
+  import { MAX_PLUGIN_ARCHIVE_BYTES } from '../../../shared/slices/plugins/constants.js';
   import {
     acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
     createPlugin, deletePlugin, deletePluginServerSecret, exportPluginUrl, formatByteCount, getPluginDetail,
@@ -328,10 +330,13 @@
     if ('isUpdate' in result) uploadPreview = result;
   }
 
-  function onPickZip(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
+  function onPickZip(file: File) {
+    uploadPreview = null;
+    uploadZipBase64 = '';
+    if (file.size > MAX_PLUGIN_ARCHIVE_BYTES) {
+      alertNotice = 'Choose a .zip archive no larger than 10 MiB.';
+      return;
+    }
     const inferred = file.name.replace(/\.zip$/i, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
     if (!uploadName && !uploadTargetId) uploadName = inferred;
     void perform(async () => {
@@ -435,10 +440,16 @@
           </select>
         </label>
       </div>
-      <div class="dropzone">
+      <div class="dropzone" {@attach fileDrop({ extension: '.zip', disabled: busy, onFile: onPickZip,
+        onReject: (message) => { alertNotice = message; uploadPreview = null; uploadZipBase64 = ''; } })}>
+        <span class="muted">Drop an archive here or</span>
         <label class="control-link upload-btn">
           Choose .zip file…
-          <input type="file" accept=".zip,application/zip" disabled={busy} onchange={(e) => onPickZip(e.currentTarget)} />
+          <input type="file" accept=".zip,application/zip" disabled={busy} onchange={({ currentTarget }) => {
+            const file = currentTarget.files?.[0];
+            currentTarget.value = '';
+            if (file) onPickZip(file);
+          }} />
         </label>
         {#if uploadZipBase64}
           <button type="button" disabled={busy} onclick={() => void perform(() => previewZip(uploadZipBase64, uploadName, uploadTargetId))}>Re-preview</button>
@@ -573,7 +584,7 @@
         {/if}
       </section>
       {#if width >= 760}
-        <PaneDivider label="Plugin register width" axis="x" min={198} max={Math.min(420, width - 548)}
+        <PaneDivider storageKey="plugins.list" label="Plugin register width" axis="x" min={198} max={Math.min(420, width - 548)}
           initial={244} value={listWidth} onResize={(n) => { listWidth = n; }} />
       {/if}
     {/if}

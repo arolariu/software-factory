@@ -2,10 +2,17 @@ import { expect, it } from 'vitest';
 import type { RunDetail } from './control-room-client.js';
 import {
   activePieceProgress, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
-  revisionDiff, revisionsOf, roleCostBreakdown, sortSessionsForRun, type Piece, type Revision,
+  revisionDiff, revisionsOf, roleCostBreakdown, runDestination, runTabUrl, sortSessionsForRun, type Piece, type Revision,
 } from './model.js';
 
 const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
+
+it('replaces a legacy tab destination without changing scope or keeping the previous evidence anchor', () => {
+  const url = new URL('https://example.com/runs/a?repo=r&tab=activity#piece-2');
+  expect(runDestination(url)).toBe('pieces');
+  expect(runTabUrl(url, 'files')).toBe('/runs/a?repo=r#files');
+  expect(runTabUrl(url, 'overview')).toBe('/runs/a?repo=r');
+});
 
 const basePiece = (patch: Partial<Piece> = {}): Piece => ({
   id: 'p1', ordinal: 1, title: 'Piece 1', state: 'pending', blocker: null, dependsOn: [],

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import DialogShell from '../../../shell/feedback/DialogShell.svelte';
+  import GlossaryTerm from '../../../shell/ui/GlossaryTerm.svelte';
   import type { CopilotAccountsDto } from '../../../../shared/slices/identity/schemas.js';
   import type { RunDetailDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../../shared/slices/runs/schemas.js';
   import { PortalReadError, problemCode } from '../../../shell/http/client.js';
@@ -18,7 +21,6 @@
   } = $props();
 
   const fieldId = $props.id();
-  let dialog: HTMLDialogElement;
   let accountSelect = $state<HTMLSelectElement>();
   let preview = $state<TakeoverPreview | null>(null);
   let accounts = $state<CopilotAccount[]>([]);
@@ -29,7 +31,6 @@
   let submitting = $state(false);
   let loadError = $state('');
   let submitError = $state('');
-  let previousFocus: HTMLElement | null = null;
   let loadSerial = 0;
   let pendingAttempt: {
     requestId: string;
@@ -68,18 +69,10 @@
   }
 
   $effect(() => {
-    if (open) {
-      if (!dialog.open) {
-        previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        dialog.showModal();
-        void load();
-      }
-      if (!loading && !loadError && connectedAccounts.length > 0) accountSelect?.focus();
-    } else if (dialog.open) {
-      dialog.close();
-      if (previousFocus?.isConnected) previousFocus.focus();
-      previousFocus = null;
-    }
+    if (open) untrack(() => void load());
+  });
+  $effect(() => {
+    if (open && !loading && !loadError && connectedAccounts.length > 0) accountSelect?.focus();
   });
 
   async function load() {
@@ -174,19 +167,16 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={`${fieldId}-heading`}
-  oncancel={(event) => { event.preventDefault(); close(); }}
-  onclick={(event) => { if (event.target === dialog) close(); }}>
-  <div class="head">
-    <h2 id={`${fieldId}-heading`}>{preview?.local ? 'Recover or retire a local run' : 'Take over run on this device'}</h2>
-    <p class="muted">Review ownership, provenance, models, and saved instructions before claiming this run.</p>
-  </div>
+<DialogShell {open} title={preview?.local ? 'Recover or retire a local run' : 'Take over run on this device'}
+  width="620px" busy={submitting} closeLabel={null} onClose={close}
+  subtitle="Review ownership, provenance, models, and saved instructions before claiming this run.">
   <div class="body">
     {#if loading}
       <p class="muted" role="status">Loading takeover preview…</p>
     {:else if loadError}
       <p class="notice warn" role="alert">{loadError}</p>
     {:else if preview}
+      <GlossaryTerm term="ownership_epoch" />
       {#if preview.local}
         {@const local = preview.local}
         <div class="banner info">
@@ -302,7 +292,7 @@
       {/if}
     {/if}
   </div>
-  <div class="actions">
+  {#snippet footer()}
     <button type="button" onclick={close} disabled={submitting}>Cancel</button>
     {#if preview?.local}
       <button type="button" class="danger-action" disabled={submitting || !previousStopped}
@@ -316,19 +306,15 @@
     >
       {submitting ? 'Taking over…' : preview?.local ? 'Recover run' : 'Take over run'}
     </button>
-  </div>
-</dialog>
+  {/snippet}
+</DialogShell>
 
 <style>
-  dialog { inline-size: min(620px, calc(100vw - 16px)); max-block-size: calc(100vh - 24px); padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 20%, transparent); }
-  dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
-  .head { display: grid; gap: var(--space-1); padding: var(--space-4) var(--space-5); border-block-end: 1px solid var(--line); }
-  h2, h3, p { margin: 0; }
-  h2 { font-size: var(--text-section); }
+  h3, p { margin: 0; }
   h3 { font-size: var(--text-label); font-weight: 600; }
   .body { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-5); overflow-y: auto; max-block-size: calc(100vh - 180px); }
-  .banner { padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid var(--line); font-size: var(--text-meta); }
-  .banner.warn { background: color-mix(in srgb, var(--warning, #b45309) 12%, var(--surface)); border-color: color-mix(in srgb, var(--warning, #b45309) 40%, var(--line)); }
+  .banner { padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid var(--line); font-size: var(--text-label); }
+  .banner.warn { background: var(--slate-fill); border-color: var(--slate-mark); }
   .banner.danger { background: color-mix(in srgb, var(--danger, #b91c1c) 12%, var(--surface)); border-color: color-mix(in srgb, var(--danger, #b91c1c) 45%, var(--line)); }
   .banner.info { background: var(--surface-subtle, var(--surface)); }
   .summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-4); margin: 0; }
@@ -342,5 +328,4 @@
   .checkbox-row { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-meta); color: var(--ink); font-weight: 500; cursor: pointer; }
   .field { display: grid; gap: var(--space-1); }
   .field label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
-  .actions { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-4); border-block-start: 1px solid var(--line); }
 </style>

@@ -2,6 +2,7 @@
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
   import { icons } from '../../../shell/ui/icons.js';
+  import HighlightText from '../../../shell/ui/HighlightText.svelte';
   import { listKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -15,6 +16,7 @@
     AutomaticSyncFailureEntry,
     DuplicateRunCollision,
     IssueStateFilter,
+    IssueSortKey,
     PendingRunStart,
     ScopedIssue,
   } from '../types.js';
@@ -27,6 +29,7 @@
     rows,
     filtered,
     query = $bindable(),
+    sort = $bindable(),
     factoryOnly = $bindable(),
     hasRunOnly = $bindable(),
     unassignedOnly = $bindable(),
@@ -65,6 +68,7 @@
     rows: readonly ScopedIssue[];
     filtered: readonly ScopedIssue[];
     query: string;
+    sort: IssueSortKey;
     factoryOnly: boolean;
     hasRunOnly: boolean;
     unassignedOnly: boolean;
@@ -156,6 +160,10 @@
 <div class="sheet controls-bar">
   <label class="sr-only" for={`${uid}-search`}>Search issues</label>
   <input id={`${uid}-search`} class="search-input" type="search" bind:value={query} placeholder="Filter by #number, title, author, or repository…" />
+  <select aria-label="Sort issues" bind:value={sort}>
+    <option value="newest">Newest</option><option value="oldest">Oldest</option>
+    <option value="active_run">Active run first</option><option value="title">Title A–Z</option>
+  </select>
   <div class="facets" role="group" aria-label="Issue filters">
     <button type="button" class="facet" aria-pressed={factoryOnly} onclick={() => { factoryOnly = !factoryOnly; }}>
       Created in Factory <span data-numeric>{rows.filter((r) => r.item.createdInFactory === true).length}</span>
@@ -196,12 +204,12 @@
             {@const rowKey = issueRowId(entry.connection.id, issue.key)}
             {@const isOpen = expandedKey === rowKey}
             <tr class:open-row={isOpen}>
-              <td class="mono">{`#${issue.key}`}</td>
+              <td class="mono"><HighlightText text={`#${issue.key}`} {query} /></td>
               <td class="title-cell">
                 <button type="button" data-row-primary class="row-toggle" aria-expanded={isOpen}
                   aria-controls={isOpen ? `${uid}-detail-${rowKey}` : undefined} onclick={() => onToggleIssue(entry)}>
                   <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
-                  {issue.title}
+                  <HighlightText text={issue.title} {query} />
                 </button>
                 {#if issue.createdInFactory}
                   <span class="factory-badge">Created in Factory</span>
@@ -211,7 +219,7 @@
                 {/if}
               </td>
               {#if scope === null}
-                <td class="muted repo-cell">{entry.connection.name}</td>
+                <td class="muted repo-cell"><HighlightText text={entry.connection.name} {query} /></td>
               {/if}
               <td>
                 {#if issue.run}

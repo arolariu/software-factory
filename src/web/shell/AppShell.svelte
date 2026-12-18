@@ -9,18 +9,17 @@
   import type { SkillPage } from '../../shared/slices/skills/schemas.js';
   import ActiveSessionsPage from '../slices/tasks/ActiveSessionsPage.svelte';
   import OverviewPage from '../slices/overview/OverviewPage.svelte';
-  import { formatCreditsCompact, type RunsOverview } from '../slices/runs/control-room-client.js';
+  import { formatCreditsCompact, isRunTerminal } from '../slices/runs/control-room-client.js';
   import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
-    RUNNERS_POLL_MS,
     SCOPE_STORAGE_KEY,
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
   import { createDrafts, provideShell } from './context.js';
-  import { ToastController, type ActiveToast } from './feedback/toast.js';
-  import Toast from './feedback/Toast.svelte';
+  import { createConfirmController } from './feedback/confirm.svelte.js';
+  import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
   import { createToastQueue } from './feedback/toasts.svelte.js';
   import { accessProblem, readCopilotCatalog, readOwner, readPortal, requestVersion } from './http/client.js';
@@ -34,23 +33,32 @@
   import TopBar from './layout/TopBar.svelte';
   import { requestAccessCheck, startAccessChecks } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
-  import { createNavigation } from './routing/navigation.svelte.js';
+  import { createNavigation, restoreScroll } from './routing/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, type Connection } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
-  import { createKeyReader, shortcutLabel } from './ui/keys.js';
-  import { shortcuts } from './ui/preferences.svelte.js';
-  import { formatAiCreditsUsdEstimate } from './ui/units.js';
+  import TooltipHost from './ui/TooltipHost.svelte';
+  import { createShellPulse } from './shell-pulse.svelte.js';
+  import ShellActivity from './layout/ShellActivity.svelte';
+  import ShellBanners from './layout/ShellBanners.svelte';
+  import ErrorBoundary from './ui/ErrorBoundary.svelte';
+  import { createKeyReader, goTargets, paletteShortcutLabel, shortcutLabel } from './ui/keys.js';
+  import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
-  const navigation = createNavigation();
+  const confirmation = createConfirmController();
+  const navigation = createNavigation((reasons) => confirmation.ask({
+    title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
+    detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
+  }), () => drafts.queues);
   const toasts = createToastQueue();
+  const pulse = createShellPulse(isRunTerminal);
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
-  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${navigation.visit}:${workspaceVersion}`);
+  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${navigation.visit}:${workspaceVersion}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
@@ -71,8 +79,13 @@
   });
   let build = $state<BuildDto | null>(null);
   let me = $state<MeDto | null>(null);
+  let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
   function retireDrafts() {
+    deviceLabel = '';
+    pulse.clearSession();
+    toasts.dispose();
+    confirmation.resolve(false);
     drafts.retire();
     drafts = createDrafts(() => !!me);
     workspaceVersion++;
@@ -82,6 +95,8 @@
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
     if (!lost?.length) return;
+    pulse.recordOverview({});
+    pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
         route.page === 'run-detail' || route.page === 'jobs' ||
@@ -92,11 +107,8 @@
   let copilot = $state<CopilotAccountsDto | null>(null);
   let credits = $state<CopilotCredits | null>(null);
   let creditsLoading = $state(false);
-  let runsSummary = $state<RunsOverview['summary'] | null>(null);
-  let runsUnchecked = $state(0);
+  const runsSummary = $derived(pulse.summary);
   let catalogs = $state<Partial<Record<RailId, RailBadge>>>({});
-  let runnersOnline = $state<number | null>(null);
-  let creditsTooltipDismissed = $state(false);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
@@ -119,9 +131,9 @@
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
-  let toast = $state<ActiveToast | null>(null);
-  const toastController = new ToastController((next) => { toast = next; });
-  const commands = $derived(buildCommands({ hrefs, connections, scope }));
+  const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
+    nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed }));
+  const toggleRail = () => preferences.setRailCollapsed(!preferences.railCollapsed);
   const summary = $derived.by(() => {
     if (connections === null) return null;
     const repos = connections.length === 1 ? '1 repository' : `${connections.length} repositories`;
@@ -133,31 +145,16 @@
     const next = { ...catalogs };
     if (runsSummary && runsSummary.needsYouRuns > 0) {
       next.runs = {
-        text: `${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
+        text: `${pulse.unchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
         label: 'needing you',
         tone: runsSummary.needsYouHasDecision ? 'decision' : 'action',
       };
     } else if (runsSummary && runsSummary.runsInFlight > 0) {
       next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
     }
-    if (runnersOnline !== null && runnersOnline > 0) next.runners = { text: String(runnersOnline), tone: 'muted' };
+    if (pulse.runnersOnline) next.runners = { text: String(pulse.runnersOnline), tone: 'muted' };
     return next;
   });
-  const weeklyCreditsLabel = $derived.by(() => {
-    if (!runsSummary) return null;
-    const { measured, unmeasuredSessions } = runsSummary.credits;
-    if (measured === null && unmeasuredSessions === 0) return null;
-    return `${formatCreditsCompact(runsSummary.credits)} AI credits this week`;
-  });
-  const weeklyCreditsEstimate = $derived.by(() => {
-    const estimate = formatAiCreditsUsdEstimate(runsSummary?.credits.measured);
-    if (estimate === null) return null;
-    return `Estimated ≈ ${estimate} USD (1 AI credit = ${formatAiCreditsUsdEstimate(1)})`;
-  });
-  function dismissCreditsTooltip(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
-    creditsTooltipDismissed = true;
-  }
   const readKey = createKeyReader(() => shortcuts.mode);
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
@@ -168,59 +165,12 @@
   const shellController = new AbortController();
   let sessionController = new AbortController();
   let stopAccessChecks: (() => void) | null = null;
-  let runnersTimer: ReturnType<typeof setInterval> | null = null;
   const creditLoads = requestVersion();
 
-  function stopRunnersPoll() {
-    if (runnersTimer !== null) {
-      clearInterval(runnersTimer);
-      runnersTimer = null;
-    }
-  }
-
-  function startRunnersPoll() {
-    if (runnersTimer !== null || shellController.signal.aborted) return;
-    runnersTimer = setInterval(() => {
-      if (!document.hidden) loadRunnersCount();
-    }, RUNNERS_POLL_MS);
-  }
-
-  function loadRunnersCount() {
-    const { signal } = sessionController;
-    tracedFetch('/api/runners', { signal })
-      .then(async (response) => {
-        if (signal.aborted) return;
-        if (response.status === 401) {
-          runnersOnline = null;
-          stopRunnersPoll();
-          return;
-        }
-        if (!response.ok) return;
-        const body = await response.json() as { runners?: { online?: boolean }[] };
-        if (!signal.aborted && Array.isArray(body?.runners)) {
-          runnersOnline = body.runners.filter((runner) => runner.online === true).length;
-        }
-      })
-      .catch(() => {});
-  }
-
-  function loadRunsSummary() {
-    const { signal } = sessionController;
-    tracedFetch('/api/runs?range=7d', { signal })
-      .then(async (response) => {
-        if (!response.ok || signal.aborted) return;
-        const body = await response.json() as Partial<RunsOverview>;
-        if (!signal.aborted && body.summary) {
-          runsSummary = body.summary;
-          runsUnchecked = Array.isArray(body.unchecked) ? body.unchecked.length : 0;
-        }
-      })
-      .catch(() => {});
-  }
-
   function loadShellSummary() {
-    if (connections && connections.length > 0) loadRunsSummary();
-    loadRunnersCount();
+    if (connections?.length) void pulse.loadSummary(sessionController.signal);
+    else pulse.recordOverview({});
+    void pulse.loadRunners(sessionController.signal);
   }
 
   async function loadCredits(accounts: CopilotAccountsDto) {
@@ -277,7 +227,7 @@
       if (me && me.user.id !== owner?.user.id) retireDrafts();
       me = owner;
     }, () => {
-      if (!signal.aborted) toastController.show({ kind: 'error', message: 'Could not refresh your account. Try again.' });
+      if (!signal.aborted) toasts.push({ tone: 'error', message: 'Could not refresh your account. Try again.' });
     });
     tracedFetch('/api/copilot/accounts', { signal })
       .then(async (response) => {
@@ -304,10 +254,7 @@
           if (!signal.aborted && response.status === 401) {
             if (connections) retireDrafts();
             connections = null;
-            runsSummary = null;
-            runsUnchecked = 0;
-            runnersOnline = null;
-            stopRunnersPoll();
+            pulse.clearSession();
             stopAccessChecks?.();
             stopAccessChecks = null;
           }
@@ -317,12 +264,10 @@
         if (!Array.isArray(items) || signal.aborted) return;
         retireLostConnections(items);
         connections = items;
-        startRunnersPoll();
+        pulse.startRunners(signal);
+        loadShellSummary();
         if (items.length > 0) {
-          loadShellSummary();
           for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
-        } else {
-          loadRunnersCount();
         }
         stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
       })
@@ -330,6 +275,8 @@
   }
 
   provideShell({
+    pulse,
+    reportDeviceLabel(label) { deviceLabel = label; },
     get drafts() { return drafts; },
     guardLeave: navigation.guardLeave,
     locationChanged: navigation.sync,
@@ -339,7 +286,9 @@
     get accessVersion() { return accessVersion; },
     checkAccess,
     reportFreshness(next) { freshness = next; },
-    notifyToast(notification) { toastController.show(notification); },
+    notifyToast({ kind, message }) { toasts.push({ tone: kind, message }); },
+    pushToast: toasts.push,
+    confirm: confirmation.ask,
     showToast: toasts.show,
     navigate: navigation.go,
     refreshSummary: loadShellSummary,
@@ -371,7 +320,7 @@
         stopAccessChecks?.();
         stopAccessChecks = null;
       }
-      if (connectionId !== null) toastController.show({ kind: 'error', message: 'Could not check repository access. Try again.' });
+      if (connectionId !== null) toasts.push({ tone: 'error', message: 'Could not check repository access. Try again.' });
     } finally {
       if (!signal.aborted && connectionId !== null) {
         const next = new Set(checking);
@@ -388,7 +337,7 @@
   }
 
   async function signOut(component: 'AppShell' | 'Management' = 'AppShell') {
-    if (!navigation.confirmLeave()) return;
+    if (!await navigation.confirmLeave()) return;
     signOutError = false;
     try {
       await trackAction('ui.action.auth.logout', { 'ui.component': component }, async (ctx) => {
@@ -407,12 +356,8 @@
       creditLoads.next();
       credits = null;
       creditsLoading = false;
-      runsSummary = null;
-      runsUnchecked = 0;
       sessionController.abort();
       catalogs = {};
-      runnersOnline = null;
-      stopRunnersPoll();
       stopAccessChecks?.();
       stopAccessChecks = null;
       navigation.go('/settings', { remount: false });
@@ -422,8 +367,6 @@
   }
 
   function openNeedsYou() {
-    unknownRepository = false;
-    remember(null);
     navigation.go('/runs?needs=1', { state: { scope: null } });
   }
 
@@ -433,9 +376,10 @@
     else sessionStorage.setItem(SCOPE_STORAGE_KEY, repoId);
   }
 
-  function applyScope(repoId: string | null) {
+  async function applyScope(repoId: string | null) {
     const { view, scoped } = route;
-    if (scoped && repoId !== scope && !navigation.confirmLeave()) return;
+    const allowed = (!scoped && !view) || repoId === scope || navigation.confirmLeave();
+    if (allowed !== true && !await allowed) return;
     unknownRepository = false;
     remember(repoId);
     const entry = { scope: repoId };
@@ -443,7 +387,7 @@
     const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
     if (view && target) {
       const same = target.id === route.connectionId;
-      navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: !same, state: entry });
+      navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: false, state: entry });
     } else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
     // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
     else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
@@ -477,10 +421,12 @@
       case 'scope': applyScope(command.action.repoId); break;
       case 'check-access': return performCheckAccess(command.action.connectionId);
       case 'shortcuts': shortcutsOpen = true; break;
+      case 'toggle-rail': toggleRail(); break;
     }
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || confirmation.active) return;
     const intent = readKey(event);
     if (!intent) return;
     event.preventDefault();
@@ -524,24 +470,46 @@
     }
   });
 
+  let loadingView = $state(false), viewFailed = $state(false), retryView = $state(0);
+  function loadView() {
+    if (route.page === 'runs' && !RunsPage) return import('../slices/runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
+    if (route.page === 'run-detail' && !RunDetailPage) return import('../slices/runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
+    if (route.page === 'issues' && !IssuesPage) return import('../slices/issues/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
+    if (route.page === 'pull-requests' && !PullRequestsPage) return import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
+    if (route.page === 'insights' && !InsightsPage) return import('../slices/insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
+    if (route.page === 'information' && !InformationPage) return import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
+    if (route.page === 'jobs' && !JobsPage) return import('../slices/jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
+    if (route.page === 'plugins' && !PluginsPage) return import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
+    if (route.page === 'settings' && !SettingsPage) return import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
+    if (route.page === 'agents' && !AgentsPage) return import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
+    if (route.page === 'skills' && !SkillsPage) return import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
+    if (route.page === 'mcp-servers' && !McpServersPage) return import('../slices/mcp-servers/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
+    if (route.page === 'runners' && !RunnersPage) return import('../slices/runners/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
+    return undefined;
+  }
   $effect(() => {
-    if (route.page === 'runs' && !RunsPage) void import('../slices/runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
-    if (route.page === 'run-detail' && !RunDetailPage) void import('../slices/runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
-    if (route.page === 'issues' && !IssuesPage) void import('../slices/issues/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
-    if (route.page === 'pull-requests' && !PullRequestsPage) void import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
-    if (route.page === 'insights' && !InsightsPage) void import('../slices/insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
-    if (route.page === 'information' && !InformationPage) void import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
-    if (route.page === 'jobs' && !JobsPage) void import('../slices/jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
-    if (route.page === 'plugins' && !PluginsPage) void import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
-    if (route.page === 'settings' && !SettingsPage) void import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
-    if (route.page === 'agents' && !AgentsPage) void import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
-    if (route.page === 'skills' && !SkillsPage) void import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
-    if (route.page === 'mcp-servers' && !McpServersPage) void import('../slices/mcp-servers/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
-    if (route.page === 'runners' && !RunnersPage) void import('../slices/runners/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
+    void retryView;
+    loadingView = viewFailed = false;
+    const pending = loadView();
+    if (!pending) return;
+    let current = true;
+    const delay = setTimeout(() => { loadingView = true; }, 150);
+    void pending.catch(() => {
+      clearTimeout(delay);
+      if (current) { loadingView = false; viewFailed = true; }
+    });
+    return () => { clearTimeout(delay); current = false; };
   });
 
   $effect(() => {
-    document.title = `${route.title} · Software Factory`;
+    const count = pulse.backgroundAttention;
+    document.title = `${count ? `(${pulse.unchecked ? '≥' : ''}${count}) ` : ''}${route.title} · Software Factory`;
+    if (!count) return;
+    const icon = document.createElement('link');
+    icon.rel = 'icon';
+    icon.href = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#413a9d" d="M2 9 16 1l14 8-14 8zM2 12l6 3.5V28l-6-3.5zM10 17l6 3.5V31l-6-3.5zM18 19l12-7v6l-12 7z"/><circle cx="25" cy="24" r="7" fill="#c27a1a"/></svg>')}`;
+    document.head.append(icon);
+    return () => icon.remove();
   });
 
   // A navigation closes the narrow-window rail; recording the scope on the current entry isn't one.
@@ -556,14 +524,17 @@
   });
 
   $effect(() => {
+    let stop: (() => void) | undefined;
     if (shownKey !== undefined && shownKey !== pageKey) {
-      scrollTo(0, 0);
+      pulse.dismissAuthRescue();
+      stop = restoreScroll(main, navigation.scrollTarget ?? 0);
       main.focus({ preventScroll: true });
       scopeOpen = false;
       unknownRepository = false;
       signOutError = false;
     }
     shownKey = pageKey;
+    return stop;
   });
 
   // After the effect above, so a remounting link to an unknown repository still says so.
@@ -580,23 +551,33 @@
   });
 
   onMount(() => {
+    // A pending G chord wins over row shortcuts; editor chords still run before the palette.
+    window.addEventListener('keydown', (event) => {
+      if (!event.ctrlKey && !event.metaKey && readKey.awaitingTarget() && goTargets[event.code]) onWindowKeydown(event);
+    }, { capture: true, signal: shellController.signal });
     const wide = matchMedia(WIDE_SHELL_MEDIA_QUERY);
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
     tracedFetch('/api/build', { signal: shellController.signal })
-      .then(async (response) => { if (response.ok && !shellController.signal.aborted) build = await response.json(); })
-      .catch(() => {});
+      .then(async (response) => {
+        if (!response.ok) return;
+        const loaded: BuildDto = await response.json();
+        if (shellController.signal.aborted) return;
+        build = loaded;
+        pulse.recordInitialBuild(loaded.revision);
+      })
+      .catch(() => { if (!shellController.signal.aborted) void pulse.checkHealth(); });
     loadSession();
     const summaryTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && connections && connections.length > 0) loadRunsSummary();
+      if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal);
     }, SUMMARY_POLL_MS);
     return () => {
       clearInterval(summaryTimer);
-      stopRunnersPoll();
+      pulse.dispose();
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;
-      toastController.dispose();
+      confirmation.dispose();
       sessionController.abort();
       shellController.abort();
       navigation.dispose();
@@ -609,49 +590,38 @@
   onhashchange={() => { if (route.page === 'settings' && settingsSection(location.hash) === 'shortcuts') shortcutsOpen = true; }} />
 <svelte:document onclick={intercept} onfocusin={followFocus} />
 
-<div class="shell">
+<div class="shell" class:collapsed={preferences.railCollapsed} data-density={preferences.listDensity}>
   <a class="skip" href="#workspace">Skip to workspace</a>
   <Rail {route} {hrefs} {build} {summary} {badges} {credits} {creditsLoading} open={railOpen} onClose={closeRail}
+    collapsed={preferences.railCollapsed} onToggleCollapse={toggleRail}
     onShortcuts={() => { if (railOpen) closeRail(); shortcutsOpen = true; }} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
-      <ScopePicker {connections} {scope} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
+      <ScopePicker {connections} {scope} repoCounts={pulse.repoCounts} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
         shortcut={shortcutLabel('R', shortcuts.mode)} />
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-label="Go to a page or repository" aria-keyshortcuts="Control+K Meta+K"
         onclick={() => { paletteOpen = true; }}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
         <span class="search-label">Go to a page or repository…</span>
-        <kbd>Ctrl K</kbd>
+        <kbd>{paletteShortcutLabel()}</kbd>
       </button>
     {/snippet}
     {#snippet end()}
       <Freshness {freshness} />
-      {#if runsSummary && runsSummary.needsYouRuns > 0}
-        <button type="button" class="needs-pill" data-decision={runsSummary.needsYouHasDecision ? 'true' : 'false'}
-          data-numeric onclick={openNeedsYou}>
-          {`${runsUnchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns} ${runsSummary.needsYouRuns === 1 ? 'needs you' : 'need you'}`}
-        </button>
+      {#if runsSummary}
+        <ShellActivity summary={runsSummary} unchecked={pulse.unchecked} insights={hrefs.insights}
+          creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits this week`} onAttention={openNeedsYou} />
       {/if}
-      {#if weeklyCreditsLabel}
-        <span class="credits-wrap" data-dismissed={creditsTooltipDismissed}>
-          <a class="credits-pill" href={hrefs.insights} data-numeric
-            onmouseenter={() => { creditsTooltipDismissed = false; }}
-            onfocus={() => { creditsTooltipDismissed = false; }} onkeydown={dismissCreditsTooltip}
-            aria-describedby={weeklyCreditsEstimate ? 'weekly-credits-estimate' : undefined}>{weeklyCreditsLabel}</a>
-          {#if weeklyCreditsEstimate}
-            <span class="credits-tooltip" id="weekly-credits-estimate" role="tooltip">{weeklyCreditsEstimate}</span>
-          {/if}
-        </span>
-      {/if}
-      <AccountMenu {me} {copilot} onSignOut={signOut} />
+      <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
     {/snippet}
   </TopBar>
-  {#if toast}
-    {#key toast.id}<Toast {toast} ondismiss={(id) => toastController.dismiss(id)} />{/key}
-  {/if}
+  <ConfirmDialog controller={confirmation} />
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
+    <ShellBanners {pulse} refresh={loadSession} reload={async () => { if (await navigation.confirmLeave()) location.reload(); }} />
+    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>
+    {:else if viewFailed}<div class="sheet state-panel" role="alert">This view could not load. <button type="button" onclick={() => retryView++}>Retry</button></div>{/if}
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -659,6 +629,7 @@
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>
     {/if}
     {#key pageKey}
+      <ErrorBoundary label={route.title}>
       {#if route.page === 'overview'}
         <OverviewPage connectionsCount={connections?.length ?? null} copilotCount={copilot?.items.length ?? null} />
       {:else if route.page === 'runs'}
@@ -694,13 +665,16 @@
       {:else}
         <PlaceholderPage {hrefs} />
       {/if}
+      </ErrorBoundary>
     {/key}
   </main>
   <ToastHost {toasts} />
+  <TooltipHost />
 </div>
 
 <style>
   .shell { display: grid; grid-template: auto 1fr / 208px minmax(0, 1fr); min-block-size: 100dvh; }
+  @media (min-width: 768px) { .shell.collapsed { grid-template-columns: 48px minmax(0, 1fr); } }
   .skip { position: absolute; z-index: 4; inset: var(--space-3) auto auto var(--space-3); padding: var(--space-3) var(--space-5); background: var(--surface); transform: translateY(-200%); }
   .skip:focus { transform: none; }
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
@@ -728,57 +702,6 @@
     color: var(--muted);
     font: var(--text-label)/1.2 var(--mono);
   }
-  .needs-pill {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--target);
-    padding: 0 var(--space-3);
-    border: 1px solid var(--stroke);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--ink);
-    font-size: var(--text-label);
-    font-weight: 650;
-    white-space: nowrap;
-  }
-  .needs-pill:hover { background: var(--quiet); }
-  .needs-pill[data-decision='true'] {
-    border-color: transparent;
-    background: var(--amber-fill);
-    color: var(--amber-ink);
-  }
-  .needs-pill[data-decision='true']:hover {
-    background: color-mix(in srgb, var(--amber-fill) 82%, var(--amber-mark) 18%);
-  }
-  .credits-pill {
-    color: var(--muted);
-    font-size: var(--text-label);
-    font-weight: 600;
-    text-decoration: none;
-    white-space: nowrap;
-  }
-  .credits-pill:hover { color: var(--link); text-decoration: underline; }
-  .credits-wrap { position: relative; display: inline-flex; }
-  .credits-tooltip {
-    position: absolute;
-    z-index: 4;
-    inset-block-start: 100%;
-    inset-inline-end: 0;
-    visibility: hidden;
-    inline-size: max-content;
-    max-inline-size: min(260px, 80vw);
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--stroke);
-    border-radius: var(--radius);
-    background: var(--ink);
-    color: var(--surface);
-    font-size: var(--text-label);
-    font-weight: 400;
-    opacity: 0;
-    white-space: nowrap;
-  }
-  .credits-wrap[data-dismissed='false']:hover .credits-tooltip,
-  .credits-wrap[data-dismissed='false']:focus-within .credits-tooltip { visibility: visible; opacity: 1; }
   @media (max-width: 1240px) {
     .palette-trigger kbd { display: none; }
     .palette-trigger { inline-size: min(16vw, 175px); }
@@ -790,7 +713,5 @@
   @media (max-width: 767.98px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     main { grid-column: 1; padding: var(--space-3); }
-    .credits-pill { white-space: normal; }
-    .credits-tooltip { white-space: normal; }
   }
 </style>

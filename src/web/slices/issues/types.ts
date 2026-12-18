@@ -12,7 +12,9 @@ import type {
 export type IssueStateFilter = 'open' | 'closed' | 'archived';
 
 /** Remembered queue filter and expansion state persisted across History navigation. */
+export type IssueSortKey = 'newest' | 'oldest' | 'active_run' | 'title';
 export interface IssueQueueState {
+  sort: IssueSortKey;
   stateFilter: IssueStateFilter;
   query: string;
   factoryOnly: boolean;
@@ -112,7 +114,7 @@ export interface DuplicateRunCollision {
 /** Scoped status banner note displayed after Sync, issue creation, or issue update. */
 export type SyncNote =
   | { message: string; connection: Connection }
-  | { message: string; episode: string };
+  | { message: string; episode: string; details?: string };
 
 /** Mutable reactive composer state shared between `IssuesPage`, `IssueComposerPanel`, and `AttachmentStrip`. */
 export interface ComposerDraftState {

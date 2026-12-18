@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import DialogShell from '../../../shell/feedback/DialogShell.svelte';
+  import { submitKey, submitKeyLabel } from '../../../shell/ui/keys.js';
+  import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
   import { reasonText, workModeLabel } from '../labels.js';
   import { byocRunnerOptionLabel, customRunLaunch, defaultByocRunnerId, readRunOptions, type RunLaunch } from '../api.js';
@@ -15,7 +19,11 @@
     ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
     ['byoc', `${workModeLabel.byoc} (paired runner)`],
   ] as const;
-  let dialog: HTMLDialogElement;
+  const capabilities = {
+    github_managed: 'Cloud compute on GitHub. No owner loadouts.',
+    factory_managed: 'Local workspace on the factory host. No owner loadouts.',
+    byoc: 'Pinned skills, plugins and HTTPS MCP tools on your paired compute.',
+  };
   let modelSelect = $state<HTMLSelectElement>();
   let options = $state<RunOptionsDto>();
   let workMode = $state<WorkMode>('github_managed');
@@ -24,18 +32,12 @@
   let instructions = $state('');
   let loading = $state(false);
   let error = $state('');
-  let previousFocus: HTMLElement | null = null;
   let loadSerial = 0;
 
   const availableModes = $derived(
     modes.filter(([mode]) => options?.workModes[mode]?.available === true),
   );
   const byocRunners = $derived(options?.byocRunners ?? []);
-  const byocUnavailableReason = $derived(
-    options?.workModes.byoc && !options.workModes.byoc.available
-      ? reasonText(options.workModes.byoc.reasonCode)
-      : '',
-  );
   const models = $derived.by(() =>
     options?.defaults ? options.models.items.filter((item) => item.workModes.includes(workMode)) : [],
   );
@@ -58,18 +60,10 @@
   }
 
   $effect(() => {
-    if (open) {
-      if (!dialog.open) {
-        previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        dialog.showModal();
-        void load();
-      }
-      if (!loading && !error && models.length > 0) modelSelect?.focus();
-    } else if (dialog.open) {
-      dialog.close();
-      if (previousFocus?.isConnected) previousFocus.focus();
-      previousFocus = null;
-    }
+    if (open) untrack(() => void load());
+  });
+  $effect(() => {
+    if (open && !loading && !error && modelSelect) modelSelect.focus();
   });
 
   const availableMode = (loaded: RunOptionsDto, mode: string | undefined): mode is WorkMode =>
@@ -112,13 +106,8 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={`${fieldId}-heading`}
-  oncancel={(event) => { event.preventDefault(); close(); }}
-  onclick={(event) => { if (event.target === dialog) close(); }}>
-  <div class="head">
-    <h2 id={`${fieldId}-heading`}>Custom agentic run</h2>
-    <p class="muted">Choose a runtime, model, and optional guidance for this run.</p>
-  </div>
+<DialogShell {open} title="Custom agentic run" width="560px" closeLabel={null} onClose={close}
+  subtitle="Choose a runtime, model, and optional guidance for this run.">
   <div class="body">
     {#if loading}
       <p class="muted" role="status">Loading run options…</p>
@@ -135,19 +124,24 @@
               {#each availableModes as [mode, label] (mode)}
                 <label class="mode">
                   <input type="radio" name={`${fieldId}-mode`} checked={workMode === mode}
-                    onchange={() => selectMode(mode)} />
-                  <span>{label}</span>
+                    aria-label={label} aria-describedby={`${fieldId}-${mode}`} onchange={() => selectMode(mode)} />
+                  <span>{label}<span class="hint" id={`${fieldId}-${mode}`}>{capabilities[mode]}</span></span>
                 </label>
               {/each}
             </div>
           </fieldset>
         {:else if availableModes.length === 1}
           <p class="runtime-active"><span class="runtime-label">Runtime</span> <span>{availableModes[0]![1]}</span></p>
+          <p class="runtime-note muted">{capabilities[workMode]}</p>
         {/if}
-        {#if byocUnavailableReason}
-          <p class="runtime-note muted">{`BYOC unavailable: ${byocUnavailableReason}`}</p>
-        {/if}
+        {#each modes as [mode]}
+          {@const availability = options.workModes[mode]}
+          {#if availability && !availability.available}
+            <p class="runtime-note muted">{`${workModeLabel[mode]} unavailable: ${reasonText(availability.reasonCode)}`}</p>
+          {/if}
+        {/each}
         {#if workMode === 'byoc'}
+          <span class="muted" data-numeric>Online runners: {byocRunners.filter((runner) => runner.online).length}</span>
           <label for={`${fieldId}-runner`}>BYOC runner</label>
           <select id={`${fieldId}-runner`} bind:value={runnerId}>
             {#each byocRunners as runner (runner.id)}
@@ -167,24 +161,24 @@
             {/each}
           </select>
           <label for={`${fieldId}-instructions`}>Custom instructions (optional)</label>
-          <textarea id={`${fieldId}-instructions`} rows="6" maxlength="4000" bind:value={instructions}
+          <textarea id={`${fieldId}-instructions`} rows="6" maxlength="4000" bind:value={instructions} onkeydown={(event) => submitKey(event, confirm)}
             placeholder="Prefer a small implementation, preserve a public API, or add focused tests…"></textarea>
         {/if}
       {/if}
     {/if}
   </div>
-  <div class="actions">
+  {#snippet footer()}
+    <kbd>{submitKeyLabel}</kbd>
     <button type="button" onclick={close}>Cancel</button>
-    <button type="button" class="primary" disabled={!launch || loading} onclick={confirm}>Create work item and start run</button>
-  </div>
-</dialog>
+    <button type="button" class="primary" disabled={loading}
+      {@attach disabledReason(() => !launch ? 'Choose an available runtime, model and, if required, an online runner.' : null)}
+      onclick={confirm}>Create work item and start run</button>
+  {/snippet}
+</DialogShell>
 
 <style>
-  dialog { inline-size: min(560px, calc(100vw - 16px)); padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 20%, transparent); }
-  dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
-  .head { display: grid; gap: var(--space-1); padding: var(--space-4) var(--space-5); border-block-end: 1px solid var(--line); }
-  h2, p { margin: 0; }
-  h2 { font-size: var(--text-section); }
+  p { margin: 0; }
+  .hint { display: block; color: var(--muted); font-size: var(--text-label); }
   .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-4) var(--space-5); overflow-wrap: anywhere; }
   label, legend, .runtime-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
   .runtime-group { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
@@ -195,5 +189,4 @@
   .runtime-active { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); font-size: var(--text-label); }
   .runtime-note { font-size: var(--text-label); }
   textarea { resize: vertical; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); color: var(--ink); font: inherit; }
-  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--line); background: var(--canvas); }
 </style>

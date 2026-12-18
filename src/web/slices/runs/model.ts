@@ -22,13 +22,50 @@ export type { GroupedCheck, LivePull, Piece, Revision, Station, StationState, Ta
 /** Ordered tab list for `RunDetailPage`. */
 export const runTabs = RUN_DETAIL_TABS;
 
+/** Recoverable owner edits for one run. Only plan feedback is bound to the revision. */
+export class RunDraft {
+  readonly revision: number | undefined;
+  readonly fields: {
+    feedback: string;
+    answers: Record<string, string>;
+    pieces: Record<string, string>;
+    reviews: Record<string, string>;
+    planning: string;
+    visual: string;
+  };
+
+  constructor(revision: number | undefined, fields: RunDraft['fields']) {
+    this.revision = revision;
+    this.fields = fields;
+  }
+
+  get unsentText() {
+    const { feedback, planning, visual, answers, pieces, reviews } = this.fields;
+    return [feedback, planning, visual, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]
+      .filter(Boolean).join('\n\n');
+  }
+}
+
+/** Replace a legacy destination without leaking a selected file or document. */
+export function runTabUrl(url: URL, tab: TabId): string {
+  const next = new URL(url);
+  next.searchParams.delete('tab');
+  next.hash = tab === 'overview' ? '' : tab;
+  return `${next.pathname}${next.search}${next.hash}`;
+}
+
 /** Resolves the initial `RunDetailPage` tab from `url` query/hash fragments. */
 export function runDestination(url: URL): TabId {
-  if (/^#piece-\d+$/.test(url.hash)) return 'pieces';
-  if (url.hash.startsWith('#session-')) return 'sessions';
-  if (url.hash === '#pending-plan') return 'plan';
-  const destination = url.searchParams.get('tab') ?? url.hash.slice(1);
-  return runTabs.find((tab) => tab === destination) ?? 'overview';
+  return runHashDestination(url.hash, url.searchParams.get('tab')) ?? 'overview';
+}
+
+/** No fragment means Overview. Ignore unrelated fragments; the legacy query applies at startup only. */
+export function runHashDestination(hash: string, legacyTab?: string | null): TabId | undefined {
+  if (/^#piece-\d+$/.test(hash)) return 'pieces';
+  if (/^#session-.+/.test(hash)) return 'sessions';
+  if (hash === '#pending-plan') return 'plan';
+  const destination = legacyTab ?? (hash ? hash.slice(1) : 'overview');
+  return runTabs.find((tab) => tab === destination);
 }
 
 const PENDING_COPIES: Partial<Record<PendingItem['type'], string>> = {

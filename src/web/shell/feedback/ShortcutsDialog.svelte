@@ -1,50 +1,35 @@
 <script lang="ts">
   import { shortcuts } from '../ui/preferences.svelte.js';
   import ShortcutSetting from './ShortcutSetting.svelte';
+  import DialogShell from './DialogShell.svelte';
+  import { goTargets, paletteShortcutLabel, singleKeyLabel } from '../ui/keys.js';
+  import { railEntries } from '../routing/routes.js';
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
-  let dialog: HTMLDialogElement;
-  let closeButton: HTMLButtonElement;
-  let previousFocus: HTMLElement | null = null;
 
   const mode = $derived(shortcuts.mode);
-  const key = (ch: string) => mode === 'modifier' ? `Alt ${ch}` : ch;
-  const goKey = $derived(mode === 'modifier' ? 'Alt G then Alt O, R, I, P or N' : 'G then O, R, I, P or N');
+  const key = (ch: string) => singleKeyLabel(ch, mode);
+  const goKey = $derived(`${key('G')} then ${key('O')}, R, I, P or N`);
 
-  $effect(() => {
-    if (open) {
-      if (!dialog.open) {
-        previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        dialog.showModal();
-      }
-      closeButton.focus();
-    } else if (dialog.open) {
-      dialog.close();
-      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
-      previousFocus = null;
-    }
-  });
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="shortcuts-heading"
-  oncancel={(event) => { event.preventDefault(); open = false; }}
-  onclick={(event) => { if (event.target === dialog) open = false; }}>
-  <div class="head">
-    <h2 id="shortcuts-heading">Keyboard shortcuts</h2>
-    <button type="button" bind:this={closeButton} onclick={() => { open = false; }}>Close</button>
-  </div>
+<DialogShell bind:open title="Keyboard shortcuts" width="680px">
   <div class="mode"><ShortcutSetting compact /></div>
   <div class="body">
     <section>
     <h3>In the portal</h3>
     <dl>
-      <div><dt>Open the command palette</dt><dd><kbd>Ctrl K</kbd></dd></div>
+      <div><dt>Open the command palette</dt><dd><kbd>{paletteShortcutLabel()}</kbd></dd></div>
       {#if mode === 'off'}
         <div><dt class="muted">Single-key shortcuts are off.</dt><dd></dd></div>
       {:else}
         <div><dt>Search pages and repositories</dt><dd><kbd>{key('/')}</kbd></dd></div>
         <div><dt>Choose repositories</dt><dd><kbd>{key('R')}</kbd></dd></div>
         <div><dt>Show these shortcuts</dt><dd><kbd>{key('?')}</kbd></dd></div>
+        <div><dt>New work item in Issues</dt><dd><kbd>{key('N')}</kbd> or <kbd>{key('C')}</kbd></dd></div>
+        <div><dt>Sync Issues or Pull requests</dt><dd><kbd>{key('S')}</kbd></dd></div>
+        <div><dt>Toggle run selection</dt><dd><kbd>{key('X')}</kbd></dd></div>
+        <div><dt>Previous or next changed file</dt><dd><kbd>{key('[')}</kbd> <kbd>{key(']')}</kbd></dd></div>
       {/if}
     </dl>
     </section>
@@ -63,35 +48,25 @@
       <h3>Go to a page</h3>
       <span class="key-sequence">{goKey}</span>
       <dl>
-        {#each [['Overview', 'O'], ['Runs', 'R'], ['Issues', 'I'], ['Pull requests', 'P'], ['Insights', 'N']] as [name, letter]}
-          <div><dt>{name}</dt><dd><kbd>{key('G')}</kbd> then <kbd>{key(letter!)}</kbd></dd></div>
+        {#each Object.entries(goTargets) as [code, rail]}
+          <div><dt>{railEntries.find((item) => item.id === rail)?.label}</dt><dd><kbd>{key('G')}</kbd> then <kbd>{key(code.slice(3))}</kbd></dd></div>
         {/each}
       </dl>
     </section>
   {/if}
   <p class="foot muted">Saved in this browser. Single-key shortcuts are inactive in text fields.</p>
-</dialog>
+</DialogShell>
 
 <style>
-  dialog {
-    inline-size: min(680px, calc(100vw - 24px));
-    max-block-size: 85vh;
-    padding: 0;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--ink);
-    box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 20%, transparent);
-  }
-  dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
-  .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-4) var(--space-5); border-block-end: 1px solid var(--line); }
-  h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
   h3 { margin: 0 0 var(--space-2); font-size: var(--text-section); font-weight: 650; }
   .body { display: grid; grid-template-columns: 1fr 1fr; }
   .mode, section { padding: var(--space-4) var(--space-5); }
   .mode { background: var(--canvas); border-bottom: 1px solid var(--line); }
   .body section + section { border-inline-start: 1px solid var(--line); }
   .pages { border-top: 1px solid var(--line); }
+  @media (min-width: 621px) {
+    .pages dl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-5); }
+  }
   .key-sequence { color: var(--muted); font-size: var(--text-label); }
   dl { display: grid; margin: 0; }
   dl div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); padding-block: var(--space-2); }

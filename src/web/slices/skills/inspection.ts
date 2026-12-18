@@ -1,7 +1,6 @@
-import { parseDocument } from 'yaml';
 import { countHidden, textInvalid } from '../../../shared/slices/agents/format.js';
 import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
-import { SKILL_NAME_PATTERN } from '../../../shared/slices/skills/skill-name.js';
+import { readFrontmatter } from './frontmatter.js';
 import {
   bundleLinks,
   formatBytes,
@@ -18,24 +17,8 @@ export interface InspectionResult {
 }
 
 function frontmatter(text: string): InspectionResult {
-  const block = /^\uFEFF?---\r?\n([\s\S]*?)^(?:---|\.\.\.)\r?$/m.exec(text);
-  const doc = block?.index === 0 ? parseDocument(block[1]!, { prettyErrors: false, uniqueKeys: true }) : null;
-  const field = (key: string) => {
-    const value = doc?.get(key);
-    return typeof value === 'string' ? value : '';
-  };
-  const name = field('name');
-  const description = field('description');
-  const compatibility = field('compatibility');
-  const valid =
-    doc &&
-    !doc.errors.length &&
-    new RegExp(SKILL_NAME_PATTERN).test(name) &&
-    name.length <= limits.name &&
-    description.length &&
-    description.length <= limits.description &&
-    compatibility.length <= limits.compatibility &&
-    (!doc.has('compatibility') || typeof doc.get('compatibility') === 'string');
+  const { name, description, compatibility, problems, invalidCompatibility } = readFrontmatter(text);
+  const valid = !problems.length && compatibility.length <= limits.compatibility && !invalidCompatibility;
   return {
     check: 'Frontmatter',
     state: valid ? 'clear' : 'error',

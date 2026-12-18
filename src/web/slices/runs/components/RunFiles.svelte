@@ -2,6 +2,12 @@
   import type { RunPullFileDto } from '../../../../shared/slices/runs/schemas.js';
   import { problemCode } from '../../../shell/http/client.js';
   import FileTree from '../../../shell/ui/FileTree.svelte';
+  import CopyButton from '../../../shell/ui/CopyButton.svelte';
+  import MiddleTruncate from '../../../shell/ui/MiddleTruncate.svelte';
+  import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
+  import { preferences, shortcuts } from '../../../shell/ui/preferences.svelte.js';
+  import { isEditable } from '../../../shell/ui/keys.js';
+  import { parseDiffLines, type ParsedDiffLine } from '../diff-lines.js';
   import { readRunPullFile } from '../api.js';
   import { RUN_FILES_LINES_PER_PAGE } from '../constants.js';
   import type { LivePull } from '../model.js';
@@ -19,22 +25,47 @@
   const headSha = $derived(pull?.headSha);
   const baseSnapshot = $derived(pull?.baseSnapshot);
   const preview = $derived(headSha && baseSnapshot && fileId && fileProof ? { headSha, baseSnapshot, fileId, fileProof } : null);
-  let flat = $state(false);
-  let diff = $state(false);
-  let wrap = $state(false);
-  let numbers = $state(true);
+  let query = $state('');
+  const filtered = $derived(paths.filter((path) => path.toLowerCase().includes(query.trim().toLowerCase())));
+  const position = $derived(selected ? filtered.indexOf(selected.path) : -1);
+  let width = $state(0), treeWidth = $state(240);
+  const split = $derived(width > 684);
+  const { flat, wrap, numbers } = $derived(preferences.runFiles);
+  let explicitDiff = $state(false);
   let evidence = $state.raw<RunPullFileDto | null>(null);
+  const fallback = $derived(evidence?.diff.state !== 'text' && evidence?.source.state === 'text');
+  const diff = $derived(preferences.runFiles.diff && (!fallback || explicitDiff));
   let error = $state('');
   let retry = $state(0);
   let page = $state(0);
   const content = $derived(diff ? evidence?.diff : evidence?.source);
-  const lines = $derived(content?.state === 'text' && content.text ? content.text.split('\n') : []);
+  const lines = $derived.by<ParsedDiffLine[]>(() => {
+    if (content?.state !== 'text' || !content.text) return [];
+    return diff ? parseDiffLines(content.text)
+      : content.text.split('\n').map((text, i) => ({ text, oldLine: null, newLine: i + 1, kind: 'ctx' }));
+  });
   const perPage = RUN_FILES_LINES_PER_PAGE;
+
+  function changeView(showDiff: boolean) {
+    preferences.setRunFiles({ diff: showDiff });
+    explicitDiff = showDiff;
+    page = 0;
+  }
+  function fileKey(event: KeyboardEvent) {
+    if (shortcuts.mode === 'off' || event.altKey !== (shortcuts.mode === 'modifier') || event.ctrlKey || event.metaKey ||
+        event.isComposing || event.defaultPrevented || isEditable(event.target) || document.querySelector('dialog[open]')) return;
+    const delta = event.code === 'BracketLeft' ? -1 : event.code === 'BracketRight' ? 1 : 0;
+    const path = filtered[position + delta];
+    if (!delta || !path) return;
+    event.preventDefault();
+    onSelect(path);
+  }
 
   $effect(() => {
     void retry;
     error = '';
     evidence = null;
+    explicitDiff = false;
     page = 0;
     const input = preview;
     if (!input) return;
@@ -53,7 +84,8 @@
   });
 </script>
 
-<section class="sheet explorer" aria-label="Changed files">
+<svelte:window onkeydown={fileKey} />
+<section class="sheet explorer" aria-label="Changed files" bind:clientWidth={width}>
   <div class="bar">
     <strong>Changed files{#if pull} · {paths.length}{pull.filesComplete ? '' : '+'}{/if}</strong>
     {#if pull}
@@ -66,28 +98,39 @@
     <p>{pull?.filesComplete ? 'No changed files.' : local ? 'Comparison unavailable. Check both refs and refresh the run.'
       : 'No file list available. Check GitHub status to refresh the pull request.'}</p>
   {:else}
-    <div class="split">
+    <div class="split" style:grid-template-columns={split ? `${treeWidth}px 8px minmax(0,1fr)` : undefined}>
       <div class="paths">
         <div class="bar">
-          <button type="button" aria-pressed={!flat} onclick={() => { flat = false; }}>Tree</button>
-          <button type="button" aria-pressed={flat} onclick={() => { flat = true; }}>List</button>
+          <input type="search" aria-label="Filter changed files" placeholder="Filter paths" bind:value={query} />
+          <button type="button" aria-pressed={!flat} onclick={() => preferences.setRunFiles({ flat: false })}>Tree</button>
+          <button type="button" aria-pressed={flat} onclick={() => preferences.setRunFiles({ flat: true })}>List</button>
         </div>
-        <FileTree {paths} selected={selected?.path ?? null} {flat} {onSelect} />
+        {#if filtered.length}<FileTree paths={filtered} selected={selected?.path ?? null} {flat} {onSelect} />
+        {:else}<p role="status">No files match.</p>{/if}
       </div>
+      {#if split}
+        <PaneDivider storageKey="runFiles.tree" axis="x" label="File tree width" value={treeWidth} initial={240}
+          min={160} max={width - 420} onResize={(px) => { treeWidth = px; }} />
+      {/if}
       <div class="file">
         <div class="bar">
-          <button type="button" aria-pressed={!diff} onclick={() => { diff = false; page = 0; }}>Source</button>
-          <button type="button" aria-pressed={diff} onclick={() => { diff = true; page = 0; }}>Diff</button>
-          <button type="button" aria-pressed={numbers} onclick={() => { numbers = !numbers; }}>Line numbers</button>
-          <button type="button" aria-pressed={wrap} onclick={() => { wrap = !wrap; }}>Wrap lines</button>
-          <button type="button" disabled={index <= 0} onclick={() => onSelect(paths[index - 1]!)}>Previous file</button>
-          <button type="button" disabled={index >= paths.length - 1} onclick={() => onSelect(paths[index + 1]!)}>Next file</button>
+          <button type="button" aria-pressed={!diff} onclick={() => changeView(false)}>Source</button>
+          <button type="button" aria-pressed={diff} onclick={() => changeView(true)}>Diff</button>
+          <button type="button" aria-pressed={numbers} onclick={() => preferences.setRunFiles({ numbers: !numbers })}>Line numbers</button>
+          <button type="button" aria-pressed={wrap} onclick={() => preferences.setRunFiles({ wrap: !wrap })}>Wrap lines</button>
+          <button type="button" disabled={position <= 0} onclick={() => onSelect(filtered[position - 1]!)}>Previous file</button>
+          <button type="button" disabled={position >= filtered.length - 1} onclick={() => onSelect(filtered[position + 1]!)}>Next file</button>
         </div>
         {#if selected}
           <div class="bar path">
-            <code>{selected.path}</code>
+            <MiddleTruncate text={selected.path} mono maxChars={60} />
+            <CopyButton text={selected.path} label="Copy path" quiet />
+            {#if content?.state === 'text' && content.text}
+              <CopyButton text={content.text} label={diff ? 'Copy patch' : 'Copy source'} quiet />
+            {/if}
             {#if selected.previousPath}<span class="muted">Renamed from {selected.previousPath}</span>{/if}
-            {#if diff}<span class="muted">Provider patch · may be partial</span>{/if}
+            {#if diff}<span class="muted">Provider patch · may be partial</span>
+            {:else if fallback && preferences.runFiles.diff}<span class="muted">Patch unavailable. Showing source.</span>{/if}
           </div>
         {/if}
         {#if !preview}
@@ -99,7 +142,7 @@
         {:else if lines.length}
           {#key `${headSha}:${fileId}:${diff}:${page}`}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable source needs keyboard access.) -->
-            <pre class:numbers class:wrap tabindex="0" role="region" aria-label="Read-only file preview">{#each lines.slice(page * perPage, (page + 1) * perPage) as line, i}<span data-number={page * perPage + i + 1} class:added={diff && line.startsWith('+')} class:removed={diff && line.startsWith('-')}>{line}</span>{/each}</pre>
+            <pre class:numbers class:wrap class:diff tabindex="0" role="region" aria-label="Read-only file preview">{#each lines.slice(page * perPage, (page + 1) * perPage) as line}<span data-number={diff ? `${line.oldLine ?? ''}`.padStart(6) + `${line.newLine ?? ''}`.padStart(7) : line.newLine} data-kind={line.kind}>{line.text}</span>{/each}</pre>
           {/key}
           {#if lines.length > perPage}
             <div class="bar">
@@ -136,8 +179,13 @@
   .wrap span { white-space: pre-wrap; inline-size: auto; overflow-wrap: anywhere; }
   .numbers span { padding-inline-start: 8ch; }
   .numbers span::before { display: inline-block; width: 6ch; margin-inline: -7ch 1ch; text-align: end; content: attr(data-number); color: var(--muted); user-select: none; }
-  .added { background: var(--green-fill); }
-  .removed { background: var(--red-fill); }
+  .numbers.diff span { padding-inline-start: 15ch; }
+  .numbers.diff span::before { width: 13ch; margin-inline-start: -14ch; white-space: pre; }
+  [data-kind=add] { background: var(--green-fill); }
+  [data-kind=del] { background: var(--red-fill); }
+  [data-kind=hunk] { background: var(--slate-fill); color: var(--blue-ink); font-weight: 600; }
+  [data-kind=meta] { color: var(--muted); }
+  input { inline-size: 100%; }
   p { margin: var(--space-4); }
   @container (max-width: 684px) {
     .split { grid-template-columns: minmax(0, 1fr); }

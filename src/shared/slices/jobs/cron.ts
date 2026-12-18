@@ -184,15 +184,16 @@ export function describeCron(expr: string): { valid: boolean; text: string } {
   return { valid: true, text: `Custom schedule (${expr.trim()})` };
 }
 
-/** Formats up to `count` upcoming scheduled firing wall-clock times after `fromDate` in `timezone`. */
-export function nextScheduledRuns(expr: string, timezone: string, fromDate = new Date(), count = 3): string[] {
+/** Compute in the job timezone; the optional preview timezone changes presentation only. */
+export function nextScheduledRuns(expr: string, timezone: string, fromDate = new Date(), count = 3, displayZone = timezone): string[] {
   const parsed = parseCron(expr);
   const formatter = getFormatter(timezone);
-  if (!parsed || !formatter || count <= 0 || !Number.isFinite(fromDate.getTime())) return [];
+  const display = getFormatter(displayZone);
+  if (!parsed || !formatter || !display || count <= 0 || !Number.isFinite(fromDate.getTime())) return [];
 
   const results: string[] = [];
   const seenWallClock = new Set<string>();
-  const tzTag = timezone === 'UTC' ? '' : ` ${timezone.split('/').at(-1)}`;
+  const tzTag = displayZone === 'UTC' ? '' : ` ${displayZone.split('/').at(-1)}`;
   const startMs = Math.floor(fromDate.getTime() / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
   const endMs = startMs + MAX_LOOKAHEAD_MINUTES * MINUTE_MS;
 
@@ -202,11 +203,12 @@ export function nextScheduledRuns(expr: string, timezone: string, fromDate = new
       const key = wallClockKey(parts);
       if (!seenWallClock.has(key) && !isRepeatedFallbackWallClock(formatter, cursorMs, parts)) {
         seenWallClock.add(key);
-        const day = CRON_DAY_NAMES[parts.dow]!;
-        const mon = CRON_MONTH_NAMES[parts.month - 1]!;
-        const hh = String(parts.hour).padStart(2, '0');
-        const mm = String(parts.minute).padStart(2, '0');
-        results.push(`${day} ${mon} ${parts.day} ${hh}:${mm}${tzTag}`);
+        const shown = displayZone === timezone ? parts : readLocalParts(display, cursorMs);
+        const day = CRON_DAY_NAMES[shown.dow]!;
+        const mon = CRON_MONTH_NAMES[shown.month - 1]!;
+        const hh = String(shown.hour).padStart(2, '0');
+        const mm = String(shown.minute).padStart(2, '0');
+        results.push(`${day} ${mon} ${shown.day} ${hh}:${mm}${tzTag}`);
       }
       cursorMs += MINUTE_MS;
     } else if (!parsed.hours.has(parts.hour)) {

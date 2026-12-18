@@ -19,9 +19,11 @@
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import Coverage from '../../shell/ui/Coverage.svelte';
+  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
+  import { queueKeys } from '../../shell/ui/keys.js';
   import { icons } from '../../shell/ui/icons.js';
   import {
-    scopeContextLabel, splitScopeConnections, syncConnections,
+    scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
@@ -42,14 +44,16 @@
   import {
     IssueDraft, type AutomaticSyncFailureEntry, type ComposerDraftState, type ComposerSnapshot,
     type CreatedIssue, type EditedIssue, type IssueRow, type IssuesData, type IssueStateFilter,
-    type PendingRunStart, type ScopedIssue, type SyncNote,
+    type PendingRunStart, type ScopedIssue, type SyncNote, type IssueSortKey,
   } from './types.js';
 
   const shell = useShell(), ownerDrafts = shell.drafts, uid = $props.id(), runReads = requestVersion();
   let drafts: ReturnType<typeof ownerDrafts.forConnection>;
   let detailController: AbortController | undefined, composerPanel = $state<IssueComposerPanel>();
 
-  const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, factoryOnly, hasRunOnly, unassignedOnly, expandedKey }));
+  const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey }));
+  let sort = $state<IssueSortKey>(saved?.sort ?? 'newest');
+  const attention = $derived(shell.pulse?.otherScopeNeedsYou(shell.scope));
   const initialQueue = saved ?? {
     stateFilter: 'open' as const, query: '', factoryOnly: false, hasRunOnly: false, unassignedOnly: false, expandedKey: null,
   };
@@ -282,7 +286,7 @@
   }
 
   async function syncScope() {
-    const episode = `${shell.scope ?? 'all'}:${stateFilter}`, targets = [...manualSyncTargets];
+    const episode = currentEpisode, targets = [...manualSyncTargets];
     if (targets.length === 0) return;
     autoSync = createAutomaticSyncState({
       recoveryEpisode: autoSync.recoveryEpisode, automaticSyncTargets: autoSync.automaticSyncTargets,
@@ -290,12 +294,22 @@
     });
     syncingConnections = [...new Set([...syncingConnections, ...targets.map((c) => c.id)])];
     syncNote = null;
+    let progress: SyncNote | null = null;
+    const canReport = () => episode === currentEpisode && syncNote === progress;
     try {
-      const result = await runTracedManualSync(targets, loader.signal);
-      if (episode === autoSync.recoveryEpisode) syncNote = { message: result.message, episode };
+      const result = await runTracedManualSync(targets, loader.signal, (current, total, name) => {
+        if (!canReport()) return;
+        syncNote = { message: `Syncing ${current} of ${total} ${total === 1 ? 'repository' : 'repositories'} (${name})…`, episode };
+        progress = syncNote; // Keep the proxy exposed by $state for the ownership check.
+      });
+      if (canReport()) syncNote = { message: result.message, episode, details: syncDetails(targets, result) };
       if (episode === autoSync.recoveryEpisode || targets.some((c) => scopeParts.checked.some((cur) => cur.id === c.id))) await loader.load();
-    } catch { if (episode === autoSync.recoveryEpisode) syncNote = { message: 'Sync could not be started. Try again.', episode }; }
-    finally { syncingConnections = syncingConnections.filter((id) => !targets.some((c) => c.id === id)); }
+    } catch {
+      if (canReport()) syncNote = { message: 'Sync could not be started. Try again.', episode };
+    } finally {
+      if (syncNote === progress) syncNote = null;
+      syncingConnections = syncingConnections.filter((id) => !targets.some((c) => c.id === id));
+    }
   }
 
   function applyAutoSyncFailures(targets: readonly Connection[], failures: AutomaticSyncFailureEntry[]) {
@@ -391,7 +405,7 @@
   });
 </script>
 
-<div class="work-page">
+<div class="work-page" use:queueKeys>
   <PageHeader title="Issues" {context}>
     {#snippet controls()}
       <div class="seg-toggle" role="group" aria-label="Issue state">
@@ -402,11 +416,11 @@
     {/snippet}
     {#snippet actions()}
       {#if !loader.signedOut && scopeParts.checked.length > 0}
-        <button type="button" onclick={() => void syncScope()} disabled={manualSyncTargets.length === 0}>
+        <button type="button" data-sync onclick={() => void syncScope()} disabled={manualSyncTargets.length === 0}>
           {scopeSyncing ? 'Syncing…' : 'Sync'}
         </button>
         {#if createTargets.length > 0}
-          <button type="button" class="primary" aria-expanded={composer.creating}
+          <button type="button" class="primary" data-new-issue aria-expanded={composer.creating}
             disabled={composer.createBusy || runStartBusy || scopedStarts.length > 0}
             onclick={() => { if (composer.creating) composerPanel?.clearAiRequest(); composer.creating = !composer.creating; composer.createError = ''; }}>
             {#if !composer.creating}<svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.plus} /></svg>{/if}
@@ -417,8 +431,10 @@
     {/snippet}
   </PageHeader>
 
+  {#if attention && !loader.signedOut}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
   {#if syncNote && !loader.signedOut && ('connection' in syncNote ? inCheckedScope(syncNote.connection) : syncNote.episode === currentEpisode)}
     <p class="sheet notice" role="status">{syncNote.message}</p>
+    {#if 'details' in syncNote && syncNote.details}<details class="notice"><summary>Sync details</summary>{syncNote.details}</details>{/if}
   {/if}
   {#each scopedStarts as pendingRun (pendingRun.requestId)}
     {@const starting = startingConnection === pendingRun.connection.id}
@@ -461,7 +477,7 @@
     {@const loadedRows = rowsOverride ?? loader.data.rows}
     {@const rows = mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, createdRows)}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
-    {@const filtered = filterIssueRows(rows, { query, factoryOnly, hasRunOnly, unassignedOnly })}
+    {@const filtered = filterIssueRows(rows, { query, sort, factoryOnly, hasRunOnly, unassignedOnly })}
     {@const automaticSyncProgressLabel = formatAutomaticSyncProgressLabel({
       automaticScopeSyncing, scopeSyncing, failedRepos: loader.data.failed, syncingRepos: loader.data.syncing,
       automaticSyncAttempted: autoSync.automaticSyncAttempted, automaticSyncTargets: autoSync.automaticSyncTargets,
@@ -474,7 +490,7 @@
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
     <IssuesQueueList {uid} scope={shell.scope} {stateFilter} {rows} {filtered}
-      bind:query bind:factoryOnly bind:hasRunOnly bind:unassignedOnly
+      bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly
       {expandedKey} {detail} {detailLoading} {detailError} {startedRunId} {pendingStarts}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}

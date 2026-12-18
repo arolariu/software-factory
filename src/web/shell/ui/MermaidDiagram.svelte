@@ -49,13 +49,15 @@
 
 <script lang="ts">
   import {
-    MERMAID_COPY_FEEDBACK_MS,
     MERMAID_DEFAULT_ZOOM_PCT,
     MERMAID_MAX_ZOOM_PCT,
     MERMAID_MIN_ZOOM_PCT,
     MERMAID_ZOOM_STEP_PCT,
   } from '../constants.js';
   import { sanitizeSvg } from './markdown.js';
+  import CopyButton from './CopyButton.svelte';
+  import DialogShell from '../feedback/DialogShell.svelte';
+  import { triggerDownload } from './download.js';
 
   const { source }: { source: string } = $props();
 
@@ -63,7 +65,7 @@
   let zoom = $state(MERMAID_DEFAULT_ZOOM_PCT);
   let svg = $state<string | null>(null);
   let failed = $state(false);
-  let copied = $state(false);
+  let expanded = $state(false);
 
   $effect(() => {
     const text = source;
@@ -83,24 +85,44 @@
     return () => { cancelled = true; };
   });
 
-  async function copySource() {
-    await navigator.clipboard.writeText(source).then(() => {
-      copied = true;
-      setTimeout(() => { copied = false; }, MERMAID_COPY_FEEDBACK_MS);
-    }, () => { copied = false; });
+  function pan(node: HTMLDivElement) {
+    node.onpointerdown = (event) => {
+      if (zoom <= 100 || event.button !== 0) return;
+      node.setPointerCapture(event.pointerId);
+      const x = node.scrollLeft + event.clientX, y = node.scrollTop + event.clientY;
+      node.onpointermove = (move) => {
+        if (node.hasPointerCapture(move.pointerId)) node.scrollTo(x - move.clientX, y - move.clientY);
+      };
+    };
+    return () => { node.onpointerdown = node.onpointermove = null; };
   }
 </script>
+
+{#snippet zoomControls()}
+  <div class="zoom-group" role="group" aria-label="Diagram zoom">
+    <button type="button" class="tool-btn" aria-label="Zoom out" onclick={() => { zoom = Math.max(MERMAID_MIN_ZOOM_PCT, zoom - MERMAID_ZOOM_STEP_PCT); }} disabled={zoom <= MERMAID_MIN_ZOOM_PCT}>−</button>
+    <button type="button" class="tool-btn zoom-pct" aria-label="Reset zoom" onclick={() => { zoom = MERMAID_DEFAULT_ZOOM_PCT; }}>{`${zoom}%`}</button>
+    <button type="button" class="tool-btn" aria-label="Zoom in" onclick={() => { zoom = Math.min(MERMAID_MAX_ZOOM_PCT, zoom + MERMAID_ZOOM_STEP_PCT); }} disabled={zoom >= MERMAID_MAX_ZOOM_PCT}>+</button>
+  </div>
+{/snippet}
+
+{#snippet stage(diagram: string)}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Zoomed diagrams scroll locally.) -->
+  <div class="diagram-stage" class:zoomed={zoom > 100} tabindex="0" role="img" aria-label="Rendered Mermaid diagram" {@attach pan}>
+    <div class="diagram-canvas" aria-hidden="true" style:width={`${zoom}%`}>{@html diagram}</div>
+  </div>
+{/snippet}
 
 <figure class="mermaid-frame" aria-label="Mermaid diagram">
   <figcaption class="mermaid-bar">
     <span class="mermaid-tag">Mermaid diagram</span>
     <div class="mermaid-controls">
       {#if !failed && view === 'diagram'}
-        <div class="zoom-group" role="group" aria-label="Diagram zoom">
-          <button type="button" class="tool-btn" aria-label="Zoom out" onclick={() => { zoom = Math.max(MERMAID_MIN_ZOOM_PCT, zoom - MERMAID_ZOOM_STEP_PCT); }} disabled={zoom <= MERMAID_MIN_ZOOM_PCT}>−</button>
-          <button type="button" class="tool-btn zoom-pct" aria-label="Reset zoom" onclick={() => { zoom = MERMAID_DEFAULT_ZOOM_PCT; }}>{`${zoom}%`}</button>
-          <button type="button" class="tool-btn" aria-label="Zoom in" onclick={() => { zoom = Math.min(MERMAID_MAX_ZOOM_PCT, zoom + MERMAID_ZOOM_STEP_PCT); }} disabled={zoom >= MERMAID_MAX_ZOOM_PCT}>+</button>
-        </div>
+        {@render zoomControls()}
+        {#if svg}
+          <button type="button" class="tool-btn" onclick={() => { expanded = true; }}>Expand</button>
+          <button type="button" class="tool-btn" onclick={() => svg && triggerDownload('diagram.svg', 'image/svg+xml', svg)}>Download SVG</button>
+        {/if}
       {/if}
       {#if !failed}
         <div class="view-toggle" role="group" aria-label="Diagram view">
@@ -108,7 +130,7 @@
           <button type="button" class="tool-btn" aria-pressed={view === 'source'} onclick={() => { view = 'source'; }}>Source</button>
         </div>
       {/if}
-      <button type="button" class="tool-btn" onclick={() => void copySource()}>{copied ? 'Copied' : 'Copy'}</button>
+      <CopyButton text={source} />
     </div>
   </figcaption>
 
@@ -118,11 +140,13 @@
       <pre class="source-code"><code>{source}</code></pre>
     </div>
   {:else if svg}
-    <div class="diagram-stage" role="img" aria-label="Rendered Mermaid diagram">
-      <div class="diagram-canvas" style:width={`${zoom}%`}>
-        {@html svg}
-      </div>
-    </div>
+    {#if expanded}
+      <DialogShell bind:open={expanded} title="Mermaid diagram" width="96vw" headerActions={zoomControls}>
+        {@render stage(svg)}
+      </DialogShell>
+    {:else}
+      {@render stage(svg)}
+    {/if}
   {:else}
     <div class="diagram-loading muted" aria-busy="true">Rendering diagram…</div>
   {/if}
@@ -186,11 +210,14 @@
     font-variant-numeric: tabular-nums;
   }
   .diagram-stage {
+    max-block-size: 80dvh;
     padding: var(--space-4);
     overflow-x: auto;
     min-inline-size: 0;
     background: var(--surface);
   }
+  .zoomed { cursor: grab; touch-action: none; user-select: none; }
+  .zoomed:active { cursor: grabbing; }
   .diagram-canvas {
     min-inline-size: 0;
     transition: width var(--motion);

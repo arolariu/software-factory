@@ -103,6 +103,25 @@ it.each([
   await expect.poll(() => document.title).toBe(`${title} · Software Factory`);
 });
 
+it('restores scroll on return and keeps it out of history and web storage', async () => {
+  const previous = history.scrollRestoration;
+  history.scrollRestoration = 'manual';
+  const filler = document.createElement('div');
+  filler.style.height = '2500px';
+  document.body.append(filler);
+  try {
+    show('/information', undefined, (url) => url === '/api/me'
+      ? Response.json({ user: { id: 'u', displayName: 'Owner' }, accounts: [] }) : signedOut(url));
+    await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
+    window.scrollTo(0, 739);
+    (railLink('Overview').element() as HTMLAnchorElement).click();
+    await expect.poll(() => scrollY).toBe(0);
+    history.back();
+    await expect.poll(() => scrollY).toBe(739);
+    expect(JSON.stringify([history.state, localStorage, sessionStorage])).not.toContain('739');
+  } finally { history.scrollRestoration = previous; filler.remove(); window.scrollTo(0, 0); }
+});
+
 it('moves between pages without reloading', async () => {
   const wire = show('/active-sessions');
   await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
@@ -145,7 +164,13 @@ it('opens Information as a read-only page with active navigation', async () => {
   }
   await expect.element(page.getByRole('group', { name: 'Comparison fields' })).toBeVisible();
   expect(main()?.querySelectorAll('button[data-record]')).toHaveLength(15);
-  expect(main()?.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
+  expect(main()?.querySelectorAll('input:not([type=search]), select, textarea, a')).toHaveLength(0);
+  await page.getByRole('searchbox', { name: 'Search information' }).fill('BYOC plan');
+  expect(location.search).toBe('');
+  await page.getByRole('list', { name: 'Matching records' }).getByRole('button', { name: /^BYOC plan / }).click();
+  await expect.element(page.getByRole('heading', { name: /BYOC plans inside/ })).toBeVisible();
+  expect(location.search).toBe('?record=byoc-plan');
+  expect(current()).toEqual(['Information']);
 });
 
 it("follows the workbench's own view links", async () => {
@@ -1187,8 +1212,6 @@ it('restores only the original issue draft, never an enhancement or a signed-out
 
 it.each(['the account menu', 'Settings'])('checks the leave guard before signing out from %s and prompts only once', async (source) => {
   const wire = editableSession('/settings');
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-  vi.stubGlobal('confirm', confirm);
   const signOut = async () => {
     if (source === 'Settings') await page.getByRole('tab', { name: 'Connections' }).click();
     else await page.getByRole('button', { name: 'Account: Owner' }).click();
@@ -1196,14 +1219,15 @@ it.each(['the account menu', 'Settings'])('checks the leave guard before signing
   };
   await (await factoryDevice()).fill('Unsaved host');
   await signOut();
-  await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  await page.getByRole('button', { name: 'Keep editing' }).click();
   expect(reads(wire, '/api/auth/logout')).toBe(0);
   await expect.element(await factoryDevice()).toHaveValue('Unsaved host');
   expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
   await signOut();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
   await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
   expect(reads(wire, '/api/auth/logout')).toBe(1);
-  expect(confirm).toHaveBeenCalledTimes(2);
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
   expect(location.pathname + location.hash).toBe('/settings');
 });
 
@@ -1264,6 +1288,28 @@ it('shows an alert when signing out fails', async () => {
   await expect.element(page.getByRole('alert')).toHaveTextContent("Sign out didn't go through. Try again.");
 });
 
+it('switches density on the live workspace and expands the rail from the palette', async () => {
+  const reply = connected([catalog]);
+  show('/information', undefined, (url) => url === '/api/me'
+    ? Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] }) : reply(url));
+  const account = page.getByRole('button', { name: /^Account:/ });
+  await account.click();
+  const density = page.getByRole('combobox', { name: 'List density' });
+  const shell = target.querySelector('.shell')!;
+  await density.selectOptions('comfortable');
+  expect(shell.getAttribute('data-density')).toBe('comfortable');
+  await density.selectOptions('compact');
+  expect(shell.getAttribute('data-density')).toBe('compact');
+  await userEvent.keyboard('{Escape}');
+  for (const state of [true, false]) {
+    await userEvent.keyboard('{Control>}k{/Control}');
+    await page.getByRole('combobox', { name: 'Go to a page or repository' }).fill('sidebar');
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(() => shell.classList.contains('collapsed')).toBe(state);
+  }
+  expect(location.pathname).toBe('/information');
+});
+
 it('keeps a long repository name inside 320 CSS px', async () => {
   await page.viewport(320, 640);
   const name = 'catalog'.repeat(9).slice(0, 60);
@@ -1276,6 +1322,34 @@ it('keeps a long repository name inside 320 CSS px', async () => {
   const box = picker().element().getBoundingClientRect();
   expect(box.left).toBeGreaterThanOrEqual(0);
   expect(box.right).toBeLessThanOrEqual(320);
+});
+
+it('discovers and retires new decisions while hidden through the same summary timer', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let decisions = 0;
+  const wire = show('/information', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/runs?range=7d') return Response.json({ runs: [], unchecked: [{}], summary: {
+      runsInFlight: 2, needsYouRuns: decisions, needsYouHasDecision: decisions > 0,
+      credits: { measured: null, unmeasuredSessions: 0 },
+    } });
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(reads(wire, '/api/runs?range=7d')).toBe(1));
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  try {
+    document.dispatchEvent(new Event('visibilitychange'));
+    decisions = 2;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads(wire, '/api/runs?range=7d')).toBe(2);
+    await expect.poll(() => document.title).toBe('(≥2) Information · Software Factory');
+    expect(document.head.querySelector('link[rel=icon][href^="data:image/svg+xml"]')).not.toBeNull();
+    decisions = 0;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect.poll(() => document.title).toBe('Information · Software Factory');
+    expect(reads(wire, '/api/runs?range=7d')).toBe(3);
+  } finally { visibility.mockRestore(); hidden.mockRestore(); }
 });
 
 it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
@@ -1305,6 +1379,15 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await expect.element(pill).toBeVisible();
   await expect.element(rail().getByRole('link', { name: /Plugins.*2\+ needing secret/ })).toBeVisible();
   await expect.element(pill).toHaveAttribute('data-decision', 'true');
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.poll(() => document.title).toBe('(2) Overview · Software Factory');
+  const badge = 'link[rel=icon][href^="data:image/svg+xml"]';
+  expect(document.head.querySelector(badge)).not.toBeNull();
+  hidden.mockRestore();
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.poll(() => document.title).toBe('Overview · Software Factory');
+  expect(document.head.querySelector(badge)).toBeNull();
   const creditsLink = page.getByRole('link', { name: '≥ 46.2 AI credits this week', exact: true });
   const tooltipText = 'Estimated ≈ $0.46 USD (1 AI credit = $0.01)';
   await expect.element(creditsLink).toBeVisible();
@@ -1314,13 +1397,27 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await expect.element(page.getByRole('tooltip')).toBeVisible();
   await expect.element(page.getByRole('tooltip')).toHaveTextContent(tooltipText);
   await userEvent.keyboard('{Escape}');
-  await expect.element(page.elementLocator(target.querySelector('[role="tooltip"]')!)).not.toBeVisible();
+  await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument();
   expect(document.activeElement).toBe(creditsLink.element());
   (creditsLink.element() as HTMLElement).blur();
   await creditsLink.hover();
   await expect.element(page.getByRole('tooltip')).toBeVisible();
   await page.getByRole('tooltip').hover();
   await expect.element(page.getByRole('tooltip')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  const details = page.getByRole('button', { name: 'Weekly credit details' });
+  await details.click();
+  const panel = page.getByRole('dialog', { name: 'Weekly credit details' });
+  await expect.element(panel).toMatchTextContent(tooltipText);
+  await expect.element(panel).toMatchTextContent('Unmeasured sessions: 1');
+  await userEvent.keyboard('{Tab}');
+  await expect.element(panel.getByRole('link', { name: 'Open Insights' })).toHaveFocus();
+  await expect.element(panel.getByRole('link')).toHaveAttribute('href', '/insights?repo=rb');
+  await details.click();
+  await expect.element(panel).not.toBeInTheDocument();
+  await details.click();
+  (creditsLink.element() as HTMLElement).focus();
+  await expect.element(panel).not.toBeInTheDocument();
   await expect.element(rail().getByText('2', { exact: true }).first()).toBeVisible();
   await expect.element(railLink('Skills 20+')).toBeVisible();
   await expect.element(railLink('MCP servers 1')).toBeVisible();
@@ -1409,6 +1506,23 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
   await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
 });
 
+it.each([['j', '/jobs'], ['k', '/settings/skills']] as const)('finishes G %s before moving a focused queue row', async (key, destination) => {
+  show('/pull-requests', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url.includes('/pull-requests?')) return Response.json({
+      freshness: 'current', fetchedAt: builtAt, nextCursor: null,
+      items: [{ key: '84', title: 'Linked PR', url: 'https://github.com/contoso/catalog-api/pull/84',
+        sourceBranch: 'change', targetBranch: 'main', state: 'active', draft: false, author: null, origin: 'factory', session: null }],
+    });
+    return new Response(null, { status: 401 });
+  });
+  const row = page.getByRole('button', { name: 'Linked PR' });
+  await expect.element(row).toBeVisible();
+  (row.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard(`g${key}`);
+  await expect.poll(() => location.pathname).toBe(destination);
+});
+
 it('opens the newest pull request run with the keyboard', async () => {
   const pullUrl = 'https://github.com/contoso/catalog-api/pull/84';
   const connection = {
@@ -1487,7 +1601,7 @@ it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and
   });
   await page.elementLocator(form.querySelector('button[type="submit"]')!).click();
   await expect.element(page.getByText('Settings saved.')).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+  await page.getByRole('button', { name: 'Dismiss notification: Settings saved.' }).click();
   await expect.element(page.getByText('Settings saved.')).not.toBeInTheDocument();
 });
 

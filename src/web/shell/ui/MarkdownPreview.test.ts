@@ -1,6 +1,6 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import MarkdownPreview from './MarkdownPreview.svelte';
 import MermaidDiagram from './MermaidDiagram.svelte';
 
@@ -18,6 +18,113 @@ afterEach(async () => {
   vi.useRealTimers();
   target.remove();
   vi.restoreAllMocks();
+});
+
+it('keeps code copy exact, wraps wide blocks, and jumps to duplicate headings by position', async () => {
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const markdown = '# Plan\n\n## Checks\n\n```ts\n<literal>\n```\n\n## Checks\n\n|File|\n|---|\n|A|';
+  instance = mount(MarkdownPreview, { target, props: { markdown, outline: true } });
+  expect(target.querySelector('.md-table-wrap')?.getAttribute('tabindex')).toBe('0');
+  await page.getByRole('button', { name: 'Wrap lines' }).click();
+  expect(getComputedStyle(target.querySelector('pre')!).whiteSpace).toBe('pre-wrap');
+  await page.getByRole('button', { name: 'Copy code' }).click();
+  expect(write).toHaveBeenCalledWith('<literal>');
+  await page.getByText('Jump to section').click();
+  await page.getByRole('button', { name: 'Checks' }).last().click();
+  expect(document.activeElement).toBe(target.querySelectorAll('h2')[1]);
+});
+
+it('steps between mapped screenshots by keyboard, with an unscaled zoom option', async () => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  instance = mount(MarkdownPreview, { target, props: { markdown: '![Before](a) ![After](b)', images } });
+  await page.getByRole('button', { name: 'Enlarge Before' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '100%' }).click();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(dialog.getByRole('img', { name: 'After' })).toHaveAttribute('src', images.get('b')!);
+  await userEvent.keyboard('{ArrowLeft}{Escape}');
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it('keeps Classic Git screenshot lightboxes scoped to the current repository', async () => {
+  const localRepositoryId = '11111111-1111-4111-8111-111111111111';
+  const local = `/api/connectors/local/attachments/${localRepositoryId}/${'a'.repeat(40)}/${'b'.repeat(40)}/${'c'.repeat(64)}.png`;
+  const foreign = local.replace(localRepositoryId, '22222222-2222-4222-8222-222222222222');
+  const hosted = '/api/connections/c/attachments/a/preview';
+  const markdown = `![Local evidence](${local}) ![Other repository](${foreign}) ![Hosted receipt](${hosted}) ![Remote](https://example.com/image.png)`;
+  instance = mount(MarkdownPreview, { target, props: { markdown, localRepositoryId,
+    images: new Map([[foreign, foreign], [hosted, hosted]]) } });
+  const enlarge = page.getByRole('button', { name: 'Enlarge Local evidence' });
+  await expect.element(enlarge).toBeVisible();
+  expect(target.querySelectorAll('img')).toHaveLength(1);
+  await enlarge.click();
+  const dialog = page.getByRole('dialog', { name: 'Screenshot' });
+  await expect.element(dialog.getByRole('img', { name: 'Local evidence' })).toHaveAttribute('src', local);
+  await expect.element(dialog.getByRole('button', { name: 'Next image' })).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+});
+
+it('leaves arrows to a dialog above the lightbox and to controls that already handled them', async () => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  instance = mount(MarkdownPreview, { target, props: { markdown: '![Before](a) ![After](b)', images } });
+  await page.getByRole('button', { name: 'Enlarge Before' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Screenshot' });
+  const overlay = document.body.appendChild(document.createElement('dialog'));
+  const search = overlay.appendChild(document.createElement('input'));
+  try {
+    overlay.showModal();
+    search.value = 'query';
+    search.setSelectionRange(2, 2);
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(search.selectionStart).toBe(1);
+  } finally {
+    overlay.close();
+    overlay.remove();
+  }
+  await expect.element(dialog.getByRole('img', { name: 'Before' })).toBeVisible();
+  const handled = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+  handled.preventDefault();
+  dialog.getByRole('button', { name: 'Fit' }).element().dispatchEvent(handled);
+  await tick();
+  await expect.element(dialog.getByRole('img', { name: 'Before' })).toBeVisible();
+});
+
+it.each([1, 2])('scrolls a focused actual-size preview without stepping through %i screenshots', async (count) => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  const markdown = count === 1 ? '![Before](a)' : '![Before](a) ![After](b)';
+  instance = mount(MarkdownPreview, { target, props: { markdown, images } });
+  await page.getByRole('button', { name: 'Enlarge Before' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '100%' }).click();
+  const region = dialog.getByRole('region', { name: 'Image preview' }).element() as HTMLElement;
+  region.querySelector('img')!.style.width = '3000px';
+  region.focus();
+  expect(region.scrollWidth).toBeGreaterThan(region.clientWidth);
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.poll(() => region.scrollLeft).toBeGreaterThan(0);
+  await expect.element(dialog.getByRole('img', { name: 'Before' })).toBeVisible();
+  if (count === 2) {
+    await dialog.getByRole('button', { name: 'Next image' }).click();
+    await expect.element(dialog.getByRole('img', { name: 'After' })).toBeVisible();
+  }
+});
+
+it('uses a fallback image name, keeps modified arrows native and wraps image navigation across code blocks', async () => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  const markdown = '![](a)\n\n```\nfirst\nsecond\n```\n\n![Second](b)';
+  instance = mount(MarkdownPreview, { target, props: { markdown, images } });
+  await expect.element(page.getByText('text · 2 lines')).toBeVisible();
+  await page.getByRole('button', { name: 'Enlarge screenshot' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Previous image' }).click();
+  await expect.element(dialog.getByRole('status')).toMatchTextContent('2 of 2 · Second');
+  await userEvent.keyboard('{Control>}{ArrowRight}{/Control}');
+  await expect.element(dialog.getByRole('img', { name: 'Second' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Next image' }).click();
+  await dialog.getByRole('button', { name: '100%' }).click();
+  await dialog.getByRole('button', { name: 'Fit' }).click();
+  await expect.element(dialog.getByRole('button', { name: 'Fit' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(dialog.getByRole('status')).toMatchTextContent('1 of 2');
 });
 
 it('renders Mermaid diagrams as SVG with view toggle, zoom controls, copy, and source fallback on syntax error', async () => {
@@ -43,10 +150,31 @@ it('renders Mermaid diagrams as SVG with view toggle, zoom controls, copy, and s
   expect(target.querySelector('.diagram-canvas svg')).not.toBeNull();
   expect(target.querySelector('.diagram-canvas svg')?.textContent).toContain('Owner');
   expect(target.querySelector('.diagram-canvas svg')?.textContent).toContain('Portal');
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  await page.getByRole('button', { name: 'Download SVG' }).click();
+  expect(download.mock.contexts[0]).toMatchObject({ download: 'diagram.svg' });
+  await page.getByRole('button', { name: 'Expand' }).click();
+  await expect.element(page.getByRole('dialog').getByRole('img')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
 
   // Zoom controls adjust scale and reset
+  const stage = page.getByRole('img', { name: 'Rendered Mermaid diagram' }).element();
+  const capture = vi.spyOn(stage, 'setPointerCapture').mockImplementation(() => {});
+  const hasCapture = vi.spyOn(stage, 'hasPointerCapture').mockReturnValue(true);
+  const drag = (type: string, x: number, button = 0) =>
+    stage.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: x, button, bubbles: true }));
+  drag('pointerdown', 50);
+  expect(capture).not.toHaveBeenCalled();
   await page.getByRole('button', { name: 'Zoom in' }).click();
   await expect.element(page.getByRole('button', { name: 'Reset zoom' })).toHaveTextContent('120%');
+  drag('pointerdown', 50, 2);
+  expect(capture).not.toHaveBeenCalled();
+  drag('pointerdown', 50);
+  drag('pointermove', 30);
+  expect(stage.scrollLeft).toBe(20);
+  hasCapture.mockReturnValue(false);
+  drag('pointermove', 10);
+  expect(stage.scrollLeft).toBe(20);
   await page.getByRole('button', { name: 'Zoom out' }).click();
   await expect.element(page.getByRole('button', { name: 'Reset zoom' })).toHaveTextContent('100%');
   await page.getByRole('button', { name: 'Zoom in' }).click();

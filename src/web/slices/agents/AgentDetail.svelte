@@ -18,12 +18,14 @@
     onback,
     onopen,
     onchanged,
+    ondirty,
   }: {
     id: string;
     startEditing?: boolean;
     onback: () => void;
     onopen: (id: string) => void;
     onchanged?: () => void;
+    ondirty?: (dirty: boolean) => void;
   } = $props();
 
   interface Conflict {
@@ -148,6 +150,7 @@
       }
       if (lifetime.signal.aborted) return;
       drafts.drop(draftKey);
+      ondirty?.(false);
       editing = undefined;
       detail = saved.detail;
       await show(saved.version, ctx);
@@ -160,6 +163,7 @@
 
   function cancelEdit() {
     drafts.drop(draftKey);
+    ondirty?.(false);
     editing = undefined;
     conflict = undefined;
     void perform(load);
@@ -277,6 +281,7 @@
           <AgentEditor
             agentMd={version.agentMd}
             buffer={editing.buffer}
+            {ondirty}
             onleave={(buffer) => {
               if (!editing) return;
               editing.buffer = buffer;

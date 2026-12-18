@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { feedbackKey, submitKeyLabel } from '../../../shell/ui/keys.js';
+  import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { reasonStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
@@ -76,6 +78,15 @@
   const run = $derived(detail.run);
   const pendingItems: readonly PendingItem[] = $derived(detail.pendingItems ?? []);
   const openQuestions = $derived((detail.byocQuestions ?? []).filter((q) => q.state === 'open'));
+  function insert(id: string, reference: string) {
+    const field = document.getElementById(id);
+    if (!(field instanceof HTMLTextAreaElement) || field.disabled) return;
+    field.focus();
+    field.setRangeText(reference, field.selectionStart, field.selectionEnd, 'end');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.setCustomValidity(field.maxLength >= 0 && field.value.length > field.maxLength ? 'Shorten the guidance before sending.' : '');
+    field.addEventListener('input', () => field.setCustomValidity(''), { once: true });
+  }
 
   async function openRequestChanges() {
     requestingChanges = true;
@@ -83,6 +94,18 @@
     document.getElementById(`${uid}-feedback`)?.focus();
   }
 </script>
+
+{#snippet references(id: string)}
+  <div class="inline-actions compact-list">
+    {#each detail.plan?.pieces ?? detail.pieces as piece, i}
+      <button type="button" disabled={busy} aria-label={`Insert piece ${i + 1}`}
+        onclick={() => insert(id, `Piece #${i + 1}: ${piece.title}`)}>Piece #{i + 1}</button>
+    {/each}
+    {#each livePull?.files.slice(0, 3) ?? [] as file}
+      <button type="button" disabled={busy} onclick={() => insert(id, `\`${file.path}\``)}>{file.path}</button>
+    {/each}
+  </div>
+{/snippet}
 
 {#if openQuestions.length > 0}
   <section class="pending-stack" aria-label="Runner questions">
@@ -108,6 +131,7 @@
             <label class="guidance-label" for={`${uid}-question-${q.id}`}>Your answer</label>
             <textarea
               id={`${uid}-question-${q.id}`}
+              onkeydown={feedbackKey}
               rows="2"
               maxlength="4000"
               value={draft}
@@ -117,6 +141,7 @@
             ></textarea>
             <div class="inline-actions">
               <button type="submit" class="primary" disabled={busy || !draft.trim()}>Send answer</button>
+              <kbd>{submitKeyLabel}</kbd>
             </div>
           </form>
         {/if}
@@ -161,9 +186,12 @@
             {#if requestingChanges}
               <form class="feedback-form" onsubmit={(e) => onSubmitChanges(e, currentPlan.revision)}>
                 <label for={`${uid}-feedback`}>What should the planner change?</label>
-                <textarea id={`${uid}-feedback`} rows="3" bind:value={feedback} required placeholder="Describe the revision needed before implementation starts…"></textarea>
+                {@render references(`${uid}-feedback`)}
+                <textarea id={`${uid}-feedback`} rows="3" bind:value={feedback} disabled={busy} onkeydown={feedbackKey} required placeholder="Describe the revision needed before implementation starts…"></textarea>
                 <div class="inline-actions">
-                  <button type="submit" class="primary" disabled={busy || !feedback.trim()}>Send revision request</button>
+                  <button type="submit" class="primary" disabled={busy}
+                    {@attach disabledReason(() => !feedback.trim() ? 'Describe the changes you want first.' : null)}>Send revision request</button>
+                  <kbd>{submitKeyLabel}</kbd>
                   <button type="button" onclick={() => { requestingChanges = false; feedback = ''; }} disabled={busy}>Cancel</button>
                 </div>
               </form>
@@ -234,7 +262,8 @@
                 <label class="guidance-label" for={`${uid}-guidance-${targetPiece.id}`}>
                   Additional context for Copilot <span class="muted">(optional)</span>
                 </label>
-                <textarea
+                {@render references(`${uid}-guidance-${targetPiece.id}`)}
+                <textarea onkeydown={feedbackKey}
                   id={`${uid}-guidance-${targetPiece.id}`}
                   rows="2"
                   maxlength="4000"
@@ -245,6 +274,7 @@
                 ></textarea>
                 <div class="inline-actions">
                   <button type="submit" class="primary" disabled={busy}>Retry piece</button>
+                  <kbd>{submitKeyLabel}</kbd>
                   {#if targetPiece.actions.skipPiece?.available}
                     <button type="button" class="danger-action" onclick={() => { confirmingSkipPieceId = targetPiece.id; }} disabled={busy}>Skip piece</button>
                   {/if}
@@ -276,7 +306,7 @@
                   <label class="guidance-label" for={`${uid}-planning-guidance`}>
                     Answer or additional context for Copilot <span class="muted">(optional)</span>
                   </label>
-                  <textarea
+                  <textarea onkeydown={feedbackKey}
                     id={`${uid}-planning-guidance`}
                     rows="2"
                     maxlength="4000"
@@ -286,6 +316,7 @@
                   ></textarea>
                   <div class="inline-actions">
                     <button type="submit" disabled={busy}>Retry planning</button>
+                    <kbd>{submitKeyLabel}</kbd>
                   </div>
                 </form>
               {:else}
@@ -298,7 +329,7 @@
                     <label class="guidance-label" for={`${uid}-visual-guidance`}>
                       Answer or additional context for Copilot <span class="muted">(optional)</span>
                     </label>
-                    <textarea
+                    <textarea onkeydown={feedbackKey}
                       id={`${uid}-visual-guidance`}
                       rows="2"
                       maxlength="4000"
@@ -308,6 +339,7 @@
                     ></textarea>
                     <div class="inline-actions">
                       <button type="submit" class="primary" disabled={busy}>Retry with Copilot</button>
+                      <kbd>{submitKeyLabel}</kbd>
                       <button type="button" onclick={() => onRunCommand('recheck')} disabled={busy}>Recheck</button>
                     </div>
                   </form>
@@ -329,7 +361,8 @@
                     <label class="guidance-label" for={`${uid}-review-guidance-${targetPiece.id}`}>
                       Answer or additional context for Copilot <span class="muted">(optional)</span>
                     </label>
-                    <textarea
+                    {@render references(`${uid}-review-guidance-${targetPiece.id}`)}
+                    <textarea onkeydown={feedbackKey}
                       id={`${uid}-review-guidance-${targetPiece.id}`}
                       rows="2"
                       maxlength="4000"
@@ -340,6 +373,7 @@
                     ></textarea>
                     <div class="inline-actions">
                       <button type="submit" disabled={busy}>Retry review</button>
+                      <kbd>{submitKeyLabel}</kbd>
                     </div>
                   </form>
                 {:else}

@@ -346,9 +346,10 @@ it('links Copilot separately and shows models and account quota in their reporte
     .mockResolvedValueOnce(undefined);
   const root = mountSetup();
   await click(root, 'Link GitHub Copilot');
-  await click(root, 'Copy code');
+  await page.getByRole('button', { name: 'Copy code' }).click();
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('ABCD-EFGH'));
-  await click(root, 'Copy code');
+  await expect.element(page.getByText(/Could not copy to clipboard/)).toBeVisible();
+  await page.getByRole('button', { name: 'Copy code' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Copied'));
   writeText.mockRestore();
   await click(root, 'Check approval');
@@ -772,6 +773,17 @@ it("lists enabled models in run defaults and saves each role independently", asy
     ['/api/copilot/accounts/work/catalog', expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'fixture' } })],
   ]);
   const saves = () => wire.mock.calls.filter(([path, init]) => path === '/api/copilot/run-defaults' && init?.method === 'PUT');
+  const mayLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  await planner.selectOptions('Claude Sonnet 4.5');
+  const bar = page.getByRole('group', { name: 'Unsaved default model changes' });
+  await expect.element(bar).toBeVisible();
+  expect(getComputedStyle(bar.element()).position).toBe('sticky');
+  expect(mayLeave()).toBe(false);
+  await bar.getByRole('button', { name: 'Reset' }).click();
+  await expect.element(planner).toHaveValue('gpt-5');
+  await expect.element(bar).not.toBeInTheDocument();
+  expect(mayLeave()).toBe(true);
+  expect(saves()).toHaveLength(0);
   await mode.selectOptions('Factory-managed');
   await planner.selectOptions('Claude Sonnet 4.5');
   await openTab('Reviewer');

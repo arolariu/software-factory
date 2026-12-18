@@ -51,6 +51,11 @@ describe('jobs slice cron evaluator', () => {
     expect(describeCron('bad').valid).toBe(false);
   });
 
+  it('changes only the displayed clock for a job preview, including across a DST change', () => {
+    expect(nextScheduledRuns('0 9 * * *', 'America/New_York', new Date('2026-03-07T13:00:00Z'), 2, 'UTC'))
+      .toEqual(['Sat Mar 7 14:00', 'Sun Mar 8 13:00']);
+  });
+
   it('computes nextScheduledRuns in the configured IANA timezone rather than UTC', () => {
     expect(
       nextScheduledRuns('30 7 * * 1-5', 'Europe/Bucharest', new Date('2026-12-10T05:00:00Z'), 2),

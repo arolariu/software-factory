@@ -290,26 +290,40 @@ async function waitForSyncOperation(
   return { state: 'pending', problemCode: 'SYNC_STATUS_TIMEOUT' };
 }
 
+/** Progress refers to requests being sent, not confirmed snapshot completion. */
+export type SyncProgress = (current: number, total: number, name: string) => void;
+type SyncOptions = { trigger?: 'manual' | 'automatic'; onProgress?: SyncProgress };
+
+/** Summarize incomplete work by repository without exposing provider responses. */
+export function syncDetails(targets: readonly Connection[], result: SyncConnectionsResult) {
+  return result.outcomes.filter((item) => item.state !== 'completed').map((item) => {
+    const repo = targets.find((target) => target.id === item.connectionId);
+    const message = !item.started ? 'Could not start. Check access and retry.' :
+      item.state === 'pending' ? 'Completion not yet confirmed.' : 'Sync did not complete. Check repository access.';
+    return `${repo?.name ?? 'Repository'}: ${message}`;
+  }).join('\n');
+}
+
 /** Triggers `POST /api/connections/:id/sync` across `targets` and waits for terminal operation states. */
 export async function syncConnections(
   targets: readonly Connection[],
   signal: AbortSignal,
   detailed: true,
-  options?: { trigger?: 'manual' | 'automatic' },
+  options?: SyncOptions,
 ): Promise<SyncConnectionsResult>;
 /** Triggers `POST /api/connections/:id/sync` across `targets` and returns a status summary string. */
 export async function syncConnections(
   targets: readonly Connection[],
   signal: AbortSignal,
   detailed?: false,
-  options?: { trigger?: 'manual' | 'automatic' },
+  options?: SyncOptions,
 ): Promise<string>;
 /** Triggers `POST /api/connections/:id/sync` across `targets` and reports summary or per-connection outcomes. */
 export async function syncConnections(
   targets: readonly Connection[],
   signal: AbortSignal,
   detailed = false,
-  options?: { trigger?: 'manual' | 'automatic' },
+  options?: SyncOptions,
 ): Promise<string | SyncConnectionsResult> {
   const parentCtx = context.active();
   const { csrfToken } = await readPortal<CsrfDto>(
@@ -322,7 +336,9 @@ export async function syncConnections(
   const outcomes: SyncConnectionsResult['outcomes'] = [];
   const payload = JSON.stringify(options?.trigger === 'automatic' ? { trigger: 'automatic' } : {});
   let ok = 0;
-  for (const conn of targets) {
+  for (const [index, conn] of targets.entries()) {
+    signal.throwIfAborted();
+    options?.onProgress?.(index + 1, targets.length, conn.name);
     try {
       const res = await readPortal<{ operationId?: string }>(
         `/api/connections/${encodeURIComponent(conn.id)}/sync`,

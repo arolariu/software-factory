@@ -20,7 +20,13 @@ sequenceDiagram
     Factory->>SDK: Send fenced context
     SDK-->>Factory: Structured suggestion
     Factory-->>Portal: Validated result or explicit problem
+    opt Whole-draft suggestion applied
+      Portal->>Portal: Keep the original and applied fields for comparison
+    end
     Owner->>Portal: Review and edit
+    opt Undo would discard later edits
+      Portal->>Owner: Ask before replacing the affected fields
+    end
   end
   Owner->>Portal: Create issue or save changes
   Portal->>Factory: Submit fields
@@ -29,6 +35,8 @@ sequenceDiagram
   Factory-->>Portal: Issue details or problem
 ```
 
+In both issue editors, Enter continues Markdown lists but leaves fenced and
+indented code to the browser's normal text editing.
 The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
 stores complete issues and comments on the artifact branch. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.

@@ -40,23 +40,10 @@
     RUNNERS_TELEMETRY_COMPONENT,
   } from './constants.js';
   import RelaySettings from './RelaySettings.svelte';
-
-  interface ActivePairing {
-    pairingId: string;
-    ticket: string;
-    expiresAt: number;
-    expired: boolean;
-  }
+  import RunnerPairingPanel, { type ActivePairing } from './RunnerPairingPanel.svelte';
 
   function shortEndpointId(id: string): string {
     return id.length <= ENDPOINT_SHORT_MAX_LENGTH ? id : `${id.slice(0, 4)}…${id.slice(-4)}`;
-  }
-
-  function formatCountdown(msRemaining: number): string {
-    const totalSeconds = Math.ceil(Math.max(0, msRemaining) / 1000);
-    const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
-    const seconds = String(totalSeconds % 60).padStart(2, '0');
-    return `${minutes}:${seconds}`;
   }
 
   function gatewayChip(current: GatewayStatusDto): Status {
@@ -100,7 +87,6 @@
   let activePairing = $state<ActivePairing | null>(null);
   const hasActivePairing = $derived(activePairing !== null && !activePairing.expired);
   let nowMs = $state(Date.now());
-  let copied = $state<'ticket' | 'command' | null>(null);
 
   let copilotFlows = $state<Record<string, FlowStart>>({});
   let copilotErrors = $state<Record<string, string>>({});
@@ -317,7 +303,6 @@
     if (pairingBusy || gateway?.state !== 'ready' || hasActivePairing) return;
     pairingBusy = true;
     pairingError = '';
-    copied = null;
     try {
       await guarded(() => trackAction('ui.action.runner.pair_start', {
         'ui.component': RUNNERS_TELEMETRY_COMPONENT,
@@ -360,18 +345,6 @@
       });
     } finally {
       pairingBusy = false;
-    }
-  }
-
-  async function copyText(text: string, kind: 'ticket' | 'command') {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(text);
-      pairingError = '';
-      copied = kind;
-    } catch {
-      copied = null;
-      pairingError = 'Could not copy to clipboard. Copy the text manually.';
     }
   }
 
@@ -509,38 +482,10 @@
 
     {#if activePairing}
       {@const pairing = activePairing}
-      {@const command = `factory-runner pair ${pairing.ticket}`}
-      <div class="group pairing-panel">
-        <div class="panel-head">
-          <h2>Pair a new runner</h2>
-          <span class="chip" data-numeric>
-            {pairing.expired ? 'Expired' : `expires in ${formatCountdown(pairing.expiresAt - nowMs)}`}
-          </span>
-          <button type="button" disabled={pairingBusy} onclick={() => void handleCancelPairing(pairing)}>Cancel</button>
-        </div>
-        <p class="muted">
-          Shown once — paste this ticket into <code>factory-runner</code> on your compute host, or run the command below.
-        </p>
-        <div class="copy-row">
-          <code class="ticket">{pairing.ticket}</code>
-          <button type="button" onclick={() => void copyText(pairing.ticket, 'ticket')}>
-            {copied === 'ticket' ? 'Copied ticket' : 'Copy ticket'}
-          </button>
-        </div>
-        <div class="copy-row">
-          <code class="ticket">{command}</code>
-          <button type="button" onclick={() => void copyText(command, 'command')}>
-            {copied === 'command' ? 'Copied command' : 'Copy command'}
-          </button>
-        </div>
-        {#if pairing.expired}
-          <p class="notice inline-notice" role="alert">
-            This pairing ticket expired. {gateway.state === 'ready' ? 'Click Add runner to issue a new ticket.' : 'Wait for a ready gateway before starting again.'}
-          </p>
-        {:else}
-          <p class="muted" role="status">Waiting for runner to connect…</p>
-        {/if}
-      </div>
+      {#key pairing.pairingId}
+        <RunnerPairingPanel {pairing} {nowMs} busy={pairingBusy} ready={gateway.state === 'ready'}
+          onCancel={() => void handleCancelPairing(pairing)} onRenew={() => void startPairing()} />
+      {/key}
     {/if}
 
     <div class="group">
@@ -646,7 +591,7 @@
                   <div class="row-actions">
                     <button
                       type="button"
-                      class="danger-action"
+                      class="danger-solid"
                       disabled={runnerBusy === runner.id}
                       onclick={() => void confirmUnpair(runner.id)}
                     >
@@ -669,7 +614,7 @@
                       Cancel approval
                     </button>
                   </div>
-                  <p class="muted">Enter this code on GitHub to authorize Copilot sessions for this runner.</p>
+                  <p class="muted">Step 2: Authorize Runner Copilot grant. Enter this code on GitHub to authorize Copilot sessions for this runner.</p>
                   <div class="device-code-row">
                     <code class="device-code">{flow.browserInstructions.userCode}</code>
                     <a
@@ -721,21 +666,8 @@
   }
   .field { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-label); font-weight: 650; flex: 1 1 16rem; }
   .inline-notice { border: 1px solid var(--line); border-radius: var(--radius); margin-block: var(--space-2); }
-  .pairing-panel { background: var(--quiet); }
   .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-block-end: var(--space-2); }
   .panel-head button { margin-inline-start: auto; }
-  .copy-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-end: var(--space-2); }
-  .ticket {
-    flex: 1 1 20rem;
-    padding: .35rem .6rem;
-    border: 1px solid var(--stroke);
-    border-radius: var(--radius);
-    background: var(--surface);
-    font-family: var(--mono);
-    font-size: var(--text-label);
-    user-select: all;
-    overflow-wrap: anywhere;
-  }
   .empty-state { padding-block: var(--space-3); }
   .runner-list { margin: 0; padding: 0; list-style: none; }
   .runner-row { display: grid; gap: var(--space-2); padding-block: var(--space-4); border-top: 1px solid var(--line); max-inline-size: none; }

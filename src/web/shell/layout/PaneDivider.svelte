@@ -1,10 +1,13 @@
 <script lang="ts">
   import { PANE_DIVIDER_KEYBOARD_STEP_PX } from '../constants.js';
+  import { tooltip } from '../ui/tooltip.svelte.js';
+  import { preferences } from '../ui/preferences.svelte.js';
 
-  const { label, axis, value, min, max, initial, onResize, endPane }: {
+  const { label, axis, value, min, max, initial, onResize, endPane, storageKey }: {
     label: string; axis: 'x' | 'y'; value: number; min: number; max: number; initial: number;
     onResize: (px: number) => void;
     endPane?: string;
+    storageKey?: string;
   } = $props();
   const uid = $props.id();
   let bar: HTMLDivElement;
@@ -20,11 +23,23 @@
     if (pane) controls = pane.id ||= `${uid}-pane`;
   });
 
-  function resize(px: number) {
+  function resize(px: number, save = true) {
     const bounded = Math.max(min, Math.min(limit, Math.round(px)));
+    if (save && storageKey) preferences.setPaneSize(storageKey, bounded);
     if (bounded !== value) onResize(bounded);
   }
-  $effect(() => resize(value));
+  let restored: string | undefined;
+  $effect(() => {
+    if (storageKey && storageKey !== restored) {
+      restored = storageKey;
+      resize(preferences.getPaneSize(storageKey, value, min, limit), false);
+    } else resize(value, false);
+  });
+
+  function reset() {
+    if (storageKey) preferences.resetPaneSize(storageKey);
+    resize(initial, false);
+  }
 
   function startDrag(event: PointerEvent) {
     if (event.button !== 0 || drag) return;
@@ -44,7 +59,7 @@
     const { key } = event;
     if (key === 'Home') resize(min);
     else if (key === 'End') resize(limit);
-    else if (key === 'Enter') resize(initial);
+    else if (key === 'Enter') reset();
     else if (key === (vertical ? 'ArrowRight' : 'ArrowDown')) resize(value + (endPane ? -PANE_DIVIDER_KEYBOARD_STEP_PX : PANE_DIVIDER_KEYBOARD_STEP_PX));
     else if (key === (vertical ? 'ArrowLeft' : 'ArrowUp')) resize(value + (endPane ? PANE_DIVIDER_KEYBOARD_STEP_PX : -PANE_DIVIDER_KEYBOARD_STEP_PX));
     else return;
@@ -55,9 +70,9 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (ARIA window splitters require a focusable separator.) -->
 <div bind:this={bar} role="separator" tabindex="0" aria-label={label} aria-controls={controls}
   aria-orientation={vertical ? 'vertical' : 'horizontal'} aria-valuenow={value} aria-valuemin={min}
-  aria-valuemax={limit} aria-valuetext={`${value} pixels`} title={`${label}: drag or use arrow keys. Enter or double-click resets.`}
+  aria-valuemax={limit} aria-valuetext={`${value} pixels`} {@attach tooltip(`${label}: drag or use arrow keys. Enter or double-click resets.`)}
   class:vertical class:dragging={!!drag} onpointerdown={startDrag} onpointermove={move}
-  onlostpointercapture={stopDrag} onkeydown={keydown} ondblclick={() => resize(initial)}></div>
+  onlostpointercapture={stopDrag} onkeydown={keydown} ondblclick={reset}></div>
 
 <style>
   div {

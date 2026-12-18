@@ -188,6 +188,17 @@ export function runProgressRank(run: ControlRoomRun): number {
   return 100;
 }
 
+/** Recorded piece counts cannot distinguish skipped or neutral checks from pending work. */
+export function checkBreakdown(run: ControlRoomRun): string {
+  const pieces = run.pieces.map(({ ordinal, checkCounts, checks }) => {
+    const count = checkCounts ? `${checkCounts.passed}/${checkCounts.total} passed` : 'No count reported';
+    const status = checks === 'failed' ? ' · Failed' : checks === 'pending' ? ' · Pending'
+      : checks === 'awaiting_approval' ? ' · Awaiting approval' : '';
+    return `Piece ${ordinal}: ${count}${status}`;
+  });
+  return ['Recorded piece checks, not live PR checks.', ...pieces, 'Skipped and neutral checks do not block work.'].join('\n');
+}
+
 /** Actionable owner-queue entry pairing a run with its pending item and target destination. */
 export interface PendingQueueEntry {
   run: ControlRoomRun;

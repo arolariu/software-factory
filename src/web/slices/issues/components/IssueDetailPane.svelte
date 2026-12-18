@@ -7,6 +7,7 @@
   import RunLaunch from '../../runs/components/RunLaunch.svelte';
   import { useShell } from '../../../shell/context.js';
   import { icons } from '../../../shell/ui/icons.js';
+  import CopyButton from '../../../shell/ui/CopyButton.svelte';
   import { sanitizeHtml } from '../../../shell/ui/markdown.js';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -76,6 +77,8 @@
 
 <div class="detail-panel roomy" id={`${uid}-detail-${rowKey}`}>
   <div class="detail-bar">
+    <CopyButton quiet text={`#${issue.key}`} label="Copy reference" />
+    <CopyButton quiet text={issue.url} label="Copy issue link" />
     <strong>Run configuration</strong>
     {#if local}
       <span class="muted">Classic Git · Factory-managed runs use a separate clone.</span>

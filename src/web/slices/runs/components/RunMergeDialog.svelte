@@ -1,5 +1,9 @@
 <script lang="ts">
   import { icons } from '../../../shell/ui/icons.js';
+  import CopyButton from '../../../shell/ui/CopyButton.svelte';
+  import GlossaryTerm from '../../../shell/ui/GlossaryTerm.svelte';
+  import { preferences } from '../../../shell/ui/preferences.svelte.js';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import type { PendingItem, RunDetail } from '../control-room-client.js';
   import { mergeHeadSha, mergeSummaryText, pendingCopy, type LivePull } from '../model.js';
@@ -66,9 +70,16 @@
   {#if !mirrored && detail.actions.merge?.available && mergeSha}
     {#if confirming === 'merge' && confirmMergeSha}
       <div class="inline-confirm">
-        <p>{local
+        <p {@attach tooltip(confirmMergeSha)}>{local
           ? `Merge ${confirmMergeSha.slice(0, 8)} into ${local.targetRef} at ${livePull?.baseSha?.slice(0, 8)}? The issue stays open.`
           : `Merge PR #${pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
+        {#if livePull && !local}
+          <span>{livePull.draft ? 'Mark the draft ready and merge into' : 'Merge into'} <code>{livePull.baseRef}</code>.</span>
+        {/if}
+        <div class="inline-actions">
+          <GlossaryTerm term="reviewed_head" />
+          <CopyButton text={confirmMergeSha} label="Copy reviewed head" quiet />
+        </div>
         <div class="inline-actions">
           <button type="button" class="primary" onclick={onConfirmMerge} disabled={busy}>Confirm merge</button>
           <button
@@ -85,7 +96,11 @@
       <div class="inline-actions">
         {#if !local}
           <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
-          <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}>
+          <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}
+            onchange={(event) => {
+              const method = event.currentTarget.value;
+              if (method === 'squash' || method === 'merge' || method === 'rebase') preferences.setMergeMethod(detail.meta?.repoId ?? null, method);
+            }}>
             <option value="squash">Squash and merge</option>
             <option value="merge">Create a merge commit</option>
             <option value="rebase">Rebase and merge</option>

@@ -70,6 +70,18 @@ it('runs the second command with ArrowDown and Enter, and runs on click', async 
   expect(onRun2).toHaveBeenCalledExactlyOnceWith(commands[3]);
 });
 
+it('keeps a keyboard selection visible when jumping to either end of a long list', async () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({ ...commands[0]!, label: `Page ${i}`, id: `page:${i}`, shortcut: 'G O' }));
+  app = mount(CommandPalette, { target, props: { open: true, commands: many, onRun: vi.fn() } });
+  await userEvent.keyboard('{End}');
+  const list = target.querySelector('[role=listbox]')!;
+  expect(list.querySelector('[aria-selected=true]')?.textContent).toContain('Page 39');
+  expect(list.scrollTop).toBeGreaterThan(0);
+  await userEvent.keyboard('{Home}');
+  expect(list.querySelector('[aria-selected=true] kbd')?.textContent).toBe('G O');
+  expect(list.querySelector('[aria-selected=true]')!.getBoundingClientRect().top).toBeGreaterThan(list.getBoundingClientRect().top - 1);
+});
+
 it('closes on Escape and restores focus', async () => {
   const trigger = document.createElement('button');
   trigger.textContent = 'Trigger';

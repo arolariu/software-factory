@@ -7,7 +7,7 @@
   import { pageTitles } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
   import {
-    formatJobsError, getBranchDrift, JobsApiError, listJobs,
+    formatJobsError, loadDriftPages, JobsApiError, listJobs,
     runAcknowledgeDriftAction, runBranchMutationAction, runCreateJobAction, runDeleteJobAction,
     runResolveDraftAction, runReviewDriftAction, runSaveVersionAction, runSyncJobsAction,
     runToggleJobAction, runTriggerJobAction, runUpdateContractAction,
@@ -53,9 +53,11 @@
   let diffBaseVersion = $state<number | null>(null), confirmingDelete = $state(false);
   let statusNotice = $state(''), errorNotice = $state(''), busy = $state(false), syncing = $state(false);
   let driftReview = $state<DriftReviewState | null>(null);
+  const driftLifetime = new AbortController();
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
-  let syncedBaseKey = '', syncedJobKey = '', syncedInstructions = '';
+  let syncedBaseKey = '', syncedJobKey = '';
+  let syncedInstructions = $state('');
   let syncedContract = $state.raw<JobContract | null>(null);
   let newJob = $state<NewJobFormState>(createInitialNewJobForm());
   let modelCatalog = $state<string[]>([]), skillCatalog = $state<string[]>([]), mcpCatalog = $state<string[]>([]);
@@ -85,6 +87,7 @@
       ? nextScheduledRuns(draftContract.cron, draftContract.timezone) : [],
   );
   const contractDirty = $derived(Boolean(selectedJob && draftContract && !contractsEqual(draftContract, selectedJob.contract)));
+  const instructionsDirty = $derived(inspectedVersion !== null && draftInstructions !== syncedInstructions);
   const savedChanges = $derived(
     contractDirty && syncedContract && selectedJob ? contractChanges(syncedContract, selectedJob.contract) : [],
   );
@@ -180,13 +183,16 @@
     return true;
   }
 
-  function leaveNewJob() {
-    if (creating && newJobEdited && !window.confirm('Discard the new job?')) return false;
+  async function leaveNewJob() {
+    if (creating && newJobEdited && !await shell.confirm?.({
+      title: 'Discard the new job?', message: `The unsaved instructions and schedule for ${newJob.name || 'this job'} will be lost.`,
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard job',
+    })) return false;
     creating = false; return true;
   }
-  const chooseRegister = (next: RailMode) => { if (next !== railMode && leaveNewJob()) railMode = next; };
-  function selectJob(key: string) {
-    if (!leaveNewJob()) return;
+  const chooseRegister = async (next: RailMode) => { if (next !== railMode && await leaveNewJob()) railMode = next; };
+  async function selectJob(key: string) {
+    if (!await leaveNewJob()) return;
     railMode = 'jobs'; selectedJobKey = key; studioTab = 'instructions'; statusNotice = ''; errorNotice = '';
   }
 
@@ -309,10 +315,10 @@
       driftReview = { connectionId: repo.connectionId, repoName: repo.name, drift: await runReviewDriftAction(repo.connectionId) };
     });
   }
-  function handleLoadMoreDrift(review: DriftReviewState) {
+  function handleLoadMoreDrift(review: DriftReviewState, all = false) {
     return runAction(`Could not load more drift files for ${review.repoName}.`, async () => {
-      const nextPage = await getBranchDrift(review.connectionId, { offset: review.drift.files.length });
-      driftReview = { ...review, drift: { ...nextPage, files: [...review.drift.files, ...nextPage.files] } };
+      const drift = await loadDriftPages(review.connectionId, review.drift, all, driftLifetime.signal);
+      if (driftReview === review) driftReview = { ...review, drift };
     });
   }
   function handleAcknowledgeDrift(review: DriftReviewState) {
@@ -324,7 +330,7 @@
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || event.defaultPrevented || busy) return;
     if (driftReview) driftReview = null;
     else if (confirmingDelete) confirmingDelete = false;
     else if (creating) leaveNewJob();
@@ -346,7 +352,7 @@
       catalogsLoaded = true;
     });
     const release = shell.guardLeave?.(() => creating && newJobEdited);
-    return () => { release?.(); preserveJob(); controller.abort(); };
+    return () => { release?.(); preserveJob(); controller.abort(); driftLifetime.abort(); };
   });
 </script>
 
@@ -381,12 +387,12 @@
     </p>
   {/if}
 
-  <BranchDriftDialog {attentionRepos} {driftReview} {busy}
+  <BranchDriftDialog {attentionRepos} {driftReview} {busy} {errorNotice}
     onOpenDriftReview={(repo) => void handleOpenDriftReview(repo)}
     onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')}
     onRecheckBranch={(repo) => void handleBranchMutation(repo, 'recheck')}
     onAcknowledgeDrift={(review) => void handleAcknowledgeDrift(review)}
-    onLoadMoreDrift={(review) => void handleLoadMoreDrift(review)}
+    onLoadMoreDrift={handleLoadMoreDrift}
     onCloseDrift={() => { driftReview = null; }} />
 
   <div class="workbench" bind:clientWidth={width} style:grid-template-columns={split ? `${register}px 8px minmax(0, 1fr)` : undefined}>
@@ -397,7 +403,7 @@
       onSelectTemplate={(id) => { selectedTemplateId = id; }} onOpenNewJobForm={openNewJobForm} />
 
     {#if split}
-      <PaneDivider label="Job register width" axis="x" min={MIN_REGISTER_WIDTH} max={Math.min(MAX_REGISTER_WIDTH, width - 540)}
+      <PaneDivider storageKey="jobs.register" label="Job register width" axis="x" min={MIN_REGISTER_WIDTH} max={Math.min(MAX_REGISTER_WIDTH, width - 540)}
         initial={DEFAULT_REGISTER_WIDTH} value={register} onResize={(n) => { register = n; }} />
     {/if}
 
@@ -434,20 +440,20 @@
               onSaveContract={() => void saveContract(job, contract)} />
           {/if}
           {#if contractSplit}
-            <PaneDivider label="Execution contract width" axis="x" value={contractWidth} min={MIN_CONTRACT_WIDTH} initial={DEFAULT_CONTRACT_WIDTH}
+            <PaneDivider storageKey="jobs.contract" label="Execution contract width" axis="x" value={contractWidth} min={MIN_CONTRACT_WIDTH} initial={DEFAULT_CONTRACT_WIDTH}
               max={Math.min(MAX_CONTRACT_WIDTH, width - (split ? register + 8 : 0) - 300)} onResize={(n) => { contractWidth = n; }} />
           {/if}
           <JobInstructionStudio {uid} {job} {busy} bind:studioTab bind:editorExpanded
-            {inspectedVersion} bind:diffBaseVersion bind:draftInstructions bind:changeNote
+            {inspectedVersion} {instructionsDirty} bind:diffBaseVersion bind:draftInstructions bind:changeNote
             bind:ledgerFilter bind:selectedRunNumber {latestRun}
             onSelectVersion={(ver) => { saveBuffer(); openVersion(job, ver); }}
-            onDiscardInstructionEdits={(latestInst) => { draftInstructions = latestInst; changeNote = ''; saveBuffer(); }}
+            onDiscardInstructionEdits={() => { draftInstructions = syncedInstructions; changeNote = ''; saveBuffer(); }}
             onSaveNewVersion={(ver) => void saveNewVersion(job, ver)} />
         </div>
 
         {#if selectedRun}
           {#if split}
-            <PaneDivider label="Output height" axis="y" value={outputHeight} initial={DEFAULT_OUTPUT_HEIGHT} min={MIN_OUTPUT_HEIGHT}
+            <PaneDivider storageKey="jobs.output" label="Output height" axis="y" value={outputHeight} initial={DEFAULT_OUTPUT_HEIGHT} min={MIN_OUTPUT_HEIGHT}
               max={inspectorHeight - 332} endPane={`${uid}-output`} onResize={(n) => { outputHeight = n; }} />
           {/if}
           <JobOutputDrawer {uid} {split} {outputHeight} {job} {selectedRun} {selectedRunNumber} {busy}

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { repositoryLabel, type Connection } from '../routing/scope.js';
   import { icons } from '../ui/icons.js';
+  import { overflowTooltip, pinPanel } from '../ui/tooltip.svelte.js';
+  import type { RepoPulseCount } from '../shell-pulse.svelte.js';
 
-  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null }: {
+  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null, repoCounts }: {
     connections: readonly Connection[] | null;
     scope: string | null;
     open?: boolean;
@@ -10,6 +12,7 @@
     checking?: ReadonlySet<string>;
     onCheckAccess?: (connectionId: string) => void;
     shortcut?: string | null;
+    repoCounts?: ReadonlyMap<string, RepoPulseCount>;
   } = $props();
   const uid = $props.id();
   const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps', local_git: 'Classic Git' };
@@ -18,9 +21,17 @@
   let root: HTMLDivElement;
   let trigger: HTMLButtonElement;
   let popover: HTMLDivElement;
+  let filter = $state<HTMLInputElement>();
+  let query = $state('');
+  const searchable = $derived((connections?.length ?? 0) >= 6);
+  const term = $derived(searchable && open ? query.trim().toLowerCase() : '');
+  const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)));
 
   $effect(() => {
-    if (open) popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+    if (!open) { query = ''; return; }
+    const release = pinPanel(popover, trigger);
+    (filter ?? popover.querySelector<HTMLElement>('[aria-current="true"]'))?.focus();
+    return release;
   });
 
   function close() {
@@ -61,7 +72,9 @@
 <svelte:document onclick={clickOutside} onfocusin={focusOutside} />
 
 {#snippet option(connection: Connection | null)}
+  {@const count = connection && repoCounts?.get(connection.repoId)}
   <button class="option" type="button" aria-current={connection === current ? 'true' : undefined}
+    aria-describedby={count?.inFlight && connection ? `${uid}-${connection.id}` : undefined}
     onclick={() => choose(connection?.repoId ?? null)}>
     <span class="check">
       {#if connection === current}
@@ -71,6 +84,12 @@
     {#if connection}
       <span class="mark" class:square={connection.provider === 'azure_devops'} aria-hidden="true"></span>
       <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
+      {#if count?.inFlight}
+        <span class="badge" aria-hidden="true" data-attention={count.needsYou > 0} data-decision={count.hasDecision}>
+          {count.needsYou || count.inFlight}
+        </span>
+        <span hidden id={`${uid}-${connection.id}`}>{count.needsYou ? `${count.needsYou} needing you` : `${count.inFlight} in flight`}</span>
+      {/if}
     {:else}
       <span class="name">All repositories</span>
     {/if}
@@ -79,8 +98,9 @@
 
 <div class="picker" bind:this={root}>
   <button class="trigger" class:narrowed={current !== null} type="button" bind:this={trigger}
-    aria-haspopup="dialog" aria-expanded={open} aria-controls={`${uid}-scope`} onclick={() => { open = !open; }}>
-    <span class="label">{current ? repositoryLabel(current) : 'All repositories'}</span>
+    aria-haspopup="dialog" aria-expanded={open} aria-controls={`${uid}-scope`} onclick={() => { open = !open; }}
+    {@attach overflowTooltip()}>
+    <span class="label" data-overflow>{current ? repositoryLabel(current) : 'All repositories'}</span>
     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.chevron} vector-effect="non-scaling-stroke" /></svg>
   </button>
   <div class="popover" id={`${uid}-scope`} role="dialog" aria-label="Repository scope" tabindex="-1" hidden={!open} bind:this={popover}>
@@ -88,9 +108,11 @@
       <p class="heading">Show work from</p>
       {#if shortcut}<kbd class="hint">{shortcut}</kbd>{/if}
     </div>
+    {#if searchable}<input bind:this={filter} type="search" aria-label="Filter repositories" placeholder="Filter repositories" bind:value={query} />{/if}
+    {#if term && !visible.length}<p class="muted" role="status">No repositories match.</p>{/if}
     <ul>
-      <li>{@render option(null)}</li>
-      {#each connections ?? [] as connection (connection.id)}
+      {#if !term}<li>{@render option(null)}</li>{/if}
+      {#each visible as connection (connection.id)}
         <li>
           {@render option(connection)}
           {#if connection.state === 'needs_auth'}
@@ -117,6 +139,10 @@
 
 <style>
   .picker { min-inline-size: 0; max-inline-size: 240px; }
+  input { inline-size: 100%; margin-block: var(--space-1); }
+  .badge { margin-inline-start: auto; padding-inline: var(--space-2); border-radius: var(--radius); color: var(--muted); }
+  .badge[data-attention=true] { border: 1px solid var(--stroke); color: var(--ink); }
+  .badge[data-decision=true] { background: var(--amber-fill); border-color: transparent; color: var(--amber-ink); }
   .trigger { display: flex; align-items: center; gap: var(--space-2); max-inline-size: 100%; transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
   .trigger.narrowed { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
   .label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

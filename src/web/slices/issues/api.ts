@@ -24,6 +24,7 @@ import {
   type Connection,
   type SnapshotFailure,
   type SyncConnectionsResult,
+  type SyncProgress,
   type TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
 import {
@@ -411,7 +412,7 @@ export function runTracedIssueCreate(input: {
   launch: RunLaunchInput | undefined;
   shouldStart: boolean;
   signal: AbortSignal;
-  onCreateFailed: () => void;
+  onCreateFailed: (error: unknown) => void;
   onCreated: (created: IssueCreatedDto, ctx: Context) => Promise<void>;
 }): Promise<void> {
   const {
@@ -447,7 +448,7 @@ export function runTracedIssueCreate(input: {
       }
       created = await postCreateIssue(connectionId, payload, signal, ctx);
     } catch (error) {
-      onCreateFailed();
+      onCreateFailed(error);
       throw error;
     }
     await onCreated(created, ctx);
@@ -508,6 +509,7 @@ export async function fetchScopedIssuesSnapshot(
 export function runTracedManualSync(
   targets: readonly Connection[],
   signal: AbortSignal,
+  onProgress: SyncProgress,
 ): Promise<SyncConnectionsResult> {
   return trackAction(
     'ui.action.work.repo_sync',
@@ -516,7 +518,7 @@ export function runTracedManualSync(
       count: targets.length,
       ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
     },
-    () => syncConnections(targets, signal, true),
+    () => syncConnections(targets, signal, true, { onProgress }),
   );
 }
 

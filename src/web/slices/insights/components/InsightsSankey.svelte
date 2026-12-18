@@ -1,6 +1,8 @@
 <script lang="ts">
   import { modelProviders } from '../../../../shared/slices/insights/analytics.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { usageTooltip } from '../usage-tooltip.js';
   import {
     buildSankeyLayout,
     providerFlows, providerNames,
@@ -48,7 +50,6 @@
   function selectTarget(label: string): InsightsFilter {
     return providers ? { provider: provider(label) } : { model: label };
   }
-  let tip = $state<{ x: number; y: number; title: string; rows: Array<[string, string]>; note: string } | null>(null);
 
   let width = $state(560);
   const W = $derived(expanded ? 960 : Math.max(370, width - 24));
@@ -92,16 +93,11 @@
     return map;
   });
 
-  function values(row: Pick<typeof tableRows[number], 'credits' | 'sessions' | 'runs' | 'unmeasuredSessions'>): [string, string][] {
-    const result: [string, string][] = [['AI credits', formatCredits(row.credits, row.unmeasuredSessions)]];
-    if (row.credits !== null && total > 0) result.push(['Share of measured', `${(row.credits * 100 / total).toFixed(1)}%`]);
-    if (!providers) result.push(['Sessions', String(row.sessions)], ['Runs', String(row.runs)]);
-    return result;
-  }
-
-  function focusTip(event: FocusEvent, title: string, rows: [string, string][]) {
-    const rect = (event.currentTarget as SVGElement).getBoundingClientRect();
-    tip = { title, rows, x: rect.x + rect.width / 2, y: rect.y, note: 'Press Enter to inspect matching runs' };
+  function flowTip(title: string, row?: Pick<typeof tableRows[number], 'credits' | 'sessions' | 'runs' | 'unmeasuredSessions'>) {
+    const share = row && row.credits !== null && total > 0 ? `Share of measured: ${(row.credits * 100 / total).toFixed(1)}%` : '';
+    // Provider flows aggregate overlapping memberships and only flag incomplete measurements.
+    return usageTooltip(title, providers && row
+      ? { credits: row.credits, unmeasuredSessions: row.unmeasuredSessions ? null : 0 } : row, share);
   }
 
   function isNodeDimmed(dim: 'stage' | 'model', key: string): boolean {
@@ -207,20 +203,9 @@
             stroke-width={Math.max(2, link.width ?? 2)}
             onclick={() => onSelect(linkFilter)}
             onkeydown={(event) => onKeyActivate(event, () => onSelect(linkFilter))}
-            onfocus={(event) => focusTip(event, `${stageLabel} → ${link.model}`, values(link))}
-            onblur={() => { tip = null; }}
-            onmouseenter={(event) => {
-              onHover({ dim: 'stage', value: link.stage });
-              tip = {
-                x: event.clientX,
-                y: event.clientY,
-                title: `${stageLabel} → ${link.model}`,
-                rows: values(link),
-                note: `Click ribbon to filter both stage and ${dimension.toLowerCase()}`,
-              };
-            }}
-            onmousemove={(event) => { if (tip) tip = { ...tip, x: event.clientX, y: event.clientY }; }}
-            onmouseleave={() => { onHover(null); tip = null; }}
+            {@attach tooltip(() => flowTip(`${stageLabel} → ${link.model}`, link))}
+            onmouseenter={() => onHover({ dim: 'stage', value: link.stage })}
+            onmouseleave={() => onHover(null)}
           />
         {/each}
 
@@ -249,20 +234,9 @@
             class:dim={isNodeDimmed(node.dim, node.key)}
             onclick={() => onSelect(nodeFilter)}
             onkeydown={(event) => onKeyActivate(event, () => onSelect(nodeFilter))}
-            onfocus={(event) => focusTip(event, node.label, counts ? values(counts) : [])}
-            onblur={() => { tip = null; }}
-            onmouseenter={(event) => {
-              onHover({ dim: node.dim, value: node.key });
-              tip = {
-                x: event.clientX,
-                y: event.clientY,
-                title: node.label,
-                rows: counts ? values(counts) : [],
-                note: `Click node to filter by ${isLeft ? 'stage' : dimension.toLowerCase()}`,
-              };
-            }}
-            onmousemove={(event) => { if (tip) tip = { ...tip, x: event.clientX, y: event.clientY }; }}
-            onmouseleave={() => { onHover(null); tip = null; }}
+            {@attach tooltip(() => flowTip(node.label, counts))}
+            onmouseenter={() => onHover({ dim: node.dim, value: node.key })}
+            onmouseleave={() => onHover(null)}
           >
             <rect
               x={x0}
@@ -291,16 +265,6 @@
         {/each}
       </svg>
 
-      {#if tip}
-        <div class="viz-tip" style:left={`${Math.min(tip.x + 14, (typeof window !== 'undefined' ? window.innerWidth - 260 : tip.x))}px`}
-          style:top={`${Math.max(8, tip.y - 12)}px`} role="status">
-          <strong>{tip.title}</strong>
-          {#each tip.rows as [k, v] (k)}
-            <div class="tip-row"><span>{k}</span><span data-numeric>{v}</span></div>
-          {/each}
-          <small>{tip.note}</small>
-        </div>
-      {/if}
     </div>
   {/if}
 
@@ -338,7 +302,4 @@
   th, td { padding: var(--space-2) var(--space-3); border-block-start: 1px solid var(--line); white-space: nowrap; }
   thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-weight: 650; }
   .row-action { min-block-size: var(--target); padding: 0; border: 0; background: transparent; color: var(--link); text-align: start; text-decoration: underline; text-underline-offset: .18em; }
-  .viz-tip { position: fixed; z-index: 60; pointer-events: none; min-inline-size: 170px; max-inline-size: 250px; padding: 8px 10px; border-radius: var(--radius); background: var(--ink); color: var(--surface); font-size: var(--text-label); box-shadow: 0 6px 20px rgba(36, 41, 73, 0.22); display: grid; gap: 3px; }
-  .tip-row { display: flex; justify-content: space-between; gap: 12px; }
-  .viz-tip small { color: #c7cbe3; font-size: var(--text-label); margin-top: 2px; }
 </style>

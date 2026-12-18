@@ -61,6 +61,54 @@ async function pullQueue(title = 'Adjust page size') {
   await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/web#102' })).toBeVisible();
 }
 
+it('puts PRs awaiting the owner ahead of active work and leaves completed or unrelated rows last', async () => {
+  const items = ['Unlinked', 'Completed', 'Active', 'Review'].map((title, i) => ({
+    ...samplePull, title, key: String(i + 80), url: `https://github.com/contoso/catalog-api/pull/${i + 80}`,
+  }));
+  const runs = items.slice(1).map((row, i) => ({
+    runId: `run-${row.key}`, connectionId: 'c1', state: i ? 'working' : 'completed',
+    pull: { number: Number(row.key), url: row.url }, createdAt: '2026-11-30', updatedAt: '2026-12-02',
+    pendingItems: i === 2 ? [{ kind: 'decision', label: 'Review' }] : [],
+    pieces: [{ id: 'p', ordinal: 1, title: 'Request', state: 'implementing', checks: 'pending' }],
+  }));
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs')) return Response.json({ runs });
+    return Response.json({ items, freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('link', { name: /Open run for PR .*#83/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters' }).click();
+  const sort = page.getByLabelText('Sort pull requests');
+  await sort.selectOptions('title');
+  expect(target.querySelector('tbody tr')?.textContent).toContain('Active');
+  await sort.selectOptions('active_run');
+  const rows = target.querySelectorAll('tbody tr');
+  expect(rows[0]?.textContent).toContain('Review');
+  expect(rows[1]?.textContent).toContain('Active');
+  (rows[0]!.querySelector<HTMLElement>('td[data-label=Checks]')!).focus();
+  expect(document.activeElement?.textContent).toContain('Pending');
+});
+
+it('sorts ready pull requests before drafts and copies the full source branch of a disclosure', async () => {
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const ready = { ...samplePull, key: '91', title: 'Ready for review', draft: false };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs')) return Response.json({ runs: [] });
+    return Response.json({ items: [samplePull, ready], freshness: 'current', nextCursor: null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await page.getByRole('button', { name: samplePull.title }).click();
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await page.getByLabelText('Sort pull requests').selectOptions('ready_first');
+    expect(target.querySelector('tbody tr')?.textContent).toContain(ready.title);
+    await page.getByRole('button', { name: 'Copy branch' }).click();
+    expect(write).toHaveBeenCalledWith('copilot/issue-42');
+  } finally { write.mockRestore(); }
+});
+
 it('combines filters and closes a PR in place', async () => {
   await pullQueue();
   await page.getByRole('button', { name: 'Filters', exact: true }).click();

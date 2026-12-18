@@ -56,8 +56,13 @@ it('flags a binary main file, malformed companion text and non-canonical binary 
   ]);
   expect(result.get('Frontmatter')?.state).toBe('error');
   expect(result.get('Encoding')?.paths).toEqual(['SKILL.md', 'notes.md', 'assets/file.bin']);
-  const nonText = await check([main(header.replace('name:', 'compatibility: 12\nname:'))]);
+  const nonText = await check([main(header.replace('name:', 'compatibility: [12]\nname:'))]);
   expect(nonText.get('Frontmatter')?.state).toBe('error');
+});
+
+it('counts plain scalar text without parsing leading zeros or boolean-like fields', async () => {
+  const result = await check([main('---\nname: true\ndescription: 0123\ncompatibility: 12\n---\n')]);
+  expect(result.get('Frontmatter')).toMatchObject({ state: 'clear', summary: expect.stringMatching(/Name 4\/.*description 4\/.*compatibility 2\//) });
 });
 
 it.each(['Frontmatter', 'Unicode'])('cancels after %s before reporting reference results', async (stopAt) => {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
+  import PlanRevisionDiff from './PlanRevisionDiff.svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
   import type { RunDetail } from '../control-room-client.js';
@@ -87,6 +88,7 @@
             </div>
           {/if}
         {/if}
+        {#if older}<PlanRevisionDiff {older} current={rev} />{/if}
         <ol class="plan-pieces">
           {#each rev.pieces as piece (piece.id)}
             <li>
@@ -122,7 +124,7 @@
         </div>
       </div>
       <div class="md-preview">
-        <MarkdownPreview markdown={livePullDocText(livePull, activeDoc)} />
+        <MarkdownPreview outline markdown={livePullDocText(livePull, activeDoc)} />
       </div>
       {#if (activeDoc === 'plan' && livePull.documents.planTruncated) || (activeDoc === 'adr' && livePull.documents.adrTruncated)}
         <p class="pr-warn">
@@ -145,7 +147,7 @@
   .mono { font: var(--text-label)/1.4 var(--mono); }
   .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .plain-list { margin: var(--space-1) 0 0; padding-inline-start: 1.25rem; }
-  .pr-warn { margin: 0; font-size: var(--text-label); color: var(--amber-ink); }
+  .pr-warn { margin: 0; font-size: var(--text-label); color: var(--muted); }
   .plan-panel { display: grid; }
   .revision-block { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-start: 1px solid var(--line); }
   .revision-block:first-child { border-block-start: 0; }
