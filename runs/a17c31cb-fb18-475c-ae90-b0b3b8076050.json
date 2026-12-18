@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T15:03:59.902Z"
+    "lastHeartbeatAt": "2026-12-18T15:04:32.046Z"
   },
-  "snapshotVersion": 273,
+  "snapshotVersion": 276,
   "updatedAt": "2026-12-18T15:03:58.640Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
@@ -398,6 +398,27 @@
       },
       "createdAt": "2026-12-18T14:48:45.629Z",
       "updatedAt": "2026-12-18T15:03:58.640Z"
+    },
+    {
+      "id": "327c1140-7009-4f1b-9f9d-0d043a001501",
+      "pieceId": "rail-integration",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "a6ed8f92f49d737843b4cd92a27dca068700105f",
+      "pendingTurnId": "mention:review:rail-integration:2",
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-18T15:04:29.802Z",
+      "updatedAt": "2026-12-18T15:04:29.802Z"
     }
   ],
   "reviewRounds": [
@@ -546,6 +567,26 @@
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T14:42:10.298Z",
       "updatedAt": "2026-12-18T14:48:46.492Z"
+    },
+    {
+      "pieceId": "rail-integration",
+      "attempt": 2,
+      "headSha": "a6ed8f92f49d737843b4cd92a27dca068700105f",
+      "reviewerSession": "327c1140-7009-4f1b-9f9d-0d043a001501",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-18T15:04:30.595Z",
+      "updatedAt": "2026-12-18T15:04:30.595Z"
     }
   ],
   "costCheckpoints": [
@@ -750,6 +791,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-18T14:48:45.629Z",
       "updatedAt": "2026-12-18T14:48:46.490Z"
+    },
+    {
+      "id": "1cfa4e3b-01ce-457e-8c41-c3b79265d7ad",
+      "pieceId": "rail-integration",
+      "kind": "post_comment",
+      "subject": "mention:review:rail-integration:2",
+      "state": "confirmed",
+      "providerRef": "7844308431",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-18T15:04:29.803Z",
+      "updatedAt": "2026-12-18T15:04:30.593Z"
     }
   ],
   "activity": [
@@ -830,6 +883,12 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-18T14:48:46.490Z"
+    },
+    {
+      "pieceId": "rail-integration",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-18T15:04:30.594Z"
     }
   ]
 }
