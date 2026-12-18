@@ -37,6 +37,7 @@
   } from './model.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { createReviewedPull } from './reviewed-pull.svelte.js';
+  import { CollisionReviewError } from './stop-review.js';
   import type { MergeMethod } from './types.js';
 
   const { runId }: { runId: string } = $props();
@@ -194,7 +195,7 @@
     problem = '';
     try {
       const result = await work();
-      if (loader.signal.aborted) return;
+      if (loader.signal.aborted || loader.signedOut) return;
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
       if (!dirty) shell.pulse?.dismissAuthRescue();
       confirmingSkipPieceId = null;
@@ -203,7 +204,8 @@
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
-      if (loader.signal.aborted) return;
+      if (loader.signal.aborted || loader.signedOut) return;
+      if (error instanceof CollisionReviewError) { problem = error.message; return; }
       const signedOut = accessProblem(error) === 'AUTH_REQUIRED';
       if (dirty && (signedOut || error instanceof TypeError)) shell.pulse?.reportAuthWriteBlocked(draft.unsentText);
       if (signedOut) {
@@ -330,12 +332,13 @@
 
     <RunHeader
       {detail}
+      currentDetail={!loader.errorText && detail.run.runId === runId}
       {livePull}
       pullError={reviewed.error}
       {stations}
       {busy}
       {notice}
-      {problem}
+      bind:problem
       bind:confirming
       bind:takeoverOpen
       onCheckGitHubNow={actions.checkGitHubNow}

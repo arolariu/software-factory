@@ -1,6 +1,11 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
+  import { reasonText } from '../../runs/labels.js';
+  import { CollisionReviewError, REVIEW_DUPLICATES, collisionReview, type CollisionGuard } from '../../runs/stop-review.js';
+  import { useShell } from '../../../shell/context.js';
+  import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { icons } from '../../../shell/ui/icons.js';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
   import { listKeys } from '../../../shell/ui/keys.js';
@@ -48,10 +53,8 @@
     notSyncedRepos,
     syncingRepos,
     manualSyncDisabled,
-    collisionNotice,
-    collisionError,
-    collisionBusy,
     duplicateCollisions,
+    onSignedOut,
     lifetime,
     remember,
     onToggleIssue,
@@ -87,10 +90,8 @@
     notSyncedRepos: readonly Connection[];
     syncingRepos: readonly Connection[];
     manualSyncDisabled: boolean;
-    collisionNotice: string;
-    collisionError: string;
-    collisionBusy: boolean;
     duplicateCollisions: readonly DuplicateRunCollision[];
+    onSignedOut: () => void;
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
     onToggleIssue: (entry: ScopedIssue) => void;
@@ -99,8 +100,40 @@
     onRunStarted: (runId: string) => void;
     onLoadMore: () => void;
     onSyncScope: () => void;
-    onResolveCollision: (kind: 'local' | 'remote', localRunId: string, remoteRunId: string) => void;
+    onResolveCollision: (kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) => Promise<string>;
   } = $props();
+
+  const shell = useShell();
+  let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
+  let searchInput = $state<HTMLInputElement>();
+  let pending = $state.raw<ReturnType<typeof collisionReview>>();
+  $effect.pre(() => { if (pending && !pending.current()) pending.expire(); });
+  onDestroy(() => { pending?.expire(); pending = undefined; });
+
+  async function reviewCollision(key: string, stopId: string) {
+    if (pending || collisionBusy) return;
+    const review = collisionReview(shell, () => duplicateCollisions.find((pair) => pair.key === key), stopId);
+    if (!review) return;
+    pending = review;
+    try {
+      if (!await shell.confirm?.(review.prompt) || !pending) return;
+      collisionNotice = ''; collisionError = '';
+      if (!review.current()) { collisionError = REVIEW_DUPLICATES; return; }
+      collisionBusy = true;
+      collisionNotice = await onResolveCollision(review.remote ? 'remote' : 'local', stopId, review.beforeDispatch);
+    } catch (error) {
+      if (!pending || lifetime.aborted) return;
+      if (accessProblem(error) === 'AUTH_REQUIRED') return onSignedOut();
+      const code = problemCode(error);
+      collisionError = error instanceof CollisionReviewError ? error.message
+        : code ? reasonText(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
+    } finally {
+      pending = undefined;
+      collisionBusy = false;
+      await tick();
+      if (!lifetime.aborted && document.activeElement === document.body) searchInput?.focus();
+    }
+  }
 </script>
 
 {#if automaticSyncError}
@@ -140,26 +173,32 @@
 
 {#if collisionNotice}<p class="sheet notice" role="status">{collisionNotice}</p>{/if}
 {#if collisionError}<p class="sheet notice" role="alert">{collisionError}</p>{/if}
-{#each duplicateCollisions as collision (collision.key)}
+{#each duplicateCollisions as { key, first, second } (key)}
+  {@const bothMirrored = first.ownership?.syncMode === 'mirrored'}
   <div class="sheet notice collision-banner" role="alert">
     <p>
-      <strong>{`Duplicate active runs on #${collision.localRun.workItemKey}`}</strong>
-      {` (${collision.localRun.title}): local run `}
-      <a href={`/runs/${encodeURIComponent(collision.localRun.runId)}`}>{collision.localRun.runId}</a>
-      {` and remote run `}
-      <a href={`/runs/${encodeURIComponent(collision.remoteRun.runId)}`}>{collision.remoteRun.runId}</a>
-      {` (${mirroredDeviceLabel(collision.remoteRun.ownership)}).`}
+      <strong>{`Duplicate active runs on #${first.workItemKey}`}</strong>
+      {` (${first.title}): ${bothMirrored ? 'remote run 1' : 'local run'} `}
+      <a href={`/runs/${encodeURIComponent(first.runId)}`}>{first.runId}</a>
+      {#if bothMirrored}{` (${mirroredDeviceLabel(first.ownership)})`}{/if}
+      {` and ${bothMirrored ? 'remote run 2' : 'remote run'} `}
+      <a href={`/runs/${encodeURIComponent(second.runId)}`}>{second.runId}</a>
+      {` (${mirroredDeviceLabel(second.ownership)}).`}
     </p>
     <div class="inline-actions">
-      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => onResolveCollision('local', collision.localRun.runId, collision.remoteRun.runId)}>Stop local run</button>
-      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => onResolveCollision('remote', collision.localRun.runId, collision.remoteRun.runId)}>Stop remote run</button>
+      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => void reviewCollision(key, first.runId)}>
+        {bothMirrored ? 'Stop remote run 1' : 'Stop local run'}
+      </button>
+      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => void reviewCollision(key, second.runId)}>
+        {bothMirrored ? 'Stop remote run 2' : 'Stop remote run'}
+      </button>
     </div>
   </div>
 {/each}
 
 <div class="sheet controls-bar">
   <label class="sr-only" for={`${uid}-search`}>Search issues</label>
-  <input id={`${uid}-search`} class="search-input" type="search" bind:value={query} placeholder="Filter by #number, title, author, or repository…" />
+  <input id={`${uid}-search`} class="search-input" type="search" bind:this={searchInput} bind:value={query} placeholder="Filter by #number, title, author, or repository…" />
   <select aria-label="Sort issues" bind:value={sort}>
     <option value="newest">Newest</option><option value="oldest">Oldest</option>
     <option value="active_run">Active run first</option><option value="title">Title A–Z</option>

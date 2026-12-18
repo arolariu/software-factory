@@ -12,6 +12,7 @@ import {
   stopRun,
   type RunLaunch as RunLaunchInput,
 } from '../runs/api.js';
+import type { CollisionGuard } from '../runs/stop-review.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
@@ -362,20 +363,20 @@ export async function runTracedPendingStart(
 /** Stops either the owned local run or the mirrored remote run in a duplicate-run collision. */
 export async function stopCollidingIssueRun(
   kind: 'local' | 'remote',
-  localRunId: string,
-  remoteRunId: string,
+  runId: string,
   signal: AbortSignal,
+  beforeDispatch: CollisionGuard,
 ): Promise<string> {
   await trackAction(
     'ui.action.run.stop',
     {
       'ui.component': 'IssuesPage',
-      'run.id': kind === 'local' ? localRunId : remoteRunId,
+      'run.id': runId,
       'operation.name': `stop_${kind}`,
     },
-    async () => {
-      if (kind === 'local') await stopRun(localRunId, signal);
-      else await stopRemoteRun(remoteRunId, signal);
+    async (ctx) => {
+      if (kind === 'local') await stopRun(runId, signal, ctx, beforeDispatch);
+      else await stopRemoteRun(runId, signal, ctx, beforeDispatch);
     },
   );
   return kind === 'local' ? 'Stopping local run.' : 'Stopping remote run.';

@@ -318,8 +318,9 @@ export function takeoverRun(
   input: TakeoverRunDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<RunDetailDto> {
-  return post(`${runPath(runId)}/takeover`, input, signal, traceContext);
+  return post(`${runPath(runId)}/takeover`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Stops a mirrored remote run via `takeover` with `intent: 'stop'`. */
@@ -327,12 +328,14 @@ export async function stopRemoteRun(
   remoteRunId: string,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: (preview: TakeoverPreviewDto) => void,
 ): Promise<RunDetailDto> {
   const parentCtx = traceContext ?? context.active();
   const [preview, accounts] = await Promise.all([
     readTakeoverPreview(remoteRunId, signal, parentCtx),
     readCopilotAccounts(signal, parentCtx),
   ]);
+  beforeDispatch?.(preview);
   const connected = accounts.items.filter((item) => item.state === 'connected');
   const copilotAccountId =
     connected.find((item) => item.id === accounts.defaultAccountId)?.id ?? connected[0]?.id;
@@ -347,5 +350,6 @@ export async function stopRemoteRun(
     },
     signal,
     parentCtx,
+    () => beforeDispatch?.(preview),
   );
 }

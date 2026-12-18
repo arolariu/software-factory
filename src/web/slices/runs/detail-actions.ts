@@ -12,6 +12,7 @@ import {
 import type { RunDetail } from './control-room-client.js';
 import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
+import type { CollisionGuard } from './stop-review.js';
 import type { MergeRunDto } from '../../../shared/slices/runs/schemas.js';
 
 const RUN_COMMAND_NOTICE = {
@@ -309,8 +310,8 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     );
   }
 
-  function stopCollisionLocal(localRunId: string): void {
-    void host.send(
+  function stopCollisionLocal(localRunId: string, beforeDispatch: CollisionGuard) {
+    return host.send(
       () =>
         trackAction(
           'ui.action.run.stop',
@@ -319,14 +320,14 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
             'run.id': localRunId,
             'operation.name': 'stop_local',
           },
-          (ctx) => stopRun(localRunId, host.signal, ctx),
+          (ctx) => stopRun(localRunId, host.signal, ctx, beforeDispatch),
         ),
       'Stopping local run.',
     );
   }
 
-  function stopCollisionRemote(remoteRunId: string): void {
-    void host.send(
+  function stopCollisionRemote(remoteRunId: string, beforeDispatch: CollisionGuard) {
+    return host.send(
       () =>
         trackAction(
           'ui.action.run.stop',
@@ -335,7 +336,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
             'run.id': remoteRunId,
             'operation.name': 'stop_remote',
           },
-          (ctx) => stopRemoteRun(remoteRunId, host.signal, ctx),
+          (ctx) => stopRemoteRun(remoteRunId, host.signal, ctx, beforeDispatch),
         ),
       'Stopping remote run.',
     );

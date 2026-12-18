@@ -14,6 +14,7 @@ import {
   isRunTerminal,
   type ControlRoomRun,
 } from '../runs/control-room-client.js';
+import { collisionModes } from '../runs/stop-review.js';
 import {
   splitScopeConnections,
   type Connection,
@@ -339,31 +340,30 @@ export function buildCreatedIssueDetail(
     : null;
 }
 
-/** Detects work items that simultaneously have an owned local run and a mirrored remote run active. */
+/** Offer a stop only for an unambiguous pair in the same checked repository. */
 export function computeDuplicateRunCollisions(
   overviewRuns: readonly ControlRoomRun[],
   checkedConnections: readonly Connection[],
 ): DuplicateRunCollision[] {
-  const checkedIds = new Set(checkedConnections.map((connection) => connection.id));
-  const grouped = new Map<string, { local?: ControlRoomRun; remote?: ControlRoomRun }>();
+  const checked = new Map(checkedConnections.map((connection) => [connection.id, connection.repoId]));
+  const grouped = new Map<string, ControlRoomRun[]>();
   for (const run of overviewRuns) {
-    if (!checkedIds.has(run.connectionId) || isRunTerminal(run.state) || run.state === 'stopping') {
+    if (checked.get(run.connectionId) !== run.repoId || isRunTerminal(run.state) || run.state === 'stopping') {
       continue;
     }
-    const key = `${run.repoId}::${run.workItemKey}`;
-    const entry = grouped.get(key) ?? {};
-    if (run.ownership?.syncMode === 'mirrored') {
-      entry.remote ??= run;
-    } else {
-      entry.local ??= run;
-    }
+    const key = JSON.stringify([run.repoId, run.workItemKey]);
+    const entry = grouped.get(key) ?? [];
+    entry.push(run);
     grouped.set(key, entry);
   }
   const items: DuplicateRunCollision[] = [];
-  for (const [key, entry] of grouped) {
-    if (entry.local && entry.remote) {
-      items.push({ key, localRun: entry.local, remoteRun: entry.remote });
-    }
+  for (const [key, runs] of grouped) {
+    const [a, b] = runs;
+    if (runs.length !== 2 || !a?.ownership || !b?.ownership || !collisionModes(a.ownership.syncMode, b.ownership.syncMode) ||
+        !a.runId || !b.runId || a.runId === b.runId ||
+        a.connectionId !== b.connectionId || a.repoName !== b.repoName) continue;
+    const reverse = b.ownership.syncMode === 'owned' || (a.ownership.syncMode === 'mirrored' && b.runId < a.runId);
+    items.push({ key, first: reverse ? b : a, second: reverse ? a : b });
   }
   return items;
 }

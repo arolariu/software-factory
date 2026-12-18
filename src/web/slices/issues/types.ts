@@ -107,11 +107,11 @@ export interface AutomaticSyncFailureEntry {
   loadFailed: boolean;
 }
 
-/** Active local + mirrored remote run pair colliding on the same repository work item. */
+/** Active attempts on the same issue. An owned attempt comes first; both can be mirrors. */
 export interface DuplicateRunCollision {
   key: string;
-  localRun: ControlRoomRun;
-  remoteRun: ControlRoomRun;
+  first: ControlRoomRun;
+  second: ControlRoomRun;
 }
 
 /** Scoped status banner note displayed after Sync, issue creation, or issue update. */

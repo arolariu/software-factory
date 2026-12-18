@@ -199,6 +199,14 @@ It rechecks the remaining attempts, ownership, scope and access against the late
 overview before and after each CSRF read, even when the displayed queue is paused.
 An observed change requires another review; it cannot undo a request already sent.
 
+For duplicate active runs, **Issues** and **run detail** use the same
+[confirmation](../../src/web/slices/runs/stop-review.ts). It identifies the attempt
+to stop and the one left alone, with device names when known. The portal rechecks
+both IDs, observed ownership and access after confirmation and after fetching CSRF.
+An owned attempt uses **Stop local run**. A mirrored attempt uses the
+[remote stop](diagrams/s11-stop-and-recovery.md) with `intent: 'stop'` and the
+previewed epoch, never a local stop or an implicit resume. Both attempts can be mirrors.
+
 ### Observe and recover
 
 The Runs stage map shows current positions, not proof of completed checks. The

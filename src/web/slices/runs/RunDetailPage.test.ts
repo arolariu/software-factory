@@ -5,6 +5,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
+import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { createNavigation } from '../../shell/routing/navigation.svelte.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
@@ -27,6 +28,7 @@ afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   history.replaceState(null, '', originalUrl);
   preferences.setRunFiles({ diff: true, numbers: true, wrap: false, flat: false });
@@ -2024,6 +2026,7 @@ it('shows Local SDK badges for factory_managed sessions without URLs and support
 });
 
 it('offers Take over on this device on an active mirrored run and collision resolution buttons when duplicateCollisionRunId is present', async () => {
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(false);
   const posts: { url: string; body: unknown }[] = [];
   let ownedAfterTakeover = false;
   const mirroredCollisionDetail: RunDetail = {
@@ -2079,11 +2082,24 @@ it('offers Take over on this device on an active mirrored run and collision reso
     return Response.json(ownedAfterTakeover ? ownedDetail : mirroredCollisionDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
 
   // Collision banner offers both Stop local run and Stop remote run
   await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
+  for (const [action, selected, untouched] of [
+    ['Stop local run', 'run-local-2', 'Work-Laptop'],
+    ['Stop remote run', 'Work-Laptop', 'run-local-2'],
+  ] as const) {
+    await page.getByRole('button', { name: action }).click();
+    expect(posts.map(({ url }) => url)).toEqual([]);
+    const prompt = ask.mock.lastCall?.[0];
+    expect(prompt).toMatchObject({ tone: 'danger', confirmLabel: action });
+    expect(prompt?.message).toContain('contoso/catalog-api #43');
+    expect(prompt?.message).toContain(selected);
+    expect(prompt?.detail).toContain(untouched);
+  }
+  ask.mockResolvedValueOnce(true);
   await page.getByRole('button', { name: 'Stop local run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
 
@@ -2093,74 +2109,234 @@ it('offers Take over on this device on an active mirrored run and collision reso
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string; expectedBlobSha?: string }).intent === 'resume' && (p.body as { expectedBlobSha?: string }).expectedBlobSha === 'a'.repeat(40))).toBe(true));
 });
 
-it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
-  const posts: { url: string; body: unknown }[] = [];
-  const mirroredVsMirroredDetail: RunDetail = {
+function detailCollision() {
+  const detail: RunDetail = {
     ...sampleDetail,
     ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
-    duplicateCollisionRunId: 'run-remote-other',
+    duplicateCollisionRunId: 'run-remote-1',
     duplicateCollisionSyncMode: 'mirrored',
-    run: {
-      ...sampleDetail.run,
-      state: 'working',
-      ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
-    },
+    run: { ...sampleDetail.run, state: 'working' },
+    actions: { ...sampleDetail.actions, stop: off },
+    pendingItems: [],
+    pull: null,
   };
-
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
-    if (url.endsWith('/pull')) return Response.json({ pull: null });
-    if (url === '/api/copilot/accounts') {
-      return Response.json({
-        defaultAccountId: 'acc-1',
-        items: [{ id: 'acc-1', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
-      });
-    }
-    if (url === '/api/runs/run-43/takeover-preview') {
-      return Response.json({
-        runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
-        epoch: 2, snapshotBlobSha: 'b'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
-        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
-        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
-        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
-      });
-    }
-    if (url === '/api/runs/run-remote-other/takeover-preview') {
-      return Response.json({
-        runId: 'run-remote-other', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Linux-Box',
-        epoch: 4, snapshotBlobSha: 'c'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
-        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
-        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
-        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
-      });
-    }
+  const writes: string[] = [];
+  const csrf = vi.fn(async () => Response.json({ csrfToken: 'fixture' }));
+  const read = vi.fn(async () => Response.json(detail));
+  const preview = {
+    runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
+    epoch: 2, snapshotBlobSha: 'b'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+    liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+    models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+    customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+  };
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (path === '/api/connections' || path === '/api/access-checks') return Response.json({ items: [{
+      id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', repositoryUrl: 'https://github.com/contoso/catalog-api',
+      provider: 'github', accountLabel: 'owner', state: 'connected', access: 'checked', host: 'github.com',
+    }] });
+    if (path === '/api/auth/csrf') return csrf();
+    if (path === '/api/copilot/accounts/acc-1/catalog') return Response.json({ credits: null });
+    if (path === '/api/copilot/accounts') return Response.json({
+      defaultAccountId: 'acc-1', items: [{ id: 'acc-1', state: 'connected' }],
+    });
+    if (path === '/api/runs/run-43/takeover-preview') return Response.json(preview);
+    if (path.endsWith('/takeover-preview')) return Response.json({
+      ...preview, runId: path.split('/')[3], ownerDeviceName: 'Linux-Box', epoch: 4,
+    });
     if (init?.method === 'POST') {
-      const body = init.body ? JSON.parse(String(init.body)) : {};
-      posts.push({ url, body });
-      return Response.json(mirroredVsMirroredDetail);
+      writes.push(`${init.method} ${path}`);
+      if (path.endsWith('/takeover')) {
+        const { intent, expectedEpoch } = JSON.parse(String(init.body));
+        if (intent !== 'stop' || expectedEpoch !== (path === '/api/runs/run-43/takeover' ? 2 : 4)) {
+          return new Response(null, { status: 400 });
+        }
+      }
+      return Response.json(detail);
     }
-    return Response.json(mirroredVsMirroredDetail);
-  }));
+    return path === '/api/runs/run-43' ? read() : new Response(null, { status: 404 });
+  });
+  return { detail, writes, csrf, read, preview };
+}
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
-
-  await expect.element(page.getByRole('button', { name: 'Stop local run' })).not.toBeInTheDocument();
+it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
+  const { writes } = detailCollision();
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
   await expect.element(page.getByRole('button', { name: 'Stop this remote run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop other remote run' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Stop local run' }).query()).toBeNull();
 
   await page.getByRole('button', { name: 'Stop this remote run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) =>
-    p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string; expectedEpoch?: number }).intent === 'stop'
-    && (p.body as { expectedEpoch?: number }).expectedEpoch === 2,
-  )).toBe(true));
-
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
   await page.getByRole('button', { name: 'Stop other remote run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) =>
-    p.url === '/api/runs/run-remote-other/takeover' && (p.body as { intent?: string; expectedEpoch?: number }).intent === 'stop'
-    && (p.body as { expectedEpoch?: number }).expectedEpoch === 4,
-  )).toBe(true));
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-43/takeover', 'POST /api/runs/run-remote-1/takeover']);
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
+});
 
-  expect(posts.some((p) => p.url.endsWith('/stop'))).toBe(false);
+it('stop only the reviewed duplicate', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, writes, csrf } = detailCollision();
+  detail.duplicateCollisionRunId = 'run-remote-0';
+  const pending = Promise.withResolvers<boolean>();
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>()
+    .mockResolvedValueOnce(false).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
+  const stop = page.getByRole('button', { name: 'Stop other remote run' });
+  await page.getByRole('button', { name: 'Stop this remote run' }).click();
+  expect(ask.mock.lastCall?.[0].message).toContain('Work-Laptop');
+  expect(ask.mock.lastCall?.[0].detail).toContain('run-remote-0');
+  await stop.click();
+  detail.duplicateCollisionRunId = 'run-remote-1';
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(page.getByRole('link', { name: 'run-remote-1' })).toBeVisible();
+  pending.resolve(true);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
+  expect(csrf).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  await stop.click();
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
+  expect(ask.mock.lastCall?.[0].message).toContain('run-remote-1');
+  expect(ask.mock.lastCall?.[0].detail).toContain('Work-Laptop');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain('run-remote-1');
+  expect(writes[0]).toBe('POST /api/runs/run-remote-1/takeover');
+});
+
+it.each([
+  ['Stop local run', 'other ID'],
+  ['Stop remote run', 'current ID'],
+  ['Stop this remote run', 'other sync mode'],
+  ['Stop other remote run', 'current ownership epoch'],
+  ['Stop other remote run', 'connection retirement'],
+] as const)('rechecks %s after CSRF: %s', async (action, change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, writes, csrf } = detailCollision();
+  if (action === 'Stop local run' || action === 'Stop remote run') {
+    detail.ownership!.syncMode = 'owned';
+    detail.actions.stop = ok;
+  }
+  const token = Promise.withResolvers<Response>();
+  csrf.mockReturnValueOnce(token.promise);
+  const drafts = createDrafts();
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ drafts, confirm: async () => true }) });
+  await page.getByRole('button', { name: action }).click();
+  await expect.poll(() => csrf.mock.calls.length).toBe(1);
+  if (change === 'other ID') detail.duplicateCollisionRunId = 'run-new-peer';
+  if (change === 'current ID') detail.run.runId = 'run-new-owner';
+  if (change === 'other sync mode') detail.duplicateCollisionSyncMode = 'owned';
+  if (change === 'current ownership epoch') detail.ownership!.epoch++;
+  if (change === 'connection retirement') drafts.retireConnection('c1');
+  detail.run.title = 'Refreshed pair';
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(page.getByRole('heading', { name: /Refreshed pair/ })).toBeVisible();
+  token.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
+});
+
+it.each(['sign-out', 'remount', 'access denied', 'lost ownership'] as const)(
+  'expires the run detail duplicate prompt on %s', async (change) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { detail, writes, csrf, read } = detailCollision();
+    const answer = Promise.withResolvers<boolean>();
+    const context = shellContext({ confirm: () => answer.promise });
+    const props = { runId: 'run-43' };
+    instance = mount(RunDetailPage, { target, props, context });
+    const stop = page.getByRole('button', { name: 'Stop other remote run' });
+    await stop.click();
+    if (change === 'remount') {
+      await unmount(instance);
+      instance = mount(RunDetailPage, { target, props, context });
+      await expect.element(stop).toBeEnabled();
+    } else {
+      if (change === 'lost ownership') detail.duplicateCollisionSyncMode = null;
+      else read.mockResolvedValueOnce(new Response(null, { status: change === 'sign-out' ? 401 : 403 }));
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect.element(stop).not.toBeInTheDocument();
+      if (change === 'lost ownership') {
+        detail.duplicateCollisionSyncMode = 'mirrored';
+        await vi.advanceTimersByTimeAsync(8_000);
+        await expect.element(stop).toBeEnabled();
+      }
+    }
+    answer.resolve(true);
+    await new Promise(requestAnimationFrame);
+    expect(csrf).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  },
+);
+
+it.each(['conflicting', 'incomplete'])('does not reclassify an ambiguous owner as a local target: %s', async (owner) => {
+  const { detail, writes } = detailCollision();
+  detail.duplicateCollisionSyncMode = 'owned';
+  if (owner === 'conflicting') detail.run.ownership = { ...detail.ownership!, syncMode: 'owned' };
+  else Reflect.deleteProperty(detail.ownership!, 'syncMode');
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
+  await expect.element(page.getByText(/Duplicate active run detected/)).toBeVisible();
+  expect(page.getByRole('button', { name: /Stop .* run/ }).elements()).toHaveLength(0);
+  await expect.element(page.getByText(/Refresh the run to verify/)).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('never substitutes acceptance for an absent duplicate confirmation host', async () => {
+  const { writes, csrf } = detailCollision();
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Stop this remote run' }).click();
+  await new Promise(requestAnimationFrame);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+});
+
+it('keeps the run detail stop dialog cancel-first and focuses the surviving action after resolution', async () => {
+  const { default: AppShell } = await import('../../shell/AppShell.svelte');
+  history.replaceState(null, '', '/runs/run-43');
+  const { detail, writes } = detailCollision();
+  detail.ownership!.syncMode = 'owned';
+  detail.actions.stop = ok;
+  instance = mount(AppShell, { target });
+  const local = page.getByRole('button', { name: 'Stop local run', exact: true });
+  const remote = page.getByRole('button', { name: 'Stop remote run', exact: true });
+  await remote.click();
+  await expect.element(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(remote).toHaveFocus();
+  await local.click();
+  const dialog = page.getByRole('dialog', { name: 'Stop local run?' });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(local).toHaveFocus();
+  expect(writes).toEqual([]);
+  const competing = remote.element() as HTMLButtonElement;
+  await local.click();
+  competing.click();
+  await expect.element(dialog).toMatchTextContent(/contoso\/catalog-api #43.*Work-Laptop.*run-remote-1/);
+  detail.duplicateCollisionRunId = null;
+  detail.duplicateCollisionSyncMode = null;
+  await dialog.getByRole('button', { name: 'Stop local run' }).click();
+  await expect.element(page.getByText('Stopping local run.')).toBeVisible();
+  await expect.element(local).not.toBeInTheDocument();
+  expect(writes).toEqual(['POST /api/runs/run-43/stop']);
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toHaveFocus();
+});
+
+it('drops local duplicate consent if the current stop action becomes unavailable', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, writes, csrf } = detailCollision();
+  detail.ownership!.syncMode = 'owned';
+  detail.actions.stop = ok;
+  const answer = Promise.withResolvers<boolean>();
+  const context = shellContext({ confirm: () => answer.promise });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  detail.actions.stop = off;
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(page.getByRole('button', { name: 'Stop run', exact: true })).not.toBeInTheDocument();
+  answer.resolve(true);
+  await new Promise(requestAnimationFrame);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
 });
 
 it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRANSFERRED pending items', async () => {

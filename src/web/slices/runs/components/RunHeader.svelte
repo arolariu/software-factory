@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import { icons } from '../../../shell/ui/icons.js';
   import { useShell } from '../../../shell/context.js';
   import PageHeader from '../../../shell/layout/PageHeader.svelte';
@@ -14,6 +15,7 @@
     type RunDetail,
   } from '../control-room-client.js';
   import { workModeText } from '../labels.js';
+  import { REVIEW_DUPLICATES, collisionReview, detailCollision, type CollisionGuard } from '../stop-review.js';
   import {
     pullDiffStats,
     runMergeLabel,
@@ -23,12 +25,13 @@
 
   let {
     detail,
+    currentDetail,
     livePull,
     pullError,
     stations,
     busy,
     notice,
-    problem,
+    problem = $bindable(),
     confirming = $bindable<'stop' | 'reject' | 'merge' | null>(null),
     takeoverOpen = $bindable(false),
     onCheckGitHubNow,
@@ -37,6 +40,7 @@
     onStopCollisionRemote,
   }: {
     detail: RunDetail;
+    currentDetail: boolean;
     livePull: LivePull | null;
     pullError: string;
     stations: readonly Station[];
@@ -47,8 +51,8 @@
     takeoverOpen?: boolean;
     onCheckGitHubNow: () => void;
     onConfirmStop: () => void;
-    onStopCollisionLocal: (localRunId: string) => void;
-    onStopCollisionRemote: (remoteRunId: string) => void;
+    onStopCollisionLocal: (localRunId: string, beforeDispatch: CollisionGuard) => Promise<void>;
+    onStopCollisionRemote: (remoteRunId: string, beforeDispatch: CollisionGuard) => Promise<void>;
   } = $props();
 
   const run = $derived(detail.run);
@@ -61,6 +65,29 @@
   const headerChip = $derived(
     runStatus(run.state, { attention: detail.attention, pieces: detail.pieces }),
   );
+
+  const pair = $derived(currentDetail ? detailCollision(detail) : undefined);
+  const localAvailable = $derived(mirrored || detail.actions.stop.available);
+  let refreshButton = $state<HTMLButtonElement>();
+  let pending = $state.raw<ReturnType<typeof collisionReview>>();
+  $effect.pre(() => { if (pending && !pending.current()) pending.expire(); });
+  onDestroy(() => { pending?.expire(); pending = undefined; });
+
+  async function reviewCollision(stopId: string) {
+    if (pending || busy) return;
+    const review = collisionReview(shell, () => stopId === run.runId && !localAvailable ? undefined : pair, stopId);
+    if (!review) return;
+    pending = review;
+    try {
+      if (!await shell.confirm?.(review.prompt) || !pending) return;
+      if (busy || !review.current()) problem = REVIEW_DUPLICATES;
+      else await (review.remote ? onStopCollisionRemote : onStopCollisionLocal)(stopId, review.beforeDispatch);
+    } finally {
+      pending = undefined;
+      await tick();
+      if (document.activeElement === document.body) refreshButton?.focus();
+    }
+  }
 </script>
 
 <PageHeader breadcrumbs={[{ label: 'Runs', href: '/runs' }, ...(detail.meta ? [{ label: detail.meta.repoName }] : []), { label: `#${run.workItemKey}` }]}>
@@ -143,7 +170,7 @@
         <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
       </a>
     {/if}
-    <button type="button" onclick={onCheckGitHubNow} disabled={busy}>
+    <button type="button" bind:this={refreshButton} onclick={onCheckGitHubNow} disabled={busy}>
       {run.workMode === 'factory_managed' || run.workMode === 'byoc' ? 'Refresh run' : 'Check GitHub status'}
     </button>
     {#if !mirrored && detail.actions.stop.available}
@@ -165,7 +192,7 @@
 
 {#if detail.duplicateCollisionRunId && !TERMINAL_RUN_STATE_SET.has(run.state) && run.state !== 'stopping'}
   {@const collisionId = detail.duplicateCollisionRunId}
-  {@const bothMirrored = mirrored && detail.duplicateCollisionSyncMode !== 'owned'}
+  {@const bothMirrored = mirrored && detail.duplicateCollisionSyncMode === 'mirrored'}
   <div class="sheet confirm-banner collision-banner" role="alert">
     <p>
       <strong>Duplicate active run detected on this issue.</strong>
@@ -174,20 +201,22 @@
       {`) is running for #${run.workItemKey}. Stop one to resolve the collision.`}
     </p>
     <div class="inline-actions">
-      {#if bothMirrored}
-        <button type="button" class="danger-action" onclick={() => onStopCollisionRemote(run.runId)} disabled={busy}>
+      {#if !pair}
+        Refresh the run to verify both attempts before stopping one.
+      {:else if bothMirrored}
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(run.runId)} disabled={busy}>
           Stop this remote run
         </button>
-        <button type="button" class="danger-action" onclick={() => onStopCollisionRemote(collisionId)} disabled={busy}>
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(collisionId)} disabled={busy}>
           Stop other remote run
         </button>
       {:else}
         {@const localRunId = mirrored ? collisionId : run.runId}
         {@const remoteRunId = mirrored ? run.runId : collisionId}
-        <button type="button" class="danger-action" onclick={() => onStopCollisionLocal(localRunId)} disabled={busy}>
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(localRunId)} disabled={busy || !localAvailable}>
           Stop local run
         </button>
-        <button type="button" class="danger-action" onclick={() => onStopCollisionRemote(remoteRunId)} disabled={busy}>
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(remoteRunId)} disabled={busy}>
           Stop remote run
         </button>
       {/if}

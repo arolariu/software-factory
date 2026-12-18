@@ -10,12 +10,12 @@
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
-  import { readRunsOverview, type ControlRoomRun } from '../runs/control-room-client.js';
-  import { reasonText } from '../runs/labels.js';
+  import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import type { CollisionGuard } from '../runs/stop-review.js';
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
-  import { problemCode, requestVersion } from '../../shell/http/client.js';
+  import { accessProblem } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import Coverage from '../../shell/ui/Coverage.svelte';
@@ -47,7 +47,7 @@
     IssueStateFilter, PendingRunStart, ScopedIssue, SyncNote, IssueSortKey,
   } from './types.js';
 
-  const shell = useShell(), uid = $props.id(), runReads = requestVersion();
+  const shell = useShell(), uid = $props.id();
   let detailController: AbortController | undefined, composerPanel = $state<IssueComposerPanel>();
   let composerToggle = $state<HTMLButtonElement>(), discarding = $state(false);
 
@@ -79,26 +79,12 @@
   let expandedKey = $state<string | null>(null), detail = $state<IssueDetailDto | null>(null);
   let localExpansion: { episode: string; access: number } | undefined;
   let detailLoading = $state(false), detailError = $state(''), startedRunId = $state<string | null>(null);
-  let editing = $state<ScopedIssue | null>(null), overviewRuns = $state<ControlRoomRun[]>([]);
-  let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
+  let editing = $state<ScopedIssue | null>(null), overview = $state.raw<RunsOverview | null>(null);
 
-  function loadOverviewRuns(signal: AbortSignal) {
-    const ticket = runReads.next();
-    void readRunsOverview(OVERVIEW_RUNS_WINDOW, signal).then(
-      (overview) => { if (runReads.current(ticket) && !signal.aborted) overviewRuns = Array.isArray(overview?.runs) ? overview.runs : []; },
-      () => { if (runReads.current(ticket) && !signal.aborted) overviewRuns = []; },
-    );
-  }
-
-  async function resolveCollision(kind: 'local' | 'remote', localRunId: string, remoteRunId: string) {
-    collisionBusy = true; collisionNotice = ''; collisionError = '';
-    try {
-      collisionNotice = await stopCollidingIssueRun(kind, localRunId, remoteRunId, loader.signal);
-      loadOverviewRuns(loader.signal); void loader.load(); shell.refreshSummary?.();
-    } catch (error) {
-      const code = problemCode(error);
-      collisionError = code ? reasonText(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
-    } finally { collisionBusy = false; }
+  async function resolveCollision(kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) {
+    const message = await stopCollidingIssueRun(kind, runId, loader.signal, beforeDispatch);
+    if (!loader.signal.aborted && !loader.signedOut) { void loader.load(); shell.refreshSummary?.(); }
+    return message;
   }
 
   const loader = createPageLoader<IssuesData>(
@@ -107,9 +93,7 @@
       const generation = snapshotGeneration;
       const view = stateFilter;
       const { data, freshness, targets } = await fetchScopedIssuesSnapshot(shell.scope, view, signal);
-      if (targets.length === 0) { overviewRuns = []; return { data, freshness }; }
-      if (data.rows.some((entry) => entry.item.run)) loadOverviewRuns(signal);
-      else overviewRuns = [];
+      if (targets.length === 0) return { data, freshness };
       const reconciled = view === 'open'
         ? await reconcileOpenEditedIssues(editedRows, targets, {
             entries: data.rows, unsynced: data.unsynced, syncing: data.syncing, failed: data.failed, truncated: data.truncated,
@@ -151,7 +135,21 @@
   const unsafeToLeave = $derived(Boolean(composer.uploadsPending || composer.recoveries.length || composer.createBusy || runStartBusy));
   const drafts = createComposerDrafts(shell, untrack(() => composer), () => composerPanel?.resetTransientState(), () => unsafeToLeave);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
-  const duplicateCollisions = $derived(computeDuplicateRunCollisions(overviewRuns, scopeParts.checked));
+  $effect(() => {
+    if (loader.errorText || !loader.data?.rows.some(({ item }) => item.run)) { overview = null; return; }
+    const read = new AbortController();
+    void readRunsOverview(OVERVIEW_RUNS_WINDOW, read.signal).then(
+      (next) => { if (!read.signal.aborted) overview = Array.isArray(next?.runs) ? next : null; },
+      (error) => {
+        if (read.signal.aborted) return;
+        overview = null;
+        if (accessProblem(error) === 'AUTH_REQUIRED') loader.markSignedOut();
+      },
+    );
+    return () => read.abort();
+  });
+  const duplicateCollisions = $derived(computeDuplicateRunCollisions(overview?.runs ?? [], scopeParts.checked.filter((c) =>
+    overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
     if (editing && !inCheckedScope(editing.connection)) editing = null;
@@ -478,10 +476,10 @@
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
-      manualSyncDisabled={manualSyncTargets.length === 0} {collisionNotice} {collisionError} {collisionBusy} {duplicateCollisions}
+      manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={(entry) => void showIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
       onRunStarted={(runId) => { startedRunId = runId; }} onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
-      onSyncScope={() => void syncScope()} onResolveCollision={(kind, localRunId, remoteRunId) => void resolveCollision(kind, localRunId, remoteRunId)} />
+      onSyncScope={() => void syncScope()} onResolveCollision={resolveCollision} />
   {/if}
 </div>
 

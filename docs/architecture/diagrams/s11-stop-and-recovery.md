@@ -11,19 +11,32 @@ sequenceDiagram
   participant Runtime
   participant GitHub
   alt Owner stops eligible runs
-    opt From the Runs queue
+    alt From the Runs queue
       Owner->>Portal: Review selected attempts
       Portal-->>Owner: List visible and filtered attempts
+    else Duplicate runs in Issues or run detail
+      Owner->>Portal: Choose one attempt to stop
+      Portal-->>Owner: Identify the selected and untouched attempts
     end
     Owner->>Portal: Confirm stop
     loop Each reviewed attempt
-      opt Bulk stop
+      alt Bulk stop
         Portal->>Portal: Check scope, access and remaining targets before and after CSRF
         break Review no longer matches
           Portal-->>Owner: Review again before sending more stops
         end
+      else Duplicate runs
+        Portal->>Portal: Check both IDs, ownership and access before and after CSRF
+        break Pair or access changed
+          Portal-->>Owner: Review both attempts again
+        end
       end
-      Portal->>Engine: Request stop for this run
+      alt Mirrored duplicate
+        Portal->>Engine: Request remote stop with previewed epoch and intent stop
+        Engine->>GitHub: Conditionally record ownership change and stopping
+      else Owned attempt
+        Portal->>Engine: Request local stop for this run
+      end
       Engine->>Store: Enter stopping
       Engine-->>Portal: Accepted, not settled
     end
@@ -48,6 +61,9 @@ sequenceDiagram
 Do not assume an interrupted write failed or that a remote task stopped with
 the server. Stop does not revoke an existing PR or delete a branch. The [engine](../../../src/server/slices/runs/engine/engine.ts)
 also checks for external merges while reconciling a run.
+
+When both attempts are mirrored, either choice uses the remote stop operation.
+This is distinct from [taking over a run to resume work](s14-run-takeover.md).
 
 [M6 · Effects](m6-effect-ledger-entry.md) · [Engine design](../../superpowers/specs/2026-11-29-run-engine-design.md#restart) ·
 [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)
