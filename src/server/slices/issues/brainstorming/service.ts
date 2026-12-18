@@ -1,0 +1,215 @@
+import type { Requester } from '../../../../shared/core/types.js';
+import type { CopilotCatalogDto } from '../../../../shared/slices/identity/schemas.js';
+import { modelProvider } from '../../../../shared/slices/insights/analytics.js';
+import type {
+  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormNoticeDto, BrainstormOptionsDto, StartBrainstormDto,
+} from '../../../../shared/slices/issues/brainstorm.js';
+import { BRAINSTORM_SLOTS } from '../../../../shared/slices/issues/constants.js';
+import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
+import { deadline } from '../../../core/copilot/runtime.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { recordSafeFailure } from '../../../core/telemetry/errors.js';
+import type { IssueDraftCoordinator } from '../drafting/coordinator.js';
+import type { IssueIdentityPort } from '../types.js';
+import { discussionProblem, runDiscussion } from './discussion.js';
+import { createSdkWorkerFactory, resolveRoster } from './peer.js';
+import { createBrainstormPool, type PeerLease, type WorkerFactory } from './pool.js';
+import type { createBrainstormPublisher } from './publisher.js';
+import type { BoardBinding, BrainstormStore } from './store.js';
+
+export interface BrainstormServiceDeps {
+  store: BrainstormStore;
+  identity: Omit<IssueIdentityPort, 'readTokens'>;
+  catalog?: ((owner: Requester, accountId: string) => Promise<Pick<CopilotCatalogDto, 'models'>>) | undefined;
+  workerFactory?: WorkerFactory | undefined;
+  loadDraftContext: IssueDraftCoordinator['loadDraftContext'];
+  prepareCandidate(draft: DraftedIssueDto, provider: BoardBinding['provider']): DraftedIssueDto;
+  publisher: ReturnType<typeof createBrainstormPublisher>;
+  now?: () => number;
+}
+
+const retention = 30 * 86_400_000;
+
+export function createBrainstormService(deps: BrainstormServiceDeps) {
+  const { store, identity, catalog, now = Date.now } = deps;
+  const pool = createBrainstormPool(deps.workerFactory ?? createSdkWorkerFactory());
+  const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  let closed = false;
+  let pruneTimer: ReturnType<typeof setInterval> | undefined;
+
+  function bindingFor(owner: Requester, connectionId: string): BoardBinding {
+    const connection = identity.repositoryContext(connectionId, owner);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    const access = identity.readGrant(connectionId, owner);
+    if (access !== 'valid') throw new ApiFailure(access === 'denied' ? 'ACCESS_DENIED' : 'ACCESS_UNVERIFIED');
+    const { provider, generation, repositoryId } = connection;
+    if (provider !== 'local_git' && !(provider === 'github' && connection.target.host === 'github.com')) {
+      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    }
+    return { ownerId: owner.id, connectionId, generation, repositoryId, provider };
+  }
+
+  function checkBinding(binding: BoardBinding) {
+    const current = bindingFor({ id: binding.ownerId }, binding.connectionId);
+    if (current.generation !== binding.generation || current.repositoryId !== binding.repositoryId ||
+      current.provider !== binding.provider) throw new ApiFailure('ACCESS_UNVERIFIED');
+  }
+
+  function accountFor(owner: Requester, pinned?: string) {
+    const accounts = identity.copilotAccounts(owner);
+    const eligible = accounts.items.filter(a =>
+      a.host === 'github.com' && a.state === 'connected' && a.entitlement !== 'unavailable');
+    const selected = pinned ?? accounts.defaultAccountId ?? eligible[0]?.id;
+    return eligible.find(a => a.id === selected);
+  }
+
+  async function optionsFor(owner: Requester, binding: BoardBinding, pinned?: string): Promise<BrainstormOptionsDto> {
+    const account = accountFor(owner, pinned);
+    const result: BrainstormOptionsDto = {
+      accountId: account?.id ?? null, available: 0, total: BRAINSTORM_SLOTS, models: [],
+      availability: { available: false, reasonCode: account ? 'MODELS_UNAVAILABLE' : 'COPILOT_REAUTH_REQUIRED' },
+    };
+    if (!account || !catalog) return result;
+    const { models } = await catalog(owner, account.id);
+    checkBinding(binding);
+    result.models = (models ?? []).filter(m => m.policy === 'enabled' && m.id.length <= 128 &&
+      !/^(auto|unknown)$/i.test(m.id)).map(({ id, name, reasoning, defaultReasoning }) => {
+      const family = modelProvider(id);
+      return { id, name, reasoning, defaultReasoning, family: family === 'unknown' || family === 'other' ? null : family };
+    });
+    if (!result.models.length) return result;
+    await pool.warm();
+    checkBinding(binding);
+    result.available = pool.available();
+    result.availability = { available: true };
+    return result;
+  }
+
+  async function work(binding: BoardBinding, id: string, lease: PeerLease, controller: AbortController) {
+    const { signal } = controller;
+    const owner = { id: binding.ownerId };
+    const { accountId, input } = store.seed(binding, id);
+    const checkAccess = () => {
+      signal.throwIfAborted();
+      checkBinding(binding);
+      if (!accountFor(owner, accountId)) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+    };
+    // A detached view cannot signal revocation while the SDK is awaiting a reply.
+    const accessTimer = setInterval(() => {
+      try { checkAccess(); }
+      catch (error) { controller.abort(error); }
+    }, 5_000).unref();
+    try {
+      checkAccess();
+      const context = await deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
+      checkAccess();
+      const token = await deadline(identity.readCopilotToken(accountId, owner), 20_000, signal);
+      checkAccess();
+      await lease.open(store.read(binding, id).roster, token, signal, checkAccess);
+      checkAccess();
+      await runDiscussion({
+        id, store, binding, lease, context, checkAccess,
+        prepareCandidate: draft => deps.prepareCandidate(draft, binding.provider),
+      }, signal);
+    } finally { clearInterval(accessTimer); }
+  }
+
+  function launch(binding: BoardBinding, id: string, lease: PeerLease) {
+    const controller = new AbortController();
+    const done = work(binding, id, lease, controller)
+      .catch((error: unknown) => store.pause(id, discussionProblem(error)))
+      .finally(async () => {
+        try { await lease.release(); }
+        catch {
+          recordSafeFailure('BRAINSTORM_CLEANUP_FAILED');
+          store.pause(id, 'DRAFT_UNKNOWN');
+        }
+        active.delete(id);
+      });
+    active.set(id, { controller, done });
+  }
+
+  async function launchCommand(owner: Requester, binding: BoardBinding, id: string | null,
+    command: StartBrainstormDto | BrainstormCommandDto, config: StartBrainstormDto): Promise<BrainstormAcceptedDto> {
+    const options = await optionsFor(owner, binding, config.accountId);
+    const replay = store.replay(binding, id, command);
+    if (replay) return replay;
+    if (closed || (id && active.has(id))) throw new ApiFailure('BRAINSTORM_BUSY');
+    resolveRoster(options, config);
+    const lease = pool.acquire(config.agents);
+    let receipt;
+    try {
+      receipt = id && 'action' in command ? store.command(binding, id, command) : store.start(binding, config);
+    } catch (error) {
+      await lease.release();
+      throw error;
+    }
+    launch(binding, receipt.id, lease);
+    return receipt;
+  }
+
+  function prune() {
+    store.prunePublished(now() - retention);
+  }
+  return {
+    options: (owner: Requester, connectionId: string) => optionsFor(owner, bindingFor(owner, connectionId)),
+    async start(owner: Requester, connectionId: string, input: StartBrainstormDto) {
+      const binding = bindingFor(owner, connectionId);
+      if (input.expectedGeneration !== undefined && input.expectedGeneration !== binding.generation) {
+        throw new ApiFailure('ACCESS_UNVERIFIED');
+      }
+      return store.replay(binding, null, input) ?? launchCommand(owner, binding, null, input, input);
+    },
+    list: (owner: Requester, connectionId: string, cursor?: string) =>
+      store.list(bindingFor(owner, connectionId), cursor),
+    read: (owner: Requester, connectionId: string, id: string, afterSeq?: number) =>
+      store.read(bindingFor(owner, connectionId), id, afterSeq),
+    async command(owner: Requester, connectionId: string, id: string, input: BrainstormCommandDto) {
+      const binding = bindingFor(owner, connectionId);
+      const replay = store.replay(binding, id, input);
+      if (replay) return replay;
+      if (input.action === 'approve') return deps.publisher.approve(binding, id, input);
+      if (input.action === 'recheck') return deps.publisher.recheck(binding, id, input);
+      if (input.action === 'refine' || input.action === 'continue') {
+        const { accountId, input: seed } = store.seed(binding, id);
+        const { roster } = store.read(binding, id);
+        const choice = ({ model, reasoningEffort }: typeof roster[number]) =>
+          ({ model, ...(reasoningEffort && { reasoningEffort }) });
+        return launchCommand(owner, binding, id, input, {
+          requestId: input.requestId, seed, accountId, agents: roster.length === 2 ? 2 : 3,
+          primary: choice(roster[0]!),
+          ...(roster[1]!.model !== roster[0]!.model && { secondary: choice(roster[1]!) }),
+        });
+      }
+      const receipt = store.command(binding, id, input);
+      if (input.action === 'pause' || input.action === 'archive') active.get(id)?.controller.abort();
+      return receipt;
+    },
+    subscribe(owner: Requester, connectionId: string, id: string,
+      listener: (notice: BrainstormNoticeDto) => void, onLost?: () => void) {
+      const binding = bindingFor(owner, connectionId);
+      store.read(binding, id);
+      return store.subscribe(id, notice => {
+        try { checkBinding(binding); }
+        catch (error) {
+          active.get(id)?.controller.abort(error);
+          onLost?.();
+          return;
+        }
+        listener(notice);
+      });
+    },
+    recoverInterrupted() {
+      store.recoverInterrupted();
+      prune();
+      pruneTimer ??= setInterval(prune, 3_600_000).unref();
+    },
+    async close() {
+      closed = true;
+      clearInterval(pruneTimer);
+      for (const job of active.values()) job.controller.abort();
+      await Promise.all([pool.close(), ...[...active.values()].map(job => job.done)]);
+    },
+  };
+}
+export type BrainstormService = ReturnType<typeof createBrainstormService>;

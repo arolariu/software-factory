@@ -102,6 +102,56 @@ Connecting a writable GitHub repository can **also** initialize its
 [artifact branch](architecture/data-model.md#artifact-branch). This is separate
 from read-only Sync. Inspect unexpected branch changes before acknowledging drift.
 
+## Brainstorm a work item
+
+In **Issues** open **New work item** and select **Brainstorm with AI** beside
+**Create work item**. Start with a rough idea or your current text. For a
+quick one-shot suggestion, use **Generate with AI** or **Enhance with AI**
+instead. Issue runs and runner pairing are not prerequisites.
+
+1. Check the repository and choose two or three agents, a Copilot model and
+   its reasoning effort. Optional cross-family review uses a second model
+   and effort. Three seats split two to one. Every agent contributes and
+   reviews, including the one writing this round's draft.
+2. Select **Start brainstorming**. Copilot sees the idea, existing draft and
+   available repository context. Each round can use up to five model turns
+   with two agents or seven with three. Credit totals include only measured
+   usage on accepted replies. If a reply lacks a reading, the peer and board
+   keep their measured totals marked **partial**. Interrupted calls may not
+   be included.
+   The three-slot pool is separate from coding sessions. If it is busy,
+   refresh availability after another discussion ends.
+3. Follow **Message board** for proposals, votes and objections. Tab into the
+   log to scroll through earlier messages. Post a message to steer everyone;
+   this invalidates earlier votes. If the response is lost, retry the unchanged
+   message in the same dialog to avoid posting it twice. **Work item**
+   shows the candidate and changes. Closing the dialog does not stop work.
+   At consensus or after three automatic rounds, the agents stop. Use
+   **Pause** to stop sooner. After a pause, continue one round at a time.
+4. Open **Issues > Brainstorms** to return. **Archive** preserves the
+   unpublished discussion here, not in the repository's Archived issues.
+   **Resume** reopens it paused. A factory restart pauses interrupted work.
+   A disconnected repository's boards do not transfer to a new connection.
+   If creation was unresolved, check the original destination before doing
+   anything else. Do not resubmit under a new connection.
+5. After unanimous agreement, **Refine** with another message, **Archive**,
+   or review **Work item** and choose **Approve and create**. This creates
+   one issue on GitHub or one Classic Git tracker record. It never starts
+   a coding run. If a check fails before writing, fix the reported problem
+   and approve again. If the outcome is unknown, use **Recheck**, not a
+   second manual creation. If Classic Git proves the write never happened,
+   approve again or archive. Otherwise check reported field differences on
+   the linked issue, including unexpected GitHub labels.
+   Published discussions lose their text after 30 days; the receipt remains.
+
+Brainstorming accepts text only: an idea up to 4,000 characters, title up to
+256, description up to 20,000 and at most ten labels. A round has a three-minute
+deadline. If the 32,000-character discussion budget cannot accommodate all
+guidance and open objections, archive and start with a shorter brief.
+Finish pending uploads and keep screenshot drafts in the regular composer.
+Do not submit secrets.
+Protect the [local board and backups](architecture/data-model.md#work-item-brainstorming).
+
 ## Classic Git
 
 Use Classic Git for a trusted repository on the **factory host**. You still sign

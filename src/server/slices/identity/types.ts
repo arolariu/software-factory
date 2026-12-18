@@ -89,6 +89,7 @@ export interface IdentityRepositoryContext {
 export interface IdentityConnectionSummary {
   id: string;
   repoId: string;
+  generation: number;
   name: string;
   provider: IdentityProvider;
   host: string;

@@ -708,6 +708,7 @@ export function createIdentity({
           return {
             id: row.id,
             repoId: row.repo_id,
+            generation: row.generation,
             name: row.name || row.canonical_url,
             provider: row.provider,
             host: row.canonical_host,

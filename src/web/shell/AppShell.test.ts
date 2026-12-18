@@ -720,6 +720,42 @@ it('checks one connection from the repository picker', async () => {
   await expect.element(check).not.toBeInTheDocument();
 });
 
+it.each(['history', 'published'])('retires private brainstorm %s and the old draft on a checked-to-checked reconnect', async view => {
+  const check = Promise.withResolvers<Response>();
+  let generation = 1;
+  const saved = { id: 'item', title: 'Old discussion', state: 'published', sequence: 9, updatedAt: builtAt };
+  show('/issues?repo=ra&new=1', undefined, url => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return check.promise;
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/brainstorms')) return Response.json({ items: generation === 1 ? [saved] : [], nextCursor: null });
+    if (url.includes('/brainstorms/item?')) return Response.json({
+      ...saved, round: 1, remaining: 0, guidanceSequence: 1, problem: null, posts: [], nextCursor: null,
+      roster: [1, 2].map(peer => ({ peer, model: 'gpt-5', credits: null, reasoningEffort: null })),
+      current: null, previous: null, votes: [],
+      publication: { key: '9', url: 'https://github.com/contoso/catalog-api/issues/9', missingLabels: [], unverified: [] },
+    });
+    return connected([{ ...catalog, generation }])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Old private draft');
+  const history = page.getByRole('button', { name: 'Brainstorms', exact: true });
+  await history.click();
+  const discussion = page.getByRole('button', { name: /Old discussion/ });
+  await expect.element(discussion).toBeVisible();
+  if (view === 'published') {
+    await discussion.click();
+    await expect.element(page.getByRole('link', { name: 'GitHub issue #9' })).toBeVisible();
+  }
+  generation++;
+  check.resolve(Response.json({ items: [{ ...catalog, generation }] }));
+  await expect.element(page.getByRole('dialog', { name: /Brainstorm/ })).not.toBeInTheDocument();
+  await expect.element(title).toHaveValue('');
+  await history.click();
+  await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
+});
+
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];
@@ -1173,6 +1209,10 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   show('/issues?new=1', undefined, (url, init) => {
     if (url === '/api/me') return Response.json({ user: { id: owner, displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
+    if (url.endsWith('/brainstorms/options')) return Response.json({
+      availability: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' },
+      accountId: null, models: [], available: 0, total: 3,
+    });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/issues/draft')) {
       signal = init?.signal;
@@ -1190,6 +1230,11 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   await title.fill('Unpublished change');
   await body.fill('Original description');
   await bug.click();
+  await page.getByRole('button', { name: 'Brainstorm with AI' }).click();
+  const setup = page.getByRole('dialog', { name: 'Brainstorm with AI' });
+  await expect.element(setup.getByRole('alert')).toMatchTextContent(/Copilot account/);
+  await setup.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(title).toHaveValue('Unpublished change');
   await page.getByRole('button', { name: /Enhance with AI/ }).click();
   await vi.waitFor(() => expect(signal?.aborted).toBe(false));
   await railLink('Information').click();

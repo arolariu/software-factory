@@ -43,6 +43,9 @@ export interface IssueDraftCoordinatorDeps {
 
 /** Coordinator surface returned by {@link createIssueDraftCoordinator}. */
 export interface IssueDraftCoordinator {
+  loadDraftContext(
+    requester: Requester, connectionId: string, input: DraftIssueDto, signal?: AbortSignal,
+  ): Promise<DraftContext>;
   draftIssue(
     requester: Requester,
     connectionId: string,
@@ -74,12 +77,12 @@ export function createIssueDraftCoordinator(
     fetcher: request = fetch,
   } = deps;
 
-  async function draftIssue(
+  async function loadDraftContext(
     requester: Requester,
     connectionId: string,
     input: DraftIssueDto,
     signal?: AbortSignal,
-  ): Promise<DraftedIssueDto> {
+  ): Promise<DraftContext> {
     signal?.throwIfAborted();
     const connection = identity.repositoryContext(connectionId, requester);
     if (!connection) throw new ApiFailure('NOT_FOUND');
@@ -181,18 +184,10 @@ export function createIssueDraftCoordinator(
     }
     signal?.throwIfAborted();
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(
-      requester,
-      {
-        repoName,
-        recentIssues,
-        availableLabels,
-        repositoryDocuments,
-        visualEvidenceEnabled: deps.isVisualEvidenceEnabled?.() === true,
-        input,
-      },
-      signal,
-    );
+    return {
+      repoName, recentIssues, availableLabels, repositoryDocuments,
+      visualEvidenceEnabled: deps.isVisualEvidenceEnabled?.() === true, input,
+    };
   }
 
   async function draftIssueField(
@@ -271,7 +266,11 @@ export function createIssueDraftCoordinator(
   }
 
   return {
-    draftIssue,
+    loadDraftContext,
+    async draftIssue(requester, connectionId, input, signal) {
+      const context = await loadDraftContext(requester, connectionId, input, signal);
+      return workItemDrafter(requester, context, signal);
+    },
     draftIssueField,
   };
 }

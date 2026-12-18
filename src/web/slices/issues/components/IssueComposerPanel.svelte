@@ -31,12 +31,13 @@
   let {
     uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey,
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
-    onDiscard, onIssueCreated,
+    onDiscard, onIssueCreated, onBrainstorm,
   }: {
     uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
     selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
     signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean; onDiscard: () => void;
+    onBrainstorm?: () => void;
     onIssueCreated: (
       payload: {
         connection: Connection; issue: IssueCreatedDto['issue'];
@@ -104,6 +105,11 @@
     composer.uploadsPending > 0 || composer.recoveries.length > 0);
   const blocked = $derived(!composer.title.trim() ? 'Enter a title first.' : !validLabels ? 'Remove unavailable labels.' : null);
   const submitDisabled = $derived(waiting || !!blocked);
+  const brainstormBlocked = $derived(composer.receipts.length
+    ? 'Brainstorming needs a text-only draft. Your uploaded screenshots stay here.'
+    : composer.body.length > COMPOSER_DRAFT_BODY_MAX_LENGTH || composer.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS
+      ? 'Brainstorming accepts up to 20,000 description characters and 10 labels.'
+      : !validLabels ? 'Remove unavailable labels.' : null);
 
   function selection() {
     return bodyInput
@@ -488,6 +494,12 @@
         {composer.createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
       </button>
       <kbd>{submitKeyLabel}</kbd>
+      {#if onBrainstorm}
+        <button type="button" disabled={waiting || !!brainstormBlocked} onclick={onBrainstorm}
+          aria-describedby={brainstormBlocked ? `${uid}-brainstorm-blocked` : undefined}>
+          Brainstorm with AI
+        </button>
+      {/if}
       <button type="submit" value="start" disabled={submitDisabled}>
         Create work item and start agentic run
       </button>
@@ -496,6 +508,9 @@
       </button>
       <button type="button" onclick={onDiscard} disabled={aiBusy || composer.createBusy || runStartBusy || composer.uploadsPending > 0}>Cancel</button>
     </div>
+    {#if onBrainstorm && brainstormBlocked}
+      <p id={`${uid}-brainstorm-blocked`} class="muted">{brainstormBlocked}</p>
+    {/if}
   </form>
 {/if}
 

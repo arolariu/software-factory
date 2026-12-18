@@ -179,11 +179,15 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   await vi.waitFor(() => expect(uploads).toBe(1));
   await expect.element(page.getByText('Uploading screenshots…')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  const brainstorm = page.getByRole('button', { name: 'Brainstorm with AI' });
+  await expect.element(brainstorm).toBeDisabled();
   textarea.value += ' edited';
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
   pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: proxy, mimeType: 'image/png',
     sizeBytes: bytes.length, displayName: 'screen.png' }));
   await vi.waitFor(() => expect(textarea.value).toBe(`before ![screenshot](${pinned})after edited`));
+  await expect.element(brainstorm).toBeDisabled();
+  await expect.element(brainstorm).toHaveAccessibleDescription(expect.stringContaining('text-only draft'));
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
   await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
   await page.getByRole('button', { name: 'Write', exact: true }).click();
@@ -678,6 +682,9 @@ it('preserves exact label choices across field generation, enhancement, undo and
   await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
   await expect.element(page.getByText('Whole-draft AI considers the first 10 labels. Your full selection will be preserved.')).toBeVisible();
+  const brainstorm = page.getByRole('button', { name: 'Brainstorm with AI' });
+  await expect.element(brainstorm).toBeDisabled();
+  await expect.element(brainstorm).toHaveAccessibleDescription(expect.stringContaining('10 labels'));
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));
