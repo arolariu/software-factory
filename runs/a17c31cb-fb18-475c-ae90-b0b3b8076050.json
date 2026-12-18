@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:50:45.693Z"
+    "lastHeartbeatAt": "2026-12-18T13:51:11.784Z"
   },
-  "snapshotVersion": 102,
+  "snapshotVersion": 106,
   "updatedAt": "2026-12-18T13:50:43.709Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
@@ -370,15 +370,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": null,
-      "apiReviewHeadSha": null,
-      "apiReviewProviderRef": null,
-      "apiReviewRequestedAt": null,
+      "apiReviewStatus": "pending",
+      "apiReviewHeadSha": "3fa8ddf3b73e6941c851de275d0561362e32e1ba",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y87_BhrC",
+      "apiReviewRequestedAt": "2026-12-18T13:51:10.355Z",
       "apiReviewCompletedAt": null,
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T13:45:38.286Z",
-      "updatedAt": "2026-12-18T13:50:43.710Z"
+      "updatedAt": "2026-12-18T13:51:11.208Z"
     }
   ],
   "costCheckpoints": [
@@ -484,6 +484,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-18T13:45:37.444Z",
       "updatedAt": "2026-12-18T13:45:38.282Z"
+    },
+    {
+      "id": "e7b49437-c77e-4e97-8fdd-54f5fc3bbe74",
+      "pieceId": "divider-contract",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:162:3fa8ddf3b73e6941c851de275d0561362e32e1ba",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y87_BhrC",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-18T13:51:10.356Z",
+      "updatedAt": "2026-12-18T13:51:11.206Z"
     }
   ],
   "activity": [
@@ -522,6 +534,18 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-18T13:45:38.283Z"
+    },
+    {
+      "pieceId": "divider-contract",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-18T13:51:11.206Z"
+    },
+    {
+      "pieceId": "divider-contract",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-18T13:51:11.208Z"
     }
   ]
 }
