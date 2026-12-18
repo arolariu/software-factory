@@ -76,6 +76,23 @@ it('only describes clipped labels', async () => {
   expect(tip()?.textContent).toContain('Save');
 });
 
+it('does not close newer help when a focused anchor is detached', async () => {
+  const next = document.createElement('button');
+  dialog.append(next);
+  detach = tooltip('First help')(button);
+  const detachNext = tooltip('Next help')(next);
+  button.focus();
+  await tick();
+  button.blur();
+  detach?.();
+  detach = undefined;
+  next.focus();
+  await tick();
+  expect(tip()?.textContent).toContain('Next help');
+  detachNext?.();
+  next.remove();
+});
+
 it('keeps modal help interactive while the pointer leaves its anchor and releases it on dismissal', async () => {
   detach = tooltip('Detailed explanation.\n'.repeat(100))(button);
   button.focus();

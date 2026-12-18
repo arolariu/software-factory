@@ -311,6 +311,36 @@ it('restores a saved width without persisting viewport-only clamps or losing the
   expect(savedRailWidth()).toBe(420);
 });
 
+it.each(['collapse', 'mobile'])('settles the active rail drag when removed by %s', async (reason) => {
+  preferences.setPaneSize(RAIL_WIDTH_KEY, 300);
+  show('/settings');
+  await expect.element(railDivider()).toHaveAttribute('aria-valuenow', '300');
+  const bar = railDivider().element();
+  vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+  const pointer = (type: string, clientX: number) => bar.dispatchEvent(new PointerEvent(type, {
+    pointerId: 1, clientX, button: 0, bubbles: true, cancelable: true,
+  }));
+  pointer('pointerdown', 300);
+  pointer('pointermove', 350);
+  await tick();
+  expect(railWidth()).toBe(350);
+  expect(savedRailWidth()).toBe(300);
+  if (reason === 'collapse') {
+    (page.getByRole('button', { name: 'Collapse navigation' }).element() as HTMLButtonElement).click();
+  } else {
+    await page.viewport(700, 720);
+  }
+  await expect.element(railDivider()).not.toBeInTheDocument();
+  expect(savedRailWidth()).toBe(350);
+  if (reason === 'collapse') await page.getByRole('button', { name: 'Expand navigation' }).click();
+  else await page.viewport(1080, 720);
+  await expect.poll(railWidth).toBe(350);
+  await unmount(app!);
+  app = undefined;
+  show('/settings');
+  await expect.poll(railWidth).toBe(350);
+});
+
 it.each([191, 421, NaN, Infinity])('falls back to the default for an invalid saved rail width (%s)', async (width) => {
   preferences.setPaneSize(RAIL_WIDTH_KEY, width);
   show('/settings');

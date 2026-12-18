@@ -152,3 +152,74 @@ it('uses strict static bounds only when requested during restoration', async () 
   expect(normal.bar.getAttribute('aria-valuenow')).toBe('400');
   await normal.dispose();
 });
+
+it('focuses the separator on pointer start and allows keyboard resizing after release', async () => {
+  const { bar, dispose } = await divider('x', 'test.focus');
+  try {
+    const other = document.createElement('button');
+    bar.parentElement!.append(other);
+    other.focus();
+    vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+    const focus = vi.spyOn(bar, 'focus');
+    const pointer = (type: string, clientX: number) => bar.dispatchEvent(new PointerEvent(type, {
+      pointerId: 1, clientX, button: 0, bubbles: true, cancelable: true,
+    }));
+    pointer('pointerdown', 100);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(document.activeElement).toBe(bar);
+    pointer('pointermove', 120);
+    pointer('pointerup', 120);
+    await tick();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(bar.getAttribute('aria-valuenow')).toBe('268');
+    expect(JSON.parse(localStorage.getItem('sf.panes')!)['test.focus']).toBe(268);
+  } finally { await dispose(); }
+});
+
+it.each([
+  ['ArrowRight', 278, 278],
+  ['Home', 200, 200],
+  ['End', 400, 400],
+  ['Enter', 240, undefined],
+])('keeps %s as the final choice when a pointer drag is active', async (key, expected, stored) => {
+  const { bar, dispose } = await divider('x', 'test.keyboard');
+  try {
+    vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+    const release = vi.spyOn(bar, 'releasePointerCapture').mockImplementation(() => {});
+    vi.spyOn(bar, 'hasPointerCapture').mockReturnValue(true);
+    const pointer = (type: string, clientX: number) => bar.dispatchEvent(new PointerEvent(type, {
+      pointerId: 1, clientX, button: 0, bubbles: true, cancelable: true,
+    }));
+    pointer('pointerdown', 100);
+    pointer('pointermove', 130);
+    bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(release).not.toHaveBeenCalled();
+    bar.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    pointer('pointerup', 130);
+    await tick();
+    expect(release).toHaveBeenCalledOnce();
+    expect(Number(bar.getAttribute('aria-valuenow'))).toBe(expected);
+    expect(JSON.parse(localStorage.getItem('sf.panes') ?? '{}')['test.keyboard']).toBe(stored);
+  } finally { await dispose(); }
+  const restored = await divider('x', 'test.keyboard');
+  try { expect(Number(restored.bar.getAttribute('aria-valuenow'))).toBe(expected); }
+  finally { await restored.dispose(); }
+});
+
+it('settles and releases an active drag on unmount', async () => {
+  const { bar, dispose } = await divider('x', 'test.unmount');
+  vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+  const release = vi.spyOn(bar, 'releasePointerCapture').mockImplementation(() => {});
+  vi.spyOn(bar, 'hasPointerCapture').mockReturnValue(true);
+  for (const [type, clientX] of [['pointerdown', 100], ['pointermove', 145]] as const) {
+    bar.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, button: 0, bubbles: true, cancelable: true }));
+  }
+  await tick();
+  expect(JSON.parse(localStorage.getItem('sf.panes') ?? '{}')['test.unmount']).toBeUndefined();
+  await dispose();
+  expect(JSON.parse(localStorage.getItem('sf.panes')!)['test.unmount']).toBe(285);
+  expect(release).toHaveBeenCalledOnce();
+  const restored = await divider('x', 'test.unmount');
+  try { expect(restored.bar.getAttribute('aria-valuenow')).toBe('285'); }
+  finally { await restored.dispose(); }
+});

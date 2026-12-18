@@ -80,6 +80,7 @@ export function tooltip(input: TooltipInput | (() => TooltipInput)): Attachment<
     if (describe) node.setAttribute('aria-description', input);
     let opening: ReturnType<typeof setTimeout>;
     let fallback: string | null = null;
+    let focusVersion = 0;
     function show() {
       const next = typeof input === 'function' ? input() : input;
       if (!next || !node.isConnected) return;
@@ -87,6 +88,7 @@ export function tooltip(input: TooltipInput | (() => TooltipInput)): Attachment<
       active = { anchor: node, content: typeof next === 'string' ? { text: next } : next };
     }
     function enter(event: Event) {
+      if (event.type === 'focus') focusVersion++;
       clearTimeout(opening);
       fallback ??= node.getAttribute('title');
       if (fallback) node.removeAttribute('title');
@@ -94,6 +96,11 @@ export function tooltip(input: TooltipInput | (() => TooltipInput)): Attachment<
       else opening = setTimeout(show, TOOLTIP_DELAY_MS);
     }
     function exit(event?: Event) {
+      if (event?.type === 'blur') {
+        const version = focusVersion;
+        queueMicrotask(() => { if (version === focusVersion) exit(); });
+        return;
+      }
       clearTimeout(opening);
       if (fallback && !node.hasAttribute('title')) node.setAttribute('title', fallback);
       fallback = null;
@@ -110,7 +117,8 @@ export function tooltip(input: TooltipInput | (() => TooltipInput)): Attachment<
     return () => {
       controller.abort();
       if (describe) node.removeAttribute('aria-description');
-      exit();
+      clearTimeout(opening);
+      queueMicrotask(() => exit());
     };
   };
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { PANE_DIVIDER_KEYBOARD_STEP_PX } from '../constants.js';
   import { tooltip } from '../ui/tooltip.svelte.js';
   import { preferences } from '../ui/preferences.svelte.js';
@@ -16,7 +17,7 @@
   const uid = $props.id();
   let bar: HTMLDivElement;
   let controls = $state<string>();
-  let drag = $state<{ id: number; origin: number; start: number; current: number }>();
+  let drag = $state<{ id: number; origin: number; start: number; current: number; element: HTMLDivElement }>();
   const vertical = $derived(axis === 'x');
   const limit = $derived(Math.max(min, max));
   const resizeDirection = $derived(direction ?? (endPane ? -1 : 1));
@@ -43,6 +44,7 @@
   });
 
   function reset() {
+    cancelDrag();
     if (storageKey) preferences.resetPaneSize(storageKey);
     resize(initial, false);
   }
@@ -50,8 +52,9 @@
   function startDrag(event: PointerEvent) {
     if (event.button !== 0 || drag) return;
     event.preventDefault();
+    bar.focus({ preventScroll: true });
     bar.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, start: value, current: value, origin: coordinate(event) };
+    drag = { id: event.pointerId, start: value, current: value, origin: coordinate(event), element: bar };
   }
 
   function move(event: PointerEvent) {
@@ -67,7 +70,7 @@
     if (storageKey && active.current !== active.start) preferences.setPaneSize(storageKey, active.current);
     if (release) {
       try {
-        if (bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId);
+        if (active.element.hasPointerCapture(pointerId)) active.element.releasePointerCapture(pointerId);
       } catch { /* The browser may already have released capture during cancellation. */ }
     }
   }
@@ -80,14 +83,18 @@
     if (drag) finishDrag(drag.id, true);
   }
 
+  onDestroy(cancelDrag);
+
   function keydown(event: KeyboardEvent) {
     const { key } = event;
+    if (!['Home', 'End', 'Enter', vertical ? 'ArrowRight' : 'ArrowDown', vertical ? 'ArrowLeft' : 'ArrowUp'].includes(key)) return;
+    const current = drag?.current ?? value;
+    cancelDrag();
     if (key === 'Home') resize(min);
     else if (key === 'End') resize(limit);
     else if (key === 'Enter') reset();
-    else if (key === (vertical ? 'ArrowRight' : 'ArrowDown')) resize(value + PANE_DIVIDER_KEYBOARD_STEP_PX * resizeDirection);
-    else if (key === (vertical ? 'ArrowLeft' : 'ArrowUp')) resize(value - PANE_DIVIDER_KEYBOARD_STEP_PX * resizeDirection);
-    else return;
+    else if (key === (vertical ? 'ArrowRight' : 'ArrowDown')) resize(current + PANE_DIVIDER_KEYBOARD_STEP_PX * resizeDirection);
+    else resize(current - PANE_DIVIDER_KEYBOARD_STEP_PX * resizeDirection);
     event.preventDefault();
   }
 </script>
