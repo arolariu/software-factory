@@ -145,7 +145,7 @@ const branchPlanPieceSchema = strictObject({
   visualEvidenceRequired: Type.Optional(Type.Boolean()),
 });
 
-const branchPlanSchema = strictObject({
+export const branchPlanSchema = strictObject({
   schemaVersion: Type.Optional(Type.Literal(2)),
   issueNumber: Type.Optional(positiveInt),
   summary: Type.String({ maxLength: 40_000 }),
@@ -159,7 +159,7 @@ const branchPlanSchema = strictObject({
   pieces: Type.Array(branchPlanPieceSchema, { maxItems: 20 }),
 });
 
-const branchVerdictSchema = strictObject({
+export const branchVerdictSchema = strictObject({
   schemaVersion: Type.Optional(Type.Literal(2)),
   pieceId: Type.Optional(pieceIdSchema),
   round: Type.Optional(positiveInt),

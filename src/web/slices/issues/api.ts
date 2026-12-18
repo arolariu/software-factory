@@ -12,7 +12,7 @@ import {
   stopRun,
   type RunLaunch as RunLaunchInput,
 } from '../runs/api.js';
-import { readPortal } from '../../shell/http/client.js';
+import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
@@ -79,6 +79,23 @@ export function fetchCsrfToken(signal: AbortSignal, traceContext: Context): Prom
   return readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, traceContext).then(
     ({ csrfToken }) => csrfToken,
   );
+}
+
+export async function changeLocalIssue(
+  connectionId: string, detail: IssueDetailDto, expectedRevision: string, requestId: string,
+  comment: string | null, signal: AbortSignal,
+): Promise<IssueDetailDto> {
+  const csrfToken = await fetchCsrfToken(signal, context.active());
+  const key = detail.issue.key;
+  const route = `/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(key)}`;
+  const response = await tracedFetch(`${route}/${comment === null ? 'close' : 'comments'}`, {
+    method: 'POST', signal, headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId, expectedRevision, ...(comment === null ? { confirmed: true } : { body: comment }) }),
+  });
+  if (!response.ok) throw await PortalReadError.from(response);
+  if (comment !== null) return fetchIssueDetail(connectionId, key, signal);
+  const closed: Pick<IssueDetailDto, 'issue'> = await response.json();
+  return { ...detail, issue: closed.issue };
 }
 
 /** Posts a whole-work-item AI draft request to `POST /api/connections/:id/issues/draft`. */
@@ -386,6 +403,7 @@ export function abandonAttachmentBatchInBackground(
 /** Publishes a composer work item inside the appropriate telemetry action (`issue_create` or `run.launch_custom`). */
 export function runTracedIssueCreate(input: {
   connectionId: string;
+  requestId?: string;
   title: string;
   body: string;
   labels: readonly string[];
@@ -421,6 +439,7 @@ export function runTracedIssueCreate(input: {
     let created: IssueCreatedDto;
     try {
       const payload: CreateIssueDto = { title };
+      if (input.requestId) payload.requestId = input.requestId;
       if (body.trim()) payload.body = body.trim();
       if (labels.length > 0) payload.labels = [...labels];
       if (attachmentBatchId && attachmentReceiptIds?.length) {

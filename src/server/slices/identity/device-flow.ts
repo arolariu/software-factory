@@ -1,11 +1,13 @@
 import { ApiFailure } from '../../core/http/problems.js';
+import { rateLimitFailure } from '../../core/provider/http.js';
 import { domainOperation, recordAuthFlow } from '../../core/telemetry/domain.js';
 import {
   DEVICE_FLOW_HTTP_TIMEOUT_MS,
   DEVICE_USER_CODE_PATTERN,
   GITHUB_DEFAULT_SCOPE,
   GITHUB_DEVICE_APPROVAL_URL,
-  GITHUB_DOTCOM_WEB_ORIGIN,
+  GITHUB_DOTCOM_HOST,
+  GITHUB_HOSTNAME_PATTERN,
   MAX_DEVICE_FLOW_EXPIRY_SECONDS,
   MAX_TOKEN_LIFETIME_SECONDS,
   OAUTH_DEVICE_GRANT_TYPE,
@@ -20,10 +22,13 @@ export type DeviceFlowPollResult =
   | { kind: 'pending' | 'slow_down' | 'expired' | 'denied' }
   | { kind: 'authorized'; tokens: Tokens };
 
-/** Creates an RFC 8628 GitHub.com device-authorization client pinned to `https://github.com/login/*`. */
-export function createGitHubDeviceFlow(fetcher = fetch, clock = Date.now) {
+/** Creates an RFC 8628 device client pinned to one supported GitHub cloud host. */
+export function createGitHubDeviceFlow(fetcher = fetch, clock = Date.now, hostname: string = GITHUB_DOTCOM_HOST) {
+  if (!GITHUB_HOSTNAME_PATTERN.test(hostname)) throw new ApiFailure('INVALID_REQUEST');
+  const origin = `https://${hostname}`;
+  const approvalUrl = `${origin}/login/device`;
   async function post(path: string, data: Record<string, string>): Promise<Record<string, unknown>> {
-    const response = await fetcher(`${GITHUB_DOTCOM_WEB_ORIGIN}${path}`, {
+    const response = await fetcher(`${origin}${path}`, {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(DEVICE_FLOW_HTTP_TIMEOUT_MS),
@@ -32,7 +37,8 @@ export function createGitHubDeviceFlow(fetcher = fetch, clock = Date.now) {
     }).catch(() => {
       throw new ApiFailure('PROVIDER_ERROR');
     });
-    if (response.status === 429) throw new ApiFailure('RATE_LIMITED');
+    const limited = rateLimitFailure(response);
+    if (limited) throw limited;
     if (!response.ok && response.status !== 400) throw new ApiFailure('PROVIDER_ERROR');
     const body: unknown = await response.json().catch(() => null);
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
@@ -63,13 +69,14 @@ export function createGitHubDeviceFlow(fetcher = fetch, clock = Date.now) {
             !deviceCode ||
             typeof userCode !== 'string' ||
             !DEVICE_USER_CODE_PATTERN.test(userCode) ||
-            uri !== githubDeviceApproval ||
+            uri !== approvalUrl ||
             typeof expiry !== 'number' ||
             !Number.isSafeInteger(expiry) ||
             expiry < 1 ||
             typeof interval !== 'number' ||
             !Number.isSafeInteger(interval) ||
-            interval < 1
+            interval < 1 ||
+            interval > Math.min(expiry, MAX_DEVICE_FLOW_EXPIRY_SECONDS)
           ) {
             recordAuthFlow('github', 'start_failed');
             throw new ApiFailure('PROVIDER_ERROR');

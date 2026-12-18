@@ -12,6 +12,7 @@ import {
 import { validateVisualEvidence } from '../../instructions/visual-evidence-policy.js';
 import { neutralizeGitHubText } from '../../instructions/primitives.js';
 import { validateAttachmentImage } from '../../../artifacts/module.js';
+import { localImagePattern } from '../../../../../shared/slices/artifacts/attachments.js';
 import { proceed, type EffectsRunner } from '../../effects-runner.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
@@ -94,6 +95,7 @@ function isSafeRelativeStagingPath(rawPath: string): boolean {
 }
 
 function isValidImageUrl(url: string): boolean {
+  if (localImagePattern.test(url)) return true;
   if (url.length === 0 || /[\s()<>]/.test(url)) return false;
   try {
     const parsed = new URL(url);

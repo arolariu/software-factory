@@ -7,6 +7,9 @@ export const OPAQUE_ID_PATTERN = `^${OPAQUE_ID_SEGMENT}$`;
 /** Anchored regex pattern matching HTTPS URLs without embedded credentials, whitespace, or backslashes. */
 export const HTTPS_URL_PATTERN = '^https://[^\\s/@\\\\?#]+(?:[/?#][^\\s\\\\]*)?$';
 
+/** Same-origin tracker image bound to the repository, commit, blob and content digest. */
+export const LOCAL_IMAGE_URL_PATTERN = '^/api/connectors/local/attachments/[0-9a-f-]{36}/[0-9a-f]{40}/[0-9a-f]{40}/[0-9a-f]{64}\\.(?:png|jpg|jpeg|webp|gif)$';
+
 /** Anchored regex pattern matching ISO-8601 UTC timestamps ending with `Z` (`YYYY-MM-DDTHH:mm:ss[.sss]Z`). */
 export const ISO_UTC_DATETIME_PATTERN = '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z$';
 

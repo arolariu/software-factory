@@ -3,7 +3,7 @@
   import DialogShell from '../../../shell/feedback/DialogShell.svelte';
   import GlossaryTerm from '../../../shell/ui/GlossaryTerm.svelte';
   import type { CopilotAccountsDto } from '../../../../shared/slices/identity/schemas.js';
-  import type { RunDetailDto, TakeoverPreviewDto } from '../../../../shared/slices/runs/schemas.js';
+  import type { RunDetailDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../../shared/slices/runs/schemas.js';
   import { PortalReadError, problemCode } from '../../../shell/http/client.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { reasonText, workModeText } from '../labels.js';
@@ -26,6 +26,7 @@
   let accounts = $state<CopilotAccount[]>([]);
   let selectedAccountId = $state('');
   let clearGuidance = $state(false);
+  let previousStopped = $state(false);
   let loading = $state(false);
   let submitting = $state(false);
   let loadError = $state('');
@@ -37,6 +38,7 @@
     expectedBlobSha: string;
     copilotAccountId: string;
     clearGuidance: boolean;
+    intent: 'resume' | 'stop';
     uncertain: boolean;
   } | null = null;
 
@@ -82,6 +84,7 @@
     accounts = [];
     selectedAccountId = '';
     clearGuidance = false;
+    previousStopped = false;
     pendingAttempt = null;
     try {
       const [loadedPreview, loadedAccounts] = await Promise.all([
@@ -111,11 +114,15 @@
     open = false;
   }
 
-  async function confirmTakeover() {
-    if (!preview || !selectedAccountId || loading || submitting) return;
+  async function confirmTakeover(intent: 'resume' | 'stop') {
+    if (!preview || loading || submitting || (preview.local && !previousStopped) ||
+      (intent === 'resume' ? !selectedAccountId : !preview.local)) return;
+    const local = preview.local && { confirmed: true as const, artifactHead: preview.local.artifactHead,
+      targetSha: preview.local.targetSha, runSha: preview.local.runSha };
     submitting = true;
     submitError = '';
     const canReuse = pendingAttempt
+      && pendingAttempt.intent === intent
       && pendingAttempt.expectedEpoch === preview.epoch
       && pendingAttempt.expectedBlobSha === preview.snapshotBlobSha
       && pendingAttempt.copilotAccountId === selectedAccountId
@@ -124,6 +131,7 @@
       ? pendingAttempt!
       : {
         requestId: crypto.randomUUID(),
+        intent,
         expectedEpoch: preview.epoch,
         expectedBlobSha: preview.snapshotBlobSha,
         copilotAccountId: selectedAccountId,
@@ -131,18 +139,16 @@
         uncertain: false,
       };
     pendingAttempt = attempt;
+    const fields = { requestId: attempt.requestId, expectedEpoch: attempt.expectedEpoch,
+      expectedBlobSha: attempt.expectedBlobSha, clearGuidance: attempt.clearGuidance };
+    const input: TakeoverRunDto = intent === 'stop' && local
+      ? { ...fields, intent, local }
+      : { ...fields, intent, copilotAccountId: attempt.copilotAccountId, ...(local && { local }) };
     try {
       const detail = await trackAction('ui.action.run.takeover', {
         'ui.component': 'TakeoverDialog',
         'run.id': runId,
-      }, (ctx) => takeoverRun(runId, {
-        requestId: attempt.requestId,
-        expectedEpoch: attempt.expectedEpoch,
-        expectedBlobSha: attempt.expectedBlobSha,
-        copilotAccountId: attempt.copilotAccountId,
-        intent: 'resume',
-        clearGuidance: attempt.clearGuidance,
-      }, lifetime, ctx));
+      }, (ctx) => takeoverRun(runId, input, lifetime, ctx));
       pendingAttempt = null;
       open = false;
       onTakenOver(detail);
@@ -161,7 +167,8 @@
   }
 </script>
 
-<DialogShell {open} title="Take over run on this device" width="620px" busy={submitting} closeLabel={null} onClose={close}
+<DialogShell {open} title={preview?.local ? 'Recover or retire a local run' : 'Take over run on this device'}
+  width="620px" busy={submitting} closeLabel={null} onClose={close}
   subtitle="Review ownership, provenance, models, and saved instructions before claiming this run.">
   <div class="body">
     {#if loading}
@@ -170,7 +177,18 @@
       <p class="notice warn" role="alert">{loadError}</p>
     {:else if preview}
       <GlossaryTerm term="ownership_epoch" />
-      {#if preview.liveDeviceWarning}
+      {#if preview.local}
+        {@const local = preview.local}
+        <div class="banner info">
+          <strong>Issue #{local.issueKey} · {local.planRevision ? `Plan v${local.planRevision}` : 'No plan yet'}</strong>
+          <p>Last checkpoint: {formatSnapshotTime(preview.lastSnapshotAt)}. This Git history is unsigned.
+            {preview.liveDeviceWarning ? 'The previous factory recently published an update.' : ''}</p>
+          <p>Target <code>{local.targetRef}</code> at <code>{local.targetSha.slice(0, 8)}</code>.
+            Run <code>{local.runRef}</code> {local.runSha ? `at ${local.runSha.slice(0, 8)}` : 'not checked out from a published ref'}.</p>
+          <p>Tracker <code>{local.artifactHead.slice(0, 8)}</code> · Checkpoint <code>{preview.snapshotBlobSha.slice(0, 8)}</code></p>
+          {#if local.pendingEffects}<p>Previously uncertain writes verified in Git: {local.pendingEffects}.</p>{/if}
+        </div>
+      {:else if preview.liveDeviceWarning}
         <div class="banner warn" role="alert">
           <strong>Recent activity warning:</strong>
           <span>{` ${preview.ownerDeviceName ?? 'Another device'} published a run update within the last 5 minutes (${formatSnapshotTime(preview.lastSnapshotAt)}) and may still be actively driving this run. Taking over will cause that device to step down on its next check.`}</span>
@@ -181,14 +199,17 @@
         </div>
       {/if}
 
-      {#if !preview.provenanceVerified}
+      {#if !preview.local && !preview.provenanceVerified}
         <div class="banner danger" role="alert">
           <strong>Unverified snapshot provenance:</strong>
           <span>{` ${provenanceMessage(preview.provenanceReason)}`}</span>
         </div>
       {/if}
 
-      {#if preview.workMode === 'factory_managed'}
+      {#if preview.local}
+        <p>Recover pauses at the verified checkpoint for your next action. Retire stops this attempt and keeps the branches.
+          Neither action stops another copy or reuses an old session.</p>
+      {:else if preview.workMode === 'factory_managed'}
         <div class="banner info" role="note">
           <strong>Factory-managed transfer:</strong>
           <span> Remote local sessions cannot be resumed on this device. Taking over pauses the run in needs attention (LOCAL_SESSION_TRANSFERRED) so you can retry pieces or continue from GitHub state.</span>
@@ -247,7 +268,8 @@
       {/if}
 
       {#if connectedAccounts.length === 0}
-        <p class="banner warn" role="alert">Connect a Copilot account in Settings before taking over this run.</p>
+        <p class="banner warn" role="alert">{preview.local ? 'Link Copilot to recover this run. You can retire it without Copilot.'
+          : 'Connect a Copilot account in Settings before taking over this run.'}</p>
       {:else}
         <div class="field">
           <label for={`${fieldId}-account`}>Copilot account</label>
@@ -259,6 +281,12 @@
         </div>
       {/if}
 
+      {#if preview.local}
+        <label class="checkbox-row">
+          <input type="checkbox" bind:checked={previousStopped} disabled={submitting} />
+          <span>I have stopped the previous factory and reviewed these refs and instructions.</span>
+        </label>
+      {/if}
       {#if submitError}
         <p class="banner danger" role="alert">{submitError}</p>
       {/if}
@@ -266,13 +294,17 @@
   </div>
   {#snippet footer()}
     <button type="button" onclick={close} disabled={submitting}>Cancel</button>
+    {#if preview?.local}
+      <button type="button" class="danger-action" disabled={submitting || !previousStopped}
+        onclick={() => void confirmTakeover('stop')}>Retire attempt</button>
+    {/if}
     <button
       type="button"
       class="primary"
-      disabled={loading || submitting || !preview || !selectedAccountId}
-      onclick={() => void confirmTakeover()}
+      disabled={loading || submitting || !preview || !selectedAccountId || (!!preview.local && !previousStopped)}
+      onclick={() => void confirmTakeover('resume')}
     >
-      {submitting ? 'Taking over…' : 'Take over run'}
+      {submitting ? 'Taking over…' : preview?.local ? 'Recover run' : 'Take over run'}
     </button>
   {/snippet}
 </DialogShell>

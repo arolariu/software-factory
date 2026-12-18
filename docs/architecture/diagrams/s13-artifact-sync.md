@@ -6,25 +6,41 @@ How does an installation avoid overwriting a newer artifact branch?
 sequenceDiagram
   participant Outbox as Metadata outbox
   participant Store as Artifact store
-  participant GitHub
+  participant Repo as Artifact branch
   participant DB as Local projection
-  Outbox->>Store: Publish coalesced run and work-item updates
-  Store->>GitHub: Commit against expected head
-  alt Confirmed
-    GitHub-->>Store: New commit
-    Store->>DB: Advance recorded head
-    Store-->>Outbox: Acknowledge batch
-  else Head changed
-    Store->>GitHub: Read changes and verify provenance and contents
-    Store->>Store: Validate metadata records and any committed schemas
-    alt Verified fast-forward
-      Store->>DB: Apply remote changes
-      Store-->>Outbox: Re-evaluate pending local updates
-    else Drift
-      Store->>DB: Record drift and hold writes
+  alt Classic Git
+    Outbox->>Store: Flush latest checkpoint for an owned run
+    Store->>DB: Read immutable history, reserve intended commit
+    Store->>Repo: Compare refs and publish checkpoint with new history
+    alt Confirmed or reconciled
+      Store->>DB: Confirm receipt, tracker head and snapshot version
+      Store-->>Outbox: Acknowledge run
+    else Unverified
+      Store-->>Outbox: Defer update and hold dependent work
+    end
+  else GitHub
+    Outbox->>Store: Publish coalesced run and work-item updates
+    Store->>Repo: Commit against expected head
+    alt Confirmed
+      Repo-->>Store: New commit
+      Store->>DB: Advance recorded head
+      Store-->>Outbox: Acknowledge batch
+    else Head changed
+      Store->>Repo: Read changes and verify provenance and contents
+      Store->>Store: Validate metadata records and any committed schemas
+      alt Verified fast-forward
+        Store->>DB: Apply remote changes
+        Store-->>Outbox: Re-evaluate pending local updates
+      else Drift
+        Store->>DB: Record drift and hold writes
+      end
     end
   end
 ```
+
+The [local tracker](../../../src/server/slices/repo-connectors/local-git/tracker.ts)
+writes full issues and comments directly. The outbox cannot overwrite them with
+hosted metadata. Coalescing run updates retains every plan, decision and verdict.
 
 The [schema verifier](../../../src/shared/slices/artifacts/branch-metadata.ts)
 checks size and UTF-8 on every read. Only an exact match with a previously

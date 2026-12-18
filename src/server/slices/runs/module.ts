@@ -30,12 +30,19 @@ import { isCopilotLogin } from './evidence.js';
 import { createAgentTasks } from './github/agent-tasks.js';
 import { createGitHubPort } from './github/github-port.js';
 import { hydrateCosts } from './hydrate-costs.js';
+import { createLocalCheckpointSync } from './local-checkpoint.js';
+import { createLocalRecovery } from './local-recovery.js';
 import { isSafeRepoRelativePath } from './instructions/primitives.js';
 import {
   appendVisualEvidenceBonus,
   classifyFrontendWorkItem,
 } from './instructions/visual-evidence-policy.js';
 import { createRunPullReads } from './pull-reads.js';
+import type { LocalGitConnector } from '../repo-connectors/module.js';
+export { documentPaths } from './runtimes/github-managed/documents.js';
+export { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
+export { fileIdFor, maxLiveFiles, previewBytes, reviewedFile } from './pull-file.js';
+export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
 import type { GitProbeResult } from './runtimes/factory-managed/git-exec.js';
@@ -109,6 +116,7 @@ const NO_DEFAULTS: RunDefaultsDto = {
 /** Dependencies required to compose the `runs` vertical slice module via {@link createRuns}. */
 export interface CreateRunsDeps {
   db: SQLite.Database;
+  localGit?: LocalGitConnector | undefined;
   options: RunsOptions;
   fetcher: typeof fetch;
   cursorKey: Uint8Array;
@@ -149,7 +157,7 @@ export function createRuns(deps: CreateRunsDeps) {
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
-  const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
+  const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher, localGit: deps.localGit });
   const requestKey = createHmac('sha256', cursorKey).update(RUN_REQUEST_KEY_DOMAIN).digest();
   const activityBus = deps.activityBus ?? createActivityEventBus();
   const activityIngest = createActivityIngest({ store, bus: activityBus, now });
@@ -206,7 +214,7 @@ export function createRuns(deps: CreateRunsDeps) {
     metadataSync?.enqueueRunSnapshot(run.connectionId, run.requesterId, run.id, version, {
       urgent: change.urgent,
     });
-    if (change.initial || change.stateChanged) {
+    if ((change.initial || change.stateChanged) && !deps.localGit?.resolve(run.connectionId, { id: run.requesterId })) {
       metadataSync?.notifyWorkItemRunChanged(run.connectionId, run.requesterId, run.workItemKey);
     }
   }
@@ -232,6 +240,9 @@ export function createRuns(deps: CreateRunsDeps) {
     cancelInFlightRun: (runId) => cancelInFlightRun(runId),
     now,
   });
+
+  const { localCheckpointWriter, flushCheckpoint, afterCommand, verifyOwnershipBeforeWrite } =
+    createLocalCheckpointSync(deps.localGit, store, branchSync.snapshotInput, deps.verifyOwnershipBeforeWrite);
 
   async function models(requester: Requester, accountId: string): Promise<CatalogModel[]> {
     const listed = catalog && (await catalog(requester, accountId)).models;
@@ -273,12 +284,12 @@ export function createRuns(deps: CreateRunsDeps) {
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
     onRunChanged: publishRunChange,
-    ...(deps.verifyOwnershipBeforeWrite && { verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite }),
+    verifyOwnershipBeforeWrite,
     onPieceIssueFiled(run, issue) {
       if (run.syncMode !== 'owned' || !metadataSync) return;
       const requester: Requester = { id: run.requesterId };
       const connection = identity.repositoryContext(run.connectionId, requester);
-      if (!connection) return;
+      if (!connection || connection.grantId === null) return;
       metadataSync.recordCreatedWorkItem(requester, connection, {
         workItemKey: issue.workItemKey,
         issueUrl: issue.issueUrl,
@@ -290,16 +301,10 @@ export function createRuns(deps: CreateRunsDeps) {
   });
   cancelInFlightRun = engine.cancelRun;
 
-  const takeoverPort: RunTakeoverPort | undefined =
-    artifacts &&
-    createArtifactTakeoverPort({
-      store,
-      artifacts,
-      identity,
-      metadata,
-      metadataSync,
-      hydrateRemoteRunSnapshot: branchSync.hydrateRemoteRunSnapshot,
-    });
+  const takeoverPort: RunTakeoverPort | undefined = artifacts && createArtifactTakeoverPort({
+    store, artifacts, identity, metadata, metadataSync, hydrateRemoteRunSnapshot: branchSync.hydrateRemoteRunSnapshot,
+  });
+  const recovery = deps.localGit && createLocalRecovery(deps.localGit, store, factoryInstance, identity, engine, flushCheckpoint);
 
   const commands = createRunCommands({
     store,
@@ -310,6 +315,7 @@ export function createRuns(deps: CreateRunsDeps) {
     instance: factoryInstance,
     activityIngest,
     ...(takeoverPort && { takeover: takeoverPort }),
+    ...(recovery && { localTakeover: recovery.takeover }),
     onRunChanged: publishRunChange,
     ...(byocDeps?.runLoadouts && {
       pinLoadout: (requester, runId) => {
@@ -344,6 +350,7 @@ export function createRuns(deps: CreateRunsDeps) {
   const reads = createRunReads({
     store,
     effects,
+    localTarget: (id, owner) => deps.localGit?.resolve(id, owner)?.targetBranch,
     access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
     ...(byocDeps && { listByocQuestions: (runId) => byocDeps.byoc()?.listOpenQuestions(runId) ?? [] }),
@@ -357,18 +364,15 @@ export function createRuns(deps: CreateRunsDeps) {
     insightsRevision: () => store.insightsRevision(),
   };
 
-  const pullReads = createRunPullReads({
-    store,
-    access,
-    identity,
-    cursorKey,
-    visibleRun,
-    now,
-  });
+  const pullReads = createRunPullReads({ store, access, identity, cursorKey, visibleRun, now });
 
   const port: RunRoutesPort = {
     options: capabilities.options,
-    start: commands.start,
+    async start(requester, connectionId, input) {
+      const result = await commands.start(requester, connectionId, input);
+      await flushCheckpoint(result.runId);
+      return result;
+    },
     list(requester, connectionId, query) {
       if (
         !capabilities.offered(requester, connectionId) &&
@@ -388,15 +392,21 @@ export function createRuns(deps: CreateRunsDeps) {
       const run = visibleRun(requester, runId);
       pullReads.clearRunCaches(runId);
       if (run.syncMode === 'mirrored') {
-        await metadataSync?.refreshConnection?.(requester, run.connectionId);
+        if (recovery?.takeover(requester, run)) await recovery.sync(requester, run.connectionId);
+        else await metadataSync?.refreshConnection?.(requester, run.connectionId);
         return reads.detail(requester, runId);
       }
       if (!isTerminal(run.state)) await engine.refreshRun(runId);
+      await flushCheckpoint(runId);
       return reads.detail(requester, runId);
     },
     takeoverPreview: (requester, runId) => commands.takeoverPreview(requester, runId),
     async takeover(requester, runId, input) {
       await commands.takeover(requester, runId, input);
+      if (input.local && input.intent === 'stop') {
+        await engine.refreshRun(runId);
+        await flushCheckpoint(runId);
+      }
       pullReads.clearRunCaches(runId);
       return reads.detail(requester, runId);
     },
@@ -405,12 +415,13 @@ export function createRuns(deps: CreateRunsDeps) {
       if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       pullReads.clearRunCaches(runId);
       const outcome = await engine.mergeRun(requester.id, runId, input);
+      await flushCheckpoint(runId);
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
     },
     answerQuestion,
-    decide: commands.decide,
-    act: commands.act,
-    stop: commands.stop,
+    decide: (owner, id, input) => afterCommand(id, commands.decide(owner, id, input)),
+    act: (owner, id, input) => afterCommand(id, commands.act(owner, id, input)),
+    stop: (owner, id) => afterCommand(id, commands.stop(owner, id)),
     defaults: (requester) => store.runDefaults(requester.id) ?? NO_DEFAULTS,
     saveDefaults(requester, defaults) {
       store.saveRunDefaults(requester.id, defaults);
@@ -421,6 +432,8 @@ export function createRuns(deps: CreateRunsDeps) {
   return {
     port,
     insightsSource,
+    localCheckpointWriter,
+    syncLocal: recovery?.sync,
     byocBridge,
     runNext: engine.runNext,
     advanceFinalizations: engine.advanceFinalizations,

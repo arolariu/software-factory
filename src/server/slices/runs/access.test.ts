@@ -57,6 +57,17 @@ it('loses access with CONNECTION_REMOVED once the connection is gone', async () 
   expect(identity.readTokens).not.toHaveBeenCalled();
 });
 
+it('never substitutes a hosted repository token for missing Classic Git authority', async () => {
+  const { state, identity, access } = world();
+  state.connection = { ...connection, provider: 'local_git', grantId: null, targetBranch: 'main',
+    runModes: ['factory_managed'], target: { ...connection.target, host: 'local' } };
+  await expect(access.openRepository!(run)).rejects.toMatchObject({ code: 'TARGET_GONE' });
+  state.account = undefined;
+  await expect(access.forRequester(alice, 'conn', 'copilot')).rejects.toMatchObject({ code: 'REAUTH_REQUIRED' });
+  expect(identity.readTokens).not.toHaveBeenCalled();
+  expect(identity.readCopilotToken).not.toHaveBeenCalled();
+});
+
 it('loses access with TARGET_GONE when the connection no longer reaches the run repository on github.com', async () => {
   const { state, identity, access } = world();
   state.connection = { ...connection, repositoryId: '8' };
@@ -200,6 +211,8 @@ it('opens local access with PullRequestHostPort, fresh gitAuth/copilotToken, rem
   state.account = { id: 'copilot', identityId: 'identity' };
   state.connection = { ...connection, generation: 3 };
   expect(await refusal(access.openLocal!(run))).toMatchObject({ code: 'GENERATION_ADVANCED', generation: 3 });
+  state.connection = { ...connection, grantId: null, provider: 'local_git', targetBranch: 'main', runModes: ['factory_managed'] };
+  expect(await refusal(local.gitAuth())).toMatchObject({ code: 'ACCOUNT_CHANGED' });
   state.connection = connection;
   identity.readTokens.mockRejectedValueOnce(new ApiFailure('AUTH_REQUIRED'));
   expect(await refusal(local.gitAuth())).toMatchObject({ code: 'REAUTH_REQUIRED' });

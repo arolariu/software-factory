@@ -251,7 +251,8 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
 
   function outcome(effect: EffectRecord, error: unknown): EffectResult {
     const failure = error instanceof ApiFailure ? error : new ApiFailure('PROVIDER_ERROR');
-    if (refusals.has(failure.code)) {
+    if (refusals.has(failure.code) || (effect.kind === 'merge_pull' &&
+      ['LOCAL_GIT_CHECKED_OUT', 'PULL_HEAD_CHANGED', 'RUN_STATE_CHANGED', 'ACTION_UNAVAILABLE'].includes(failure.code))) {
       effects.fail(effect.id, failure.code);
       recordEffectOutcome(effect.kind, 'failed');
       return { status: 'failed', code: failure.code };

@@ -27,7 +27,7 @@ import type {
   IssueRow,
   IssueUpdatesPort,
   PullRequestRow,
-  RepositoryAccess,
+  BoundRepositoryAccess as RepositoryAccess,
   RepositoryAccessPorts,
   RepositoryAutoSyncPolicy,
   RepositoryProvider,
@@ -544,6 +544,7 @@ export function createRepositoryService({
     requester: Requester,
   ): Promise<SettledSources> {
     await access.verify(active, requester);
+    if (active.grantId === null) await artifactBranchHooks?.inspect(requester, active.id);
     const client = await provider(active, requester);
     const observeDenial = <T>(pending: Promise<T>) =>
       pending.catch((error: unknown) => {
@@ -820,7 +821,7 @@ export function createRepositoryService({
             if (outcome.state === 'failed') {
               markActiveDomainFailure();
             }
-            if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
+            if (original.grantId !== null && artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
               const hasRow = artifactBranchHooks.hasBranch
                 ? artifactBranchHooks.hasBranch(requester, job.connection_id)
                 : hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;

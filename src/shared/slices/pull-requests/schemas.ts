@@ -9,6 +9,7 @@ import {
   urlSchema,
 } from '../../core/schemas.js';
 import { IdentityPersonSchema } from '../identity/schemas.js';
+import { localReviewLink } from '../repo-connectors/local-git.js';
 import {
   PULL_REQUEST_ORIGINS,
   PULL_REQUEST_STATES,
@@ -34,7 +35,7 @@ export const PullRequestSessionSchema = Type.Union([
 export const PullRequestRowSchema = strictObject({
   key: id,
   title: text,
-  url: urlSchema,
+  url: Type.Union([urlSchema, localReviewLink]),
   sourceBranch: nonempty,
   targetBranch: nonempty,
   state: names(...PULL_REQUEST_STATES),

@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { PullFile } from '../../../types.js';
+import type { PullFile, WorkspaceAccess } from '../../../types.js';
 import { GitExecError, nullHooksPath, runGit, type GitAuth, type GitRunner } from '../git-exec.js';
 import {
   assertSafeRefName,
@@ -46,11 +46,11 @@ export interface MergeCheckResult {
 export interface GitWorkspacePort {
   ensureWorkspace(input: {
     runId: string;
-    remoteUrl: string;
+    remoteUrl: string | null;
     defaultBranch: string;
     branchName: string;
     expectedHeadSha?: string | null;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     signal?: AbortSignal;
   }): Promise<{
     workspacePath: string;
@@ -91,20 +91,20 @@ export interface GitWorkspacePort {
     workspacePath: string;
     branchName: string;
     expectedSha: string;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     signal?: AbortSignal;
   }): Promise<{ sha: string }>;
   syncBaseAndTestMerge(input: {
     workspacePath: string;
     defaultBranch: string;
     branchName: string;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     signal?: AbortSignal;
   }): Promise<MergeCheckResult>;
   startConflictMerge(input: {
     workspacePath: string;
     defaultBranch: string;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     author?: { name: string; email: string };
     signal?: AbortSignal;
   }): Promise<{ baseSha: string; conflictedFiles: string[] }>;
@@ -234,15 +234,14 @@ export function createGitWorkspacePort(options: {
 
   async function ensureWorkspace(input: {
     runId: string;
-    remoteUrl: string;
+    remoteUrl: string | null;
     defaultBranch: string;
     branchName: string;
     expectedHeadSha?: string | null;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     signal?: AbortSignal;
   }) {
     assertValidRunId(input.runId);
-    assertValidRemoteUrl(input.remoteUrl, allowLocalRemotes);
     assertSafeRefName(input.defaultBranch, 'defaultBranch');
     assertSafeRefName(input.branchName, 'branchName');
     const expectedHeadSha = input.expectedHeadSha ?? null;
@@ -253,6 +252,31 @@ export function createGitWorkspacePort(options: {
     const workspacePath = join(rootCanonical, relativePath);
     const hasGitDir = existsSync(join(workspacePath, '.git'));
 
+    if ('cloneInto' in input.auth) {
+      if (input.remoteUrl !== null) throw new Error('Local Git does not accept a remote URL.');
+      const transport = input.auth;
+      const baseSha = await transport.head(input.defaultBranch);
+      if (!baseSha) throw new Error('Target branch is missing.');
+      const remote = await transport.head(input.branchName);
+      if (remote !== expectedHeadSha) {
+        return { workspacePath, relativePath, baseSha, headSha: remote ?? baseSha, diverged: true };
+      }
+      if (!hasGitDir) {
+        await transport.cloneInto(workspacePath, input.defaultBranch, baseSha);
+        await configureWorkspaceGit(workspacePath, input.signal);
+      } else {
+        if (realpathSync(workspacePath) !== workspacePath || !lstatSync(join(workspacePath, '.git')).isDirectory()) {
+          throw new Error('WORKSPACE_ESCAPE: Invalid workspace directory.');
+        }
+        if (await transport.refresh(workspacePath, input.defaultBranch) !== baseSha) throw new Error('Target branch changed.');
+      }
+      if (remote && await transport.refresh(workspacePath, input.branchName) !== remote) throw new Error('Run branch changed.');
+      const headSha = remote ?? baseSha;
+      await checkoutClean(workspacePath, input.branchName, headSha, input.signal);
+      return { workspacePath, relativePath, baseSha, headSha, diverged: false };
+    }
+    if (input.remoteUrl === null) throw new Error('Missing remote URL.');
+    assertValidRemoteUrl(input.remoteUrl, allowLocalRemotes);
     if (!hasGitDir) {
       if (existsSync(workspacePath)) await rm(workspacePath, { recursive: true, force: true });
       await git(
@@ -604,11 +628,15 @@ export function createGitWorkspacePort(options: {
     workspacePath: string;
     branchName: string;
     expectedSha: string;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     signal?: AbortSignal;
   }): Promise<{ sha: string }> {
     assertSafeRefName(input.branchName, 'branchName');
     assertSafeSha(input.expectedSha, 'expectedSha');
+    if ('publishBranch' in input.auth) {
+      await input.auth.publishBranch(input.workspacePath, input.branchName, input.expectedSha);
+      return { sha: input.expectedSha };
+    }
     await git(
       input.workspacePath,
       ['push', '--', 'origin', `${input.expectedSha}:refs/heads/${input.branchName}`],
@@ -617,21 +645,23 @@ export function createGitWorkspacePort(options: {
     return { sha: input.expectedSha };
   }
 
+  async function fetchBase(workspacePath: string, branch: string, auth: WorkspaceAccess, signal?: AbortSignal) {
+    if ('refresh' in auth) return auth.refresh(workspacePath, branch);
+    return git(workspacePath, ['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+      { auth, signal });
+  }
+
   async function syncBaseAndTestMerge(input: {
     workspacePath: string;
     defaultBranch: string;
     branchName: string;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     signal?: AbortSignal;
   }): Promise<MergeCheckResult> {
     assertSafeRefName(input.defaultBranch, 'defaultBranch');
     assertSafeRefName(input.branchName, 'branchName');
 
-    await git(
-      input.workspacePath,
-      ['fetch', '--no-tags', 'origin', `+refs/heads/${input.defaultBranch}:refs/remotes/origin/${input.defaultBranch}`],
-      { auth: input.auth, signal: input.signal },
-    );
+    await fetchBase(input.workspacePath, input.defaultBranch, input.auth, input.signal);
 
     const baseRef = `refs/remotes/origin/${input.defaultBranch}`;
     const baseSha = (await git(input.workspacePath, ['rev-parse', baseRef], { signal: input.signal })).stdout.trim();
@@ -665,17 +695,13 @@ export function createGitWorkspacePort(options: {
   async function startConflictMerge(input: {
     workspacePath: string;
     defaultBranch: string;
-    auth: GitAuth;
+    auth: WorkspaceAccess;
     author?: { name: string; email: string };
     signal?: AbortSignal;
   }): Promise<{ baseSha: string; conflictedFiles: string[] }> {
     assertSafeRefName(input.defaultBranch, 'defaultBranch');
 
-    await git(
-      input.workspacePath,
-      ['fetch', '--no-tags', 'origin', `+refs/heads/${input.defaultBranch}:refs/remotes/origin/${input.defaultBranch}`],
-      { auth: input.auth, signal: input.signal },
-    );
+    await fetchBase(input.workspacePath, input.defaultBranch, input.auth, input.signal);
 
     const baseRef = `refs/remotes/origin/${input.defaultBranch}`;
     const baseSha = (await git(input.workspacePath, ['rev-parse', baseRef], { signal: input.signal })).stdout.trim();

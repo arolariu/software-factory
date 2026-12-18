@@ -1,6 +1,6 @@
 # Software Factory architecture
 
-One owner uses a Svelte portal to manage GitHub repositories and supervise Copilot work.
+One owner uses a Svelte portal to manage GitHub.com and Classic Git repositories and supervise Copilot work.
 One Fastify process serves the portal and API, owns the local databases, and advances work
 even when the browser is closed. It does not need a public webhook receiver, message broker
 or separate database server.
@@ -62,20 +62,48 @@ GitHub approval. Sign-in, repository access and Copilot linking have **separate 
 The desktop supervisor supplies the native setup and vault-key channel. The normal CLI
 rejects legacy file-configured identity.
 
-Connecting can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)
+The shared [repository URL inspector](../../src/shared/slices/repo-connectors/url-parser.ts)
+recognizes GitHub.com, single-label GHE cloud hosts and complete Azure DevOps Services
+repository URLs, including supported legacy aliases. It validates raw input before
+normalization and returns possible connector kinds, never a selected authorization profile.
+The [profile input schema](../../src/shared/slices/repo-connectors/schemas.ts) accepts only
+public registration metadata. [Profile storage](../../src/server/slices/repo-connectors/profiles-store.ts)
+keeps generation-checked profile versions and immutable connection authorization.
+[Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) pin the
+registration and principal, with automatic backfill limited to proven public-device
+GitHub.com grants. Legacy Azure grants lack validated Entra object mapping and do not
+become connector bindings. Identity's [linked-device operations](../../src/server/slices/identity/linked-authorization.ts)
+authorize a selected GitHub profile without changing the portal owner, pin device
+requests and refresh to its host/App, and verify the immutable principal. Durable
+intents fence cancellation, expiry, logout and profile changes; device codes and
+tokens stay in the vault. Composition supplies current public profile descriptors.
+These operations are not yet exposed through connector routes or the portal;
+Entra authorization and required live proofs remain outstanding. Managed bootstrap
+still registers GitHub.com only. See
+[ADR 0033](../adr/0033-enterprise-repository-connectors.md).
+
+Connecting a GitHub repository can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)
 and a **write**: initialization of the owner-scoped artifact branch on a writable repository.
 Sync publishes a source snapshot only after the fetch succeeds. An unavailable source can
 schedule recovery through the same queue without delaying the read. The queue admits one
 pending or running Sync per connection generation. A fresh pull-request snapshot does
 not renew access to a different source.
 
+[Classic Git](../operations.md#classic-git) uses a [host selection](../../src/server/slices/repo-connectors/local-git/selection.ts),
+not the URL inspector. The desktop picker or operator registers an exact repository
+root for ten minutes. The owner confirms the target and artifact refs. The
+[connector](../../src/server/slices/repo-connectors/local-git/connector.ts) creates
+or adopts an orphan tracker, binds the repository UUID and filesystem identity
+to the connection generation, and schedules Sync without a repository grant.
+Sync can record a proven manual merge before refreshing the local issue and PR lists.
+
 ### Draft and publish
 
 The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) can generate or enhance an
 issue before the owner publishes it. The server selects bounded excerpts from `docs/`,
-`adr/` and `adrs/` on the default branch via [GitHub REST](../../src/server/slices/repositories/documentation/github-documentation.ts).
-It fences these as untrusted input. No checkout is needed. Missing or slow documentation
-does not prevent drafting from the idea alone.
+`adr/` and `adrs/` via [GitHub REST](../../src/server/slices/repositories/documentation/github-documentation.ts)
+or from the [committed local target](../../src/server/slices/repo-connectors/local-git/source.ts).
+It fences these as untrusted input. No checkout is needed.
 
 The [drafting session](../../src/server/slices/issues/drafting/drafter.ts) has no repository
 tools; it still calls Copilot over the network. The portal checks the result before
@@ -87,9 +115,10 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
 
 ### Plan, implement, review and merge
 
-1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks an open GitHub.com issue,
-   the connection, permissions, Copilot account and selected runtime (`github_managed`,
-   `factory_managed`, or `byoc`). For BYOC it also checks Team runs `all`, an online
+1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks the open issue,
+   connection, permissions, Copilot account and selected runtime. GitHub.com
+   supports `github_managed`, `factory_managed` and `byoc`. Classic Git offers
+   only `factory_managed`. For BYOC it also checks Team runs `all`, an online
    paired runner with an active Copilot grant and working container engine, and valid
    default loadouts without local stdio MCP tools. The
    [run store](../../src/server/slices/runs/store/store.ts) records the selection (and
@@ -120,6 +149,11 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
    The owner may merge on GitHub or explicitly confirm **Merge pull request** in the
    portal. The server checks the expected head and marks a draft ready when necessary
    ([ADR 0026](../adr/0026-owner-initiated-in-portal-pull-request-merge.md)).
+   For a [local pull request](../../src/server/slices/repo-connectors/local-git/pulls.ts),
+   the factory publishes from a private clone, never to a configured upstream.
+   A [portal merge](../../src/server/slices/repo-connectors/local-git/merge.ts)
+   checks the reviewed base, final head, ownership epoch and worktree occupancy.
+   A manual merge requires the exact reviewed commit in the target's ancestry.
 
 [Run actions](../../src/server/slices/runs/states.ts) depend on live state, blockers and
 ownership. Request receipts deduplicate owner commands. The [effect ledger](../../src/server/slices/runs/store/run-effects.ts)
@@ -144,7 +178,8 @@ conclusions needed to recalculate them.
 **Files** calls `GET /api/runs/:id/pull/file` with the reviewed head, an opaque
 snapshot of the base branch and commit, and a signed file identifier.
 The [run module](../../src/server/slices/runs/module.ts) rechecks access and revision
-around the [GitHub read](../../src/server/slices/runs/github/github-port.ts), even if
+around the [GitHub read](../../src/server/slices/runs/github/github-port.ts) or
+[local object read](../../src/server/slices/repo-connectors/local-git/source.ts), even if
 the selected path disappears from the listing. An unchanged revision returns
 `NOT_FOUND` for a missing path. A changed revision returns `SNAPSHOT_CHANGED`
 and invalidates the cached live PR. The portal clears both the
@@ -186,6 +221,11 @@ read-only. **Take over** verifies ownership and advances the ownership epoch wit
 conditional write; the prior instance checks ownership before further writes.
 See [artifact data and recovery](data-model.md#artifact-branch).
 
+Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
+reference immutable plan, decision and verdict records. [Recovery](../../src/server/slices/runs/local-recovery.ts)
+verifies commits and prior writes before an explicit claim or retirement. Separate
+copies cannot coordinate writers. Stop the earlier instance first.
+
 ### Schedule a job
 
 [Jobs](../../src/server/slices/jobs/) are recurring or manual Copilot work, not issue runs.
@@ -219,13 +259,14 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration and background worker lifecycle |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants (`runner_copilot_grants` included), credential vault and Copilot catalog |
+| [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, `github-managed`/`factory-managed`/`byoc` phase handlers (`src/server/slices/runs/runtimes/byoc/`), unified activity, costs, Insights projections, prompt construction and document validation |
 | [tasks](../../src/server/slices/tasks/) | Earlier single-session task records and explicit development trials, not normal issue-run dispatch |
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts)) |
 | [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS MCP servers: 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret injection, metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
 | [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry, Copilot grants, worker metadata, durable `byoc_leases`, oldest-ready-first scheduler, token broker, built-in tools & `byoc_questions`, Rust `factory-gateway`, and `factory-runner` ([session_manager.rs](../../src-byoc/runner/src/session_manager.rs), SDK MCP shim, `gitoxide` + `push.git`) |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v45`), instance lock and SQLite database lifecycle |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v50`), instance lock and SQLite database lifecycle |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`

@@ -9,7 +9,7 @@ import type {
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
-import { selectRepositoryDocumentation } from '../../repositories/module.js';
+import { selectRepositoryDocumentation, type RepositoryDocumentationEntry } from '../../repositories/module.js';
 import { GITHUB_LABELS_PER_PAGE, RECENT_ISSUES_CONTEXT_LIMIT } from '../constants.js';
 import { untilAborted, type IssueCreateOptionsReader } from '../options.js';
 import type {
@@ -22,6 +22,7 @@ import type {
 
 /** Dependencies required to construct {@link createIssueDraftCoordinator}. */
 export interface IssueDraftCoordinatorDeps {
+  readonly localDocumentation?: ((id: string, requester: Requester, signal?: AbortSignal) => Promise<RepositoryDocumentationEntry[]>) | undefined;
   readonly identity: Pick<IssueIdentityPort, 'repositoryContext' | 'readGrant' | 'readTokens'>;
   readonly repositories: Pick<RepositoryIssuesPort, 'issues' | 'issue'>;
   readonly documentation: RepositoryDocumentationPort;
@@ -100,7 +101,11 @@ export function createIssueDraftCoordinator(
 
     let availableLabels: string[] = [];
     let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
-    if (connection.provider === 'github' && access === 'valid') {
+    if (connection.grantId === null && deps.localDocumentation && access === 'valid') {
+      const documents = await deps.localDocumentation(connectionId, requester, signal);
+      repositoryDocuments = selectRepositoryDocumentation(documents, [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
+      availableLabels = (await issueCreateOptions(requester, connectionId, {}, signal)).labels;
+    } else if (connection.provider === 'github' && access === 'valid') {
       try {
         const { accessToken } = await untilAborted(signal, () =>
           identity.readTokens(connection.grantId, requester),
@@ -233,16 +238,12 @@ export function createIssueDraftCoordinator(
         choices = { ...choices, assignees: assigneeField.options };
       }
     } else {
-      if (
-        input.field === 'assignees' ||
-        (input.field === 'labels' && connection.provider !== 'github')
-      ) {
+      if (input.field === 'assignees' ||
+        (input.field === 'labels' && connection.provider !== 'github' && connection.grantId !== null)) {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       }
-      if (input.field === 'labels' && access !== 'valid') {
-        throw new ApiFailure('ACCESS_UNVERIFIED');
-      }
-      if (connection.provider === 'github' && input.field === 'labels') {
+      if (input.field === 'labels') {
+        if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
         const options = await issueCreateOptions(
           requester,
           connectionId,

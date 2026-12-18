@@ -29,6 +29,66 @@ afterEach(async () => {
   target.remove();
 });
 
+it('adds the first label to a Classic Git issue with no existing choices', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', author: null };
+  let saved: object | undefined;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'guard' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [item], nextCursor: null });
+    if (init?.method === 'PATCH') {
+      saved = JSON.parse(String(init.body));
+      return Response.json({ issue: { ...item, revision: '2' } });
+    }
+    if (url.includes('/issues/42?')) return Response.json({
+      issue: item, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: '1', fields: [{ name: 'labels', required: false, value: [], options: [] }] },
+    });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByRole('textbox', { name: 'New label' }).fill('frontend');
+  await page.getByRole('button', { name: 'Add label' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(saved).toMatchObject({ expectedRevision: '1', changes: { labels: ['frontend'] } }));
+});
+
+it('opens a linked Classic Git issue, restricts previews to its tracker and preserves a stale comment', async () => {
+  const previous = location.href;
+  const repositoryId = 'e740f740-4007-4512-b24f-bddccec01234';
+  history.replaceState(null, '', '/issues?repo=r1&issue=42');
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryId, repositoryUrl: '/issues?repo=r1' };
+  const url = `/api/connectors/local/attachments/${repositoryId}/${'a'.repeat(40)}/${'b'.repeat(40)}/${'c'.repeat(64)}.png`;
+  const other = url.replace(repositoryId, '9a28b4cb-7549-4564-b072-9c6a502a1313');
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '3', run: undefined,
+    linkedPr: { key: '1', url: '/runs/run-1' } };
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: [local] });
+    if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (path.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [item], nextCursor: null });
+    if (path.endsWith('/issues/42')) return Response.json({ issue: item, description: { format: 'markdown',
+      content: `![Local](${url}) ![Foreign](${other}) ![Remote](https://example.invalid/remote.png)` },
+      comments: { items: [], nextCursor: null } });
+    if (path.endsWith('/comments')) return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    await expect.element(page.getByLabelText('Add a comment')).toBeVisible();
+    expect([...target.querySelectorAll('.md-body img')].map((image) => image.getAttribute('src'))).toEqual([url]);
+    expect(target.querySelector('a[href="/runs/run-1"]')?.hasAttribute('target')).toBe(false);
+    await page.getByRole('button', { name: 'Close issue', exact: true }).click();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByLabelText('Add a comment').fill('New evidence');
+    await page.getByRole('button', { name: 'Post comment' }).click();
+    await expect.element(page.getByText(/Reopen the issue/)).toBeVisible();
+    await expect.element(page.getByLabelText('Add a comment')).toHaveValue('New evidence');
+    await expect.element(page.getByRole('button', { name: 'Close issue' })).toBeDisabled();
+  } finally { history.replaceState(null, '', previous); }
+});
+
 it('refetches the expanded discussion on Back without stealing focus from a new search', async () => {
   const old = location.href;
   history.replaceState(null, '', '/issues?repo=r1');

@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v45`**) and registered SQL are the source of truth for columns, constraints and
+**`v50`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -17,12 +17,16 @@ directly.
 |---|---|
 | [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims`, `runner_copilot_grants` |
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
+| [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
+| [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
+| [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
+| [Classic Git](../../src/server/slices/repo-connectors/local-git/) | `local_git_selections`, `local_git_bindings`, `local_git_operations` |
 | [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
 | [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
 | [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
 | [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs` (includes `work_mode IN ('github_managed', 'factory_managed', 'byoc')` and `runner_id` for BYOC), `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
 | Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events` (unified across `github_managed`, `factory_managed`, `byoc`), `run_cost_checkpoints` |
-| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events` |
+| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events`, `run_local_history` |
 | [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
 | [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
 | [MCP definitions](../../src/server/slices/mcp-servers/) and [pinned run loadouts](../../src/server/slices/loadouts/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings`, `default_loadout_settings`, `default_loadout_skills`, `default_loadout_plugins`, `default_loadout_tools`, `run_loadouts`, `run_loadout_items`, `run_loadout_blobs` |
@@ -33,6 +37,30 @@ The vault contains `credential_entries` and `vault_marker`, not application tabl
 AES-256-GCM binds each encrypted value to its reference and purpose. The marker checks
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
+
+Migrations v47-v48 append non-secret hosted connector metadata after Classic Git v46.
+`connector_profiles` keeps immutable versions under one profile ID; an update names
+both that ID and its expected generation. `repo_connector_bindings` retains the exact
+profile generation, grant, principal and native repository for each connection generation,
+plus optional Azure Boards scope/defaults. Replacement does not overwrite that history.
+Foreign keys do not cascade away historical authority. SQL alone creates no inferred
+authorization: identity can backfill only proven public-device GitHub.com grants.
+
+Migration v49 adds identity-owned linked authorization intents. Each pins the original
+owner/session, profile generation, App registration and purpose. Confirmation and grant
+persistence share one application transaction. Device codes and checkpointed tokens
+are vault values, never application columns. Superseded and terminal vault references
+remain tracked until deletion succeeds; reconstruction retries cleanup. Poll reservations,
+expiry and terminal receipt retention are bounded. The table deliberately has no
+cascading session foreign key that could orphan its vault references on logout.
+
+Classic Git v46 keeps the host path and filesystem identity in the installation.
+There is no repository token. A prepared operation records the intended Git
+commit and old refs so a restart can confirm a completed write. For an issue
+with images, the attachment batch is reserved, released or confirmed in the
+same SQLite transactions as its local operation receipt. Migration v50
+adds `run_local_history`: a plan, owner decision or verdict is recorded in the
+same transaction as its run change, keyed by run and immutable artifact path.
 
 The legacy `task_controls` table remains part of the schema. The portal does not
 queue new answer or stop commands there, but [task outcome recording](../../src/server/slices/tasks/store/outcomes.ts)
@@ -76,6 +104,21 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `work-items/` and `runs/` | Structured work-item provenance and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts), including instructions, feedback and retry guidance. Sibling `schema.json` files describe the format; [local schemas](../../src/shared/slices/artifacts/branch-metadata.ts) remain authoritative. |
 | `jobs/` | Job YAML, immutable instruction versions and execution records. SQLite holds a local projection and outstanding operations. |
 | `workers/` | [Runner metadata](../../src/server/slices/runners/worker-artifacts.ts), not runner credentials. |
+
+For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
+stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
+and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
+`history/<run-id>/{plans,decisions,reviews}/` records and their digests. The
+writer publishes a new checkpoint and its new records in one commit. Coalescing
+outbox rows does not coalesce decisions or review attempts. The code, plan
+documents and reviews live on the run branch, not in the tracker tree.
+The commit adding a run pins its starting issue revision. Older pull-request
+bodies in the same history can prove a superseded screenshot publication.
+After an interrupted acknowledgement, a later checkpoint can build on the
+earlier blob only when its confirmed receipt matches the binding and epoch.
+An object ID in JSON does not keep a Git object alive. Preserve the
+[target and run refs](../operations.md#move-or-recover-a-classic-git-repository)
+when copying a tracker.
 
 The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes writes
 against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)

@@ -15,6 +15,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Portal** | The Svelte application the owner uses in a browser or desktop window. |
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
+| **Linked authorization** | Authorizing another repository or Copilot principal without changing the portal owner. |
 | **Grant** | Delegated access for a purpose. The same GitHub App supports separate sign-in, repository and Copilot grants. Runner Copilot grants are separate again. |
 | **Owner grant** | **Proposed:** one grant serving the first three purposes ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). |
 | **Organization grant** | **Proposed:** delegated Entra access to an Azure DevOps organization. |
@@ -27,7 +28,13 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 |---|---|
 | **Platform** | A repository host. Managed setup connects GitHub.com. There is also Azure DevOps provider code. |
 | **Connector** | Platform-specific integration. A shared read/write connector port is the design in [ADR 0015](docs/adr/0015-one-connector-per-platform-and-azure-devops-writes.md). |
+| **Connector profile** | Public connector kind, allowed hostname and App/client registration metadata. It is not a principal or a grant. |
+| **Grant binding** | The immutable registration and authenticated principal associated with a purpose-specific grant. |
+| **Authorization binding** | A grant binding pinned to a repository connection generation and connector profile. |
 | **Connection** | The binding between an instance, a repository and authorized access. Its generation distinguishes reconnects. |
+| **Classic Git** | A Git repository on the **factory** host. Its **artifact branch** holds the issue tracker and run history without a hosting service. |
+| **Local pull request** | A review record comparing a **run** branch with a target branch in a **Classic Git** repository. |
+| **Tracker adoption** | The **owner** accepts an existing **Classic Git** tracker as data for this installation. Adoption does not authorize a **mirrored run** to resume. |
 | **Sync** | Refreshing local snapshots of repository data. An unavailable source, a source still syncing and an empty current result are different. |
 | **Work item** | A unit of work on a platform, such as a GitHub issue. |
 | **Draft** | Editable work-item content before publication. Generating text is not publishing. A draft pull request is a separate GitHub object. |
@@ -69,6 +76,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Effect ledger** | The record of external writes by kind and subject. An uncertain outcome must be reconciled rather than blindly retried. |
 | **Activity** | The run's recorded lifecycle and session events. The Activity tab can replay and stream these by sequence. Not the process telemetry log. |
 | **Cost checkpoint** | A durable measurement of usage for a run stage or session. Missing measurements do not mean zero cost. |
+| **Run checkpoint** | A published point in a **Classic Git** run that links its progress, decisions and reviews to the commits needed for recovery. |
 | **Selected contribution** | The part of a **run**'s usage that matches all active Insights filters together. **Range** covers the reporting window; **Whole run** covers all recorded history for that run. |
 | **Mirrored run** | A run hydrated from the artifact branch and owned elsewhere. It is not advanced locally. |
 | **Run takeover**, **ownership epoch** | Explicitly claiming a mirrored run and incrementing the ownership counter so the previous instance can step down. |

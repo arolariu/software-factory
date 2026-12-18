@@ -55,6 +55,7 @@ async function createSettingsHarness(options: {
         redeem: transport.redeem,
         refresh: transport.refresh,
         fetchProfileLogin: transport.fetchProfileLogin,
+        verifyIdentity: transport.verifyIdentity,
       })
     : undefined;
   const device = createGitHubDeviceFlow(fetcher);

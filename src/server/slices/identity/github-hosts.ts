@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../shared/core/schemas.js';
+import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import {
@@ -13,6 +14,7 @@ import {
   AZURE_DEVOPS_PROFILE_URL,
   ENTRA_TENANT_UUID_PATTERN,
   GITHUB_DEFAULT_SCOPE,
+  GITHUB_CLIENT_ID_PATTERN,
   GITHUB_DOTCOM_API_ORIGIN,
   GITHUB_DOTCOM_HOST,
   GITHUB_HOSTNAME_PATTERN,
@@ -21,6 +23,8 @@ import {
 import type {
   AuthorizationProvider,
   IdentityProvider,
+  GitHubAuthorizationProfile,
+  ProfileRegistration,
   Purpose,
   Registration,
   RepoTarget,
@@ -55,6 +59,31 @@ const config = strictObject({
 });
 
 type App = Omit<Static<typeof app>, 'secret'> & { secret?: string; flow?: 'device' };
+type RegistrationOptions = Omit<Registration, keyof App | 'binding'>;
+
+function githubOptions(hostId: string, purpose: Purpose, spec: App): RegistrationOptions {
+  const apiOrigin = hostId === GITHUB_DOTCOM_HOST ? GITHUB_DOTCOM_API_ORIGIN : `https://api.${hostId}`;
+  return {
+    hostId, issuer: hostId, provider: 'github', purpose, apiOrigin,
+    authorizeUrl: `https://${hostId}/login/oauth/authorize`,
+    tokenUrl: `https://${hostId}/login/oauth/access_token`,
+    profileUrl: `${apiOrigin}/user`,
+    requestedScope: spec.scope ?? GITHUB_DEFAULT_SCOPE,
+  };
+}
+
+function makeRegistration(spec: App, options: RegistrationOptions): Registration {
+  const binding = sha256Hex(
+    JSON.stringify([options, spec.id, spec.clientId, ...(spec.flow ? [spec.flow] : [])]),
+  );
+  return { ...spec, ...options, binding };
+}
+
+function validLinkedProfile(profile: GitHubAuthorizationProfile): boolean {
+  return GITHUB_HOSTNAME_PATTERN.test(profile.hostname) &&
+    GITHUB_CLIENT_ID_PATTERN.test(profile.clientId) &&
+    Number.isSafeInteger(profile.generation) && profile.generation > 0;
+}
 
 /** Hosted OAuth configuration profile for a `github.com` or `<tenant>.ghe.com` GitHub host. */
 export type GitHubHostProfile = Static<typeof profile>;
@@ -85,6 +114,7 @@ export const apiProvider = (provider: IdentityProvider): AuthorizationProvider =
 export function createRegistry(
   hosts: readonly (GitHubHostProfile | GitHubDeviceProfile)[],
   azureDevOps?: Static<typeof entra>,
+  linkedProfiles: () => readonly GitHubAuthorizationProfile[] = () => [],
 ) {
   const entries = new Map<string, Registration>();
   const labels = new Map<string, string>();
@@ -92,7 +122,7 @@ export function createRegistry(
 
   function add(
     spec: App,
-    options: Omit<Registration, keyof App | 'binding'>,
+    options: RegistrationOptions,
     shareDeviceApp = false,
   ): void {
     const appKey = JSON.stringify([options.issuer, spec.clientId]);
@@ -100,10 +130,15 @@ export function createRegistry(
       throw new Error('Authorization purposes require distinct app registrations.');
     }
     appIds.add(appKey);
-    const binding = sha256Hex(
-      JSON.stringify([options, spec.id, spec.clientId, ...(spec.flow ? [spec.flow] : [])]),
-    );
-    entries.set(`${options.hostId}:${options.purpose}`, { ...spec, ...options, binding });
+    entries.set(`${options.hostId}:${options.purpose}`, makeRegistration(spec, options));
+  }
+
+  function linkedRegistration(profile: GitHubAuthorizationProfile, purpose: 'repository' | 'copilot'): ProfileRegistration {
+    const spec = { id: profile.clientId, clientId: profile.clientId, flow: 'device' as const };
+    return {
+      profileId: profile.id, profileGeneration: profile.generation, ownerId: profile.ownerId,
+      registration: makeRegistration(spec, githubOptions(profile.hostname, purpose, spec)),
+    };
   }
 
   for (const host of hosts) {
@@ -114,7 +149,6 @@ export function createRegistry(
       );
     }
     labels.set(id, host.label);
-    const apiOrigin = id === GITHUB_DOTCOM_HOST ? GITHUB_DOTCOM_API_ORIGIN : `https://api.${id}`;
     const shareDeviceApp = 'deviceClientId' in host;
     let registrations: Partial<Record<Purpose, App>>;
     if (shareDeviceApp) {
@@ -136,17 +170,7 @@ export function createRegistry(
       if (!spec) continue;
       add(
         spec,
-        {
-          hostId: id,
-          issuer: id,
-          provider: 'github',
-          purpose,
-          apiOrigin,
-          authorizeUrl: `https://${id}/login/oauth/authorize`,
-          tokenUrl: `https://${id}/login/oauth/access_token`,
-          profileUrl: `${apiOrigin}/user`,
-          requestedScope: spec.scope ?? GITHUB_DEFAULT_SCOPE,
-        },
+        githubOptions(id, purpose, spec),
         shareDeviceApp,
       );
     }
@@ -177,7 +201,18 @@ export function createRegistry(
     },
     bound(hostId: string, purpose: Purpose, binding: string): Registration | undefined {
       const entry = entries.get(`${hostId}:${purpose}`);
-      return entry?.binding === binding ? entry : undefined;
+      if (entry?.binding === binding) return entry;
+      if (purpose === 'portal') return undefined;
+      return linkedProfiles()
+        .filter((profile) => profile.hostname === hostId && validLinkedProfile(profile))
+        .map((profile) => linkedRegistration(profile, purpose).registration)
+        .find((registration) => registration.binding === binding);
+    },
+    profile(requester: Requester, profileId: string, purpose: 'repository' | 'copilot'): ProfileRegistration {
+      const profile = linkedProfiles().find((item) => item.id === profileId && item.ownerId === requester.id);
+      if (!profile) throw new ApiFailure('NOT_FOUND');
+      if (!validLinkedProfile(profile)) throw new ApiFailure('INVALID_REQUEST');
+      return linkedRegistration(profile, purpose);
     },
     repository(raw: string, provider: AuthorizationProvider): { hostId: string; target: RepoTarget } {
       let url: URL;
@@ -200,7 +235,12 @@ export function createRegistry(
       const host = url.hostname;
       const hostId = provider === 'github' ? host : AZURE_DEVOPS_HOST_ID;
       const parts = url.pathname.replace(/\/$/, '').split('/').slice(1);
-      if (!entries.has(`${hostId}:repository`)) throw new ApiFailure('INVALID_REQUEST');
+      if (
+        !entries.has(`${hostId}:repository`) &&
+        !linkedProfiles().some((profile) => profile.hostname === host && validLinkedProfile(profile))
+      ) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
       if (provider === 'github') {
         const [scope, name] = parts;
         if (parts.length !== 2 || !scope || !name || !isGitHubName(scope) || !isGitHubName(name)) {

@@ -85,7 +85,7 @@
                   <button type="button" onclick={() => onPieceCommand('retry_review', piece)} disabled={busy}>Retry review</button>
                 {:else if piece.pr}
                   <a class="control-link" href={piece.pr.url} target="_blank" rel="noreferrer">Open PR</a>
-                {:else if detail.pull && (piece.state === 'ready' || piece.state === 'merged' || piece.blocker === 'agent_waiting')}
+                {:else if detail.pull && !detail.localGit && (piece.state === 'ready' || piece.state === 'merged' || piece.blocker === 'agent_waiting')}
                   <a class="control-link" href={detail.pull.url} target="_blank" rel="noreferrer">Open in GitHub</a>
                 {:else}
                   <span class="muted">—</span>

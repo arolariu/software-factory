@@ -90,6 +90,21 @@ const optionNames = (select: Element) => [...select.querySelectorAll('option')].
 const startButton = () => page.getByRole('button', { name: 'Start run', exact: true });
 const configureButton = () => page.getByRole('button', { name: 'Configure run' });
 
+it('shows only eligible work modes for Classic Git and submits the factory-managed choice', async () => {
+  const bodies: unknown[] = [];
+  launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED'),
+    byoc: unavailable('PLATFORM_UNSUPPORTED') } }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'local', state: 'planning' }, { status: 202 });
+  });
+  await configureButton().click();
+  await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).toBeChecked();
+  expect(target.querySelectorAll('input[type=radio]')).toHaveLength(1);
+  await configureButton().click();
+  await startButton().click();
+  await vi.waitFor(() => expect(bodies).toMatchObject([{ workMode: 'factory_managed' }]));
+});
+
 it('shows a non-intrusive notice about artifact-branch metadata visibility', async () => {
   launch(runOptions());
   await expect.element(

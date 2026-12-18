@@ -95,10 +95,14 @@
     </p>
     <p class="pr-line">
       {#if detail.pull}
+        {#if detail.localGit}
+          <span>{`Local PR #${detail.pull.number}`}</span>
+        {:else}
         <a href={detail.pull.url} target="_blank" rel="noreferrer">
           <span>{livePull ? `#${detail.pull.number} ${livePull.title}` : `Pull request #${detail.pull.number}`}</span>
           <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
         </a>
+        {/if}
         <span class="chip">{livePull ? mergeabilityText(livePull) : prState}</span>
         {#if livePull}
           {@const diffStats = pullDiffStats(livePull)}
@@ -123,13 +127,20 @@
       {/if}
     </p>
     {#if pullError}<p class="muted pr-warn">{pullError}</p>{/if}
+    {#if detail.localGit?.checkpointPending}
+      <p class="muted pr-warn" role="status">Local history is not yet synced. Keep the factory running and refresh before copying the repository.</p>
+    {/if}
   </div>
   <div class="header-actions">
+    {#if detail.localGit}
+      <a class="control-link" href={run.issueUrl}>Open issue</a>
+    {:else}
     <a class="control-link" href={run.issueUrl} target="_blank" rel="noreferrer">
       Open issue
       <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
     </a>
-    {#if detail.pull}
+    {/if}
+    {#if detail.pull && !detail.localGit}
       <a class="control-link" href={detail.pull.url} target="_blank" rel="noopener noreferrer">
         Open PR
         <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
@@ -149,7 +160,7 @@
     <p>{`${mirroredDeviceLabel(ownership)} — read-only on this device`}</p>
     <div class="inline-actions">
       <button type="button" class="primary" onclick={() => { takeoverOpen = true; }} disabled={busy}>
-        Take over on this device
+        {detail.localGit ? 'Recover or retire run' : 'Take over on this device'}
       </button>
     </div>
   </div>

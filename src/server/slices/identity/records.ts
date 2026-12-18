@@ -34,7 +34,7 @@ export const connectionQuery = `
          a.grant_id, a.generation AS verified_generation, a.access_verified_at, a.denied_at
   FROM repo_connections c JOIN repositories r ON r.id = c.repo_id
   JOIN identities i ON i.id = c.identity_id LEFT JOIN connection_access a ON a.connection_id = c.id
-  WHERE c.user_id = ? AND c.retired_at IS NULL`;
+  WHERE c.user_id = ? AND c.retired_at IS NULL AND r.provider <> 'local_git'`;
 
 /** Projected SQLite row for an active repository connection and its access verification state. */
 export interface Connection {

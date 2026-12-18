@@ -406,6 +406,7 @@
             <tbody use:listKeys>
               {#each filtered as entry (rowId(entry.connection.id, entry.item.key))}
                 {@const pull = entry.item}
+                {@const local = entry.connection.provider === 'local_git'}
                 {@const key = rowId(entry.connection.id, pull.key)}
                 {@const isOpen = expandedKey === key}
                 {@const { run, checks, pieces } = entry}
@@ -413,7 +414,7 @@
                   : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Refresh to try again'}
                 {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
                 <tr class:open-row={isOpen}>
-                  <td class="mono"><a href={pull.url} target="_blank" rel="noreferrer" {@attach tooltip('Review PR')}><HighlightText text={`#${pull.key}`} {query} /></a></td>
+                  <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" {@attach tooltip('Review PR')}><HighlightText text={`#${pull.key}`} {query} /></a></td>
                   <td class="title-cell">
                     <button type="button" class="row-toggle" data-row-primary aria-expanded={isOpen}
                       aria-controls={isOpen ? `${uid}-pr-${key}` : undefined} onclick={() => togglePull(entry)}>
@@ -440,7 +441,7 @@
                   <td data-label="Pieces">{pieces.length ? `${pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length}/${pieces.length}` : '—'}</td>
                   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Expose recorded checks on keyboard focus.) -->
                   <td data-label="Checks" class:failed={checks === 'Failed'} tabindex={run ? 0 : undefined}
-                    {@attach tooltip(() => run ? checkBreakdown(run) : null)}>{run ? checks : '—'}</td>
+                    {@attach tooltip(() => run ? checkBreakdown(run) : null)}>{local ? 'No hosted checks' : run ? checks : '—'}</td>
                   <td data-label="Credits" {@attach tooltip(run?.usage?.measured === null ? 'Not yet measured' : undefined)}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
                   <td data-label="Run age" class="muted">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
                 </tr>
@@ -458,7 +459,7 @@
                           {/if}
                         </div>
                         <div class="detail-meta">
-                          <a class="control-link" href={pull.url} target="_blank" rel="noreferrer">Review PR</a>
+                          <a class="control-link" href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer">{local ? 'Review local PR' : 'Review PR'}</a>
                           <CopyButton quiet text={pull.sourceBranch} label="Copy branch" />
                           <CopyButton quiet text={`#${pull.key}`} label="Copy reference" />
                           <CopyButton quiet text={pull.url} label="Copy PR link" />

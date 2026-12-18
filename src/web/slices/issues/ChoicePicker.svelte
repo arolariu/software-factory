@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ISSUE_LABEL_MAX_LENGTH } from '../../../shared/slices/issues/constants.js';
   import { DEFAULT_CHOICE_PICKER_MAX } from './constants.js';
 
   interface Props {
@@ -8,8 +9,19 @@
     value: string[];
     disabled?: boolean;
     max?: number;
+    allowNew?: boolean;
   }
-  let { label, options, value = $bindable(), disabled = false, max = DEFAULT_CHOICE_PICKER_MAX, displayName = (id) => id }: Props = $props();
+  let { label, options, value = $bindable(), disabled = false, max = DEFAULT_CHOICE_PICKER_MAX,
+    allowNew = false, displayName = (id) => id }: Props = $props();
+  let pending = $state('');
+  const candidate = $derived(pending.trim());
+  const canAdd = $derived(candidate.length > 0 && value.length < max && !value.includes(candidate));
+
+  function addLabel() {
+    if (!canAdd) return;
+    value = [...value, candidate];
+    pending = '';
+  }
   let search = $state('');
   let picker: HTMLFieldSetElement;
   const choices = $derived([...new Set([...value, ...options])].filter((item) =>
@@ -51,10 +63,24 @@
         onchange={(event) => {
           value = event.currentTarget.checked ? [...value, option] : value.filter((item) => item !== option);
         }} />
-      {`${displayName(option)}${options.includes(option) ? '' : ' (unavailable)'}`}
+      {`${displayName(option)}${allowNew || options.includes(option) ? '' : ' (unavailable)'}`}
     </label>
   {/each}
   {#if search && choices.length === value.length}<span class="muted">No other matches.</span>{/if}
+  {#if allowNew}
+    <div class="new-label">
+      <label>New label
+        <input type="text" bind:value={pending} maxlength={ISSUE_LABEL_MAX_LENGTH} size="16"
+          onkeydown={(event) => {
+            if (event.key === 'Enter' && !event.isComposing) {
+              event.preventDefault();
+              addLabel();
+            }
+          }} />
+      </label>
+      <button type="button" disabled={!canAdd} onclick={addLabel}>Add label</button>
+    </div>
+  {/if}
 </fieldset>
 
 <style>
@@ -63,4 +89,6 @@
   input[type=search] { width: 16ch; }
   legend { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
   label { display: inline-flex; gap: var(--space-1); align-items: center; }
+  .new-label { display: flex; flex-wrap: wrap; gap: var(--space-2); flex-basis: 100%; }
+  .new-label label { flex-wrap: wrap; }
 </style>

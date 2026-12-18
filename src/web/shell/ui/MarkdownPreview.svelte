@@ -7,8 +7,10 @@
   import ImageLightbox from './ImageLightbox.svelte';
   import { keyboardScroll } from './keys.js';
 
-  const { markdown, images, outline = false }: { markdown: string; images?: ReadonlyMap<string, string>; outline?: boolean } = $props();
-  const segments = $derived(splitMarkdownSegments(markdown, images));
+  const { markdown, images, localRepositoryId, outline = false }: {
+    markdown: string; images?: ReadonlyMap<string, string>; localRepositoryId?: string | undefined; outline?: boolean;
+  } = $props();
+  const segments = $derived(splitMarkdownSegments(markdown, images, localRepositoryId));
   let container = $state<HTMLDivElement>();
   let gallery = $state.raw<{ url: string; alt: string }[]>([]);
   let index = $state<number | null>(null);

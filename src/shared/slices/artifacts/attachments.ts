@@ -1,4 +1,5 @@
 import Type, { type Static } from 'typebox';
+import { LOCAL_IMAGE_URL_PATTERN } from '../../core/constants.js';
 import { id, strictObject } from '../../core/schemas.js';
 import {
   ATTACHMENT_DIRECTORY,
@@ -44,14 +45,16 @@ export const AttachmentUploadRequest = strictObject({
 });
 export type AttachmentUploadRequest = Static<typeof AttachmentUploadRequest>;
 
+export const localImagePattern = new RegExp(LOCAL_IMAGE_URL_PATTERN);
+
 /** Receipt payload returned by `POST /api/connections/:id/attachments` and `/recheck`. */
 export const AttachmentUploadResponse = strictObject({
   id,
-  url: Type.String({
+  url: Type.Union([Type.String({
     format: 'uri',
     maxLength: 4096,
     pattern: '^https://[^\\s/@\\\\?#]+(?:/[^\\s\\\\?#]+)+/raw/[0-9a-f]{40,64}/[^\\s\\\\?#]+$',
-  }),
+  }), Type.String({ pattern: localImagePattern.source })]),
   previewUrl: Type.String({ minLength: 1, maxLength: 4096, pattern: '^/(?!/)[^\\s\\\\?#]*$' }),
   mimeType: mime,
   sizeBytes: Type.Integer({ minimum: 1, maximum: ATTACHMENT_MAX_BYTES }),

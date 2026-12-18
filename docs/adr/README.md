@@ -32,13 +32,13 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) | Per-lease credentials | Implemented: `runner_copilot_grants` (70-minute single-flight refresh, `token.rotated`) and repo tokens with `push_branch` reservation |
 | [0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) | GitHub-managed runs on one PR | See 0026 for owner merge and [S5](../architecture/diagrams/s5-github-managed-run.md) for the implemented sequence |
 | [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) | Drafting and explicit publication | [Tool-less suggestions and in-memory comparisons](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) exist; persistent conversations are proposed |
-| [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | Connector port and Azure DevOps writes | Managed setup registers GitHub.com only |
+| [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | Connector port and Azure DevOps writes | Shared [URL inspection and non-secret profile schemas](../../src/shared/slices/repo-connectors/) exist; managed setup still registers GitHub.com only |
 | [0016](0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) | Pinned BYOC loadouts | Implemented for BYOC runs: `default_loadout_plugins`, `run_loadouts`/`items`/`blobs` and read-only `/loadout/plugin` (hooks/LSPs stripped) |
 | [0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) | Factory MCP gateway | Implemented for remote HTTPS MCP servers (`src/server/slices/mcp-gateway/`, schema-hash checks, `byoc_tool_audit`); local stdio returns `SANDBOX_UNAVAILABLE` pending 0023 sandbox proof |
 | [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | Run state and effect reconciliation | See the [engine](../superpowers/specs/2026-11-29-run-engine-design.md) for current states and receipts |
 | [0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) | BYOC scheduling and leases | Implemented in v1 with single-PR parity (2026-12-13 amendment): leases, scheduler, parallel runs across issues and `ask_owner` questions; multi-PR per-piece swarm and parking remain deferred |
 | [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Polling and unified event delivery | Unified `run_activity_events` covers all three runtimes; telemetry has a separate stream |
-| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v45`) and `user_version` still determine order |
+| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v50`) and `user_version` still determine order |
 | [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One owner grant | The GitHub App is shared; grants still have separate purposes |
 | [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Trust boundaries | [Threat model](../architecture/threat-model.md); no implied risk sign-off |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Dependency and protocol pins | Check the manifests and lockfiles for actual versions |
@@ -48,6 +48,8 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0030](0030-factory-managed-local-sdk-orchestrator.md) | Local planning, implementation, review, conflict handling and activity | Replaces the 0013 proposal; amends 0004, 0010 and the retry design in 0018 |
 | [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output | Replaces the issue 122 proposal; extends 0023. [T2](../architecture/diagrams/t2-telemetry-flow.md) shows the SDK startup boundary. |
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
+| [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
+| [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
 
 ## Superseded
 

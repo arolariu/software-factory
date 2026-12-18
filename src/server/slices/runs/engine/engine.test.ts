@@ -1205,6 +1205,42 @@ it('holds an owner merge of an externally merged pull until visual evidence is c
   expect(store.run(run.id)?.state).toBe('completed');
 });
 
+it('binds a reviewed-ref merge to both tips and the ownership epoch before reserving an effect', async () => {
+  const { run, store, ports, effects, engine } = fixture();
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls[0]!;
+  const headSha = pull.headSha;
+  const base = fakeBaseMainSha;
+  pull.baseSha = base;
+  pull.draft = false;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha, draft: false });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: headSha, expectedBaseSha: base });
+  ports.github.reviewedMerge = {
+    pin: async () => {}, observe: async () => {},
+    merge: async () => { throw new ApiFailure('LOCAL_GIT_CHECKED_OUT'); },
+  };
+  const input = { method: 'merge' as const, requestId: 'reviewed', expectedHeadSha: headSha,
+    expectedBaseSha: base, expectedEpoch: run.ownershipEpoch };
+  await expect(engine.mergeRun('alice', run.id, { ...input, method: 'squash' }))
+    .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  await expect(engine.mergeRun('alice', run.id, { ...input, expectedBaseSha: 'old' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await expect(engine.mergeRun('alice', run.id, { ...input, expectedEpoch: run.ownershipEpoch + 1 }))
+    .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(effects.unsettled(run.id)).toHaveLength(0);
+  await expect(engine.mergeRun('alice', run.id, input)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(effects.find(run.id, 'merge_pull', `merge:${pullNumber}:${headSha}:${base}:${run.ownershipEpoch}`)?.state).toBe('failed');
+  expect(pull.merged).toBe(false);
+  pull.baseSha = 'moved-after-review';
+  await expect(engine.mergeRun('alice', run.id, { ...input, requestId: 'moved' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(pull.merged).toBe(false);
+});
+
 it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {
   const { db, clock, store, effects, ports, engine, run: factory } = fixture({ githubWatch });
   store.transition(factory.id, ['planning'], 'stopped');

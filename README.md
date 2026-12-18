@@ -1,6 +1,6 @@
 # <img src="src-tauri/app/icons/icon.svg" width="40" height="40" alt=""> Software Factory
 
-**Turn a GitHub issue into a reviewed pull request with GitHub Copilot.** Software
+**Turn an issue into a reviewed pull request with GitHub Copilot.** Software
 Factory is a self-hosted portal for one owner. You choose where Copilot works,
 approve the plan and decide whether to merge. The branch, plan, reviews and code
 stay together in the repository.
@@ -19,8 +19,13 @@ stay together in the repository.
    run to inspect its plan, pieces, checks, sessions and activity. **Files** shows
    read-only evidence at the PR head. In **Insights**, select a flow or time
    interval to compare its contribution with the run's measured cost.
-4. **Decide whether to merge.** Review the final head and merge on GitHub or confirm
+4. **Decide whether to merge.** Review the final head and merge on GitHub, use Git locally or confirm
    the merge in the portal. A completed review never triggers an automatic merge.
+
+GitHub.com issues support all three modes below. [Classic Git](docs/operations.md#classic-git)
+connects a trusted repository on the factory host without a Git server or repository
+grant. It uses **factory-managed only**, with a private clone per run. Issues, local
+pull requests and run history live on a separate branch in that repository.
 
 | Run mode | Where the work happens | Choose it when |
 |---|---|---|
@@ -67,10 +72,14 @@ device code in GitHub. The account that claims the factory becomes its owner.
 > [branch and its history](docs/architecture/data-model.md#artifact-branch) are
 > visible to repository readers, including the public on a public repository.
 
-Install the [GitHub App](https://github.com/apps/arolariu-software-factory) on
-selected GitHub.com repositories. In **Settings**, enable repository authorization
-if necessary, enter a repository URL and choose **Connect repository**. Sign-in,
-repository authorization and Copilot access each require their own approval.
+In **Settings → Connections**, choose how to connect:
+
+- **GitHub.com:** install the [GitHub App](https://github.com/apps/arolariu-software-factory)
+  on the repository, enable repository authorization if necessary, enter its URL
+  and choose **Connect repository**.
+- **Classic Git:** choose a folder on the desktop, or [register the repository
+  root on the server](docs/operations.md#classic-git). Review the target and
+  artifact branches before confirming. Copilot inference still needs authorization.
 
 For a hosted installation or the desktop application, follow the
 [operations guide](docs/operations.md) instead of exposing the development server.

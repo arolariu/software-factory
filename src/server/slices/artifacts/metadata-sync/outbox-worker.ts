@@ -59,6 +59,9 @@ export interface MetadataOutboxWorker {
   pollBranches(signal?: AbortSignal): Promise<void>;
 }
 
+export type LocalCheckpointWriter = (requester: Requester, connectionId: string) =>
+  ((runId: string, version: number) => Promise<void>) | undefined;
+
 /** Creates the outbox batch flusher and ETag branch poller for cross-device metadata sync. */
 export function createMetadataOutboxWorker(deps: {
   metadata: MetadataStore;
@@ -72,6 +75,7 @@ export function createMetadataOutboxWorker(deps: {
   listWorkItemRuns?: ((connectionId: string, workItemKey: string) => WorkItemBranchMetadata['runs']) | undefined;
   runSerializer?: ((connection: ArtifactRepositoryAccess, userId: string, runId: string) => RunBranchSnapshot | null) | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
+  localCheckpointWriter?: LocalCheckpointWriter | undefined;
   now: () => number;
 }): MetadataOutboxWorker {
   const {
@@ -143,6 +147,21 @@ export function createMetadataOutboxWorker(deps: {
     for (const group of groups) {
       if (signal?.aborted) return;
       const requester: Requester = { id: group.userId };
+      const local = deps.localCheckpointWriter?.(requester, group.connectionId);
+      if (local) {
+        for (const item of group.items) {
+          if (signal?.aborted) return;
+          try {
+            if (item.entityKind !== 'run') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+            await local(item.entityKey, item.targetVersion);
+            metadata.completeOutbox(group.connectionId, [item]);
+          } catch (error) {
+            if (!(error instanceof ApiFailure)) throw error;
+            metadata.deferOutbox(group.connectionId, [item], error.code, now() + backoffMs(item.attempts));
+          }
+        }
+        continue;
+      }
       const connection = resolveConnection(group.connectionId, requester);
       const maxAttempts = group.items.reduce((max, item) => Math.max(max, item.attempts), 0);
 

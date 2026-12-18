@@ -81,8 +81,8 @@ artifacts as test builds.
 
 ## Repository Sync
 
-**Settings** manages repository authorization and connections. Install the GitHub
-App on each selected repository and accept permission changes on the installation.
+**Settings** manages repository authorization and connections. For GitHub.com,
+install the GitHub App on each selected repository and accept permission changes on the installation.
 Issue and pull request reads need read access; issue publication and editing need
 Issues write. Contents read allows documentation-assisted drafting in private
 repositories. [Starting a run](architecture/runtime-capability-matrix.md#admission-and-defaults)
@@ -98,9 +98,76 @@ reads share the pending Sync for that connection generation.
 | `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` disables automatic recovery only. Manual Sync remains available. |
 | `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` | `60000` | Positive integer milliseconds between automatic attempts for the connection. |
 
-Connecting a writable repository can **also** initialize its
+Connecting a writable GitHub repository can **also** initialize its
 [artifact branch](architecture/data-model.md#artifact-branch). This is separate
 from read-only Sync. Inspect unexpected branch changes before acknowledging drift.
+
+## Classic Git
+
+Use Classic Git for a trusted repository on the **factory host**. You still sign
+in to the portal and link Copilot for inference, but no repository grant, Git
+server or remote is required. Use Git 2.38 or later, SHA-1 objects and a committed branch.
+Choose the main checkout's root or the bare repository itself, not a subfolder,
+linked worktree, shallow or partial clone, network share or factory data directory.
+
+- **Desktop:** choose the repository folder through the native dialog.
+- **Server:** in an interactive terminal, change to the repository root. Run
+  `node /absolute/path/to/dist/server/main.js register-local-repo` with the
+  same absolute `FACTORY_DATA_DIR` as the running server.
+- **Container:** mount the repository separately from `/data`, writable by
+  the factory user. For a mount at `/project`, run
+  `podman exec -it -w /project software-factory node /app/dist/server/main.js register-local-repo --container`.
+
+Registration makes a selection available to the owner for ten minutes. It
+doesn't connect the repository. In **Settings → Connections → Classic Git**,
+choose **Refresh list** after registration. Select the project, check the
+target branch and confirm creation or adoption
+of the separate `software-factory-artifacts-<owner-alias>` branch. Anyone
+receiving that branch can read the tracker, including comments, decisions
+and review history. Don't put secrets in it. Disconnecting keeps the refs.
+
+Only **factory-managed** runs are supported. The factory clones committed
+history into its private workspace; it doesn't import uncommitted files or
+push to your upstream. The clone protects Git state, **not** the host from
+commands run by the project. The run branch includes the plan, ADR and
+review documents. No hosted checks means no CI evidence, not a passing build.
+
+Use **New label** when creating or editing a local issue to add a label that
+doesn't exist yet. The issue shows the most recent comments first. A run
+uses the issue revision saved at start. Editing or closing the issue later
+does not change the planner's instructions or stop that run.
+
+To merge in the portal, review both tips and switch **every** worktree away
+from the target first. `git worktree list` shows which branches are checked
+out. Even a clean checkout blocks the update. Alternatively, merge the
+reviewed run branch yourself with a normal merge or fast-forward, then
+refresh the run. The exact reviewed commit must be in the target's history.
+A squash, cherry-pick, rebase or branch deletion is not proof. Closing the
+issue is a separate action.
+
+### Move or recover a Classic Git repository
+
+1. Stop the previous factory before handing off a repository. Check for pending
+   metadata updates first. A new installation can recover only what reached Git.
+   Copy the artifact branch, the target branch and all unmerged run branches
+   (`factory/issue-<number>-<run-id-prefix>`). A folder of checked-out files
+   is not enough. A normal clone may leave branches as remote-tracking refs;
+   the connector needs **local branches** on the destination.
+2. Register or choose the new root. On the original factory, use **Reconnect**
+   for the existing connection. It checks the repository identity and last
+   recorded tracker head. If the tracker is missing or has unexpected commits,
+   preserve the repository and restore the last verified history from backup.
+   Do not initialize a replacement tracker.
+3. On a fresh factory, sign in as the same GitHub owner, select the original
+   target and review the unsigned tracker before **Adopt tracker and connect**.
+   This restores history, not authority to execute it. A copied repository
+   cannot tell whether another copy is still active.
+4. Open an interrupted run and choose **Recover or retire run**. Review the
+   checkpoint, branch tips and guidance. Confirm that the previous factory
+   is no longer running it. **Recover run** requires Copilot access and pauses
+   for your next action; it does not reopen the old session. **Retire attempt**
+   stops this attempt without a model call or branch deletion. If the evidence
+   is incomplete, restore the missing refs or objects before trying again.
 
 ## Run settings and evidence
 
@@ -209,9 +276,10 @@ port does not publish UDP. See the [pairing diagram](architecture/diagrams/s7-pa
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.
-- **To move work between installations**, verify the mirrored run and use
+- **To move GitHub work between installations**, verify the mirrored run and use
   **Take over**. Do not copy a running database. Review the
-  [takeover sequence](architecture/diagrams/s14-run-takeover.md).
+  [takeover sequence](architecture/diagrams/s14-run-takeover.md). For a local
+  repository, follow [Classic Git recovery](#move-or-recover-a-classic-git-repository).
 - **To change GitHub Apps**, stop and back up the instance first. Use the same
   release, data directory and origin. Keep `FACTORY_GITHUB_CLIENT_ID` set to the
   current public ID, set `FACTORY_GITHUB_REBIND_CLIENT_ID` to the replacement

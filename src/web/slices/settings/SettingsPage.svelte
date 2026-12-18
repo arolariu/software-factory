@@ -403,6 +403,10 @@
           {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy} bind:repo
           onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
           onStartFlow={start} onDisconnectConnection={disconnectConnection} onRunArtifactBranchAction={runArtifactBranchAction}
+          onLocalConnected={async () => {
+            connections = (await fetchConnections(lifetime.signal)).items;
+            shell.refreshSession?.();
+          }}
           onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
           onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}

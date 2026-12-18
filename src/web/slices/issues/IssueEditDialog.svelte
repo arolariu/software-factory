@@ -26,8 +26,9 @@
     EDIT_DIALOG_LABELS_MAX,
   } from './constants.js';
 
-  let { connectionId, issueKey, lifetime, onClose, onSaved }: {
+  let { connectionId, issueKey, lifetime, onClose, onSaved, allowNewLabels = false }: {
     connectionId: string; issueKey: string; lifetime: AbortSignal;
+    allowNewLabels?: boolean;
     onClose: () => void; onSaved: (issue: IssueUpdatedDto['issue'], baselineRevision: string) => void;
   } = $props();
   type Field = 'title' | 'description' | 'labels' | 'assignees';
@@ -75,7 +76,8 @@
   const invalid = $derived(fields.some((f) => {
     if (f.name === 'title') return (f.required && !values.title.trim()) || values.title.length > COMPOSER_TITLE_MAX_LENGTH;
     if (f.name === 'description') return (f.required && !values.description.trim()) || values.description.length > COMPOSER_BODY_MAX_LENGTH;
-    if (f.name === 'labels') return fieldChanged('labels') && ((f.required && !values.labels.length) || values.labels.length > EDIT_DIALOG_LABELS_MAX || values.labels.some((v) => !f.options.includes(v)));
+    if (f.name === 'labels') return fieldChanged('labels') && ((f.required && !values.labels.length) ||
+      values.labels.length > EDIT_DIALOG_LABELS_MAX || (!allowNewLabels && values.labels.some((v) => !f.options.includes(v))));
     return fieldChanged('assignees') && ((f.required && !values.assignees.length) || values.assignees.length > EDIT_DIALOG_LABELS_MAX || values.assignees.some((v) => !f.options.some((p) => p.id === v)));
   }));
   const saveBlock = $derived(!changed ? 'Change at least one field before saving.' :
@@ -278,7 +280,8 @@
               {/if}
               {#if field.required && !values.description.trim()}<p role="alert">Description is required.</p>{/if}
             {:else if field.name === 'labels'}
-              <ChoicePicker label="Labels" options={field.options} bind:value={values.labels} max={EDIT_DIALOG_LABELS_MAX} disabled={saving || aiBusy || busy.labels || uncertain} />
+              <ChoicePicker label="Labels" options={field.options} bind:value={values.labels} allowNew={allowNewLabels}
+                max={EDIT_DIALOG_LABELS_MAX} disabled={saving || aiBusy || busy.labels || uncertain} />
               {#if field.required && !values.labels.length}<p role="alert">Select at least one label.</p>{/if}
             {:else}
               {@const people = new Map([...field.value, ...field.options].map((person) => [person.id, person.displayName]))}

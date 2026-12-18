@@ -7,12 +7,23 @@ erDiagram
   users ||--o{ identities : has
   users ||--o{ repo_connections : owns
   repositories ||--o{ repo_connections : identifies
+  users ||--o{ connector_profiles : configures
+  users ||--o{ identity_linked_flows : starts
+  delegated_grants |o--o{ identity_linked_flows : confirms
+  delegated_grants ||--o| identity_grant_bindings : pins
+  repo_connections ||--o{ repo_connector_bindings : authorizes
+  users ||--o{ local_git_selections : registers
+  repo_connections ||--o| local_git_bindings : locates
+  users ||--o{ local_git_operations : requests
+  connector_profiles ||--o{ repo_connector_bindings : versions
+  identity_grant_bindings ||--o{ repo_connector_bindings : supplies
   repo_connections ||--o{ repository_sources : refreshes
   repository_sources ||--o{ repository_rows : contains
   repo_connections ||--o| artifact_branches : tracks
   repo_connections ||--o{ attachment_batches : scopes
   repo_connections ||--o{ runs : scopes
   runs ||--o{ run_plan_revisions : proposes
+  runs ||--o{ run_local_history : preserves
   runs ||--o{ run_pieces : schedules
   runs ||--o{ run_sessions : records
   runs ||--o{ run_effects : reserves
@@ -28,9 +39,13 @@ erDiagram
   runs ||--o{ byoc_tool_audit : audits
 ```
 
-This is a subset of `factory.sqlite` (schema `v45`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v50`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
+Hosted connector bindings retain profile and connection generations; replacing a
+profile or grant does not transfer historical work to its replacement.
+Linked intents pin the original session and profile generation without a cascading
+session foreign key; their device codes and checkpointed tokens remain in the vault.
 The [data model](../data-model.md) lists the other tables, branch namespaces and
 backup requirements. [Registered migrations](../../../src/server/core/persistence/migrations.ts)
 define constraints; [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)

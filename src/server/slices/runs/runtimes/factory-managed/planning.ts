@@ -269,13 +269,16 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     if (!reserved) return;
   }
 
+  const auth = await ctx.gitAuth();
+  // Before the first publication a private clone has a HEAD but the source has no run ref.
+  const expected = 'cloneInto' in auth ? existingWs?.pushedSha : existingWs?.headSha;
   const ensured = await ctx.workspace.ensureWorkspace({
     runId: run.id,
     remoteUrl: ctx.remoteUrl,
     defaultBranch: run.defaultBranch,
     branchName,
-    expectedHeadSha: existingWs?.headSha ?? run.pull?.headSha ?? null,
-    auth: await ctx.gitAuth(),
+    expectedHeadSha: expected ?? run.pull?.headSha ?? null,
+    auth,
     ...signalOpt(ctx.signal),
   });
 

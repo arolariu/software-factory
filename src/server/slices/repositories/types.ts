@@ -17,6 +17,15 @@ export interface RepositoryAccess {
   subject?: string;
 }
 
+/** Filesystem authorization never supplies an OAuth grant to a hosted adapter. */
+export type BoundRepositoryAccess = RepositoryAccess | (Omit<RepositoryAccess, 'provider' | 'grantId'> & {
+  provider: 'local_git';
+  grantId: null;
+  identityId: string;
+  targetBranch: string;
+  runModes: readonly ['factory_managed'];
+});
+
 /** Normalized work-item snapshot row returned by repository providers. */
 export type IssueRow = NonNullable<IssuesSnapshotDto['items']>[number];
 
@@ -45,9 +54,9 @@ export interface RepositoryProvider {
 
 /** Synchronous and asynchronous access-verification callbacks supplied by `slices/identity`. */
 export interface RepositoryAccessPorts {
-  resolve(id: string, requester: Requester): RepositoryAccess | undefined;
+  resolve(id: string, requester: Requester): BoundRepositoryAccess | undefined;
   readGrant(id: string, requester: Requester): 'valid' | 'denied' | 'unverified';
-  verify(connection: RepositoryAccess, requester: Requester): Promise<void>;
+  verify(connection: BoundRepositoryAccess, requester: Requester): Promise<void>;
   deny(id: string, requester: Requester, generation: number): void;
   recordVerification(id: string, requester: Requester, generation: number): void;
 }

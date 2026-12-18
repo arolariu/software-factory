@@ -85,6 +85,18 @@ const session = (runId: string, pieceId: string | null, role: 'planner' | 'imple
   sessionId, headSha: role === 'reviewer' ? 'abc123' : null, pendingTurnId: null,
 });
 
+it('reports local checkpoint lag separately from the hosted run projection', () => {
+  const { create, store, db, reads } = fixture();
+  const id = create(42, 1000, { workMode: 'factory_managed', issueUrl: '/issues?repo=repo&issue=42' });
+  const local = createRunReads({
+    store, effects: createRunEffects(db), cursorKey, access: () => 'valid', localTarget: () => 'main',
+  });
+  expect(local.detail({ id: 'alice' }, id)).toMatchObject({ localGit: { targetRef: 'main', checkpointPending: true } });
+  store.markSnapshotSynced(id, 'a'.repeat(40));
+  expect(local.detail({ id: 'alice' }, id)).toMatchObject({ localGit: { targetRef: 'main', checkpointPending: false } });
+  expect(reads.detail({ id: 'alice' }, id)).not.toHaveProperty('localGit');
+});
+
 // A run working on two filed pieces: p1 has a pull request in review, and p2 waits for it.
 function working(store: RunStore, runId: string) {
   store.appendRevision(runId, plan);

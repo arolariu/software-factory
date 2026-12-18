@@ -25,6 +25,22 @@ afterEach(async () => {
   target.remove();
 });
 
+it('routes both Classic Git PR links to the review in this portal without reporting hosted checks', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const pull = { ...samplePull, session: null, url: '/runs/local-run' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [pull], nextCursor: null });
+    if (url.includes('/runs?')) return Response.json({ runs: [] });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: pull.title }).click();
+  await expect.element(page.getByText('No hosted checks')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Review local PR' })).toHaveAttribute('href', pull.url);
+  expect(target.querySelectorAll(`a[href="${pull.url}"]:not([target])`)).toHaveLength(2);
+});
+
 async function pullQueue(title = 'Adjust page size') {
   const repos = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' }];
   const pulls = repos.map((repo) => Array.from({ length: 16 }, (_, i) => ({

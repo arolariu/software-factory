@@ -46,6 +46,24 @@ it('steps between mapped screenshots by keyboard, with an unscaled zoom option',
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it('keeps Classic Git screenshot lightboxes scoped to the current repository', async () => {
+  const localRepositoryId = '11111111-1111-4111-8111-111111111111';
+  const local = `/api/connectors/local/attachments/${localRepositoryId}/${'a'.repeat(40)}/${'b'.repeat(40)}/${'c'.repeat(64)}.png`;
+  const foreign = local.replace(localRepositoryId, '22222222-2222-4222-8222-222222222222');
+  const hosted = '/api/connections/c/attachments/a/preview';
+  const markdown = `![Local evidence](${local}) ![Other repository](${foreign}) ![Hosted receipt](${hosted}) ![Remote](https://example.com/image.png)`;
+  instance = mount(MarkdownPreview, { target, props: { markdown, localRepositoryId,
+    images: new Map([[foreign, foreign], [hosted, hosted]]) } });
+  const enlarge = page.getByRole('button', { name: 'Enlarge Local evidence' });
+  await expect.element(enlarge).toBeVisible();
+  expect(target.querySelectorAll('img')).toHaveLength(1);
+  await enlarge.click();
+  const dialog = page.getByRole('dialog', { name: 'Screenshot' });
+  await expect.element(dialog.getByRole('img', { name: 'Local evidence' })).toHaveAttribute('src', local);
+  await expect.element(dialog.getByRole('button', { name: 'Next image' })).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+});
+
 it('leaves arrows to a dialog above the lightbox and to controls that already handled them', async () => {
   const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
   instance = mount(MarkdownPreview, { target, props: { markdown: '![Before](a) ![After](b)', images } });

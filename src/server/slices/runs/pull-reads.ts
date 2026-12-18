@@ -109,7 +109,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
       connection.repoId !== run.repoId ||
       connection.identityId !== run.identityId ||
       connection.repositoryId !== run.providerRepoId ||
-      connection.provider !== 'github'
+      (connection.grantId !== null && connection.provider !== 'github')
     ) {
       throw new ApiFailure('NOT_FOUND');
     }
@@ -191,6 +191,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
           mergeableState: live.mergeableState ?? null,
           headRef: live.headRef,
           baseRef: live.baseRef,
+          ...(github.reviewedMerge && live.baseSha && { baseSha: live.baseSha }),
           ...(baseSnapshot && { baseSnapshot }),
           headSha: live.headSha,
           additions: live.additions ?? null,

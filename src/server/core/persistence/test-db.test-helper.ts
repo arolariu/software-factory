@@ -21,7 +21,7 @@ function getMigratedSnapshot(): Buffer {
 }
 
 /**
- * Opens an isolated in-memory SQLite database pre-populated with the latest migrated schema (`v45`)
+ * Opens an isolated in-memory SQLite database pre-populated with the latest migrated schema
  * via `better-sqlite3`'s native `db.serialize()` buffer snapshot, with `foreign_keys = ON`.
  */
 export function openMigratedTestDb(options?: {
@@ -37,7 +37,7 @@ export function openMigratedTestDb(options?: {
 }
 
 /**
- * Materializes the pre-migrated `v45` snapshot at `path` in a single file write and opens it via
+ * Materializes the latest migrated snapshot at `path` in a single file write and opens it via
  * {@link openDatabase} (WAL mode, `foreign_keys = ON`, and SQLite telemetry instrumentation).
  */
 export function openMigratedFileTestDb(path: string, instance?: DbInstance): SQLite.Database {

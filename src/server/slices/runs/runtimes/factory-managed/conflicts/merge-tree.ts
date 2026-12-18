@@ -379,6 +379,7 @@ export async function validateCleanPull(
   }
 
   if (!(await visualReady(ctx, fresh))) return;
+  await ctx.phaseCtx.ports.github.reviewedMerge?.pin(fresh.number, expectedBaseSha, fresh.headSha);
 
   store.atomic(() => {
     if (isStoppingOrTerminal(store.run(run.id))) return;

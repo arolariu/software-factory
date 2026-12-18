@@ -206,6 +206,52 @@ it('records created work items, flushes a coalesced batch commit with v1->v2 man
   expect(metadata.getWorkItem('conn-1', '42')?.remoteBlobSha).toBe(gitBlob(capturedInputs[0]!.files[0]!.bytes));
 });
 
+it('drains coalesced Classic Git checkpoints without a hosted connection and retains failed work', async () => {
+  const branches = seedReadyBranch(1, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { now: () => clock });
+  const delivered: string[] = [];
+  const sync = createMetadataSyncService({
+    db, metadata, branches, instance, artifacts: makeArtifactsMock(), now: () => clock,
+    resolveConnection: () => undefined,
+    resolveOwnerAlias: async () => { throw new Error('Unexpected hosted connection'); },
+    localCheckpointWriter: () => async (runId, version) => {
+      if (runId === 'waiting') throw new ApiFailure('LOCAL_GIT_DRIFT');
+      delivered.push(`${runId}:${version}`);
+    },
+  });
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'first', 1);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'first', 3);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'waiting', 1);
+  await sync.flushDueOutbox();
+  expect(delivered).toEqual(['first:3']);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+});
+
+it('never publishes hosted issue summaries over Classic Git issues or acknowledges interrupted checkpoints', async () => {
+  const metadata = createMetadataStore(db, () => clock);
+  const controller = new AbortController();
+  const sync = createMetadataSyncService({
+    db, metadata, branches: seedReadyBranch(1, sha('a')), instance: createFactoryInstanceStore(db, { now: () => clock }),
+    artifacts: makeArtifactsMock(), now: () => clock, resolveConnection: () => undefined,
+    resolveOwnerAlias: async () => { throw new Error('Unexpected hosted connection'); },
+    localCheckpointWriter: () => async (runId) => {
+      if (runId === 'first') controller.abort();
+      else throw new Error('Storage offline');
+    },
+  });
+  metadata.enqueueOutbox({ connectionId: 'conn-1', userId: 'user-1', entityKind: 'work_item',
+    entityKey: '42', repositoryPath: 'work-items/42.json', targetVersion: 1, readyAt: clock });
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'first', 1);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'second', 2);
+  await sync.flushDueOutbox(controller.signal);
+  await expect(sync.flushDueOutbox()).rejects.toThrow('Storage offline');
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ entityKey: 'second', targetVersion: 2 }]);
+});
+
 it('completes outbox entries when the publisher reports an already matching blob', async () => {
   const head = sha('a');
   const branches = seedReadyBranch(2, head);

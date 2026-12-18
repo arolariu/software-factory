@@ -23,6 +23,55 @@ it('requires a canonical HTTPS public origin and resolves only configured host r
   expect(() => createRegistry([{ ...github, registrations: { portal: app, copilot: app } }])).toThrow(/distinct app/);
 });
 
+it('separates same-host App registrations without changing the bootstrap portal', () => {
+  const owner = { id: 'owner' };
+  const profiles = [
+    { id: 'personal', ownerId: owner.id, generation: 1, hostname: 'github.com', clientId: 'personal-app' },
+    { id: 'corporate', ownerId: owner.id, generation: 1, hostname: 'github.com', clientId: 'corporate-app' },
+  ];
+  const registry = createRegistry([{
+    hostname: 'github.com', label: 'GitHub', deviceClientId: 'bootstrap-app',
+  }], undefined, () => profiles);
+  const personal = registry.profile(owner, 'personal', 'repository');
+  const corporate = registry.profile(owner, 'corporate', 'repository');
+  expect(personal.registration.clientId).toBe('personal-app');
+  expect(corporate.registration.clientId).toBe('corporate-app');
+  expect(corporate.registration.binding).not.toBe(personal.registration.binding);
+  expect(corporate.registration).toMatchObject({ flow: 'device', purpose: 'repository' });
+  expect(corporate.registration.secret).toBeUndefined();
+  expect(registry.bound('github.com', 'repository', personal.registration.binding)).toEqual(personal.registration);
+  expect(registry.bound('github.com', 'repository', corporate.registration.binding)).toEqual(corporate.registration);
+  expect(registry.registration('github.com', 'portal').clientId).toBe('bootstrap-app');
+  expect(() => registry.profile({ id: 'other' }, 'corporate', 'repository')).toThrow('NOT_FOUND');
+  profiles[1] = {
+    id: 'corporate', ownerId: owner.id, generation: 2, hostname: 'github.com', clientId: 'replacement-app',
+  };
+  expect(registry.bound('github.com', 'repository', corporate.registration.binding)).toBeUndefined();
+  expect(registry.bound('github.com', 'repository', personal.registration.binding)).toEqual(personal.registration);
+});
+
+it('resolves an explicit cloud tenant profile without advertising another portal login', () => {
+  const registry = createRegistry([{
+    hostname: 'github.com', label: 'GitHub', deviceClientId: 'bootstrap-app',
+  }], undefined, () => [{
+    id: 'corporate', ownerId: 'owner', generation: 1,
+    hostname: 'tenant.ghe.com', clientId: 'corporate-app',
+  }]);
+  const { registration } = registry.profile({ id: 'owner' }, 'corporate', 'repository');
+  expect(registration).toMatchObject({
+    hostId: 'tenant.ghe.com', issuer: 'tenant.ghe.com', flow: 'device',
+    apiOrigin: 'https://api.tenant.ghe.com', profileUrl: 'https://api.tenant.ghe.com/user',
+    tokenUrl: 'https://tenant.ghe.com/login/oauth/access_token',
+  });
+  expect(registry.githubHosts()).toEqual([{ id: 'github.com', hostname: 'github.com', label: 'GitHub' }]);
+  expect(() => registry.registration('tenant.ghe.com', 'portal')).toThrow('INVALID_REQUEST');
+  expect(() => registry.registration('tenant.ghe.com', 'repository')).toThrow('INVALID_REQUEST');
+  expect(registry.repository('https://tenant.ghe.com/team/repository', 'github')).toEqual({
+    hostId: 'tenant.ghe.com',
+    target: { host: 'tenant.ghe.com', scope: 'team', project: null, name: 'repository' },
+  });
+});
+
 it.each([
   'invalid',
   'http://github.com/o/r',

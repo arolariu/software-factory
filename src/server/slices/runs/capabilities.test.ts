@@ -124,6 +124,25 @@ function closed(reasonCode: string, copilotAccountId: string | null) {
 
 const gitUnavailable = { available: false, reasonCode: 'GIT_UNAVAILABLE' };
 
+it('keeps Classic Git factory-only when Copilot, Git or repository writes are unavailable', async () => {
+  const { state, capabilities } = world();
+  state.connection = { ...connection, grantId: null, provider: 'local_git', targetBranch: 'main',
+    runModes: ['factory_managed'], target: { ...connection.target, host: 'local' } };
+  const options = () => capabilities.options(requester, 'conn', {});
+  state.repository.canPush = false;
+  expect(await options()).toMatchObject({ start: { reasonCode: 'WRITE_ACCESS_REQUIRED' },
+    workModes: { github_managed: { reasonCode: 'PLATFORM_UNSUPPORTED' }, byoc: { reasonCode: 'PLATFORM_UNSUPPORTED' } } });
+  state.repository.canPush = true;
+  state.git = { available: false, reasonCode: 'GIT_UNAVAILABLE', version: null };
+  expect((await options()).start).toEqual(gitUnavailable);
+  state.portsError = new RunAccessLost('REAUTH_REQUIRED');
+  expect((await options()).start).toMatchObject({ available: false });
+  state.accounts = { items: [], defaultAccountId: null };
+  expect(await options()).toMatchObject({ start: { reasonCode: 'COPILOT_ACCOUNT_REQUIRED' },
+    workModes: { github_managed: { reasonCode: 'PLATFORM_UNSUPPORTED' }, byoc: { reasonCode: 'PLATFORM_UNSUPPORTED' } } });
+  expect(state.calls).not.toContain('installationPermissions');
+});
+
 it('offers both work modes when all preconditions are met', async () => {
   const { state, capabilities } = world();
   const options = await capabilities.options(requester, 'conn', {});

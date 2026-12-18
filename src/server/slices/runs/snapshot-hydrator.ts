@@ -6,12 +6,14 @@ import {
   type WorkItemBranchMetadata,
 } from '../../../shared/slices/artifacts/branch-metadata.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
+import type { LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { MetadataSyncService } from '../artifacts/module.js';
 import type { RepositoryAccess } from '../repositories/types.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { RunConnection } from './capabilities.js';
-import { serializeRunSnapshot } from './snapshot-codec.js';
+import { serializeRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { restoreLocalHistory } from './local-checkpoint.js';
 import type { RunEffects } from './store/run-effects.js';
 import type {
   HydratedActivity,
@@ -65,6 +67,29 @@ interface HydrateRunSnapshotInput {
   now?: () => number;
 }
 
+type LocalConnection = Extract<RunConnection, { provider: 'local_git' }>;
+type Projection = Omit<HydrateRunSnapshotInput, 'snapshot' | 'connection'> & {
+  snapshot: RunBranchSnapshot | ReturnType<typeof localProjection>;
+  connection: HydratorConnection | LocalConnection;
+};
+
+function localProjection(archive: LocalRunArchive, connection: LocalConnection) {
+  const { snapshot, history } = archive;
+  const { revisions, reviews } = restoreLocalHistory(snapshot, history);
+  const pull = snapshot.status.pull;
+  return {
+    ...snapshot, repository: { repositoryId: snapshot.repositoryId, defaultBranch: snapshot.targetRef },
+    requester: { login: connection.target.scope, githubId: connection.subject ?? '' },
+    workItem: { key: snapshot.issueKey, parentIssueNumber: Number(snapshot.issueKey), title: snapshot.title },
+    status: { ...snapshot.status, pull: pull && { ...pull, url: `/runs/${snapshot.runId}` } },
+    revisions: revisions.map((rev) => ({ ...rev, createdAt: new Date(rev.createdAt).toISOString(),
+      decidedAt: rev.decidedAt === null ? null : new Date(rev.decidedAt).toISOString() })),
+    reviewRounds: snapshot.reviewRounds.map((r) => ({
+      ...r, verdict: reviews.find((v) => v.attempt === r.attempt && v.pieceId === r.pieceId)?.verdict ?? null,
+    })),
+  };
+}
+
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 const VALID_RESUME_STATES = new Set<RunState>([
   'planning',
@@ -99,7 +124,8 @@ function sanitizeNullableNonEmpty(raw: string | null | undefined, maxLength: num
   return cleaned.trim().length === 0 ? null : cleaned;
 }
 
-function canonicalIssueUrl(connection: HydratorConnection, key: string | number): string {
+function canonicalIssueUrl(connection: Projection['connection'], key: string | number): string {
+  if (connection.grantId === null) return `/issues?repo=${connection.repoId}&issue=${key}`;
   const { target } = connection;
   const enc = encodeURIComponent;
   if (connection.provider === 'azure_devops') {
@@ -108,7 +134,8 @@ function canonicalIssueUrl(connection: HydratorConnection, key: string | number)
   return `https://${target.host}/${enc(target.scope)}/${enc(target.name)}/issues/${key}`;
 }
 
-function canonicalPullUrl(connection: HydratorConnection, number: number): string {
+function canonicalPullUrl(connection: Projection['connection'], number: number, runId: string): string {
+  if (connection.grantId === null) return `/runs/${runId}`;
   const { target } = connection;
   const enc = encodeURIComponent;
   if (connection.provider === 'azure_devops') {
@@ -167,7 +194,8 @@ function sanitizePlan(plan: RunBranchSnapshot['revisions'][number]['plan']): Pla
   };
 }
 
-function sanitizeVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>): Verdict {
+function hydrateVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>, localHistory: boolean): Verdict {
+  const text = localHistory ? (value: string) => value : sanitizeText;
   return {
     ...(verdict.schemaVersion !== undefined && { schemaVersion: verdict.schemaVersion }),
     ...(verdict.pieceId !== undefined && { pieceId: verdict.pieceId }),
@@ -178,16 +206,16 @@ function sanitizeVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][
       criteriaChecks: verdict.criteriaChecks.slice(0, 50).map(({ index, status, evidence }) => ({
         index,
         status: status as 'pass' | 'fail',
-        evidence: sanitizeText(evidence, 2_000),
+        evidence: text(evidence, 2_000),
       })),
     }),
     findings: verdict.findings.slice(0, 50).map((finding) => ({
       severity: finding.severity as Finding['severity'],
       ...(finding.criterionIndex !== undefined && { criterionIndex: finding.criterionIndex }),
-      path: sanitizeText(finding.path, 1_024),
+      path: text(finding.path, 1_024),
       ...(finding.line !== undefined && { line: finding.line }),
-      summary: sanitizeText(finding.summary, 2_000),
-      suggestion: sanitizeText(finding.suggestion, 2_000),
+      summary: text(finding.summary, 2_000),
+      suggestion: text(finding.suggestion, 2_000),
     })),
   };
 }
@@ -199,14 +227,16 @@ function isSqliteConstraintError(error: unknown): boolean {
     && (error as { code: string }).code.startsWith('SQLITE_CONSTRAINT');
 }
 
-function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle | null {
+function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
   const { snapshot, blobSha, connection, requesterId } = input;
-  if (!Value.Check(RunBranchSnapshot, snapshot)) return null;
   const identityId = connection.identityId ?? input.identityId;
   if (!identityId || identityId.length === 0) return null;
   if (!SHA_PATTERN.test(blobSha)) return null;
   if (connection.provider !== snapshot.provider) return null;
   if (connection.repositoryId !== snapshot.repository.repositoryId) return null;
+  // Local history is checksummed against the committed documents. Keep canonical values
+  // here; the instruction renderer fences them, and hosted projections still neutralize mentions.
+  const localHistory = connection.grantId === null;
   const repoOwner = connection.target.scope;
   const repoName = connection.target.name;
   if (!connection.target.host || !repoOwner || !repoName) return null;
@@ -239,10 +269,10 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
     const revCreatedAt = parseTimestamp(rev.createdAt);
     const revDecidedAt = parseNullableTimestamp(rev.decidedAt);
     if (revCreatedAt === null || revDecidedAt === 'invalid') return null;
-    const plan = sanitizePlan(rev.plan);
+    const plan = localHistory ? rev.plan : sanitizePlan(rev.plan);
     if (JSON.stringify(plan).length > MAX_PLAN_JSON_LENGTH) return null;
     const feedback = rev.decision === 'request_changes'
-      ? sanitizeNullableNonEmpty(rev.feedback, 4_000)
+      ? localHistory ? rev.feedback : sanitizeNullableNonEmpty(rev.feedback, 4_000)
       : null;
     revisions.push({
       runId,
@@ -284,9 +314,9 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       runId,
       pieceId: piece.pieceId,
       ordinal: piece.ordinal,
-      title,
-      scope,
-      acceptanceChecks: piece.acceptanceChecks.map((check) => sanitizeText(check, 2_000)),
+      title: localHistory ? piece.title : title,
+      scope: localHistory ? piece.scope : scope,
+      acceptanceChecks: localHistory ? piece.acceptanceChecks : piece.acceptanceChecks.map((check) => sanitizeText(check, 2_000)),
       dependsOn: [...piece.dependsOn],
       state: piece.state as PieceState,
       blocker: piece.blocker as PieceBlocker | null,
@@ -297,7 +327,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
         : null,
       prNumber: piece.prNumber,
       prUrl: piece.prNumber !== null && piece.prUrl !== null
-        ? canonicalPullUrl(connection, piece.prNumber)
+        ? canonicalPullUrl(connection, piece.prNumber, runId)
         : null,
       headSha: piece.headSha,
       headRef: piece.headRef,
@@ -310,7 +340,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       assignedAt,
       attempts: piece.attempts,
       retryGuidance: sanitizeNullableNonEmpty(piece.retryGuidance, 4_000),
-      closedPrs: piece.closedPrs.map(({ number }) => ({ number, url: canonicalPullUrl(connection, number) })),
+      closedPrs: piece.closedPrs.map(({ number }) => ({ number, url: canonicalPullUrl(connection, number, runId) })),
       updatedAt: pieceUpdatedAt,
     });
   }
@@ -394,7 +424,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
     ) {
       return null;
     }
-    const verdict = round.verdict === null ? null : sanitizeVerdict(round.verdict);
+    const verdict = round.verdict === null ? null : hydrateVerdict(round.verdict, localHistory);
     if (verdict !== null && JSON.stringify(verdict).length > MAX_VERDICT_JSON_LENGTH) return null;
     reviewRounds.push({
       runId,
@@ -593,7 +623,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
         ? null
         : {
           number: snapshot.status.pull.number,
-          url: canonicalPullUrl(connection, snapshot.status.pull.number),
+          url: canonicalPullUrl(connection, snapshot.status.pull.number, runId),
           headSha: snapshot.status.pull.headSha,
           ...(snapshot.status.pull.draft !== undefined && { draft: snapshot.status.pull.draft }),
         },
@@ -623,6 +653,26 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
 
 /** Validates, neutralizes, and hydrates a remote `RunBranchSnapshot` into SQLite mirror/takeover state. */
 export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBlobResult {
+  if (!Value.Check(RunBranchSnapshot, input.snapshot)) return 'invalid';
+  return hydrateProjection(input);
+}
+
+export function hydrateLocalRun(
+  archive: LocalRunArchive, connection: LocalConnection, requesterId: string, localInstanceId: string, store: RunStore,
+) {
+  if (connection.targetBranch !== archive.snapshot.targetRef || !connection.subject ||
+    archive.snapshot.sessions.some((s) => s.sessionId || s.sessionUrl || s.pendingTurnId || s.workMode !== 'factory_managed')) {
+    throw new ApiFailure('LOCAL_GIT_DRIFT');
+  }
+  const snapshot = localProjection(archive, connection);
+  store.atomic(() => {
+    const result = hydrateProjection({ snapshot, connection, blobSha: archive.blobSha, requesterId, localInstanceId, store });
+    if (result === 'invalid' || result === 'skipped') throw new ApiFailure('LOCAL_GIT_DRIFT');
+    for (const entry of archive.history) store.queueLocalHistory(snapshot.runId, entry);
+  });
+}
+
+function hydrateProjection(input: Projection): HydrateRunBlobResult {
   const bundle = buildHydratedBundle(input);
   if (!bundle) return 'invalid';
   // BYOC runs are bound to a paired local runner (`runs.runner_id REFERENCES runners(id)` and
@@ -644,6 +694,12 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
     return 'invalid';
   }
   if (local?.syncMode === 'owned' && bundle.run.ownerDeviceId === input.localInstanceId) {
+    // An explicit same-instance reconnect changes the binding, not ownership or live run state.
+    if (input.connection.provider === 'local_git' && input.connection.generation > local.connectionGeneration) {
+      if (local.connectionId !== input.connection.id || local.identityId !== bundle.run.identityId ||
+        local.ownershipEpoch !== bundle.run.ownershipEpoch || local.remoteBlobSha !== input.blobSha) return 'invalid';
+      input.store.advanceGeneration(local.id, input.connection.generation);
+    }
     return 'ignored';
   }
 
@@ -762,17 +818,12 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     LIMIT 200
   `);
 
-  function serializeRunForBranch(runId: string): {
-    repositoryPath: string;
-    snapshot: RunBranchSnapshot;
-    bytes: Buffer;
-    snapshotVersion: number;
-  } | null {
+  function snapshotInput(runId: string): SerializeRunSnapshotInput | null {
     const run = store.run(runId);
     if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
     const pieces = store.pieces(runId);
     const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
-    const { snapshot, bytes } = serializeRunSnapshot({
+    return {
       run,
       revisions: store.revisions(runId),
       pieces,
@@ -786,9 +837,15 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
       activity: store.activity(runId, RUN_SNAPSHOT_MAX_ACTIVITY),
       instance: factoryInstance.get(),
       now: now(),
-    });
+    };
+  }
+
+  function serializeRunForBranch(runId: string) {
+    const input = snapshotInput(runId);
+    if (!input) return null;
+    const { snapshot, bytes } = serializeRunSnapshot(input);
     return {
-      repositoryPath: runSnapshotPath(run.id),
+      repositoryPath: runSnapshotPath(runId),
       snapshot,
       bytes,
       snapshotVersion: snapshot.snapshotVersion,
@@ -874,6 +931,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     requesterId: string;
     onSteppedDown?: (runId: string) => void;
   }): HydrateRunBlobResult {
+    if (input.connection.grantId === null) return 'invalid';
     return hydrateRunSnapshot({
       snapshot: input.snapshot,
       blobSha: input.blobSha,
@@ -891,6 +949,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
   }
 
   return {
+    snapshotInput,
     serializeRunForBranch,
     enqueueStartupBackfill,
     pendingTakeoverConnections,

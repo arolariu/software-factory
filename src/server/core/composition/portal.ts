@@ -28,10 +28,11 @@ import {
 } from '../../slices/issues/module.js';
 import { createJobsModule } from '../../slices/jobs/module.js';
 import { createPullRequestsModule } from '../../slices/pull-requests/module.js';
+import { createLocalGitConnector, type createLocalSelections } from '../../slices/repo-connectors/module.js';
+import type { BoundRepositoryAccess } from '../../slices/repositories/types.js';
 import {
   createRepositoriesModule,
   defaultRepositoryAutoSyncPolicy,
-  type RepositoryAccess,
   type RepositoryAutoSyncPolicy,
 } from '../../slices/repositories/module.js';
 import {
@@ -107,7 +108,7 @@ export function openIdentityPortal(
  */
 export function createConfiguredPortal(
   db: SQLite.Database,
-  setup: ReturnType<typeof parseIdentityConfig>,
+  setup: ReturnType<typeof parseIdentityConfig> & { localSelections?: ReturnType<typeof createLocalSelections> },
   vault: CredentialVault,
   cursorKey: Buffer,
   fetcher: typeof fetch = fetch,
@@ -121,9 +122,22 @@ export function createConfiguredPortal(
   const workerContext = createPortalWorkerContext(fetcher);
   const { request } = workerContext;
   const transport = createOAuthTransport(request);
-  const identity = createIdentity({ db, vault, ...setup, ...transport });
+  const identity = createIdentity({ db, vault, ...setup, ...transport, fetcher: request });
+  const localGit = setup.localSelections && createLocalGitConnector(db, setup.localSelections);
+  const resolveRepository = (id: string, requester: Requester) =>
+    localGit?.resolve(id, requester) ?? identity.repositoryContext(id, requester);
+  const listRepositories = (requester: Requester) => ({
+    items: [...identity.connections(requester).items, ...(localGit?.list(requester) ?? [])],
+  });
+  const repositoryAccess = (id: string, requester: Requester) =>
+    localGit?.resolve(id, requester) ? 'valid' as const : identity.readGrant(id, requester);
 
-  async function verifyConnection(connection: RepositoryAccess, requester: Requester) {
+  async function verifyConnection(connection: BoundRepositoryAccess, requester: Requester) {
+    if (connection.grantId === null) {
+      if (!localGit) throw new ApiFailure('ACCESS_DENIED');
+      await localGit.verify(connection.id, requester);
+      return;
+    }
     const host = connection.provider === 'github' ? connection.target.host : 'azure-devops';
     const registration = setup.registry.registration(host, 'repository');
     const tokens = await identity.readTokens(connection.grantId, requester);
@@ -152,6 +166,7 @@ export function createConfiguredPortal(
 
   const artifactsModule = createArtifactsModule({
     db,
+    mediaFor: (owner, id) => localGit?.resolve(id, owner) ? localGit.media : undefined,
     instance: factoryInstance,
     resolveConnection: identity.repositoryContext,
     resolveOwnerAlias: identity.resolveOwnerAlias,
@@ -179,6 +194,7 @@ export function createConfiguredPortal(
         teamRuns?.listWorkItemRuns(connectionId, workItemKey) ?? [],
       runSerializer: (_connection, _userId, runId) =>
         teamRuns?.serializeRunForBranch(runId)?.snapshot ?? null,
+      localCheckpointWriter: (requester, connectionId) => teamRuns?.localCheckpointWriter(requester, connectionId),
       onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
         teamRuns?.markSnapshotSynced(runId, blobSha, syncedVersion);
       },
@@ -237,7 +253,8 @@ export function createConfiguredPortal(
     cursorKey,
     fetcher: request,
     automaticSync,
-    listIdentityConnections: identity.connections,
+    listIdentityConnections: listRepositories,
+    localProvider: localGit?.workItems,
     readArtifactBranches: (requester) =>
       new Map(
         artifactBranches.listForUser(requester.id).map((record) => [
@@ -249,8 +266,8 @@ export function createConfiguredPortal(
         ]),
       ),
     access: {
-      resolve: identity.repositoryContext,
-      readGrant: identity.readGrant,
+      resolve: resolveRepository,
+      readGrant: repositoryAccess,
       checkedAt: identity.accessCheckedAt,
       deny: identity.markConnectionDenied,
       recordVerification: identity.markConnectionVerified,
@@ -262,6 +279,10 @@ export function createConfiguredPortal(
       hasBranch: (requester, connectionId) =>
         artifactBranches.getForUser(connectionId, requester.id) !== undefined,
       async inspect(requester, connectionId) {
+        if (localGit?.resolve(connectionId, requester)) {
+          await teamRuns?.syncLocal?.(requester, connectionId);
+          return;
+        }
         await metadataSync.refreshConnection(requester, connectionId);
       },
       async ensure(requester, connectionId) {
@@ -312,7 +333,8 @@ export function createConfiguredPortal(
       options: runs,
       fetcher: request,
       cursorKey,
-      identity,
+      localGit,
+      identity: { ...identity, repositoryContext: resolveRepository, readGrant: repositoryAccess, connections: listRepositories },
       instance: factoryInstance,
       artifacts: artifactGitHub,
       metadata: metadataStore,
@@ -327,8 +349,8 @@ export function createConfiguredPortal(
     ? createInsightsModule({
         source: teamRuns.insightsSource,
         cursorKey,
-        access: identity.readGrant,
-        connections: identity.connections,
+        access: repositoryAccess,
+        connections: listRepositories,
       })
     : undefined;
 
@@ -402,7 +424,9 @@ export function createConfiguredPortal(
   const issuesModule = createIssuesModule({
     db,
     fetcher: request,
-    identity,
+    identity: { ...identity, repositoryContext: resolveRepository, readGrant: repositoryAccess },
+    localItems: (id, owner) => localGit?.resolve(id, owner) ? localGit.workItems(id, owner) : undefined,
+    localDocumentation: localGit?.documentation,
     repositories: {
       issues: repositories.issues,
       issue: repositories.issue,
@@ -570,6 +594,11 @@ export function createConfiguredPortal(
   return {
     portal,
     identity,
+    localGit,
+    disconnectRepository(connectionId: string, requester: Requester) {
+      if (localGit?.resolve(connectionId, requester)) return localGit.disconnect(connectionId, requester);
+      identity.disconnectRepository(connectionId, requester);
+    },
     transport,
     initializeArtifactBranch: workers.initializeArtifactBranch,
     metadataSync,

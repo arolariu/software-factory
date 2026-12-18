@@ -68,6 +68,24 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |
 | B11 | Telemetry ingest and export | Browser telemetry batches (`POST /api/telemetry/ingest`), telemetry snapshots/SSE (`GET /api/telemetry/{recent,stream}`), rolling NDJSON files, `stdout`, optional OTLP fan-out | Uniform same-origin + `X-CSRF-Token` + auth on ingest; owner auth on read/stream; centralized `sanitize.ts` key/pattern redaction and allow-list; rate/size/disk bounds; `0o700`/`0o600` file permissions ([ADR 0031][a0031]; [T2][tf]) |
 
+The [Classic Git connector](../../src/server/slices/repo-connectors/local-git/)
+adds a filesystem grant from the host to the server, not from the portal to
+the filesystem. A native selection or interactive registration authorizes one
+repository. The portal submits an expiring selection ID, not a path. The server
+checks the Git root, common directory, filesystem identity and expected refs.
+It does not use the project's upstream. It guards worktree indexes, then
+rechecks worktree registration under Git's prepared ref locks before commit.
+It refuses an occupied target, even on a clean checkout.
+Separate clones protect Git state but do not sandbox builds running as the factory OS user.
+
+An unsigned tracker is not proof of authorship. The repository-scoped owner
+marker detects account mismatches; it is not a signature. Imported comments
+are not trusted owner instructions. Recovery checks the checkpoint, immutable
+history, Git ancestry and effects before the owner can claim one epoch. Copies
+cannot revoke access to one another. [Local images](../../src/server/slices/repo-connectors/local-git/media.ts)
+require an authenticated owner, a reachable tracker commit, matching blob and
+digest, and image validation. See [ADR 0034](../adr/0034-classic-git-local-repositories.md).
+
 Reviewed file previews cross B1 and B6. The browser provides the run, head
 SHA, `baseSnapshot`, `fileId` and `fileProof`, not a repository path or ref.
 The [run module](../../src/server/slices/runs/module.ts) verifies the row signature

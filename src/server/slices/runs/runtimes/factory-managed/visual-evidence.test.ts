@@ -163,6 +163,23 @@ function stageFiles(
 }
 
 describe('publishStagedVisualEvidence', () => {
+  it('preserves the pinned same-origin image URLs in a Classic Git review', async () => {
+    const f = setupFixture();
+    stageFiles(f.stagingPath, {
+      before: { path: 'old.png', alt: 'The empty issue list' },
+      after: { path: 'new.png', alt: 'The populated issue list' },
+    }, { 'old.png': validPng, 'new.png': validPng });
+    const base = `/api/connectors/local/attachments/2eb7d656-ff15-4bd9-9bc6-55486dc05bef/${'a'.repeat(40)}/${'b'.repeat(40)}`;
+    const result = await publishStagedVisualEvidence({ ...f,
+      uploader: { upload: async ({ displayName }) => ({ url: `${base}/${(displayName === 'old.png' ? '1' : '2').repeat(64)}.png` }) },
+    });
+    expect(result.status).toBe('published');
+    const body = f.ports.state.pulls[0]!.body!;
+    expect(body).toContain(`${base}/${'1'.repeat(64)}.png`);
+    expect(body).toContain(`${base}/${'2'.repeat(64)}.png`);
+    expect(validateVisualEvidence(body, 'completion').valid).toBe(true);
+  });
+
   it('returns { status: "none" } when staging directory does not exist and preserves sibling .software-factory files', async () => {
     const f = setupFixture();
     mkdirSync(f.dotSfPath, { recursive: true });

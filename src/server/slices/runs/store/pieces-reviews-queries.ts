@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ApiFailure } from '../../../core/http/problems.js';
+import type { LocalEntry } from '../../../../shared/slices/artifacts/local-records.js';
+import { historyEntry, parseHistoryEntry } from '../local-checkpoint.js';
 import {
   runLimits,
   type PieceRecord,
@@ -31,6 +33,16 @@ import {
 /** Builds plan-revision, piece, session, and review-round persistence queries. */
 export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   const { db, now, runInTx, load, touchOwnedSnapshotVersion, persistProjectedActivity } = ctx;
+  const localRun = db.prepare<[string]>(`SELECT 1 FROM runs r JOIN repositories p ON p.id=r.repo_id
+    WHERE r.id=? AND r.sync_mode='owned' AND p.provider='local_git'`);
+  const historyRows = db.prepare<[string], { path: string; bytes: Buffer }>(
+    'SELECT path,bytes FROM run_local_history WHERE run_id=? ORDER BY path');
+  const saveHistory = db.prepare(`INSERT INTO run_local_history (run_id,path,bytes) VALUES (?,?,?)
+    ON CONFLICT(run_id,path) DO UPDATE SET bytes=excluded.bytes WHERE bytes=excluded.bytes`);
+  function queueLocalHistory(runId: string, entry: LocalEntry) {
+    parseHistoryEntry(runId, entry);
+    if (!saveHistory.run(runId, entry.path, entry.bytes).changes) throw new ApiFailure('LOCAL_GIT_DRIFT');
+  }
 
   const revisionRows = db.prepare<[string], RevisionRow>(
     'SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision',
@@ -127,6 +139,12 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
         at,
       );
       clearPlanning.run(at, runId);
+      if (localRun.get(runId)) {
+        if (!read) throw new ApiFailure('LOCAL_GIT_CHANGED');
+        queueLocalHistory(runId, historyEntry({
+          schemaVersion: 1, kind: 'plan', runId, revision, plan, ...read, createdAt: at,
+        }));
+      }
       return revision;
     },
   );
@@ -137,8 +155,16 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
       decision: 'approve' | 'request_changes' | 'reject',
       feedback: string | null,
     ): void => {
-      if (decide.run(decision, feedback, now(), runId, revision).changes === 0) {
+      const decidedAt = now();
+      if (decide.run(decision, feedback, decidedAt, runId, revision).changes === 0) {
         throw new ApiFailure('PLAN_DECISION_CLOSED');
+      }
+      if (localRun.get(runId)) {
+        const headSha = revisionRows.all(runId).find((r) => r.revision === revision)?.head_sha;
+        if (!headSha) throw new ApiFailure('LOCAL_GIT_CHANGED');
+        queueLocalHistory(runId, historyEntry({
+          schemaVersion: 1, kind: 'decision', runId, revision, headSha, decision, feedback, decidedAt,
+        }));
       }
       touchOwnedSnapshotVersion(runId);
     },
@@ -384,6 +410,11 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
       if (next.verdict !== null && nextVerdictJson !== row.verdict_json) {
         const run = load(runId);
         if (run && run.syncMode === 'owned') {
+          if (localRun.get(runId)) {
+            if (!run.pull) throw new ApiFailure('LOCAL_GIT_CHANGED');
+            queueLocalHistory(runId, historyEntry({ schemaVersion: 1, kind: 'review', runId, pieceId, attempt,
+              headSha: next.headSha, documentSha: run.pull.headSha, verdict: next.verdict }));
+          }
           const eventId = `engine:review:${pieceId}:${attempt}`.slice(0, MAX_STORE_EVENT_ID_CHARS);
           const transitionOrdinal = ctx.countActivityEventsByEventId(runId, eventId) + 1;
           const sourceVersion = `${eventId}:t${transitionOrdinal}:${next.verdict.verdict}`.slice(
@@ -417,6 +448,8 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   );
 
   return {
+    queueLocalHistory,
+    localHistory: (runId: string): LocalEntry[] => historyRows.all(runId),
     revisions(runId: string): RevisionRecord[] {
       return revisionRows.all(runId).map(toRevision);
     },

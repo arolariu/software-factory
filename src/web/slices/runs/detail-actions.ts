@@ -12,7 +12,7 @@ import {
 import type { RunDetail } from './control-room-client.js';
 import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
-import type { MergeMethod } from './types.js';
+import type { MergeRunDto } from '../../../shared/slices/runs/schemas.js';
 
 const RUN_COMMAND_NOTICE = {
   retry_planning: 'Retrying planning.',
@@ -46,7 +46,7 @@ export interface RunDetailActionsHost {
   getConflictPending(): ConflictRetryPending | null;
   setConflictPending(next: ConflictRetryPending | null): void;
   setConflictSnapshot(snapshot: RunDetail | null): void;
-  getConfirmMerge(): { method: MergeMethod; expectedHeadSha: string };
+  getConfirmMerge(): Omit<MergeRunDto, 'requestId'>;
   send<T>(
     work: () => Promise<T>,
     okMessage: string | ((result: T) => string),
@@ -159,7 +159,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
         trackAction('ui.action.run.action', attrs, (ctx) =>
           runAction(runId, { requestId: crypto.randomUUID(), action }, host.signal, ctx),
         ),
-      RUN_COMMAND_NOTICE[action],
+      host.getCurrentDetail()?.localGit ? 'Rechecking local run.' : RUN_COMMAND_NOTICE[action],
     );
   }
 
@@ -349,21 +349,21 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
           { 'ui.component': 'RunDetailPage', 'run.id': runId },
           (ctx) => refreshRun(runId, host.signal, ctx),
         ),
-      'Checked GitHub status.',
+      host.getCurrentDetail()?.localGit ? 'Refreshed local run.' : 'Checked GitHub status.',
     );
   }
 
   function confirmMerge(): void {
-    const { method, expectedHeadSha } = host.getConfirmMerge();
+    const input = host.getConfirmMerge();
     void host.send(
       () =>
         trackAction(
           'ui.action.run.merge',
-          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': method },
+          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': input.method },
           (ctx) =>
             mergeRun(
               runId,
-              { requestId: crypto.randomUUID(), method, expectedHeadSha },
+              { requestId: crypto.randomUUID(), ...input },
               host.signal,
               ctx,
             ),
@@ -371,7 +371,9 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
       (detail) =>
         detail.run.state === 'completed'
           ? 'Pull request merged.'
-          : 'Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.',
+          : input.expectedBaseSha
+            ? 'The merge is unconfirmed. Recheck the local target before retrying.'
+            : 'Merge outcome could not be confirmed yet. Use Recheck to verify on GitHub.',
       mergeReasonText,
       );
   }

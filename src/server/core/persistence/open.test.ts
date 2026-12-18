@@ -34,7 +34,7 @@ it('creates an online backup containing committed state while the source remains
   }
 });
 
-it('clones an isolated migrated v45 in-memory database with foreign_keys enabled and optional OTel instrumentation', async () => {
+it('clones an isolated migrated in-memory database with foreign_keys enabled and optional OTel instrumentation', async () => {
   const first = openMigratedTestDb();
   const second = openMigratedTestDb();
   try {
