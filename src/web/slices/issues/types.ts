@@ -32,6 +32,7 @@ export interface ComposerSnapshot {
   open: boolean;
   batch: ReturnType<typeof crypto.randomUUID>;
   receipts: AttachmentUploadResponse[];
+  pendingCreateId: string | null;
 }
 
 /** Nominal wrapper stored in `ownerDrafts.forConnection(id)` for type-safe composer draft recovery. */

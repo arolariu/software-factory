@@ -23,6 +23,16 @@ export function createComposerDrafts(
   const owner = shell.drafts;
   let active = $state.raw<Editor | null>(null);
 
+  // A local create overrides this ID until a publishable field changes. Don't retain a serialized copy of the draft.
+  let pendingCreateId = $derived.by<string | null>(() => {
+    void state.title; void state.body; void state.labels; void state.batch; void state.receipts;
+    return null;
+  });
+
+  function localCreateRequestId() {
+    return pendingCreateId ??= crypto.randomUUID();
+  }
+
   function save() {
     if (!active) return;
     const { store, key } = active;
@@ -32,7 +42,7 @@ export function createComposerDrafts(
     }
     store.put(key, new IssueDraft({
       prompt: state.prompt, title: state.title, body: state.body, labels: [...state.labels],
-      open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts),
+      open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts), pendingCreateId,
     }));
   }
 
@@ -45,6 +55,7 @@ export function createComposerDrafts(
     state.labels = snapshot?.labels ?? [];
     state.receipts = snapshot?.receipts ?? [];
     state.batch = snapshot?.batch ?? crypto.randomUUID();
+    pendingCreateId = snapshot?.pendingCreateId ?? null;
     state.connectionId = state.receipts.length && active ? active.id : '';
     state.recoveries = [];
     state.uploadsPending = 0;
@@ -104,5 +115,5 @@ export function createComposerDrafts(
     clear();
   }
 
-  return { save, switchTo, discard, get editingKey() { return active?.key ?? null; }, clear };
+  return { save, switchTo, discard, get editingKey() { return active?.key ?? null; }, clear, localCreateRequestId };
 }

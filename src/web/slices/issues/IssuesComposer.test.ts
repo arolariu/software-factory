@@ -83,29 +83,51 @@ it('creates a Classic Git issue with a receipt, posts discussion and explicitly 
   }));
 });
 
-it('keeps a Classic Git creation receipt for an uncertain retry and rotates it after an edit', async () => {
+it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receipt across retries and remount until %s', async (change) => {
+  const context = shellContext({ confirm: async () => true });
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local' };
   const receipts: string[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local' }] });
+    if (url === '/api/connections') return Response.json({ items: [local] });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
     if (url.endsWith('/issues')) receipts.push(JSON.parse(String(init?.body)).requestId);
     return new Response(null, { status: 503 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: /New work item/ }).click();
+  instance = mount(IssuesPage, { target, context });
+  await button('New work item').click();
   const title = page.getByLabelText('Title', { exact: true });
   await title.fill('Local note');
-  const create = page.getByRole('button', { name: 'Create work item', exact: true });
+  const create = button('Create work item');
   await create.click();
   await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
   await create.click();
-  await title.fill('Different work');
+  expect(receipts[0]).toBeTypeOf('string');
+  expect(receipts[1]).toBe(receipts[0]);
+
+  await button('Minimize draft').click();
+  await unmount(instance);
+  instance = mount(IssuesPage, { target, context });
+  await button('New work item').click();
+  await expect.element(title).toHaveValue('Local note');
   await create.click();
-  expect(receipts).toHaveLength(3);
-  expect(receipts[0]).toBe(receipts[1]);
-  expect(receipts[2]).not.toBe(receipts[0]);
+  expect(receipts[2]).toBe(receipts[0]);
+
+  if (change === 'discard') await button('Discard draft').click();
+  if (change === 'access loss') {
+    local.access = 'unchecked';
+    await button('Closed').click();
+    await expect.element(button(`Check access to ${local.name}`)).toBeVisible();
+    local.access = 'checked';
+    await button('Open').click();
+  }
+  if (change !== 'edit') await button('New work item').click();
+  await title.fill(change === 'edit' ? 'Different work' : 'Local note');
+  await create.click();
+  expect(receipts).toHaveLength(4);
+  expect(receipts[3]).toBeTypeOf('string');
+  expect(receipts[3]).not.toBe(receipts[0]);
 });
 
 const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -1643,6 +1665,7 @@ it('resets stale receipts and rotates batch when selecting files on a new connec
       signedOut: false,
       lifetime: new AbortController().signal,
       onDiscard: () => {},
+      localCreateRequestId: () => crypto.randomUUID(),
       onIssueCreated: async () => {},
     },
   });
@@ -1733,6 +1756,7 @@ it('blocks createWorkItem when referencedReceipts belong to a different connecti
       signedOut: false,
       lifetime: new AbortController().signal,
       onDiscard: () => {},
+      localCreateRequestId: () => crypto.randomUUID(),
       onIssueCreated: async () => {},
     },
   });

@@ -31,13 +31,14 @@
   let {
     uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey,
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
-    discarding = false, onDiscard, onIssueCreated,
+    discarding = false, onDiscard, localCreateRequestId, onIssueCreated,
   }: {
     uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
     selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
     signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean;
     discarding?: boolean; onDiscard: (trigger: HTMLButtonElement) => void;
+    localCreateRequestId: () => string;
     onIssueCreated: (
       payload: {
         connection: Connection; issue: IssueCreatedDto['issue'];
@@ -50,7 +51,6 @@
 
   const shell = useShell();
   let labelOptions = $state<string[] | null>(null);
-  let pendingCreate: { key: string; id: string } | undefined;
   let labelOptionsError = $state(false);
   let labelOptionsLoading = $state(false);
   let labelPage = $state(1);
@@ -330,14 +330,10 @@
     composer.createBusy = true; composer.createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
     const local = conn.provider === 'local_git';
-    if (local) {
-      const key = JSON.stringify([conn.id, composer.batch, title, composer.body, composer.labels, referencedReceipts.map((r) => r.id)]);
-      if (key !== pendingCreate?.key) pendingCreate = { key, id: crypto.randomUUID() };
-    }
     try {
       await runTracedIssueCreate({
         connectionId: conn.id, title, body: composer.body, labels: composer.labels,
-        ...(local && pendingCreate && { requestId: pendingCreate.id }),
+        ...(local && { requestId: localCreateRequestId() }),
         ...(referencedReceipts.length > 0 && {
           attachmentBatchId: composer.batch,
           attachmentReceiptIds: referencedReceipts.map((r) => r.id),
@@ -354,7 +350,6 @@
         },
         onCreated: async (created, ctx) => {
           if (signedOut || lifetime.aborted) return;
-          pendingCreate = undefined;
           await onIssueCreated(
             { connection: conn, issue: created.issue, description: created.description, requestId, launch },
             ctx,

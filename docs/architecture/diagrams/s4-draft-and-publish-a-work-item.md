@@ -29,7 +29,7 @@ sequenceDiagram
     end
   end
   alt Minimize draft
-    Portal->>Portal: Cancel pending suggestions and keep the draft
+    Portal->>Portal: Cancel suggestions and keep the draft with any pending Classic Git creation ID
   else Discard draft
     opt Draft has text, labels or uploads
       Portal->>Owner: Keep editing or discard this draft?
@@ -52,6 +52,9 @@ indented code to the browser's normal text editing.
 An empty draft closes without a prompt. Cancelling discard leaves the composer
 intact. A confirmed discard clears only the reviewed connection's draft and
 reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
+If Classic Git creation is uncertain, retrying the unchanged draft reuses its request ID
+even after navigation. Editing the publication fields, discarding the draft or losing
+access retires that ID.
 The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
 stores complete issues and comments on the artifact branch. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.

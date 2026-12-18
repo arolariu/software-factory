@@ -434,6 +434,7 @@
   {#if !loader.signedOut && (loader.data?.connections.length ?? 0) > 0}
     <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {createTargets} {selectedCreateConn}
       editingKey={drafts.editingKey} {composerKey} {unsafeToLeave} {runStartBusy} {discarding}
+      localCreateRequestId={drafts.localCreateRequestId}
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
       onDiscard={discardComposer} onIssueCreated={handleIssueCreated} />
