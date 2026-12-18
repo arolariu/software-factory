@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-15T09:18:16.916Z"
+    "lastHeartbeatAt": "2026-12-18T12:55:27.292Z"
   },
-  "snapshotVersion": 1061,
+  "snapshotVersion": 1064,
   "updatedAt": "2026-12-14T12:21:13.335Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
@@ -2177,9 +2177,9 @@
         "aiCredits": 162.87578,
         "premiumRequests": null
       },
-      "observationMarker": 1797326233903,
+      "observationMarker": 1797598462213,
       "createdAt": "2026-12-12T14:46:05.237Z",
-      "updatedAt": "2026-12-15T09:17:15.251Z"
+      "updatedAt": "2026-12-18T12:54:24.125Z"
     },
     {
       "stage": "review",
@@ -2194,9 +2194,9 @@
         "aiCredits": 46.1087895,
         "premiumRequests": null
       },
-      "observationMarker": 1797326236947,
+      "observationMarker": 1797598465664,
       "createdAt": "2026-12-12T15:38:22.866Z",
-      "updatedAt": "2026-12-15T09:17:18.435Z"
+      "updatedAt": "2026-12-18T12:54:26.847Z"
     },
     {
       "stage": "review",
@@ -2211,9 +2211,9 @@
         "aiCredits": 49.090249,
         "premiumRequests": null
       },
-      "observationMarker": 1797326239986,
+      "observationMarker": 1797598468254,
       "createdAt": "2026-12-12T16:28:23.381Z",
-      "updatedAt": "2026-12-15T09:17:21.344Z"
+      "updatedAt": "2026-12-18T12:54:29.912Z"
     }
   ],
   "conflictStage": null,
