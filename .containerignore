@@ -805,6 +805,8 @@ src/shared/slices/insights/**
 !src/shared/slices/insights/schemas.ts
 !src/shared/slices/issues/
 src/shared/slices/issues/**
+!src/shared/slices/issues/brainstorm.test.ts
+!src/shared/slices/issues/brainstorm.ts
 !src/shared/slices/issues/constants.ts
 !src/shared/slices/issues/draft.test.ts
 !src/shared/slices/issues/draft.ts

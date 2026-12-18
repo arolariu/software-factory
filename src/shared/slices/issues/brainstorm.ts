@@ -1,0 +1,90 @@
+import Type, { type Static } from 'typebox';
+import { at, availability, id, names, nullable, reasonCodeSchema, strictObject, urlSchema } from '../../core/schemas.js';
+import { localIssueLink } from '../repo-connectors/local-git.js';
+import {
+  BRAINSTORM_EXPLANATION_LIMIT, BRAINSTORM_PAGE_SIZE, BRAINSTORM_ROUNDS, BRAINSTORM_SLOTS,
+  ISSUE_DRAFT_BODY_MAX_LENGTH, ISSUE_DRAFT_PROMPT_MAX_LENGTH, ISSUE_TITLE_MAX_LENGTH,
+} from './constants.js';
+import { DraftedIssueResponse, DraftIssueRequest } from './schemas.js';
+
+const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const positive = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+const peer = Type.Integer({ minimum: 1, maximum: BRAINSTORM_SLOTS });
+const nonblank = (maxLength: number) => Type.String({ maxLength, pattern: '\\S' });
+const text = nonblank(ISSUE_DRAFT_PROMPT_MAX_LENGTH);
+const explanation = nonblank(BRAINSTORM_EXPLANATION_LIMIT);
+const model = nonblank(128);
+const effort = nonblank(32);
+const choice = strictObject({ model, reasoningEffort: Type.Optional(effort) });
+const { prompt, title, body, labels } = DraftIssueRequest.properties;
+const seed = Type.Union([
+  strictObject({ prompt: text, title, body, labels }),
+  strictObject({ prompt, title: nonblank(ISSUE_TITLE_MAX_LENGTH), body, labels }),
+  strictObject({ prompt, title, body: nonblank(ISSUE_DRAFT_BODY_MAX_LENGTH), labels }),
+]);
+
+export const BrainstormOptions = strictObject({
+  availability, accountId: nullable(id), available: count, total: count,
+  models: Type.Array(strictObject({
+    id: model, name: Type.String(), family: nullable(model),
+    reasoning: Type.Array(effort), defaultReasoning: nullable(effort),
+  })),
+});
+export type BrainstormOptionsDto = Static<typeof BrainstormOptions>;
+
+export const StartBrainstorm = strictObject({
+  requestId: id, accountId: id, seed, agents: Type.Union([Type.Literal(2), Type.Literal(3)]),
+  primary: choice, secondary: Type.Optional(choice),
+});
+export type StartBrainstormDto = Static<typeof StartBrainstorm>;
+
+const expected = { requestId: id, expectedSequence: positive };
+export const BrainstormCommand = Type.Union([
+  strictObject({ ...expected, action: names('post', 'refine'), text }),
+  strictObject({ ...expected, action: names('pause', 'continue', 'archive', 'resume', 'recheck') }),
+  strictObject({ ...expected, action: Type.Literal('approve'), version: positive }),
+]);
+export type BrainstormCommandDto = Static<typeof BrainstormCommand>;
+export const BrainstormAccepted = strictObject({ id, sequence: positive });
+export type BrainstormAcceptedDto = Static<typeof BrainstormAccepted>;
+export const BrainstormNotice = strictObject({
+  ...BrainstormAccepted.properties,
+  state: names('discussing', 'paused', 'ready', 'archived', 'publishing', 'uncertain', 'published'),
+});
+export type BrainstormNoticeDto = Static<typeof BrainstormNotice>;
+export const BrainstormSummary = strictObject({
+  ...BrainstormNotice.properties, title: nonblank(ISSUE_TITLE_MAX_LENGTH), updatedAt: at,
+});
+export type BrainstormSummaryDto = Static<typeof BrainstormSummary>;
+export const BrainstormList = strictObject({
+  items: Type.Array(BrainstormSummary, { maxItems: BRAINSTORM_PAGE_SIZE }), nextCursor: nullable(id),
+});
+export type BrainstormListDto = Static<typeof BrainstormList>;
+
+const candidate = strictObject({ ...DraftedIssueResponse.properties, version: positive, summary: explanation });
+const post = strictObject({
+  sequence: positive, round: count, peer: nullable(peer), version: nullable(positive),
+  kind: names('idea', 'guidance', 'proposal', 'revision', 'agree', 'object'), text, at,
+});
+const vote = strictObject({ peer, verdict: names('agree', 'object'), explanation });
+const member = strictObject({ peer, model, reasoningEffort: nullable(effort), credits: nullable(Type.Number({ minimum: 0 })) });
+const publication = strictObject({
+  key: id, url: Type.Union([urlSchema, localIssueLink]),
+  missingLabels: Type.Array(Type.String()), unverified: Type.Array(names('title', 'body', 'labels')),
+});
+export const BrainstormDetail = strictObject({
+  ...BrainstormSummary.properties,
+  round: count, remaining: Type.Integer({ minimum: 0, maximum: BRAINSTORM_ROUNDS }),
+  guidanceSequence: positive,
+  roster: Type.Array(member, { minItems: 2, maxItems: BRAINSTORM_SLOTS }),
+  current: nullable(candidate), previous: nullable(candidate),
+  votes: Type.Array(vote, { maxItems: BRAINSTORM_SLOTS }),
+  posts: Type.Array(post, { maxItems: BRAINSTORM_PAGE_SIZE }), nextCursor: nullable(positive),
+  problem: nullable(reasonCodeSchema), publication: nullable(publication),
+});
+export type BrainstormDetailDto = Static<typeof BrainstormDetail>;
+export type BrainstormMember = BrainstormDetailDto['roster'][number];
+export type BrainstormCandidate = Static<typeof candidate>;
+export type BrainstormPost = Static<typeof post>;
+export type BrainstormVote = Static<typeof vote>;
+export type BrainstormPublication = Static<typeof publication>;
