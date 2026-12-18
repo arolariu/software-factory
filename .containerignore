@@ -1082,6 +1082,8 @@ src/web/slices/issues/**
 !src/web/slices/issues/AiAssistance.svelte
 !src/web/slices/issues/AiAssistance.test.ts
 !src/web/slices/issues/api.ts
+!src/web/slices/issues/brainstorm-api.ts
+!src/web/slices/issues/Brainstorm.test.ts
 !src/web/slices/issues/ChoicePicker.svelte
 !src/web/slices/issues/constants.ts
 !src/web/slices/issues/IssueEditDialog.svelte
@@ -1100,6 +1102,8 @@ src/web/slices/issues/**
 src/web/slices/issues/components/**
 !src/web/slices/issues/components/AttachmentStrip.svelte
 !src/web/slices/issues/components/AiDraftDiffPanel.svelte
+!src/web/slices/issues/components/BrainstormBoard.svelte
+!src/web/slices/issues/components/BrainstormDialog.svelte
 !src/web/slices/issues/components/CharacterCount.svelte
 !src/web/slices/issues/components/MarkdownField.svelte
 !src/web/slices/issues/components/IssueComposerPanel.svelte
