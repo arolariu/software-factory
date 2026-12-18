@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
@@ -19,6 +20,7 @@ import { createCustomizationAuditSink } from '../settings/module.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
 import { DEFAULT_SKILL_PAGE_LIMIT, MAX_SKILL_PAGE_LIMIT } from './constants.js';
 import {
+  inspectSkillBundle,
   parseSkill,
   renameSkill,
   SkillInvalid,
@@ -141,6 +143,9 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
   const contents = db.prepare<[string, number], ContentRecord>(
     'SELECT path, encoding, content FROM skill_files WHERE skill_id = ? AND version = ? ORDER BY path',
   );
+  const versionHash = db.prepare<[string, number], { content_hash: string }>(
+    'SELECT content_hash FROM skill_versions WHERE skill_id = ? AND version = ?',
+  );
   const insertSkill = db.prepare<[string, string, Origin, number]>(
     'INSERT INTO skills (id, name, origin, created_at) VALUES (?, ?, ?, ?)',
   );
@@ -236,6 +241,34 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
     );
   }
 
+  function inspectVersion(requester: Requester, id: string, version: number): SkillVersionFiles {
+    assertOwner(requester);
+    const expected = versionHash.get(id, version);
+    if (!expected) throw new ApiFailure('NOT_FOUND');
+    const rows = contents.all(id, version);
+    if (rows.some((row) => row.encoding === 'text' && !isUtf8(row.content))) throw new ApiFailure('INTERNAL_ERROR');
+    const files = rows.map(toFile);
+    try {
+      const { header, contentHash } = inspectSkillBundle(files);
+      if (contentHash !== expected.content_hash) throw new ApiFailure('INTERNAL_ERROR');
+      const data = { version, files, body: header.body };
+      return header.ok
+        ? { ...data, frontmatter: header.frontmatter }
+        : { ...data, frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR' };
+    } catch (error) {
+      if (error instanceof SkillInvalid) throw new ApiFailure('INTERNAL_ERROR');
+      throw error;
+    }
+  }
+
+  function readVersion(requester: Requester, id: string, version: number) {
+    const data = inspectVersion(requester, id, version);
+    if (data.frontmatter === null) {
+      throw new ApiFailure('INVALID_SKILL', undefined, [{ field: 'SKILL.md', code: data.frontmatterProblem }]);
+    }
+    return data;
+  }
+
   return {
     list(requester: Requester, query: { archived?: boolean; cursor?: string; limit?: number }): SkillPage {
       assertOwner(requester);
@@ -255,13 +288,8 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
       return detailOf(find(id));
     },
 
-    readVersion(requester: Requester, id: string, version: number): SkillVersionFiles {
-      assertOwner(requester);
-      const files = contents.all(id, version).map(toFile);
-      if (files.length === 0) throw new ApiFailure('NOT_FOUND');
-      const { frontmatter, body } = parseSkill(files);
-      return { version, files, frontmatter, body };
-    },
+    inspectVersion,
+    readVersion,
 
     create(requester: Requester, input: CreateSkill): SkillSaved {
       return runCapabilityOp('skill', 'create', () =>
@@ -325,10 +353,8 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
                 throw new ApiFailure('INVALID_SKILL', undefined, [{ field: 'name', code: 'NAME_INVALID' }]);
               }
               assertNameFree(name);
-              const files = contents.all(source.id, source.version).map((file) =>
-                file.path === 'SKILL.md'
-                  ? { path: file.path, text: renameSkill(file.content.toString('utf8'), name) }
-                  : toFile(file),
+              const files = readVersion(requester, source.id, source.version).files.map((file) =>
+                file.path === 'SKILL.md' && 'text' in file ? { ...file, text: renameSkill(file.text, name) } : file,
               );
               const note = `Duplicated from ${source.name} v${source.version}`;
               return createOwned(requester, parse(files), note, 'SKILL_DUPLICATED');

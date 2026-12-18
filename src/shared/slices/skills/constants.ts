@@ -42,3 +42,6 @@ export const MAX_SKILL_DESCRIPTION_LENGTH = 1_024;
 
 /** Maximum character length permitted for a skill frontmatter `compatibility` field. */
 export const MAX_SKILL_COMPATIBILITY_LENGTH = 500;
+
+/** Only these top-level keys are projected; other safe YAML is retained in the original file. */
+export const SKILL_FRONTMATTER_KEYS = ['name', 'description', 'license', 'compatibility', 'metadata', 'allowed-tools'] as const;

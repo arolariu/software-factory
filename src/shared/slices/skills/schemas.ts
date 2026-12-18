@@ -90,13 +90,13 @@ export const SkillDetail = strictObject({
 });
 export type SkillDetail = Static<typeof SkillDetail>;
 
-/** Full file contents, parsed frontmatter, and Markdown body for one skill version. */
-export const SkillVersionFiles = strictObject({
-  version,
-  files: Type.Array(SkillFile),
-  frontmatter: SkillFrontmatter,
-  body: Type.String(),
-});
+const versionContents = { version, files: Type.Array(SkillFile), body: Type.String() };
+
+/** Only an intact, previously saved version can be inspected without valid frontmatter. */
+export const SkillVersionFiles = Type.Union([
+  strictObject({ ...versionContents, frontmatter: SkillFrontmatter }),
+  strictObject({ ...versionContents, frontmatter: Type.Null(), frontmatterProblem: Type.Literal('SKILL_NEEDS_REPAIR') }),
+]);
 export type SkillVersionFiles = Static<typeof SkillVersionFiles>;
 
 /** Request payload for `POST /api/settings/skills`. */
