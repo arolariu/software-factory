@@ -538,6 +538,29 @@ it('warns above 25 tools and reloads after a conflicting save', async () => {
   expect(region().getByRole('alert').query()).toBeNull();
 });
 
+it('identifies selected repair blockers in the picker without directing owners to edit a built-in', async () => {
+  serve(stores({
+    loadouts: withRole(initial, 'planner', { plugins: [releaseKit.id] }),
+    preview: withPreview('planner', {
+      ...initialPreview.roles.planner,
+      ready: false,
+      plugins: [{ pluginId: releaseKit.id, name: releaseKit.name, version: 2, treeHash: 'd'.repeat(64), hiddenCharacters: 0 }],
+      problems: [
+        { code: 'SKILL_NEEDS_REPAIR', subject: plannerSkill.name },
+        { code: 'PLUGIN_SKILL_NEEDS_REPAIR', subject: releaseKit.name },
+      ],
+    }),
+  }));
+  mountSetup();
+  const builtin = choice('Planner', plannerSkill.name);
+  await expect.element(builtin).toBeChecked();
+  expect(builtin.element().getAttribute('aria-describedby')).not.toBeNull();
+  await expect.element(builtin).toHaveAccessibleDescription(/untick.*update the factory/i);
+  await expect.element(choice('Planner', releaseKit.name)).toHaveAccessibleDescription(/corrected version in Plugins/i);
+  await builtin.click();
+  await expect.element(builtin).not.toBeChecked();
+});
+
 it('previews blocked roles with one sentence per problem', async () => {
   const loadouts = withRole(initial, 'implementer', {
     skills: ['factory-implementer-id', 'repo-conventions-id'], tools: [factoryTool('get_run_context'), sentryTool('get_issue')],
@@ -685,7 +708,7 @@ it('writes each problem of the preview as a sentence', async () => {
   expect(texts(reviewer, '.problems li')).toEqual([
     'Skill release-notes is archived.',
     'Skill gone-id no longer exists.',
-    'Skill guide needs repair. Save a corrected version in Skills.',
+    'Skill guide needs repair. Untick it, correct it in Skills or update the factory for a built-in.',
     'Plugin team-kit contains invalid skill YAML. Save a corrected version in Plugins.',
     'Tool sentry.resolve_issue is no longer offered.',
     'Server legacy is archived.',
