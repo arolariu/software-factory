@@ -1,0 +1,295 @@
+import { randomUUID } from 'node:crypto';
+import type SQLite from 'better-sqlite3';
+import type {
+  BrainstormAcceptedDto, BrainstormCandidate, BrainstormCommandDto, BrainstormDetailDto,
+  BrainstormListDto, BrainstormMember, BrainstormNoticeDto, BrainstormPost, BrainstormSummaryDto,
+  BrainstormVote, StartBrainstormDto,
+} from '../../../../shared/slices/issues/brainstorm.js';
+import {
+  BRAINSTORM_PAGE_SIZE, ISSUE_DRAFT_PROMPT_MAX_LENGTH, ISSUE_TITLE_MAX_LENGTH,
+} from '../../../../shared/slices/issues/constants.js';
+import type { DraftedIssueDto, DraftIssueDto } from '../../../../shared/slices/issues/schemas.js';
+import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
+import { redactSecrets } from '../../../core/security/activity-redact.js';
+import { issueUpdateFingerprint } from '../updates-store.js';
+import { createPublicationStore } from './publication-store.js';
+
+export interface BoardBinding {
+  ownerId: string;
+  connectionId: string;
+  generation: number;
+  provider: 'github' | 'local_git';
+  repositoryId: string;
+}
+export interface RoundKey { id: string; round: number; guidanceSequence: number }
+type BoardChange =
+  | { kind: 'pause'; problem: ProblemCode }
+  | { kind: 'proposal'; peer: number; text: string; credits?: number | null }
+  | { kind: 'candidate'; peer: number; draft: DraftedIssueDto; summary: string; credits?: number | null }
+  | ({ kind: 'vote'; version: number; credits?: number | null } & BrainstormVote);
+type BoardRow = BrainstormNoticeDto & {
+  accountId: string; title: string; seed: string | null; roster: string;
+  round: number; remaining: number; version: number; guidanceSequence: number;
+  updatedAt: number; problem: ProblemCode | null;
+};
+const scope = `owner_id=@ownerId AND connection_id=@connectionId AND generation=@generation
+  AND provider=@provider AND repository_id=@repositoryId`;
+const columns = `id,title,sequence,state,updated_at AS updatedAt`;
+const iso = (ms: number) => new Date(ms).toISOString();
+const summary = (row: Omit<BrainstormSummaryDto, 'updatedAt'> & { updatedAt: number }): BrainstormSummaryDto => ({
+  id: row.id, title: row.title, sequence: row.sequence, state: row.state, updatedAt: iso(row.updatedAt),
+});
+const changed = (): never => { throw new ApiFailure('BRAINSTORM_CHANGED'); };
+
+export function rosterFor(input: StartBrainstormDto): BrainstormMember[] {
+  return Array.from({ length: input.agents }, (_, index) => {
+    const choice = index === 1 && input.secondary ? input.secondary : input.primary;
+    return { peer: index + 1, model: choice.model, reasoningEffort: choice.reasoningEffort ?? null, credits: null };
+  });
+}
+
+export function createBrainstormStore(db: SQLite.Database, now: () => number = Date.now) {
+  const byId = db.prepare<[string], BoardRow>(`SELECT ${columns},account_id AS accountId,seed,roster,round,remaining,
+    version,guidance_sequence AS guidanceSequence,problem FROM issue_brainstorms WHERE id=?`);
+  const scoped = db.prepare<[BoardBinding & { id: string }], { id: string }>(
+    `SELECT id FROM issue_brainstorms WHERE id=@id AND ${scope}`);
+  function requireBoard(binding: BoardBinding, id: string): BoardRow {
+    if (!scoped.get({ ...binding, id })) throw new ApiFailure('NOT_FOUND');
+    return byId.get(id)!;
+  }
+  const listeners = new Map<string, Set<(notice: BrainstormNoticeDto) => void>>();
+  function notify(id: string) {
+    const { sequence, state } = byId.get(id)!;
+    for (const listener of listeners.get(id) ?? []) listener({ id, sequence, state });
+  }
+  const publication = createPublicationStore(db, now, notify);
+  const insertPost = db.prepare(`INSERT INTO issue_brainstorm_posts
+    (board_id,sequence,round,peer,version,kind,text,posted_at) VALUES (?,?,?,?,?,?,?,?)`);
+  const post = (row: BoardRow, kind: BrainstormPost['kind'], text: string, peer: number | null = null) =>
+    insertPost.run(row.id, row.sequence, row.round, peer, row.version || null, kind, text, now());
+  const ballots = db.prepare<[string, number, number], BrainstormVote>(`SELECT peer,verdict,explanation
+    FROM issue_brainstorm_votes WHERE board_id=? AND version=? AND guidance_sequence=? ORDER BY peer`);
+  const votes = (row: BoardRow) => ballots.all(row.id, row.version, row.guidanceSequence);
+  const unanimous = (row: BoardRow) => {
+    const current = votes(row);
+    return current.length === JSON.parse(row.roster).length && current.every(v => v.verdict === 'agree');
+  };
+  const update = db.prepare(`UPDATE issue_brainstorms SET state=@state,sequence=@sequence,
+    guidance_sequence=@guidanceSequence,round=@round,remaining=@remaining,version=@version,roster=@roster,
+    title=@title,problem=@problem,updated_at=@updatedAt WHERE id=@id`);
+  function save(row: BoardRow) {
+    update.run({ ...row, updatedAt: now() });
+    return { id: row.id, sequence: row.sequence };
+  }
+  const lookup = db.prepare<[string, string], BrainstormAcceptedDto & { fingerprint: string }>(
+    'SELECT board_id AS id,sequence,fingerprint FROM issue_brainstorm_requests WHERE owner_id=? AND request_id=?');
+  type Request = StartBrainstormDto | BrainstormCommandDto;
+  function replay(binding: BoardBinding, id: string | null, input: Request): BrainstormAcceptedDto | undefined {
+    const existing = lookup.get(binding.ownerId, input.requestId);
+    if (!existing) return;
+    if (existing.fingerprint !== issueUpdateFingerprint({ binding, id, input })) throw new ApiFailure('REQUEST_ID_REUSED');
+    return { id: existing.id, sequence: existing.sequence };
+  }
+  function execute(binding: BoardBinding, id: string | null, input: Request, work: () => BrainstormAcceptedDto) {
+    const existing = replay(binding, id, input);
+    if (existing) return existing;
+    const accepted = db.transaction(() => {
+      const result = work();
+      db.prepare('INSERT INTO issue_brainstorm_requests VALUES (?,?,?,?,?)').run(
+        binding.ownerId, input.requestId, issueUpdateFingerprint({ binding, id, input }), result.id, result.sequence,
+      );
+      return result;
+    }).immediate();
+    notify(accepted.id);
+    return accepted;
+  }
+  function start(binding: BoardBinding, input: StartBrainstormDto) {
+    return execute(binding, null, input, () => {
+      const id = randomUUID();
+      const seed = JSON.stringify(input.seed);
+      const idea = input.seed.prompt?.trim() || input.seed.title?.trim() || input.seed.body?.trim();
+      if (!idea || redactSecrets(seed) !== seed) throw new ApiFailure('DRAFT_INVALID_INPUT');
+      db.prepare(`INSERT INTO issue_brainstorms
+        (id,owner_id,connection_id,generation,provider,repository_id,account_id,title,seed,roster,state,sequence,guidance_sequence,updated_at)
+        VALUES (@id,@ownerId,@connectionId,@generation,@provider,@repositoryId,@accountId,@title,@seed,@roster,'discussing',1,1,@updatedAt)`)
+        .run({ ...binding, id, accountId: input.accountId, title: idea.slice(0, ISSUE_TITLE_MAX_LENGTH),
+          seed, roster: JSON.stringify(rosterFor(input)), updatedAt: now() });
+      post(byId.get(id)!, 'idea', idea.slice(0, ISSUE_DRAFT_PROMPT_MAX_LENGTH));
+      return { id, sequence: 1 };
+    });
+  }
+  function command(binding: BoardBinding, id: string, input: BrainstormCommandDto) {
+    return execute(binding, id, input, () => {
+      const row = requireBoard(binding, id);
+      // A live contribution may have arrived while the owner was typing.
+      if (input.expectedSequence !== row.sequence && !(input.action === 'post' &&
+        input.expectedSequence >= row.guidanceSequence && input.expectedSequence < row.sequence &&
+        row.state === 'discussing')) changed();
+      const state = row.state;
+      row.sequence++;
+      row.problem = null;
+      switch (input.action) {
+        case 'post':
+        case 'refine':
+          if (input.action === 'refine' ? state !== 'ready' : state !== 'discussing' && state !== 'paused') changed();
+          if (!input.text.trim() || redactSecrets(input.text) !== input.text) throw new ApiFailure('DRAFT_INVALID_INPUT');
+          row.guidanceSequence = row.sequence;
+          post(row, 'guidance', input.text.trim());
+          if (input.action === 'refine') { row.remaining = 1; row.state = 'discussing'; }
+          break;
+        case 'pause':
+          if (state !== 'discussing') changed();
+          row.state = 'paused';
+          break;
+        case 'continue':
+          if (state !== 'paused') changed();
+          row.state = 'discussing';
+          row.remaining = 1;
+          break;
+        case 'archive':
+          if (!['paused', 'discussing', 'ready'].includes(state)) changed();
+          row.state = 'archived';
+          break;
+        case 'resume':
+          if (state !== 'archived') changed();
+          row.state = 'paused';
+          break;
+        case 'approve':
+          if (state !== 'ready' || row.version !== input.version || !unanimous(row)) {
+            throw new ApiFailure('BRAINSTORM_NO_CONSENSUS');
+          }
+          publication.reserve(id, row.version);
+          row.state = 'publishing';
+          break;
+        case 'recheck':
+          if (state !== 'uncertain') changed();
+          row.state = 'publishing';
+          break;
+      }
+      return save(row);
+    });
+  }
+  function beginRound(binding: BoardBinding, id: string): RoundKey | null {
+    const row = requireBoard(binding, id);
+    if (row.state !== 'discussing') return null;
+    row.sequence++;
+    if (!row.remaining) row.state = 'paused';
+    else { row.remaining--; row.round++; }
+    save(row);
+    notify(id);
+    return row.state === 'paused' ? null : { id, round: row.round, guidanceSequence: row.guidanceSequence };
+  }
+  const recordChange = db.transaction((key: RoundKey, change: BoardChange) => {
+    const row = byId.get(key.id);
+    if (!row || row.state !== 'discussing' || row.round !== key.round ||
+      row.guidanceSequence !== key.guidanceSequence) return false;
+    row.sequence++;
+    if (change.kind === 'pause') {
+      row.problem = change.problem;
+      row.state = 'paused';
+    } else {
+      const roster: BrainstormMember[] = JSON.parse(row.roster);
+      const member = roster[change.peer - 1];
+      if (!member) return false;
+      if (change.credits != null) {
+        member.credits = (member.credits ?? 0) + change.credits;
+        row.roster = JSON.stringify(roster);
+      }
+      switch (change.kind) {
+        case 'proposal':
+          post(row, 'proposal', change.text, change.peer);
+          break;
+        case 'candidate': {
+          row.version++;
+          row.title = change.draft.title;
+          const candidate = { ...change.draft, version: row.version, summary: change.summary };
+          db.prepare('INSERT INTO issue_brainstorm_versions VALUES (?,?,?,?,?,?)').run(
+            row.id, row.version, row.round, row.guidanceSequence, JSON.stringify(candidate), issueUpdateFingerprint(change.draft),
+          );
+          post(row, 'revision', change.summary, change.peer);
+          break;
+        }
+        case 'vote': {
+          if (change.version !== row.version || !row.version) return false;
+          const inserted = db.prepare(`INSERT INTO issue_brainstorm_votes
+            SELECT board_id,version,guidance_sequence,?,?,? FROM issue_brainstorm_versions
+            WHERE board_id=? AND version=? AND guidance_sequence=? AND round=? ON CONFLICT DO NOTHING`)
+            .run(change.peer, change.verdict, change.explanation, row.id, row.version, row.guidanceSequence, row.round);
+          if (!inserted.changes) return false;
+          post(row, change.verdict, change.explanation, change.peer);
+          if (unanimous(row)) row.state = 'ready';
+          else if (!row.remaining && votes(row).length === roster.length) row.state = 'paused';
+          break;
+        }
+      }
+    }
+    save(row);
+    return true;
+  });
+  const versions = db.prepare<[string], { candidate: string }>(
+    'SELECT candidate FROM issue_brainstorm_versions WHERE board_id=? ORDER BY version DESC LIMIT 2');
+  const page = db.prepare<[string, number, number], Omit<BrainstormPost, 'at'> & { postedAt: number }>(
+    'SELECT sequence,round,peer,version,kind,text,posted_at AS postedAt FROM issue_brainstorm_posts WHERE board_id=? AND sequence>? ORDER BY sequence LIMIT ?');
+  function read(binding: BoardBinding, id: string, afterSeq = 0): BrainstormDetailDto {
+    const row = requireBoard(binding, id);
+    const [current, previous] = versions.all(id).map<BrainstormCandidate>(v => JSON.parse(v.candidate));
+    const posts = page.all(id, afterSeq, BRAINSTORM_PAGE_SIZE + 1);
+    const result = db.prepare<[string], { result: string }>(
+      "SELECT result FROM issue_brainstorm_publications WHERE board_id=? AND state='confirmed'").get(id);
+    return {
+      ...summary(row), roster: JSON.parse(row.roster), guidanceSequence: row.guidanceSequence,
+      round: row.round, remaining: row.remaining, problem: row.problem, current: current ?? null,
+      previous: previous ?? null, votes: votes(row), publication: result ? JSON.parse(result.result) : null,
+      nextCursor: posts.length > BRAINSTORM_PAGE_SIZE ? posts[BRAINSTORM_PAGE_SIZE - 1]!.sequence : null,
+      posts: posts.slice(0, BRAINSTORM_PAGE_SIZE).map(({ postedAt, ...p }) => ({ ...p, at: iso(postedAt) })),
+    };
+  }
+  return {
+    publication, start, command, replay, read, beginRound,
+    seed(binding: BoardBinding, id: string): { accountId: string; input: DraftIssueDto } {
+      const row = requireBoard(binding, id);
+      if (!row.seed) throw new ApiFailure('BRAINSTORM_CHANGED');
+      return { accountId: row.accountId, input: JSON.parse(row.seed) };
+    },
+    list(binding: BoardBinding, cursor?: string): BrainstormListDto {
+      const before = cursor ? requireBoard(binding, cursor).updatedAt : null;
+      const rows = db.prepare<[Record<string, string | number | null>], BoardRow>(
+        `SELECT ${columns} FROM issue_brainstorms WHERE ${scope}
+          AND (@before IS NULL OR updated_at<@before OR (updated_at=@before AND id>@cursor))
+          ORDER BY updated_at DESC,id LIMIT @limit`).all({ ...binding, before, cursor: cursor ?? null, limit: BRAINSTORM_PAGE_SIZE + 1 });
+      const items = rows.slice(0, BRAINSTORM_PAGE_SIZE).map(summary);
+      return { items, nextCursor: rows.length > items.length ? items.at(-1)!.id : null };
+    },
+    record(key: RoundKey, change: BoardChange) {
+      const recorded = recordChange.immediate(key, change);
+      if (recorded) notify(key.id);
+      return recorded;
+    },
+    subscribe(id: string, listener: (notice: BrainstormNoticeDto) => void) {
+      const set = listeners.get(id) ?? new Set();
+      set.add(listener);
+      listeners.set(id, set);
+      return () => {
+        set.delete(listener);
+        if (!set.size) listeners.delete(id);
+      };
+    },
+    recoverInterrupted: db.transaction(() => {
+      db.prepare(`UPDATE issue_brainstorms SET state='paused',problem='DRAFT_CANCELLED',
+        sequence=sequence+1,updated_at=? WHERE state='discussing'`).run(now());
+      publication.recover();
+    }).immediate,
+    prunePublished: db.transaction((before: number) => {
+      const rows = db.prepare<[number], { id: string }>(`SELECT id FROM issue_brainstorms
+        WHERE state='published' AND seed IS NOT NULL AND updated_at<? LIMIT 50`).all(before);
+      for (const { id } of rows) {
+        for (const table of ['votes', 'versions', 'posts']) {
+          db.prepare(`DELETE FROM issue_brainstorm_${table} WHERE board_id=?`).run(id);
+        }
+        db.prepare("UPDATE issue_brainstorms SET seed=NULL,title='Published work item' WHERE id=?").run(id);
+      }
+      return rows.length;
+    }).immediate,
+  };
+}
+export type BrainstormStore = ReturnType<typeof createBrainstormStore>;

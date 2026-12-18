@@ -121,6 +121,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261217100100-repo-connectors-profiles-bindings.sql
 !src/server/core/persistence/migrations/20261217100200-identity-linked-authorization.sql
 !src/server/core/persistence/migrations/20261217210100-runs-local-history.sql
+!src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -282,6 +283,11 @@ src/server/slices/issues/**
 !src/server/slices/issues/routes.ts
 !src/server/slices/issues/types.ts
 !src/server/slices/issues/updates-store.ts
+!src/server/slices/issues/brainstorming/
+src/server/slices/issues/brainstorming/**
+!src/server/slices/issues/brainstorming/publication-store.ts
+!src/server/slices/issues/brainstorming/store.test.ts
+!src/server/slices/issues/brainstorming/store.ts
 !src/server/slices/issues/drafting/
 src/server/slices/issues/drafting/**
 !src/server/slices/issues/drafting/coordinator.ts

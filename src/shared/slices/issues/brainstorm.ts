@@ -1,5 +1,5 @@
 import Type, { type Static } from 'typebox';
-import { at, availability, id, names, nullable, reasonCodeSchema, strictObject, urlSchema } from '../../core/schemas.js';
+import { at, availability, id, nullable, reasonCodeSchema, strictObject, urlSchema } from '../../core/schemas.js';
 import { localIssueLink } from '../repo-connectors/local-git.js';
 import {
   BRAINSTORM_EXPLANATION_LIMIT, BRAINSTORM_PAGE_SIZE, BRAINSTORM_ROUNDS, BRAINSTORM_SLOTS,
@@ -40,8 +40,8 @@ export type StartBrainstormDto = Static<typeof StartBrainstorm>;
 
 const expected = { requestId: id, expectedSequence: positive };
 export const BrainstormCommand = Type.Union([
-  strictObject({ ...expected, action: names('post', 'refine'), text }),
-  strictObject({ ...expected, action: names('pause', 'continue', 'archive', 'resume', 'recheck') }),
+  strictObject({ ...expected, action: Type.Enum(['post', 'refine']), text }),
+  strictObject({ ...expected, action: Type.Enum(['pause', 'continue', 'archive', 'resume', 'recheck']) }),
   strictObject({ ...expected, action: Type.Literal('approve'), version: positive }),
 ]);
 export type BrainstormCommandDto = Static<typeof BrainstormCommand>;
@@ -49,7 +49,7 @@ export const BrainstormAccepted = strictObject({ id, sequence: positive });
 export type BrainstormAcceptedDto = Static<typeof BrainstormAccepted>;
 export const BrainstormNotice = strictObject({
   ...BrainstormAccepted.properties,
-  state: names('discussing', 'paused', 'ready', 'archived', 'publishing', 'uncertain', 'published'),
+  state: Type.Enum(['discussing', 'paused', 'ready', 'archived', 'publishing', 'uncertain', 'published']),
 });
 export type BrainstormNoticeDto = Static<typeof BrainstormNotice>;
 export const BrainstormSummary = strictObject({
@@ -64,13 +64,13 @@ export type BrainstormListDto = Static<typeof BrainstormList>;
 const candidate = strictObject({ ...DraftedIssueResponse.properties, version: positive, summary: explanation });
 const post = strictObject({
   sequence: positive, round: count, peer: nullable(peer), version: nullable(positive),
-  kind: names('idea', 'guidance', 'proposal', 'revision', 'agree', 'object'), text, at,
+  kind: Type.Enum(['idea', 'guidance', 'proposal', 'revision', 'agree', 'object']), text, at,
 });
-const vote = strictObject({ peer, verdict: names('agree', 'object'), explanation });
+const vote = strictObject({ peer, verdict: Type.Enum(['agree', 'object']), explanation });
 const member = strictObject({ peer, model, reasoningEffort: nullable(effort), credits: nullable(Type.Number({ minimum: 0 })) });
 const publication = strictObject({
   key: id, url: Type.Union([urlSchema, localIssueLink]),
-  missingLabels: Type.Array(Type.String()), unverified: Type.Array(names('title', 'body', 'labels')),
+  missingLabels: Type.Array(Type.String()), unverified: Type.Array(Type.Enum(['title', 'body', 'labels'])),
 });
 export const BrainstormDetail = strictObject({
   ...BrainstormSummary.properties,
