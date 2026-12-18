@@ -147,6 +147,32 @@ describe('runBranchName', () => {
 });
 
 describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
+  it('stops before checkout when local refs change during refresh or the workspace was replaced', async () => {
+    const { initialSha, port, seedDir, workspacesRoot } = createRepoFixture();
+    const runId = 'local_12345678';
+    const branchName = runBranchName(1, runId);
+    const working = join(workspacesRoot, runId);
+    const changed = 'f'.repeat(40);
+    const auth = {
+      head: async () => initialSha,
+      refresh: async (_dir: string, ref: string) => ref === 'main' ? initialSha : changed,
+      cloneInto: async () => { throw new Error('Unexpected clone'); },
+      publishBranch: async () => { throw new Error('Unexpected publish'); },
+    };
+    const input = { runId, branchName, expectedHeadSha: initialSha, defaultBranch: 'main', auth, remoteUrl: null };
+    await expect(port.ensureWorkspace({ ...input, auth: { username: 'owner', token: 'unused' } }))
+      .rejects.toThrow('Missing remote URL');
+    mkdirSync(working);
+    writeFileSync(join(working, '.git'), 'not a private checkout');
+    await expect(port.ensureWorkspace(input)).rejects.toThrow('WORKSPACE_ESCAPE');
+    rmSync(join(working, '.git'));
+    cpSync(seedDir, working, { recursive: true });
+    await expect(port.ensureWorkspace(input)).rejects.toThrow('Run branch changed');
+    await expect(port.ensureWorkspace({ ...input, auth: { ...auth, refresh: async () => changed } }))
+      .rejects.toThrow('Target branch changed');
+    expect((await runGit(['rev-parse', 'HEAD'], { cwd: working })).stdout.trim()).toBe(initialSha);
+  });
+
   it('clones defaultBranch, creates run branch, disables hooks & submodules, and refuses unsafe runId or non-HTTPS remote in strict mode', async () => {
     const fixture = createRepoFixture();
     const runId = 'run_1234567890abcdef';

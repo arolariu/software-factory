@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  LocalCheckpoint, LocalComment, LocalIssue, LocalPull, type LocalEntry, type LocalRunArchive,
+  LocalBranch, LocalCheckpoint, LocalComment, LocalIssue, LocalPull, type LocalEntry, type LocalRunArchive,
 } from '../../../../shared/slices/artifacts/local-records.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/constants.js';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -61,14 +61,22 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
     if (snapshot.runId !== runId || snapshot.repositoryId !== binding.repositoryId ||
       snapshot.targetRef !== binding.targetBranch || snapshot.history.length !==
         [...paths.keys()].filter((key) => key.startsWith(prefix)).length) throw new ApiFailure('LOCAL_GIT_DRIFT');
-    const issue = await readRecord(binding, head, `work-items/${snapshot.issueKey}.json`, LocalIssue);
+    const issuePath = `work-items/${snapshot.issueKey}.json`;
+    const pullPath = snapshot.status.pull && `pull-requests/${snapshot.status.pull.number}.json`;
+    if (!paths.has(issuePath) || (pullPath && !paths.has(pullPath))) throw new ApiFailure('LOCAL_GIT_DRIFT');
+    const issue = await readRecord(binding, head, issuePath, LocalIssue);
     if (issue.key !== snapshot.issueKey || snapshot.issueRevision > issue.revision) throw new ApiFailure('LOCAL_GIT_DRIFT');
-    const pull = snapshot.status.pull &&
-      await readRecord(binding, head, `pull-requests/${snapshot.status.pull.number}.json`, LocalPull);
+    const pull = pullPath ? await readRecord(binding, head, pullPath, LocalPull) : null;
     if (pull && (pull.runId !== runId || pull.key !== String(snapshot.status.pull?.number) ||
       pull.issueKey !== issue.key || pull.headRef !== snapshot.runRef || pull.baseRef !== snapshot.targetRef)) {
       throw new ApiFailure('LOCAL_GIT_DRIFT');
     }
+    const branchPath = `local/branches/${runId}.json`;
+    if (paths.has(branchPath)) {
+      const branch = await readRecord(binding, head, branchPath, LocalBranch);
+      if (branch.ref !== snapshot.runRef || branch.epoch > snapshot.ownership.epoch ||
+        (pull && branch.head !== pull.headSha)) throw new ApiFailure('LOCAL_GIT_DRIFT');
+    } else if (pull) throw new ApiFailure('LOCAL_GIT_DRIFT');
     const history: LocalEntry[] = [];
     for (const ref of snapshot.history) {
       const blob = paths.get(ref.path);
@@ -81,8 +89,17 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
 
   return {
     write,
-    async readAll(head: string) {
+    async readAll(head: string, root?: string) {
       const paths = await trackerPaths(binding, head);
+      if (root) {
+        const first = root === head ? paths : await trackerPaths(binding, root);
+        if (first.size !== 2 || !first.has('local/counters.json') ||
+          first.get('manifest.json') !== paths.get('manifest.json')) throw new ApiFailure('LOCAL_GIT_DRIFT');
+        if (root !== head) {
+          const initial = await tracker.readTracker(root);
+          if (initial.counters.nextIssue !== 1 || initial.counters.nextPull !== 1) throw new ApiFailure('LOCAL_GIT_DRIFT');
+        }
+      }
       const { counters } = await tracker.readTracker(head);
       const issues = new Map<string, number>();
       const pulls = new Set<string>();
@@ -92,6 +109,9 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
       for (const path of paths.keys()) {
         if (path.startsWith('runs/')) archives.push(await read(head, path.slice(5, -5), paths));
         if (path.startsWith('history/') && !paths.has(`runs/${path.split('/')[1]}.json`)) {
+          throw new ApiFailure('LOCAL_GIT_DRIFT');
+        }
+        if (path.startsWith('local/branches/') && !paths.has(`runs/${path.slice('local/branches/'.length)}`)) {
           throw new ApiFailure('LOCAL_GIT_DRIFT');
         }
         if (path.startsWith('work-items/')) {

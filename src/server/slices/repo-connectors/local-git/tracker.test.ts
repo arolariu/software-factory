@@ -1,9 +1,11 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { localFixture } from './fixtures.js';
-import { commitRefs } from './refs.js';
-import { createTracker, initialRecords } from './tracker.js';
+import { LocalCounters } from '../../../../shared/slices/artifacts/local-records.js';
+import { connectedFixture, localFixture } from './fixtures.js';
+import { assertUnoccupied, branchRef, commitRefs, isAncestor } from './refs.js';
+import { createLocalGitStore } from './store.js';
+import { createTracker, initialRecords, jsonEntry, readRecord, trackerPaths } from './tracker.js';
 
 it('creates an orphan, reconciles a lost response and never changes the checkout', async () => {
   const { db, git, root, repo, initial } = await localFixture();
@@ -43,3 +45,98 @@ it('refuses occupied, symbolic and stale refs and does not partially apply a bat
   expect(git('rev-parse', 'other')).toBe(initial);
   expect(git('rev-parse', 'HEAD')).toBe(initial);
 }, 30_000);
+
+it('reconciles a prepared branch publication only when every written ref agrees with the receipt', async () => {
+  const { db, git, binding, connector, owner, initial, connectionId } = await connectedFixture();
+  const tracker = connector.tracker(binding);
+  const store = createLocalGitStore(db);
+  const next = git('commit-tree', 'HEAD^{tree}', '-p', initial, '-m', 'Run change');
+  const mutation = () => tracker.write('push', ['work', next], async () => ({
+    value: next, entries: [jsonEntry('local/branches/run.json', { head: next })],
+    refs: [{ ref: 'work', expected: null, next }, { ref: 'main', expected: initial }],
+  }));
+  db.exec(`CREATE TRIGGER interrupted AFTER INSERT ON local_git_operations
+    BEGIN UPDATE local_git_bindings SET head='${initial}'; END`);
+  await expect(mutation()).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
+  db.exec('DROP TRIGGER interrupted');
+  db.prepare('UPDATE local_git_bindings SET head=?').run(binding.head);
+  expect(() => connector.disconnect(connectionId, owner)).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+  await expect(tracker.publish(binding.head, 'other', [])).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
+  git('branch', 'work', initial);
+  await expect(tracker.reconcile()).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  git('branch', '-D', 'work');
+  await tracker.reconcile();
+  expect(store.operation(owner.id, 'push')?.state).toBe('failed');
+  expect(git('rev-parse', binding.artifactBranch)).toBe(binding.head);
+  const result = await mutation();
+  expect(result.value).toBe(next);
+  db.prepare("UPDATE local_git_operations SET state='prepared' WHERE request_id='push'").run();
+  db.prepare('UPDATE local_git_bindings SET head=?').run(binding.head);
+  git('branch', '-f', 'work', initial);
+  await expect(mutation()).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  const external = git('commit-tree', `${result.head}^{tree}`, '-p', result.head, '-m', 'Unknown write');
+  git('branch', '-f', binding.artifactBranch, external);
+  await expect(tracker.reconcile()).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await expect(mutation()).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  git('branch', '-f', binding.artifactBranch, result.head);
+  git('branch', '-f', 'work', git('commit-tree', 'HEAD^{tree}', '-p', next, '-m', 'Fast forward'));
+  await tracker.reconcile();
+  expect(await tracker.currentHead()).toBe(result.head);
+  expect(store.operation(owner.id, 'push')?.state).toBe('confirmed');
+}, 90_000);
+
+it('refuses destructive record rewrites and malformed trees, and deduplicates identical bytes', async () => {
+  const { git, binding, connector, db, initial } = await connectedFixture();
+  const tracker = connector.tracker(binding);
+  const record = jsonEntry('history/one/plans/1.json', { plan: 'First' });
+  const tip = await tracker.publish(binding.head, 'first', [record]);
+  expect(await tracker.publish(tip, 'same', [record])).toBe(tip);
+  await expect(tracker.publish(tip, 'replace', [jsonEntry(record.path, { plan: 'Replacement' })]))
+    .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await expect(tracker.publish(tip, 'duplicate', [record, record])).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(tracker.publish(tip, 'oversized', [{ ...record, bytes: Buffer.alloc(524_289) }]))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(git('rev-parse', binding.artifactBranch)).toBe(tip);
+  await expect(createTracker(db, { ...binding, repositoryId: 'different' }).readTracker(tip))
+    .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await expect(createTracker(db, { ...binding, generation: 2 }).currentHead()).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
+  expect(() => initialRecords('not-an-id', 'fixture', 'bad')).toThrow('INVALID_REQUEST');
+  await expect(trackerPaths(binding, 'main')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(readRecord(binding, 'HEAD', 'manifest.json', LocalCounters)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(readRecord(binding, initial, 'manifest.json', LocalCounters)).rejects.toMatchObject({ code: 'LOCAL_GIT_UNAVAILABLE' });
+  await expect(trackerPaths(binding, initial)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  git('update-index', '--chmod=+x', 'README.md');
+  git('commit', '-qm', 'Executable mode');
+  await expect(trackerPaths(binding, git('rev-parse', 'HEAD'))).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  const malformed = await tracker.publish(tip, 'broken-json', [{ path: 'local/counters.json', bytes: Buffer.from('{') }]);
+  await expect(tracker.readTracker(malformed)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+}, 75_000);
+
+it('keeps Git locks intact and refuses invalid, non-fast-forward and ambiguous worktree updates', async () => {
+  const { git, repo, initial } = await localFixture();
+  for (const invalid of ['bad name', 'a..b', 'a@{0}', '-flag', 'trailing.', 'a/.b', 'a.lock', '']) {
+    expect(() => branchRef(invalid)).toThrow('INVALID_REQUEST');
+  }
+  await expect(isAncestor(repo, 'HEAD', initial)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(isAncestor(repo, initial, 'a'.repeat(40))).rejects.toMatchObject({ code: 'LOCAL_GIT_UNAVAILABLE' });
+  for (const change of [{ expected: 'HEAD' }, { expected: initial, next: 'HEAD' }]) {
+    await expect(commitRefs(repo, [{ ref: 'work', ...change }])).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  const next = git('commit-tree', 'HEAD^{tree}', '-p', initial, '-m', 'change');
+  git('branch', 'work', next);
+  await expect(commitRefs(repo, [{ ref: 'work', expected: next, next: initial }]))
+    .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  const indexLock = join(repo.gitDir, 'index.lock');
+  writeFileSync(indexLock, 'owned by another process');
+  await expect(commitRefs(repo, [{ ref: 'create', expected: null, next }])).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(readFileSync(indexLock, 'utf8')).toBe('owned by another process');
+  unlinkSync(indexLock);
+  const linked = join(repo.gitDir, 'worktrees');
+  writeFileSync(linked, 'unknown');
+  await expect(assertUnoccupied(repo, ['create'])).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
+  unlinkSync(linked);
+  mkdirSync(linked);
+  writeFileSync(join(linked, 'partial'), 'not a worktree');
+  await expect(assertUnoccupied(repo, ['create'])).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
+  expect(git('rev-parse', 'work')).toBe(next);
+}, 45_000);

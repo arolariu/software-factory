@@ -62,9 +62,18 @@ export function createLocalSource(binding: LocalBinding) {
     return { files, complete: true };
   }
   async function current(pull: PullInfo) {
-    if (pull.headRepoId !== binding.repositoryId || pull.baseRef !== binding.targetBranch ||
-      await branchHead(binding, pull.headRef) !== pull.headSha ||
-      await branchHead(binding, pull.baseRef) !== pull.baseSha) throw new ApiFailure('SNAPSHOT_CHANGED');
+    if (pull.headRepoId !== binding.repositoryId || pull.baseRef !== binding.targetBranch || !pull.baseSha) {
+      throw new ApiFailure('SNAPSHOT_CHANGED');
+    }
+    const target = await branchHead(binding, pull.baseRef);
+    if (pull.merged) {
+      if (target && pull.mergeCommitSha && await isAncestor(binding, pull.headSha, pull.mergeCommitSha) &&
+        await isAncestor(binding, pull.mergeCommitSha, target)) return;
+      throw new ApiFailure('SNAPSHOT_CHANGED');
+    }
+    if (target !== pull.baseSha || await branchHead(binding, pull.headRef) !== pull.headSha) {
+      throw new ApiFailure('SNAPSHOT_CHANGED');
+    }
   }
   async function previewPullFile(pull: PullInfo, fileId: string): Promise<RunPullFileDto> {
     await current(pull);

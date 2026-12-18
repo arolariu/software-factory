@@ -11,7 +11,7 @@ import { createArtifactBranchStore } from '../../artifacts/module.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
 import { gitText } from './git.js';
 import { branchHead } from './refs.js';
-import { checkRepository } from './repository.js';
+import { checkLocalConfig, checkRepository } from './repository.js';
 import type { createLocalSelections } from './selection.js';
 import { createLocalGitStore, type LocalBinding } from './store.js';
 import { createTracker, initialRecords, readRecord } from './tracker.js';
@@ -51,8 +51,8 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
       AND c.generation=b.generation AND r.provider='local_git' AND r.provider_repo_id=b.repository_id`;
   const all = db.prepare<[string], ConnectionRow>(`${query} ORDER BY r.name,c.id`);
   const one = db.prepare<[string, string], ConnectionRow>(`${query} AND c.id=?`);
-  const byDirectory = db.prepare<[string, string], { repositoryId: string; head: string }>(
-    'SELECT repository_id AS repositoryId,head FROM local_git_bindings WHERE user_id=? AND fs_identity=?');
+  const knownBindings = db.prepare<[string, string, string | null], { repositoryId: string; head: string }>(
+    'SELECT repository_id AS repositoryId,head FROM local_git_bindings WHERE user_id=? AND (fs_identity=? OR repository_id=?)');
 
   function resolve(id: string, requester: Requester) {
     const row = one.get(requester.id, id);
@@ -66,7 +66,7 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
 
   function list(requester: Requester): ConnectionItemDto[] {
     return all.all(requester.id).map((row) => ({
-      id: row.id, repoId: row.repoId, name: row.name, host: 'local', provider: 'local_git',
+      id: row.id, repoId: row.repoId, repositoryId: row.repositoryId, name: row.name, host: 'local', provider: 'local_git',
       repositoryUrl: `/issues?repo=${row.repoId}`, accountLabel: 'Classic Git', targetBranch: row.targetBranch,
       state: 'connected', access: branches.get(row.id)?.state === 'ready' ? 'checked' : 'unchecked',
     }));
@@ -80,7 +80,9 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
   }
 
   async function verify(id: string, requester: Requester) {
-    await tracker(requireBinding(id, requester)).reconcile();
+    const current = requireBinding(id, requester);
+    await checkLocalConfig(current.root, 'source');
+    await tracker(current).reconcile();
     const binding = requireBinding(id, requester);
     const observed = await branchHead(binding, binding.artifactBranch);
     if (observed !== binding.head) {
@@ -113,10 +115,10 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
       (preview.artifactHead !== input.expectedArtifactHead && preview.artifactHead !== init?.intendedHead)) {
       throw new ApiFailure('LOCAL_GIT_CHANGED');
     }
-    const known = byDirectory.get(ownerId, repo.identity);
     const manifest = preview.artifactHead
       ? await readRecord(repo, preview.artifactHead, 'manifest.json', LocalManifest) : null;
-    if (known && (!manifest || known.repositoryId !== manifest.repositoryId || known.head !== preview.artifactHead)) {
+    const known = knownBindings.all(ownerId, repo.identity, manifest?.repositoryId ?? null);
+    if (known.some((row) => row.repositoryId !== manifest?.repositoryId || row.head !== preview.artifactHead)) {
       throw new ApiFailure('LOCAL_GIT_DRIFT');
     }
     const repositoryId = manifest?.repositoryId ?? init?.repositoryId ?? randomUUID();
@@ -133,15 +135,16 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     const generation = (existing?.generation ?? 0) + 1;
     const target = { root: repo.root, gitDir: repo.gitDir, bare: repo.bare, identity: repo.identity,
       connectionId, ownerId, repositoryId, generation, targetBranch: input.targetBranch, artifactBranch };
-    const tracker = createTracker(db, target);
+    const tracker = createTracker(db, target, effects);
     const head = preview.artifactHead && !init ? preview.artifactHead
-      : await tracker.publish(null, initId, initialRecords(repositoryId, alias, marker));
+      : await tracker.publish(null, initId, initialRecords(repositoryId, alias, marker),
+        [{ ref: input.targetBranch, expected: input.expectedTargetSha }]);
     const [root, parents] = await Promise.all([
       gitText(repo.root, ['rev-list', '--max-parents=0', head]),
       gitText(repo.root, ['rev-list', '--min-parents=2', '--max-count=1', head]),
     ]);
     if (root.length !== 40 || parents) throw new ApiFailure('LOCAL_GIT_DRIFT');
-    const archives = await localCheckpoints({ ...target, head }, tracker).readAll(head);
+    const archives = await localCheckpoints({ ...target, head }, tracker).readAll(head, root);
     if (archives.length && !importer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     if (await branchHead(repo, artifactBranch) !== head || await branchHead(repo, input.targetBranch) !== input.expectedTargetSha) {
       throw new ApiFailure('LOCAL_GIT_CHANGED');
@@ -171,7 +174,7 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
   }
 
   function tracker(binding: LocalBinding) {
-    return createTracker(db, binding, (head) => {
+    return createTracker(db, binding, effects, (head) => {
       branches.advanceHead(binding.connectionId, { commitSha: head, manifestVersion: 1 });
     });
   }

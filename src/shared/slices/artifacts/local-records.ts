@@ -23,6 +23,7 @@ const key = Type.String({ pattern: '^[1-9][0-9]{0,15}$' });
 const sha = Type.String({ pattern: '^[a-f0-9]{40}$' });
 const body = Type.String({ maxLength: ISSUE_BODY_MAX_LENGTH });
 const title = Type.String({ minLength: 1, maxLength: ISSUE_TITLE_MAX_LENGTH });
+export const LocalBranch = strictObject({ ref: Type.String({ minLength: 1 }), head: sha, base: sha, epoch: counter });
 export const LocalIssue = strictObject({
   schemaVersion: Type.Literal(1), key, title, body, revision: counter,
   labels: Type.Array(Type.String({ minLength: 1, maxLength: ISSUE_LABEL_MAX_LENGTH }), { maxItems: ISSUE_LABELS_MAX_ITEMS }),

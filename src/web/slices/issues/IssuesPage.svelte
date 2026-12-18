@@ -73,6 +73,7 @@
   const runStartBusy = $derived(startingConnection !== null), pendingStarts = new SvelteMap<string, PendingRunStart>();
 
   let expandedKey = $state<string | null>(null), detail = $state<IssueDetailDto | null>(null);
+  let localExpansion: { episode: string; access: number } | undefined;
   let detailLoading = $state(false), detailError = $state(''), startedRunId = $state<string | null>(null);
   let editing = $state<ScopedIssue | null>(null), overviewRuns = $state<ControlRoomRun[]>([]);
   let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
@@ -123,7 +124,10 @@
       watchScope: true, pollMs: ISSUES_POLL_MS,
       pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: () => {
-        snapshotGeneration += 1; loadingMore = false; detailController?.abort();
+        snapshotGeneration += 1; loadingMore = false;
+        // Sync can finish while the owner is writing or posting a local comment.
+        if (untrack(() => expandedKey && localExpansion?.episode === currentEpisode && localExpansion.access === shell.accessVersion)) return;
+        detailController?.abort();
         expandedKey = null; detail = null; detailError = ''; startedRunId = null;
       },
     },
@@ -206,8 +210,7 @@
     const entry = loader.data.rows.find((row) => issueRowId(row.connection.id, row.item.key) === reopen ||
       (row.connection.provider === 'local_git' && row.connection.repoId === link.get('repo') && row.item.key === linkedIssue));
     reopen = null;
-    if (entry) linkedIssue = null;
-    if (entry) untrack(() => void toggleIssue(entry));
+    if (entry) { linkedIssue = null; untrack(() => void showIssue(entry)); }
   });
 
   async function runPendingStart(pending: PendingRunStart, traceContext: Context): Promise<void> {
@@ -252,21 +255,23 @@
     createdRows = [{ connection: created.connection, item: created.issue, description: created.description }, ...createdRows];
     syncNote = { connection: created.connection, message: `Created work item #${created.issue.key} in ${created.connection.name}.` };
     if (inCheckedScope(created.connection)) {
-      switchState('open'); expandedKey = issueRowId(created.connection.id, created.issue.key);
-      detailController?.abort(); detailLoading = false; detailError = ''; startedRunId = null;
-      detail = buildCreatedIssueDetail({ connection: created.connection, item: created.issue }, createdRows);
+      switchState('open');
+      // Reserve a requested start before the expanded row mounts its own launcher.
+      void showIssue({ connection: created.connection, item: created.issue }, 'created');
     }
     if (created.requestId) await runPendingStart({ connection: created.connection, issue: created.issue, requestId: created.requestId, launch: created.launch, error: '' }, ctx);
     else shell.refreshSummary?.();
   }
 
-  async function toggleIssue(entry: ScopedIssue) {
+  async function showIssue(entry: ScopedIssue, action: 'toggle' | 'created' = 'toggle') {
     const id = issueRowId(entry.connection.id, entry.item.key);
     detailController?.abort();
-    if (expandedKey === id) { expandedKey = null; detail = null; detailError = ''; startedRunId = null; return; }
+    if (action === 'toggle' && expandedKey === id) { expandedKey = null; detail = null; detailError = ''; startedRunId = null; return; }
     expandedKey = id;
+    localExpansion = entry.connection.provider === 'local_git' ? { episode: currentEpisode, access: shell.accessVersion } : undefined;
     const cached = buildCreatedIssueDetail(entry, createdRows);
     detail = cached; detailError = ''; startedRunId = null; detailLoading = cached === null;
+    if (action === 'created' && cached) return;
     detailController = new AbortController();
     const signal = AbortSignal.any([loader.signal, detailController.signal]);
     try {
@@ -362,7 +367,7 @@
     if (!entry) return;
     const next = applySavedIssueOverlay({ entry, issue, baselineRevision, baseRows: rowsOverride ?? loader.data?.rows ?? [], editedRows, createdRows });
     rowsOverride = next.rowsOverride; editedRows = next.editedRows; createdRows = next.createdRows;
-    editing = null;
+    editing = null; localExpansion = undefined;
     syncNote = { connection: entry.connection, message: `${issue.state === 'closed' ? 'Closed' : 'Updated'} work item #${issue.key} in ${entry.connection.name}.` };
     if (issue.state === 'closed') { expandedKey = null; shell.refreshSummary?.(); }
     else void loader.load();
@@ -437,7 +442,7 @@
   {/if}
 
   {#if loader.signedOut}
-    <SignedOutPanel heading="Sign in to browse issues and start runs" detail="Connect a GitHub.com repository in Settings to triage open issues and start Copilot runs." />
+    <SignedOutPanel heading="Sign in to browse issues and start runs" detail="Connect a repository in Settings to triage open issues and start Copilot runs." />
   {:else if loader.errorText && (!loader.data || loader.data.episode !== currentEpisode)}
     <div class="sheet state-panel">
       <p class="state-heading">Issues are unavailable</p>
@@ -449,7 +454,7 @@
   {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
-      <p class="muted">Connect a GitHub.com repository in Settings to sync issues and start runs.</p>
+      <p class="muted">Connect a repository in Settings to sync issues and start runs.</p>
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
   {:else}
@@ -474,7 +479,7 @@
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {collisionNotice} {collisionError} {collisionBusy} {duplicateCollisions}
-      lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={(entry) => void toggleIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
+      lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={(entry) => void showIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
       onRunStarted={(runId) => { startedRunId = runId; }} onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
       onSyncScope={() => void syncScope()} onResolveCollision={(kind, localRunId, remoteRunId) => void resolveCollision(kind, localRunId, remoteRunId)} />
   {/if}

@@ -10,6 +10,7 @@ import { openDatabase } from '../../../core/persistence/open.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
 import { assertInstanceOwner } from '../../settings/module.js';
 import { gitText } from './git.js';
+import { branchHead } from './refs.js';
 import { inspectLocalRepository, verifyTarget } from './repository.js';
 
 const selectionLifetime = 10 * 60_000;
@@ -29,10 +30,9 @@ export function createLocalSelections(db: SQLite.Database, dataDir: string, now 
     if (!item) throw new ApiFailure('NOT_FOUND');
     const repo = await inspectLocalRepository(item.root, dataDir);
     if (repo.identity !== item.fs_identity) throw new ApiFailure('LOCAL_GIT_CHANGED');
-    const branches = repo.branches.filter((name) => !name.startsWith(ARTIFACT_BRANCH_PREFIX));
-    if (input.targetBranch && !branches.includes(input.targetBranch)) throw new ApiFailure('INVALID_REQUEST');
-    const target = input.targetBranch ?? (repo.suggestedBranch && branches.includes(repo.suggestedBranch) ? repo.suggestedBranch : null);
+    const target = input.targetBranch ?? repo.suggestedBranch;
     const targetSha = target && await verifyTarget(repo, target);
+    if (target && await branchHead(repo, target) !== targetSha) throw new ApiFailure('LOCAL_GIT_CHANGED');
     const refs = await gitText(repo.root, [
       'for-each-ref', '--format=%(refname:strip=2)%00%(objectname)', `refs/heads/${ARTIFACT_BRANCH_PREFIX}*`,
     ]);
@@ -40,7 +40,7 @@ export function createLocalSelections(db: SQLite.Database, dataDir: string, now 
     const [artifactBranch, head] = refs.split('\0');
     const alias = sanitizeOwnerAlias(records.owner(ownerId).login ?? '');
     const preview: LocalInspectionDto = {
-      label: item.label, bare: repo.bare, branches, suggestedBranch: target,
+      label: item.label, bare: repo.bare, branches: repo.branches, suggestedBranch: target,
       artifactBranch: artifactBranch || (alias && artifactBranchName(alias)),
       targetSha, artifactHead: head ?? null,
     };

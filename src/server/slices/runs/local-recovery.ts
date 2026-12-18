@@ -20,16 +20,20 @@ function unavailable(): never {
   throw new ApiFailure('TAKEOVER_UNAVAILABLE');
 }
 
-async function verifyRecovery(host: GitHubPort, archive: LocalRunArchive) {
+export async function verifyLocalRecovery(
+  host: Pick<GitHubPort, 'branch' | 'hasCommit' | 'compareAncestry' | 'compare' | 'fileAt'>,
+  archive: LocalRunArchive,
+) {
   const { snapshot, history, pull } = archive;
   const { revisions, reviews } = restoreLocalHistory(snapshot, history);
-  const { targetRef, runRef, status, issueKey } = snapshot;
+  const { targetRef, runRef, status, issueKey, conflictStage } = snapshot;
   const issueNumber = Number(issueKey);
   const targetSha = (await host.branch(targetRef))?.sha;
   const runSha = (await host.branch(runRef))?.sha ?? null;
   if (!targetSha || !await host.hasCommit(snapshot.baseSha) ||
     snapshot.config.conflictLimits.maxAttempts > runLimits.maxConflictAttempts ||
     snapshot.config.conflictLimits.timeoutMs > runLimits.conflictStageMs ||
+    (conflictStage && conflictStage.maxAttempts > snapshot.config.conflictLimits.maxAttempts) ||
     revisions.length > runLimits.maxPlanRevisions) unavailable();
   const contains = async (tip: string, commit: string) => {
     if (!/^[0-9a-f]{40}$/.test(commit) || !await host.hasCommit(commit)) return false;
@@ -52,9 +56,13 @@ async function verifyRecovery(host: GitHubPort, archive: LocalRunArchive) {
   if (finalSha) {
     if (!pull || pull.headSha !== finalSha || pull.state === 'closed') unavailable();
     const integrated = pull.reviewedHead === finalSha && await contains(targetSha, finalSha);
-    if ((!integrated && runSha !== finalSha) || (pull.state === 'merged' && !integrated)) unavailable();
+    if (!integrated && runSha !== finalSha) unavailable();
+    if (pull.state === 'merged' && (!integrated || !pull.mergedSha ||
+      !await contains(targetSha, pull.mergedSha) || !await contains(pull.mergedSha, finalSha))) unavailable();
     if (phase === 'ready_for_review' && (pull.reviewedHead !== finalSha || pull.reviewedBase !== snapshot.baseSha ||
-      snapshot.conflictStage?.expectedHeadSha !== finalSha)) unavailable();
+      conflictStage?.expectedHeadSha !== finalSha || conflictStage.expectedBaseSha !== snapshot.baseSha ||
+      (conflictStage.outcome !== 'skipped' && conflictStage.outcome !== 'resolved') ||
+      snapshot.pieces.some((piece) => piece.state !== 'ready' && piece.state !== 'skipped'))) unavailable();
   } else if (runSha || revisions.length || pull) unavailable();
   const paths = documentPaths(issueNumber);
   for (const revision of revisions) {
@@ -83,8 +91,8 @@ async function verifyRecovery(host: GitHubPort, archive: LocalRunArchive) {
     if (effect.kind === 'push_branch' && kind === 'push' && key === runRef && sha && finalSha &&
       await contains(finalSha, sha)) proof = sha;
     if (effect.kind === 'create_pull' && kind === 'pull' && key === runRef && pull) proof = pull.key;
-    if (effect.kind === 'merge_pull' && kind === 'merge' && pull?.key === key && pull?.mergedSha &&
-      sha === pull.reviewedHead && await contains(targetSha, pull.mergedSha)) proof = pull.mergedSha;
+    if (effect.kind === 'merge_pull' && kind === 'merge' && pull?.state === 'merged' && pull.key === key &&
+      pull.mergedSha && sha === pull.reviewedHead) proof = pull.mergedSha;
     if (effect.kind === 'update_pull_body' && kind === 'pull-body' && pull?.key === key &&
       pull?.body.includes(marker(snapshot.runId, effect.subject))) proof = sha;
     if (!proof) unavailable();
@@ -115,7 +123,7 @@ export function createLocalRecovery(
       const binding = await connector.verify(run.connectionId, owner);
       const archive = await connector.checkpoints(binding).read(run.id);
       const { host } = await connector.runHost(owner, run.connectionId, run);
-      return { ...archive, local: await verifyRecovery(host, archive) };
+      return { ...archive, local: await verifyLocalRecovery(host, archive) };
     },
     async validateAccount(owner, run, accountId, intent) {
       const binding = connector.requireBinding(run.connectionId, owner);

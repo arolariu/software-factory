@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { createRuns } from '../../runs/module.js';
@@ -62,6 +62,117 @@ async function adopt(fixture: Awaited<ReturnType<typeof connectedFixture>>) {
   });
   return { ...service, db, connectionId, connector, git: (...args: string[]) => git(`--git-dir=${copy}`, ...args) };
 }
+
+it('resumes the original run only on the newly confirmed binding after a repository move', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, git, initial, root, base } = fixture;
+  const service = runService(fixture);
+  const oldItems = connector.workItems(connectionId, owner);
+  await oldItems.create({ requestId: 'issue', title: 'Move without losing a run' });
+  const { runId } = await service.runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  const writer = service.runs.localCheckpointWriter(owner, connectionId)!;
+  await expect(writer(runId, 99)).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  const head = git('rev-parse', binding.artifactBranch);
+  const next = join(base, 'moved');
+  renameSync(root, next);
+  await expect(service.runs.port.refresh!(owner, runId)).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+  expect(service.launches).toHaveLength(0);
+  await connector.connectLocal(owner, { connectionId, requestId: 'move', targetBranch: 'main',
+    selectionId: await connector.selections.stageLocalSelection(owner.id, next),
+    expectedTargetSha: initial, expectedArtifactHead: head, confirmed: true });
+  await expect(oldItems.create({ title: 'Stale', requestId: 'stale' })).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
+  await service.runs.port.refresh!(owner, runId);
+  expect(service.store.run(runId)).toMatchObject({ state: 'planning', connectionGeneration: 2, ownershipEpoch: 1 });
+  expect(service.launches).toHaveLength(1);
+  expect(await connector.workItems(connectionId, owner).issues()).toHaveLength(1);
+}, 90_000);
+
+it('fences stale checkpoint writers and refuses to replace, drop or replay earlier history', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, git, initial } = fixture;
+  const { runs, store } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'create', title: 'Guide' });
+  const checkpoints = connector.checkpoints(binding);
+  await expect(checkpoints.read('missing')).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  const first = store.run(runId)!;
+  store.appendRevision(runId, { summary: 'Add help', pieces: [{ id: 'help', title: 'Help', scope: 'CLI',
+    acceptanceChecks: ['Shows usage'], dependsOn: [] }] }, { headSha: initial, outsideFiles: 0 });
+  store.transition(runId, ['planning'], 'awaiting_approval');
+  await runs.localCheckpointWriter(owner, connectionId)!(runId, first.snapshotVersion);
+  const { snapshot, history, headSha } = await checkpoints.read(runId);
+  expect(history).toHaveLength(1);
+  const next = { ...store.run(runId)!, snapshotVersion: snapshot.snapshotVersion + 1 };
+  const write = (run: typeof next, entries = history) => checkpoints.write(run, () => ({
+    summary: { ...snapshot, snapshotVersion: run.snapshotVersion }, history: entries,
+  }));
+  for (const stale of [first, { ...next, remoteBlobSha: null }, { ...next, ownerDeviceId: 'another' },
+    { ...next, ownershipEpoch: 2 }]) {
+    await expect(write(stale)).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  }
+  await expect(write(next, [])).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await expect(write(next, [{ ...history[0]!, bytes: Buffer.from('changed') }])).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await expect(checkpoints.claim(runId, binding.head, Buffer.from('{}'), initial, snapshot.runRef, null))
+    .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(git('rev-parse', binding.artifactBranch)).toBe(headSha);
+  expect((await checkpoints.read(runId)).history).toEqual(history);
+}, 90_000);
+
+it('rejects imported snapshots that point outside their issue, pull, branch or history', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, git, root, initial } = fixture;
+  const { runs } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'issue', title: 'Guide' });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  const checkpoints = connector.checkpoints(binding);
+  const { snapshot, headSha } = await checkpoints.read(runId);
+  git('checkout', '-qb', 'copy', headSha);
+  const write = (file: string, record: unknown) => writeFileSync(join(root, file), JSON.stringify(record));
+  const runPath = `runs/${runId}.json`;
+  const expectDrift = async () => {
+    git('add', '-A');
+    git('commit', '-qm', 'Damaged copy');
+    await expect(checkpoints.readAll(git('rev-parse', 'HEAD'), binding.head)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  };
+  for (const change of [{ targetRef: 'other' }, { issueRevision: 2 }, { issueKey: '2' }]) {
+    write(runPath, { ...snapshot, ...change });
+    await expectDrift();
+  }
+  const status = { ...snapshot.status, pull: { number: 1, headSha: initial, draft: true } };
+  write(runPath, { ...snapshot, status });
+  await expectDrift();
+  mkdirSync(join(root, 'pull-requests'));
+  write('local/counters.json', { nextIssue: 2, nextPull: 2 });
+  const pull = { schemaVersion: 1, key: '1', issueKey: '1', runId, title: 'Guide', body: '',
+    headRef: snapshot.runRef, headSha: initial, baseRef: 'main', baseSha: initial, draft: true,
+    state: 'open', reviewedBase: null, reviewedHead: null, mergedSha: null };
+  const prPath = 'pull-requests/1.json';
+  for (const change of [{ state: 'merged' }, { headRef: 'other' }, {}]) {
+    write(prPath, { ...pull, ...change });
+    await expectDrift();
+  }
+  mkdirSync(join(root, 'local', 'branches'));
+  const branchPath = `local/branches/${runId}.json`;
+  const branch = { ref: snapshot.runRef, head: initial, base: initial, epoch: 1 };
+  for (const change of [{ ref: 'other' }, { head: headSha }, { epoch: 2 }]) {
+    write(branchPath, { ...branch, ...change });
+    await expectDrift();
+  }
+  write(branchPath, branch);
+  mkdirSync(join(root, 'history', runId, 'plans'), { recursive: true });
+  write(`history/${runId}/plans/1.json`, {});
+  write(runPath, { ...snapshot, status, history: [{ path: 'history/other/plans/1.json', digest: 'a'.repeat(64) }] });
+  await expectDrift();
+  unlinkSync(join(root, 'history', runId, 'plans', '1.json'));
+  await expectDrift();
+  expect(git('rev-parse', binding.artifactBranch)).toBe(headSha);
+}, 120_000);
 
 it('runs a local plan in a private clone with no repository token, upstream or runner', async () => {
   const fixture = await connectedFixture();
@@ -149,6 +260,10 @@ it('runs a local plan in a private clone with no repository token, upstream or r
   await runs.port.refresh(owner, runId);
   await runs.port.refresh(owner, runId);
   expect(checkpoint().status.state).toBe('ready_for_review');
+  const checkpointBytes = git('show', `${artifact}:runs/${runId}.json`);
+  expect(checkpointBytes).not.toContain(JSON.stringify(root).slice(1, -1));
+  expect(checkpointBytes).not.toContain(JSON.stringify(data).slice(1, -1));
+  expect(checkpointBytes).not.toContain('copilotAccountId');
   expect((await runs.port.pull(owner, runId)).pull).toMatchObject({ baseSha: initial, headSha: finalSha });
   const manual = await adopt(fixture);
   const preview = await manual.runs.port.takeoverPreview!(owner, runId);
@@ -203,6 +318,9 @@ it('imports an inert interrupted run, fences stale claims, reconciles one lost c
   const { runs, store, launches, db, git } = copy;
   const { port } = runs;
   expect(store.run(runId)).toMatchObject({ syncMode: 'mirrored', state: 'awaiting_approval', ownershipEpoch: 1 });
+  await port.refresh!(owner, runId);
+  await runs.localCheckpointWriter(owner, copy.connectionId)!(runId, 1);
+  expect(git('rev-parse', binding.artifactBranch)).toBe(fixture.git('rev-parse', binding.artifactBranch));
   expect(store.revisions(runId)).toEqual(origin.store.revisions(runId));
   const issue = await copy.connector.workItems(copy.connectionId, owner).issue('1', 20, null);
   expect(issue.description.content).toBe('Describe it');
@@ -228,6 +346,8 @@ it('imports an inert interrupted run, fences stale claims, reconciles one lost c
   db.exec('DROP TRIGGER lost_claim');
   const claimedHead = git('rev-parse', binding.artifactBranch);
   expect(claimedHead).not.toBe(head);
+  await runs.syncLocal!(owner, copy.connectionId);
+  expect(store.run(runId)?.ownershipEpoch).toBe(2);
   await port.takeover!(owner, runId, { ...claim, local });
   await port.takeover!(owner, runId, { ...claim, local });
   expect(git('rev-parse', binding.artifactBranch)).toBe(claimedHead);

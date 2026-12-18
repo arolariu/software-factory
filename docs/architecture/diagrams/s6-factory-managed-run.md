@@ -8,31 +8,41 @@ sequenceDiagram
   participant Engine
   participant Workspace as Local Git workspace
   participant SDK as Copilot SDK supervisor
-  participant GitHub
+  participant Repo as Hosted or Classic Git repository
   Owner->>Engine: Start factory-managed run
-  Engine->>Workspace: Prepare branch and checkout
+  Engine->>Workspace: Prepare private branch and checkout
   Engine->>SDK: Start planner with bundled planner package
   SDK->>Workspace: Write plan and ADR
   Engine->>Workspace: Validate and commit
-  Engine->>GitHub: Push and create draft PR
+  Engine->>Repo: Publish branch and create draft PR
   Engine-->>Owner: Present plan
   Owner->>Engine: Approve revision
   loop Pieces in dependency order
     Engine->>SDK: Implement, test and gather requested evidence
     SDK->>Workspace: Edit files and run commands
     Engine->>Workspace: Verify changes and commit
-    Engine->>GitHub: Push changes and publish evidence if present
+    Engine->>Repo: Publish changes and evidence if present
     Engine->>SDK: Review or address findings
     Engine->>Workspace: Validate review and changes
-    Engine->>GitHub: Push and check results
+    Engine->>Repo: Publish review document and check results
   end
   Engine->>Workspace: Test merge against base
   opt Resolution required
     Engine->>SDK: Run resolver turn
     Engine->>Workspace: Verify resolution and commit
-    Engine->>GitHub: Push resolution
+    Engine->>Repo: Publish resolution
+  end
+  opt Successful Classic Git review
+    Engine->>Repo: Pin final reviewed head and base
   end
   Engine-->>Owner: Ready for review or action required
+  opt Classic Git ready for review
+    alt Owner confirms portal merge
+      Engine->>Repo: Guard checkouts and compare refs before updating target and tracker
+    else Owner merges in Git
+      Engine->>Repo: Verify reviewed head is an ancestor of the target
+    end
+  end
 ```
 
 The supervisor permits one active turn per run. The instance defaults to two slots

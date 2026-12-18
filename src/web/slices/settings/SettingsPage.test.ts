@@ -202,6 +202,84 @@ it('treats native picker cancellation as a no-op and explains an invalid selecti
   await expect.element(page.getByText(/Choose the root folder/)).toBeVisible();
 });
 
+it('inspects a native Classic Git selection and reuses the same confirmation after a lost response', async () => {
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  const receipts: string[] = [];
+  let selected = false;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/selections')) return json({ native: true,
+      items: selected ? [{ id: 'picked', label: 'Local', expiresAt: Date.now() + 30_000 }] : [] });
+    if (path.endsWith('/local/pick')) {
+      selected = true;
+      return json({ selectionId: 'picked' });
+    }
+    if (path.endsWith('/local/inspect')) return json({ label: 'Local', branches: ['release'], bare: true,
+      targetSha: '9'.repeat(40), suggestedBranch: 'release', artifactHead: '6'.repeat(40), artifactBranch: 'tracker' });
+    if (path.endsWith('/local/connect')) {
+      receipts.push(JSON.parse(String(init?.body)).requestId);
+      if (receipts.length === 1) throw new TypeError('Lost response');
+      return json({ connectionId: 'new' });
+    }
+    return other(input, init);
+  });
+  mountSetup();
+  const open = page.getByRole('button', { name: 'Classic Git', exact: true });
+  await open.click();
+  await page.getByRole('button', { name: 'Choose folder' }).click();
+  await expect.element(page.getByText('Bare repository')).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(open).toHaveFocus();
+  await open.click();
+  await page.getByRole('button', { name: 'Refresh list' }).click();
+  await page.getByRole('combobox', { name: 'Registered repository' }).selectOptions('picked');
+  const confirm = page.getByRole('button', { name: 'Adopt tracker and connect' });
+  await confirm.click();
+  await expect.element(page.getByText(/Check Connections before retrying/)).toBeVisible();
+  await confirm.click();
+  await expect.element(page.getByText('Local connected on release.')).toBeVisible();
+  expect(receipts).toEqual([expect.any(String), receipts[0]]);
+});
+
+it('requires an explicit target for a detached repository and invalidates the preview on selection changes', async () => {
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  let registered = false, connected = false;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path.endsWith('/local/selections')) return json({ native: false, items:
+      registered ? [{ id: 'ticket', label: 'Reports', expiresAt: Date.now() + 60_000 }] : [] });
+    if (path.endsWith('/local/inspect')) {
+      const { targetBranch } = JSON.parse(String(init?.body));
+      return json({ label: 'Reports', bare: true, branches: ['work'], suggestedBranch: targetBranch ?? null,
+        targetSha: targetBranch ? 'a'.repeat(40) : null, artifactBranch: null, artifactHead: null });
+    }
+    if (path.endsWith('/local/connect')) { connected = true; return json({ connectionId: 'local' }); }
+    if (path === '/api/connections' && connected) return new Response(null, { status: 503 });
+    return other(url, init);
+  });
+  mountSetup();
+  const toggle = page.getByRole('button', { name: 'Classic Git', exact: true });
+  await toggle.click();
+  await expect.element(page.getByText('No registered repositories.')).toBeVisible();
+  registered = true;
+  await page.getByRole('button', { name: 'Refresh list' }).click();
+  const repository = page.getByRole('combobox', { name: 'Registered repository' });
+  await repository.selectOptions('ticket');
+  const confirm = page.getByRole('button', { name: 'Connect Classic Git' });
+  await expect.element(confirm).toBeDisabled();
+  await repository.selectOptions('');
+  await expect.element(confirm).not.toBeInTheDocument();
+  await repository.selectOptions('ticket');
+  await page.getByRole('combobox', { name: 'Target branch' }).selectOptions('work');
+  await confirm.click();
+  await expect.element(page.getByText(/Connected, but the repository list could not refresh/)).toBeVisible();
+  await expect.element(confirm).not.toBeInTheDocument();
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'false');
+});
+
 it('titles the page Settings, and says what it holds', async () => {
   signedInOwner();
   mountSetup();

@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import type { LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
 import { connectedFixture } from './fixtures.js';
 import * as commands from './git.js';
-import { createLocalMerger } from './merge.js';
+import { createLocalMerger, mergeTree } from './merge.js';
+import { createLocalSource } from './source.js';
 import { jsonEntry } from './tracker.js';
 
 async function ready(conflict = false) {
@@ -100,6 +101,33 @@ it('rejects a conflict without writing a merge or altering the index', async () 
   expect(readFileSync(join(root, '.git', 'index'))).toEqual(index);
 }, 60_000);
 
+it('refuses a preview and merge when Git cannot represent the complete file comparison as UTF-8', async () => {
+  const { git, candidate, merger, initial, binding, connector } = await ready();
+  const source = createLocalSource(binding);
+  await expect(mergeTree(binding, 'main', initial)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(mergeTree(binding, initial, 'e'.repeat(40))).rejects.toMatchObject({ code: 'LOCAL_GIT_UNAVAILABLE' });
+  const path = Buffer.from([0xff, 0]);
+  const blob = git('rev-parse', 'main:README.md');
+  const tree = await commands.gitText(binding.root, ['mktree', '-z'], {
+    input: Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), path]),
+  });
+  const head = git('commit-tree', tree, '-p', initial, '-m', 'Non-UTF-8 file');
+  git('branch', '-f', candidate.runRef, head);
+  const tracker = connector.tracker(binding);
+  const current = await tracker.currentHead();
+  const pr = JSON.parse(git('show', `${current}:pull-requests/1.json`));
+  const tip = await tracker.publish(current, 'unrepresentable', [
+    jsonEntry('pull-requests/1.json', { ...pr, headSha: head, reviewedHead: null, reviewedBase: null }),
+  ]);
+  expect(await source.compare(initial, head)).toEqual({ complete: false, files: [] });
+  await expect(source.previewPullFile({ number: 1, url: '/runs/local', headRef: candidate.runRef, headSha: head,
+    headRepoId: binding.repositoryId, baseRef: 'main', baseSha: initial, state: 'open', merged: false,
+    draft: true, authorLogin: null }, 'unknown')).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+  await expect(merger.pin({ ...candidate, headSha: head })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(await tracker.currentHead()).toBe(tip);
+  expect(git('rev-parse', 'main')).toBe(initial);
+}, 60_000);
+
 it('refuses a dirty checkout and a concurrent switch after preparing the transaction without blocking later writes', async () => {
   const { git, root, db, merger, candidate, initial, binding } = await ready();
   const file = join(root, 'README.md');
@@ -126,6 +154,8 @@ it('records a manual fast-forward only once and rejects rewritten evidence', asy
   expect(JSON.parse(git('show', `${tip}:pull-requests/1.json`))).toMatchObject({ mergedSha: head });
   expect(await merger.observeIntegration(candidate)).toBe('merged');
   expect(git('rev-parse', binding.artifactBranch)).toBe(tip);
+  await expect(merger.pin(candidate)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await expect(merger.merge(candidate, 'late')).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   git('checkout', '-q', '--detach');
   git('branch', '-f', 'main', initial);
   await expect(merger.observeIntegration(candidate)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
@@ -138,6 +168,9 @@ it('refuses changed targets and ownership epochs before moving any branch', asyn
   git('checkout', '-q', '--detach');
   await expect(merger.merge(candidate, 'stale')).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
   await expect(merger.merge({ ...candidate, epoch: 2 }, 'epoch')).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  await expect(merger.merge({ ...candidate, baseSha: advanced }, 'unreviewed')).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
   expect(git('rev-parse', 'main')).toBe(advanced);
   expect(await merger.observeIntegration(candidate)).toBe('open');
+  git('branch', '-d', 'main');
+  expect(await merger.observeIntegration(candidate)).toBe('unknown');
 }, 60_000);

@@ -43,6 +43,7 @@ export const ConnectionItemSchema = Type.Union([
   strictObject({ ...connectionFields, provider, host: nonempty, repositoryUrl: urlSchema }),
   strictObject({
     ...connectionFields, provider: Type.Literal('local_git'), host: Type.Literal('local'),
+    repositoryId: Type.Optional(id),
     repositoryUrl: Type.String({ pattern: '^/issues\\?repo=[a-zA-Z0-9_-]{1,128}$' }),
     targetBranch: Type.Optional(nonempty),
   }),

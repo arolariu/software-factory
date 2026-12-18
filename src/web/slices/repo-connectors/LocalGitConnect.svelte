@@ -100,7 +100,7 @@
   <div class="selection" bind:this={region} id={uid} tabindex="-1" hidden={!open} aria-busy={busy}>
     {#if reconnect}<strong>Reconnect {reconnect.name}</strong>{/if}
     {#if selections}
-      {#if !selections.native}
+      {#if !selections.native && !preview}
         <p>From the repository root on this host, run <code>node /path/to/dist/server/main.js register-local-repo</code>.
           Refresh this list within 10 minutes.</p>
       {/if}
@@ -135,15 +135,17 @@
         {#if preview.targetSha}<code title={preview.targetSha}>{preview.targetSha.slice(0, 8)}</code>{/if}
         <span class="muted">{preview.bare ? 'Bare repository' : 'Committed files only'}</span>
       </div>
-      <p>Factory-managed runs use a separate clone. Commands run on this host without a sandbox. Connect only a trusted project.</p>
+      <p>Connect only a trusted project. Factory-managed runs use a separate clone, but shell commands run on this host without a sandbox.</p>
+      {#if preview.artifactBranch}
+        <div class="row"><strong>Artifact branch</strong> <code>{preview.artifactBranch}</code></div>
+      {/if}
       <p>
         {#if preview.artifactHead}
           Adopt the unsigned tracker at <code title={preview.artifactHead}>{preview.artifactHead.slice(0, 8)}</code>.
           Imported runs stay read-only.
         {:else}
-          Create a separate artifact branch.
+          Connecting creates this separate branch.
         {/if}
-        {#if preview.artifactBranch}<code>{preview.artifactBranch}</code>{/if}
         Anyone with that branch can read issues, comments, decisions and reviews.
       </p>
       <div class="row">
@@ -166,6 +168,7 @@
   .row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
   label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); font-weight: 600; max-inline-size: 100%; }
   select { max-inline-size: 100%; }
+  code { overflow-wrap: anywhere; }
   p { margin: 0; max-inline-size: 75ch; overflow-wrap: anywhere; }
   .problem { color: var(--red-ink); }
 </style>

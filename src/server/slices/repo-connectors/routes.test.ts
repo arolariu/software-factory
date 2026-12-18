@@ -7,16 +7,65 @@ import Fastify from 'fastify';
 import { expect, it } from 'vitest';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { migrate } from '../../core/persistence/migrations.js';
-import { createLocalSelections } from './local-git/selection.js';
+import { localFixture } from './local-git/fixtures.js';
+import { createLocalSelections, registerLocalRepository } from './local-git/selection.js';
 import { createLocalGitConnector } from './local-git/connector.js';
 import { registerLocalGitRoutes } from './routes.js';
+
+it('requires a live owner and current database for the host command, then exposes only the approved selection', async () => {
+  const { data, root, db } = await localFixture();
+  const path = join(data, 'factory.sqlite');
+  await expect(registerLocalRepository(data, root)).rejects.toMatchObject({ code: 'LOCAL_GIT_UNAVAILABLE' });
+  const persisted = new SQLite(path);
+  try {
+    await expect(registerLocalRepository(data, root)).rejects.toMatchObject({ code: 'LOCAL_GIT_UNAVAILABLE' });
+    migrate(persisted);
+    await expect(registerLocalRepository(data, root)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  } finally { persisted.close(); }
+  await db.backup(path);
+  await expect(registerLocalRepository(data, root)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  db.exec(`INSERT INTO delegated_grants(id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+    VALUES ('portal','owner','actor','github.com','portal','fixture','unused')`);
+  await db.backup(path);
+  await registerLocalRepository(data, root);
+  const reopened = new SQLite(path);
+  try {
+    const selections = createLocalSelections(reopened, data);
+    expect(selections.list('owner')).toMatchObject([{ label: 'project' }]);
+    expect(JSON.stringify(selections.list('owner'))).not.toContain(root);
+    expect(selections.list('other')).toEqual([]);
+  } finally { reopened.close(); }
+}, 40_000);
+
+it('accepts a directory only on the authenticated native handoff, never on the picker intent', async () => {
+  const { db, data, root } = await localFixture();
+  const app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
+  const selections = createLocalSelections(db, data);
+  const origin = 'https://factory.example';
+  const guards = createSessionGuards({ origin, resolveRequester: () => ({ id: 'owner' }), verifyCsrf: (_, csrf) => csrf === 'guard' });
+  const headers = { cookie: 'factory_session=session', origin, 'x-csrf-token': 'guard' };
+  registerLocalGitRoutes(app, { guards, localGit: createLocalGitConnector(db, selections), assertOwner: () => {}, native: true });
+  try {
+    const url = '/api/connectors/local/pick';
+    expect((await app.inject({ method: 'POST', url, headers, payload: {} })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'POST', url, headers, payload: { directory: root } })).statusCode).toBe(400);
+    expect(selections.list('owner')).toEqual([]);
+    const selected = (meta: Record<string, string>) => app.inject({ method: 'POST', url: '/api/connectors/local/selected',
+      headers: { ...headers, ...meta }, payload: { directory: root } });
+    expect((await selected({})).statusCode).toBe(404);
+    const approved = await selected({ 'x-factory-native-selection': '1' });
+    const options = (await app.inject({ url: '/api/connectors/local/selections', headers })).json();
+    expect(options).toMatchObject({ native: true, items: [{ id: approved.json().selectionId, label: 'project' }] });
+    expect(JSON.stringify(options)).not.toContain(root);
+  } finally { await app.close(); }
+}, 30_000);
 
 it('inspects only live owner selections, never client paths or a substituted directory', async () => {
   const root = mkdtempSync(join(tmpdir(), 'local-selection-'));
   const dir = join(root, 'sample');
   const data = join(root, 'data');
   const db = new SQLite(':memory:');
-  const app = Fastify();
+  const app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
   try {
     migrate(db);
     db.exec(`INSERT INTO users VALUES ('owner'),('other');

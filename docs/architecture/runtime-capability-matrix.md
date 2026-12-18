@@ -5,6 +5,15 @@ offers three modes for an open GitHub.com issue in [the current contract](../../
 GitHub-managed (`github_managed`), factory-managed (`factory_managed`) and
 Bring-Your-Own-Compute (`byoc`) ([ADR 0010](../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)).
 
+[Classic Git](../operations.md#classic-git) issues offer **factory-managed only**.
+The local connector substitutes an owner-authorized repository on the factory
+host for GitHub App access. The Copilot account, Git version and Team runs
+policy still apply. Each run uses a private clone. The factory publishes a
+local PR record, not a GitHub PR, and reports no hosted checks. A portal merge
+requires the reviewed base, final head and ownership epoch, and the target must
+not be checked out in any worktree. Manual merges require exact ancestry.
+Local repositories do not dispatch scheduled jobs or runner leases.
+
 ## Issue runs
 
 | | GitHub-managed | Factory-managed | Bring-Your-Own-Compute (BYOC) |

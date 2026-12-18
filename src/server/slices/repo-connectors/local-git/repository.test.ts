@@ -89,4 +89,21 @@ describe('inspecting a host-approved local Git directory', { timeout: 30_000 }, 
     git('-C', partial, 'config', 'remote.origin.promisor', 'true');
     await expect(inspectLocalRepository(partial, data)).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
   });
+
+  it('distinguishes a removed root, invalid Git directory, unsupported object format and detached checkout', async () => {
+    await expect(inspectLocalRepository(join(root, 'absent'), data)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
+    const malformed = join(root, 'invalid');
+    mkdirSync(join(malformed, 'objects'), { recursive: true });
+    writeFileSync(join(malformed, 'HEAD'), 'invalid');
+    await expect(inspectLocalRepository(malformed, data)).rejects.toMatchObject({ code: 'LOCAL_GIT_NOT_ROOT' });
+    const sha256 = join(root, 'sha256');
+    git('init', '-q', '--object-format=sha256', sha256);
+    await expect(inspectLocalRepository(sha256, data)).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
+    const detached = join(root, 'detached');
+    git('clone', '-q', '--no-local', project, detached);
+    git('-C', detached, 'checkout', '--detach', '-q');
+    const info = await inspectLocalRepository(detached, data);
+    expect(info.suggestedBranch).toBeNull();
+    expect(await verifyTarget(info, 'main')).toBe(initial);
+  });
 });

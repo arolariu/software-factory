@@ -1,7 +1,7 @@
 import { access, constants } from 'node:fs/promises';
 import { join } from 'node:path';
 import Value from 'typebox/value';
-import { LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
+import { LocalBranch, LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { runBranchName } from '../../runs/module.js';
@@ -126,6 +126,10 @@ export function createLocalRunHost(
         const headSha = await branchHead(binding, input.head);
         const baseSha = await branchHead(binding, input.base);
         if (!headSha || !baseSha || await findPullByHead(input)) throw new ApiFailure('LOCAL_GIT_CHANGED');
+        const published = await readRecord(binding, head, `local/branches/${current.id}.json`, LocalBranch);
+        if (published.epoch !== current.ownershipEpoch || published.ref !== input.head || published.head !== headSha) {
+          throw new ApiFailure('PULL_HEAD_CHANGED');
+        }
         const key = String(counters.nextPull);
         const pr: LocalPull = {
           schemaVersion: 1, key, issueKey: current.workItemKey, runId: current.id, title: input.title, body: input.body,

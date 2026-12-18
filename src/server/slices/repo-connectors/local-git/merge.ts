@@ -22,7 +22,11 @@ export async function mergeTree(binding: LocalBinding, base: string, head: strin
     if (!objectId.test(tree)) throw new ApiFailure('LOCAL_GIT_UNAVAILABLE');
     return tree;
   } catch (error) {
-    if (error instanceof LocalGitFailure && error.exitCode === 1) return null;
+    if (error instanceof LocalGitFailure && error.exitCode === 1) {
+      // merge-tree also returns 1 for a missing input, which is not a resolvable conflict.
+      const source = createLocalSource(binding);
+      if (await source.hasCommit(base) && await source.hasCommit(head)) return null;
+    }
     throw error;
   }
 }

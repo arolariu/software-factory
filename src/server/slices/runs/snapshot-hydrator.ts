@@ -690,6 +690,12 @@ function hydrateProjection(input: Projection): HydrateRunBlobResult {
     return 'invalid';
   }
   if (local?.syncMode === 'owned' && bundle.run.ownerDeviceId === input.localInstanceId) {
+    // An explicit same-instance reconnect changes the binding, not ownership or live run state.
+    if (input.connection.provider === 'local_git' && input.connection.generation > local.connectionGeneration) {
+      if (local.connectionId !== input.connection.id || local.identityId !== bundle.run.identityId ||
+        local.ownershipEpoch !== bundle.run.ownershipEpoch || local.remoteBlobSha !== input.blobSha) return 'invalid';
+      input.store.advanceGeneration(local.id, input.connection.generation);
+    }
     return 'ignored';
   }
 

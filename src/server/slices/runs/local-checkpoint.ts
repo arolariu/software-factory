@@ -68,10 +68,15 @@ export function restoreLocalHistory(summary: LocalCheckpoint, entries: readonly 
   });
   const reviews = records.filter((r) => r.kind === 'review')
     .sort((a, b) => a.pieceId.localeCompare(b.pieceId) || a.attempt - b.attempt);
+  for (const round of summary.reviewRounds) {
+    if (round.verdict !== null || (['posted', 'followed_up', 'concluded'].includes(round.state) &&
+      !reviews.some((review) => review.pieceId === round.pieceId && review.attempt === round.attempt))) invalid();
+  }
   for (const review of reviews) {
     const { pieceId, attempt, headSha, verdict } = review;
     const round = summary.reviewRounds.find((item) => item.pieceId === pieceId && item.attempt === attempt);
-    if (!round || round.headSha !== headSha || round.verdict !== null ||
+    if (!round || round.headSha !== headSha ||
+      (verdict.round !== undefined && verdict.round !== attempt) ||
       (verdict.headSha !== undefined && verdict.headSha !== headSha) ||
       (verdict.pieceId !== undefined && verdict.pieceId !== pieceId)) invalid();
   }

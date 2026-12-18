@@ -2,6 +2,7 @@ import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import { IssueDetailResponse } from '../../../../shared/slices/issues/schemas.js';
 import { connectedFixture } from './fixtures.js';
+import { jsonEntry } from './tracker.js';
 
 it('serializes creates, replays the original issue and reads full text from the artifact ref', async () => {
   const { owner, connector, connectionId, binding, git } = await connectedFixture();
@@ -43,3 +44,53 @@ it('persists comments and closing and rejects stale or unsupported edits', async
   expect(final.issue.state).toBe('closed');
   expect(final.edit.available).toBe(false);
 }, 60_000);
+
+it('pages discussion by issue and refuses malformed, misplaced or recycled records', async () => {
+  const { connector, owner, connectionId, binding } = await connectedFixture();
+  const items = connector.workItems(connectionId, owner);
+  const tracker = connector.tracker(binding);
+  await expect(items.issue('1', 5, null)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(items.issue('1~1', 5, null)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(items.create({ title: ' ', requestId: 'blank' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(items.create({ title: 'Note', labels: ['a', 'a'], requestId: 'labels' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  const { key } = await items.create({ requestId: 'issue', title: 'One' });
+  await expect(items.comment(key, { requestId: 'empty', body: ' ', expectedRevision: '1' }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await items.comment(key, { requestId: 'note', body: 'One', expectedRevision: '1' });
+  await items.comment(key, { requestId: 'reply', body: 'Two', expectedRevision: '2' });
+  const page = await items.issue(key, 1, null);
+  expect(page.comments).toMatchObject({ items: [{ body: { content: 'One' } }], nextCursor: '2' });
+  expect((await items.issue(key, 1, page.comments.nextCursor)).comments)
+    .toMatchObject({ items: [{ body: { content: 'Two' } }], nextCursor: null });
+  await expect(items.issue(key, 1, '-1')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  const head = await tracker.currentHead();
+  const original = await items.read(head, key);
+  await tracker.publish(head, 'foreign', [jsonEntry('work-items/1.json', { ...original, key: '2' })]);
+  await expect(items.issue(key, 1, null)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await tracker.publish(await tracker.currentHead(), 'unknown', [
+    jsonEntry('work-items/1.json', { ...original, revision: 4, nextComment: 4 }),
+    jsonEntry('comments/1/3.json', { schemaVersion: 1, issueKey: '2', key: '3', body: 'Other', createdAt: original.createdAt }),
+  ]);
+  await expect(items.issue(key, 1, '3')).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await expect(connector.checkpoints(binding).readAll(await tracker.currentHead())).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+}, 100_000);
+
+it('requires every comment number to be present on import, not just the expected count', async () => {
+  const { connector, owner, connectionId, binding } = await connectedFixture();
+  const items = connector.workItems(connectionId, owner);
+  const tracker = connector.tracker(binding);
+  const { key } = await items.create({ requestId: 'create', title: 'Missing reply' });
+  const start = await tracker.currentHead();
+  const first = await items.read(start, key);
+  const read = (head: string) => connector.checkpoints(binding).readAll(head, binding.head);
+  const bumped = await tracker.publish(start, 'counter', [
+    jsonEntry('work-items/1.json', { ...first, revision: 2, nextComment: 2 }),
+  ]);
+  await expect(read(bumped)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  const gap = await tracker.publish(bumped, 'wrong-number', [
+    jsonEntry('comments/1/2.json', { schemaVersion: 1, issueKey: key, key: '2', body: 'Reply', createdAt: first.createdAt }),
+  ]);
+  await expect(read(gap)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  const rollback = await tracker.publish(gap, 'rollback', [jsonEntry('local/counters.json', { nextIssue: 1, nextPull: 1 })]);
+  await expect(read(rollback)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+}, 45_000);

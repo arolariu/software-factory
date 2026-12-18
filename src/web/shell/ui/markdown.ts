@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { marked, type Token } from 'marked';
+import { LOCAL_IMAGE_URL_PATTERN } from '../../../shared/core/constants.js';
 
 /** Sanitized HTML chunk or extracted Mermaid diagram source emitted by {@link splitMarkdownSegments}. */
 export type MarkdownSegment =
@@ -7,6 +8,9 @@ export type MarkdownSegment =
   | { kind: 'mermaid'; source: string };
 
 const mermaidHeader = /^\s*(?:flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|gitGraph|mindmap|timeline|journey|quadrantChart|requirementDiagram|C4Context|C4Container|C4Component|C4Deployment|block-beta|architecture-beta|xychart-beta)\b/;
+const localImagePattern = new RegExp(LOCAL_IMAGE_URL_PATTERN);
+const previewPath = /^\/api\/connections\/[^/\\?#]+\/attachments\/[^/\\?#]+\/preview$/;
+const permittedPreviewUri = new RegExp(`^https?://|${previewPath.source}|${LOCAL_IMAGE_URL_PATTERN}`, 'i');
 
 function isMermaidFence(token: Token): token is Token & { type: 'code'; text: string; lang?: string } {
   if (token.type !== 'code' || typeof token.text !== 'string') return false;
@@ -18,8 +22,7 @@ function isMermaidFence(token: Token): token is Token & { type: 'code'; text: st
  * Sanitizes untrusted HTML to structural prose tags, `http(s)` links, and explicitly mapped same-origin preview images.
  */
 export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>): string {
-  const allowed = new Map([...images ?? []].filter(([, url]) =>
-    /^\/api\/connections\/[^/\\?#]+\/attachments\/[^/\\?#]+\/preview$/.test(url)));
+  const allowed = new Map([...images ?? []].filter(([, url]) => previewPath.test(url) || localImagePattern.test(url)));
   if (allowed.size) DOMPurify.addHook('uponSanitizeElement', (node, data) => {
     if (data.tagName !== 'img' || !(node instanceof Element)) return;
     const url = allowed.get(node.getAttribute('src') ?? '');
@@ -37,9 +40,7 @@ export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>)
         'table', 'thead', 'tbody', 'tr', 'th', 'td', ...(allowed.size ? ['img'] : []),
       ],
       ALLOWED_ATTR: ['href', 'title', ...(allowed.size ? ['src', 'alt'] : [])],
-      ALLOWED_URI_REGEXP: allowed.size
-        ? /^(?:https?:\/\/|\/api\/connections\/[^/\\?#]+\/attachments\/[^/\\?#]+\/preview$)/i
-        : /^https?:\/\//i,
+      ALLOWED_URI_REGEXP: allowed.size ? permittedPreviewUri : /^https?:\/\//i,
       ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
     });
   } finally {
@@ -65,8 +66,18 @@ export function safeMarkdown(markdown: string): string {
 /**
  * Splits Markdown into sanitized HTML segments and raw Mermaid diagram blocks for isolated client rendering.
  */
-export function splitMarkdownSegments(markdown: string, images?: ReadonlyMap<string, string>): MarkdownSegment[] {
+export function splitMarkdownSegments(markdown: string, images?: ReadonlyMap<string, string>, localRepositoryId?: string): MarkdownSegment[] {
   const tokens = marked.lexer(markdown);
+  if (localRepositoryId) {
+    const local = new Map<string, string>();
+    marked.walkTokens(tokens, (token) => {
+      if (token.type === 'image' && localImagePattern.test(token.href) &&
+        token.href.startsWith(`/api/connectors/local/attachments/${localRepositoryId}/`)) {
+        local.set(token.href, token.href);
+      }
+    });
+    images = local;
+  }
   const segments: MarkdownSegment[] = [];
   let buffer: Token[] = [];
   const flush = () => {

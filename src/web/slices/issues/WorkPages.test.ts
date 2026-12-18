@@ -101,6 +101,81 @@ it('creates a Classic Git issue with a receipt, posts discussion and explicitly 
   await vi.waitFor(() => expect(posts[2]).toMatchObject({ title: 'Add tests', requestId: expect.any(String) }));
 });
 
+it('opens a linked Classic Git issue, restricts previews to its tracker and preserves a stale comment', async () => {
+  const previous = location.href;
+  const repositoryId = 'e740f740-4007-4512-b24f-bddccec01234';
+  history.replaceState(null, '', '/issues?repo=r1&issue=42');
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryId, repositoryUrl: '/issues?repo=r1' };
+  const url = `/api/connectors/local/attachments/${repositoryId}/${'a'.repeat(40)}/${'b'.repeat(40)}/${'c'.repeat(64)}.png`;
+  const other = url.replace(repositoryId, '9a28b4cb-7549-4564-b072-9c6a502a1313');
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '3', run: undefined,
+    linkedPr: { key: '1', url: '/runs/run-1' } };
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: [local] });
+    if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (path.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [item], nextCursor: null });
+    if (path.endsWith('/issues/42')) return Response.json({ issue: item, description: { format: 'markdown',
+      content: `![Local](${url}) ![Foreign](${other}) ![Remote](https://example.invalid/remote.png)` },
+      comments: { items: [], nextCursor: null } });
+    if (path.endsWith('/comments')) return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    await expect.element(page.getByLabelText('Add a comment')).toBeVisible();
+    expect([...target.querySelectorAll('.md-body img')].map((image) => image.getAttribute('src'))).toEqual([url]);
+    expect(target.querySelector('a[href="/runs/run-1"]')?.hasAttribute('target')).toBe(false);
+    await page.getByRole('button', { name: 'Close issue', exact: true }).click();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByLabelText('Add a comment').fill('New evidence');
+    await page.getByRole('button', { name: 'Post comment' }).click();
+    await expect.element(page.getByText(/Reopen the issue/)).toBeVisible();
+    await expect.element(page.getByLabelText('Add a comment')).toHaveValue('New evidence');
+    await expect.element(page.getByRole('button', { name: 'Close issue' })).toBeDisabled();
+  } finally { history.replaceState(null, '', previous); }
+});
+
+it('keeps a Classic Git creation receipt for an uncertain retry and rotates it after an edit', async () => {
+  const receipts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local' }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.endsWith('/issues')) receipts.push(JSON.parse(String(init?.body)).requestId);
+    return new Response(null, { status: 503 });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: /New work item/ }).click();
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Local note');
+  const create = page.getByRole('button', { name: 'Create work item', exact: true });
+  await create.click();
+  await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
+  await create.click();
+  await title.fill('Different work');
+  await create.click();
+  expect(receipts).toHaveLength(3);
+  expect(receipts[0]).toBe(receipts[1]);
+  expect(receipts[2]).not.toBe(receipts[0]);
+});
+
+it('routes both Classic Git PR links to the review in this portal without reporting hosted checks', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const pull = { ...samplePull, session: null, url: '/runs/local-run' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [pull], nextCursor: null });
+    if (url.includes('/runs?')) return Response.json({ runs: [] });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: pull.title }).click();
+  await expect.element(page.getByText('No hosted checks')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Review local PR' })).toHaveAttribute('href', pull.url);
+  expect(target.querySelectorAll(`a[href="${pull.url}"]:not([target])`)).toHaveLength(2);
+});
+
 it('keeps repository drafts separate on retarget and forgets a cancelled draft', async () => {
   const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
   vi.stubGlobal('fetch', async (url: string) => {
@@ -2786,6 +2861,7 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   const status = target.querySelector('[role="status"][aria-live="polite"]');
   expect(status).not.toBeNull();
   expect(status?.textContent).toBe('');
+  const motion = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
   await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
@@ -2825,7 +2901,8 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     resolveDraft(Response.json({ title: 'Retry deliveries', body: '## Requirements\n\nRetry safely.', labels: ['backend', 'reliability'] }));
   } finally {
     vi.useRealTimers();
-    await cdp().send('Emulation.setEmulatedMedia', { features: [] });
+    // Clearing CDP features can leave the shared browser tab in reduced motion for subsequent suites.
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion }] });
   }
   await expect.element(page.getByLabelText('Title')).toHaveValue('Retry deliveries');
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('## Requirements\n\nRetry safely.');

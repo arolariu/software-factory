@@ -10,8 +10,8 @@ flowchart TB
   App <-->|Purpose-bound credentials| Vault[("Encrypted vault")]
   App <-->|Device flows, API and Git| GitHub["GitHub.com"]
   App -->|Issue edits, plan and review files, PR updates| Repo["Target repository"]
-  App -.->|Approved directory, verified refs| Local["Same-host Git repository"]
-  Local -.->|Committed source and untrusted tracker records| App
+  App -->|Approved directory, verified refs| Local["Same-host Git repository"]
+  Local -->|Committed source and untrusted tracker records| App
   App -->|Attachments, metadata, jobs and worker records| Branch["Artifact branch"]
   Repo -->|Untrusted text and code| App
   App -->|Fenced context| SDK["Local Copilot runtime"]
@@ -22,7 +22,8 @@ flowchart TB
   App -->|Sanitized operational records| Sink["Telemetry outputs"]
 ```
 
-Dashed paths are the proposed [Classic Git connector](../../adr/0034-classic-git-local-repositories.md).
+The [Classic Git connector](../../adr/0034-classic-git-local-repositories.md)
+accepts a host-approved folder, not a path supplied by the web page.
 The artifact branch has repository visibility. Instructions, feedback or screenshots
 can disclose information even when no credential is present. Factory-managed shell
 commands run as the service account, not in an OS sandbox. Do not run untrusted code

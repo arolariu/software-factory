@@ -6,7 +6,7 @@ import { documentPaths, runBranchName } from '../../runs/module.js';
 import type { LocalGitTransport, RunRecord } from '../../runs/types.js';
 import { gitText } from './git.js';
 import { branchHead, branchRef, isAncestor, objectId } from './refs.js';
-import { checkRepository } from './repository.js';
+import { checkLocalConfig, checkRepository } from './repository.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, readRecord, type LocalTracker } from './tracker.js';
 
@@ -18,12 +18,13 @@ export function localTransport(binding: LocalBinding, tracker: LocalTracker, run
     if (ref !== baseRef && ref !== runRef) throw new ApiFailure('ACCESS_DENIED');
     checkRepository(binding);
   };
-  function checkClone(dir: string) {
+  async function checkClone(dir: string) {
     const gitDir = join(dir, '.git');
     if (realpathSync.native(dir) !== dir || realpathSync.native(gitDir) !== gitDir ||
       !lstatSync(gitDir).isDirectory() || !lstatSync(join(gitDir, 'config')).isFile()) {
       throw new ApiFailure('LOCAL_GIT_UNSAFE');
     }
+    await checkLocalConfig(dir, 'clone');
   }
   return {
     async head(ref) {
@@ -33,18 +34,19 @@ export function localTransport(binding: LocalBinding, tracker: LocalTracker, run
     async cloneInto(dir, ref, expectedSha) {
       assertRef(ref);
       if (ref !== baseRef || !objectId.test(expectedSha)) throw new ApiFailure('INVALID_REQUEST');
+      if (await branchHead(binding, ref) !== expectedSha) throw new ApiFailure('LOCAL_GIT_CHANGED');
       if (!run.pull && await gitText(binding.root, ['ls-tree', '-d', expectedSha, '--', documentPaths(run.parentIssueNumber).directory])) {
         throw new ApiFailure('LOCAL_GIT_CHANGED');
       }
       await gitText(dirname(dir), ['clone', '--no-local', '--no-checkout', '--no-tags', '--single-branch',
         '--branch', ref, '--', binding.root, dir]);
-      checkClone(dir);
       await gitText(dir, ['config', '--local', '--unset-all', 'remote.origin.url']);
+      await checkClone(dir);
       if (await gitText(dir, ['rev-parse', 'HEAD']) !== expectedSha) throw new ApiFailure('LOCAL_GIT_CHANGED');
     },
     async refresh(dir, ref) {
       assertRef(ref);
-      checkClone(dir);
+      await checkClone(dir);
       const remote = `refs/remotes/origin/${ref}`;
       await gitText(dir, ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules',
         '--', binding.root, `+${branchRef(ref)}:${remote}`]);
@@ -54,7 +56,7 @@ export function localTransport(binding: LocalBinding, tracker: LocalTracker, run
     },
     async publishBranch(dir, ref, head) {
       assertRef(ref);
-      checkClone(dir);
+      await checkClone(dir);
       if (ref !== runRef || ref === baseRef || !objectId.test(head) ||
         await gitText(dir, ['rev-parse', 'HEAD']) !== head) throw new ApiFailure('LOCAL_GIT_UNSAFE');
       const old = run.pull?.headSha ?? null;

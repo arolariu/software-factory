@@ -137,7 +137,7 @@
     <div class="band-head">
       <div>
         <h2>Repository connections</h2>
-        <p class="muted desc">Install the GitHub App for hosted GitHub repositories. Classic Git uses a folder on this host instead.</p>
+        <p class="muted desc">For GitHub repositories, install the GitHub App before connecting.</p>
       </div>
     </div>
     <form class="connect-form" onsubmit={(event) => { event.preventDefault(); onStartFlow({ intent: 'connect', repositoryUrl: repo }); }}>
@@ -204,7 +204,7 @@
         {/each}
       </ul>
     {:else}
-      <p class="muted empty-note">No repositories connected yet. Paste a GitHub repository URL above to start authorization.</p>
+      <p class="muted empty-note">No repositories connected yet.</p>
     {/if}
   </div>
 

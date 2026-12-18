@@ -18,6 +18,7 @@ import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { migrate } from '../../core/persistence/migrations.js';
+import { createIssueDraftCoordinator } from './drafting/coordinator.js';
 import { DraftExecutionError, DraftResponseError } from './drafting/drafter.js';
 import { createIssuesModule } from './module.js';
 import { logDraftFailure, registerIssueRoutes, type IssueRoutesPort } from './routes.js';
@@ -190,6 +191,12 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         url: '/api/connections/c1/issues/42/close',
         headers: writeHeaders,
         payload: { confirmed: true },
+      },
+      {
+        method: 'POST' as const,
+        url: '/api/connections/c1/issues/42/comments',
+        headers: writeHeaders,
+        payload: { requestId: 'note', expectedRevision: '1', body: 'Local only' },
       },
       { method: 'POST' as const, url: '/api/connections/c1/issues/draft', headers: writeHeaders, payload: { prompt: 'x' } },
       {
@@ -607,6 +614,9 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       expect(() => module.closeIssue(requester, 'c1', '42', { confirmed: true })).toThrow(
         ApiFailure,
       );
+      await expect(module.routesPort.comment!(requester, 'c1', '42', {
+        requestId: 'note', expectedRevision: '1', body: 'Local only',
+      })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
 
       const createdOut = await module.createIssue(requester, 'c1', {
         title: 'Add dark mode button',
@@ -634,6 +644,30 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     } finally {
       db.close();
     }
+  });
+
+  it('drafts Classic Git issues and individual labels from the same committed context without a hosted grant', async () => {
+    const noHostedAccess = async (): Promise<never> => { throw new Error('Hosted access not expected'); };
+    const coordinator = createIssueDraftCoordinator({
+      identity: {
+        repositoryContext: () => ({ id: 'c1', repoId: 'repo', provider: 'local_git', grantId: null,
+          repositoryId: 'project', identityId: 'owner', generation: 1, targetBranch: 'main', scope: 'project',
+          target: { host: 'local', scope: 'fixture', name: 'project', project: null }, runModes: ['factory_managed'] }),
+        readGrant: () => 'valid', readTokens: noHostedAccess,
+      },
+      repositories: { issues: () => sampleSnapshot, issue: async () => sampleDetail },
+      documentation: { index: noHostedAccess }, fetcher: noHostedAccess,
+      localDocumentation: async () => [{ kind: 'docs', path: 'docs/guide.md', title: 'Guide', depth: 1,
+        excerpt: 'Document the CLI flags.', fingerprint: 'f'.repeat(64) }],
+      issueCreateOptions: async (_owner, _id, query) => ({ labels: query?.page === '2' ? ['cli'] : ['docs'], hasMore: false }),
+      workItemDrafter: async (_owner, context) => ({ title: context.repoName, labels: [...context.availableLabels ?? []],
+        body: context.repositoryDocuments?.[0]?.excerpt ?? '' }),
+      workItemFieldDrafter: async (_owner, context) => ({ field: 'labels', value: [...context.choices?.labels ?? []] }),
+    });
+    expect(await coordinator.draftIssue(requester, 'c1', { prompt: 'Write the CLI guide' }))
+      .toEqual({ title: 'fixture/project', body: 'Document the CLI flags.', labels: ['docs'] });
+    expect(await coordinator.draftIssueField(requester, 'c1', { field: 'labels', labelPage: 2, title: 'Command flags' }))
+      .toEqual({ field: 'labels', value: ['cli'] });
   });
 
   it('passes zero-violation architecture scan across issues shared, server, and web slices', () => {

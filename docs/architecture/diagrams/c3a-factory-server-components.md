@@ -40,6 +40,7 @@ flowchart TB
     runs --> artifacts
     repos --> classic["Classic Git connector"]
     runs --> classic
+    evidence -->|Committed files| classic
     artifacts -->|Local checkpoint outbox| classic
   end
   identity --> vault[("Credential vault")]
@@ -73,7 +74,8 @@ flowchart TB
   classDef internal fill:#1168bd,color:#fff,stroke:#08427b
   classDef external fill:#6b6b6b,color:#fff
   class portal,http,management,identity,profiles,connectorContract,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
-  class github,githubAuth,sdk,remoteMcp,sink external
+  class classic internal
+  class github,githubAuth,sdk,remoteMcp,sink,localRepo external
 ```
 
 Blue denotes factory components and storage; grey denotes execution and output destinations.

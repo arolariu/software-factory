@@ -11,9 +11,10 @@ import {
 import { ATTACHMENT_MAX_BYTES, RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/constants.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
+import { createArtifactEffectStore } from '../../artifacts/module.js';
 import { gitBytes, gitText } from './git.js';
 import { branchHead, commitRefs, isAncestor, objectId, type GitRoot, type RefChange } from './refs.js';
-import { checkRepository } from './repository.js';
+import { checkLocalConfig, checkRepository } from './repository.js';
 import { createLocalGitStore, type LocalBinding, type LocalOperation } from './store.js';
 
 export type LocalTarget = Omit<LocalBinding, 'head'>;
@@ -21,7 +22,9 @@ export interface TrackerMutation {
   entries: readonly LocalEntry[];
   value: string;
   refs?: readonly RefChange[];
+  batch?: { id: string; issueUrl: string };
 }
+type Receipt = Pick<TrackerMutation, 'value' | 'batch'> & { refs: RefChange[] };
 
 const writers = new Map<string, Promise<void>>();
 
@@ -131,7 +134,9 @@ async function prepareCommit(repo: GitRoot, old: string | null, entries: readonl
 }
 
 /** A SQLite intent and a conditional Git ref update form one replayable local tracker operation. */
-export function createTracker(db: SQLite.Database, target: LocalTarget, onConfirmed?: (head: string) => void) {
+export function createTracker(
+  db: SQLite.Database, target: LocalTarget, effects = createArtifactEffectStore(db), onConfirmed?: (head: string) => void,
+) {
   const store = createLocalGitStore(db);
   const { ownerId, repositoryId, generation, artifactBranch, connectionId } = target;
   const readHead = () => branchHead(target, artifactBranch);
@@ -161,8 +166,14 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
     return head;
   }
 
+  function release(op: LocalOperation, { batch }: Receipt) {
+    db.transaction(() => {
+      if (store.fail(op).changes && batch) effects.revertAttachmentBatchPublish(ownerId, connectionId, batch.id);
+    }).immediate();
+  }
+
   async function settle(op: LocalOperation) {
-    const result: { value: string; refs: RefChange[] } = JSON.parse(op.result);
+    const result: Receipt = JSON.parse(op.result);
     if (op.state !== 'confirmed') {
       if (op.state !== 'prepared') throw new ApiFailure('LOCAL_GIT_DRIFT');
       const current = await readHead();
@@ -174,7 +185,7 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
         } catch (error) {
           // Occupancy and old-value refusals happen before update-ref is issued, not after a lost acknowledgement.
           if (error instanceof ApiFailure && (error.code === 'LOCAL_GIT_CHECKED_OUT' || error.code === 'LOCAL_GIT_DRIFT')) {
-            store.fail(op);
+            release(op, result);
           }
           throw error;
         }
@@ -187,6 +198,7 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
       }
       db.transaction(() => {
         store.confirm(op);
+        if (result.batch) effects.completeAttachmentBatchPublish(ownerId, connectionId, result.batch.id, result.batch.issueUrl);
         onConfirmed?.(op.intendedHead);
       }).immediate();
     }
@@ -196,6 +208,8 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
   function mutate(requestId: string, command: unknown, build: (old: string | null) => Promise<TrackerMutation>,
     expected?: string | null) {
     return serialized(target.identity, async () => {
+      checkRepository(target);
+      await checkLocalConfig(target.root, 'source');
       const fingerprint = sha256Hex(JSON.stringify([repositoryId, generation, command]));
       const prior = store.operation(ownerId, requestId);
       if (prior) {
@@ -206,11 +220,17 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
       const old = await readHead();
       if (expected !== undefined && old !== expected) throw new ApiFailure('LOCAL_GIT_DRIFT');
       if (expected !== null && (!old || old !== bound().head)) throw new ApiFailure('LOCAL_GIT_DRIFT');
-      const { entries, value, refs = [] } = await build(old);
+      const { entries, value, refs = [], batch } = await build(old);
       const intendedHead = await prepareCommit(target, old, entries, sha256Hex(requestId));
       const op: LocalOperation = { ownerId, requestId, repositoryId, generation, fingerprint, oldHead: old,
-        intendedHead, result: JSON.stringify({ value, refs }), state: 'prepared' };
-      store.prepare(op);
+        intendedHead, result: JSON.stringify({ value, refs, batch }), state: 'prepared' };
+      // A restart must settle the image batch with the same receipt as the issue.
+      db.transaction(() => {
+        if (batch && !effects.beginAttachmentBatchPublish(ownerId, connectionId, batch.id)) {
+          throw new ApiFailure('ATTACHMENT_CONFLICT');
+        }
+        store.prepare(op);
+      }).immediate();
       return settle(op);
     });
   }
@@ -226,11 +246,11 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
         if (current === op.intendedHead) {
           await settle(op);
         } else if (current === op.oldHead && bound().head === op.oldHead) {
-          const { refs }: { refs: RefChange[] } = JSON.parse(op.result);
-          for (const { ref, expected, next } of refs) {
+          const receipt: Receipt = JSON.parse(op.result);
+          for (const { ref, expected, next } of receipt.refs) {
             if (next && await branchHead(target, ref) !== expected) throw new ApiFailure('LOCAL_GIT_DRIFT');
           }
-          store.fail(op);
+          release(op, receipt);
         } else throw new ApiFailure('LOCAL_GIT_DRIFT');
       });
     },
@@ -240,9 +260,9 @@ export function createTracker(db: SQLite.Database, target: LocalTarget, onConfir
         return build(old);
       });
     },
-    async publish(expected: string | null, requestId: string, entries: readonly LocalEntry[]) {
+    async publish(expected: string | null, requestId: string, entries: readonly LocalEntry[], refs: readonly RefChange[] = []) {
       const hashes = entries.map(({ path, bytes }) => [path, createHash('sha256').update(bytes).digest('hex')]);
-      return (await mutate(requestId, hashes, async () => ({ entries, value: '' }), expected)).head;
+      return (await mutate(requestId, [hashes, refs], async () => ({ entries, value: '', refs }), expected)).head;
     },
   };
 }

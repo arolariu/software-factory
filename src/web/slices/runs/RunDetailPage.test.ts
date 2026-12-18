@@ -1153,6 +1153,46 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), method: 'merge',
     expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 3 }]));
   await expect.element(page.getByText(/switch away from the target branch/)).toBeVisible();
+  detail.localGit.checkpointPending = true;
+  await page.getByRole('button', { name: 'Refresh run' }).click();
+  await expect.element(page.getByText(/Local history is not yet synced/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
+  await page.getByRole('tab', { name: /Files/ }).click();
+  expect(target.textContent).not.toContain('on GitHub');
+  expect(posts).toHaveLength(1);
+});
+
+it('keeps an imported local run read-only and allows explicit retirement before the first plan', async () => {
+  const detail = { ...sampleDetail, localGit: { targetRef: 'main', checkpointPending: false },
+    run: { ...sampleDetail.run, issueUrl: '/issues?repo=r1&issue=43', state: 'planning', workMode: 'factory_managed' },
+    ownership: { syncMode: 'mirrored', epoch: 1, deviceId: 'other', deviceName: 'Local factory' },
+    pendingItems: [], plan: null, previousPlan: null, pull: null };
+  const requests: object[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/accounts')) return Response.json({ items: [], defaultAccountId: null });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
+    if (url.endsWith('/takeover-preview')) return Response.json({ runId: 'run-43', state: 'planning',
+      workMode: 'factory_managed', epoch: 1, snapshotBlobSha: 'a'.repeat(40), lastSnapshotAt: detail.run.updatedAt,
+      ownerDeviceName: 'Local factory', liveDeviceWarning: false, pieceRetryGuidance: [],
+      models: { planner: 'gpt-5', implementer: 'gpt-5', reviewer: 'gpt-5', merger: 'gpt-5' },
+      local: { targetRef: 'main', runRef: 'factory/run-43', targetSha: 'b'.repeat(40), runSha: null,
+        issueKey: '43', planRevision: null, pendingEffects: 0, artifactHead: 'c'.repeat(40) } });
+    if (url.endsWith('/takeover')) {
+      requests.push(JSON.parse(String(init?.body)));
+      detail.ownership.syncMode = 'owned';
+      detail.run.state = 'stopped';
+    }
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Recover or retire run' }).click();
+  await expect.element(page.getByText(/No plan yet/)).toBeVisible();
+  await page.getByRole('checkbox', { name: /previous factory/ }).click();
+  await expect.element(page.getByRole('button', { name: 'Recover run' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Retire attempt' }).click();
+  await expect.element(page.getByText('Attempt retired.')).toBeVisible();
+  expect(requests).toMatchObject([{ intent: 'stop', local: { confirmed: true, runSha: null } }]);
+  expect(requests[0]).not.toHaveProperty('copilotAccountId');
 });
 
 it('loads live draft PR details, inline plan/ADR markdown, live refresh, degraded PR warning, and in-portal merge', async () => {

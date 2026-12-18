@@ -238,16 +238,12 @@ export function createIssueDraftCoordinator(
         choices = { ...choices, assignees: assigneeField.options };
       }
     } else {
-      if (
-        input.field === 'assignees' ||
-        (input.field === 'labels' && connection.provider !== 'github')
-      ) {
+      if (input.field === 'assignees' ||
+        (input.field === 'labels' && connection.provider !== 'github' && connection.grantId !== null)) {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       }
-      if (input.field === 'labels' && access !== 'valid') {
-        throw new ApiFailure('ACCESS_UNVERIFIED');
-      }
-      if (connection.provider === 'github' && input.field === 'labels') {
+      if (input.field === 'labels') {
+        if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
         const options = await issueCreateOptions(
           requester,
           connectionId,

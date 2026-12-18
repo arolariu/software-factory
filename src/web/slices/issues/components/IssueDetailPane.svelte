@@ -103,7 +103,7 @@
   </div>
 
   <section class="description" aria-label="Issue details">
-    <div class="byline"><strong>Description</strong><span class="muted">{issue.author?.displayName ?? 'Unknown author'}</span></div>
+    <div class="byline"><strong>Description</strong><span class="muted">{issue.author?.displayName ?? (local ? 'Local tracker' : 'Unknown author')}</span></div>
     {#if detailLoading}
       <p class="muted">Loading issue details…</p>
     {:else if detailError}
@@ -113,7 +113,10 @@
         {#if detail.description.format === 'text'}
           <p class="pre-body">{detail.description.content}</p>
         {:else if detail.description.format === 'markdown'}
-          <div class="md-body"><MarkdownPreview markdown={detail.description.content} /></div>
+          <div class="md-body">
+            <MarkdownPreview markdown={detail.description.content}
+              localRepositoryId={local && 'repositoryId' in entry.connection ? entry.connection.repositoryId : undefined} />
+          </div>
         {:else}
           <div class="md-body">{@html sanitizeHtml(detail.description.content)}</div>
         {/if}
@@ -127,7 +130,7 @@
             {#each detail.comments.items.slice(0, RECENT_COMMENTS_DISPLAY_LIMIT) as comment (comment.id)}
               <li>
                 <span class="comment-meta">
-                  <strong>{comment.author?.displayName ?? 'Unknown'}</strong>
+                  <strong>{comment.author?.displayName ?? (local ? 'Local comment' : 'Unknown')}</strong>
                   <span class="muted"><When at={comment.createdAt} ago /></span>
                 </span>
                 <p class="comment-text">{comment.body.content}</p>

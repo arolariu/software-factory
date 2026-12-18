@@ -378,6 +378,7 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/pulls.test.ts
 !src/server/slices/repo-connectors/local-git/pulls.ts
 !src/server/slices/repo-connectors/local-git/transport.ts
+!src/server/slices/repo-connectors/local-git/transport.test.ts
 !src/server/slices/repo-connectors/local-git/tracker.ts
 !src/server/slices/repo-connectors/local-git/tracker.test.ts
 !src/server/slices/repo-connectors/local-git/repository.test.ts
@@ -1098,6 +1099,7 @@ src/web/slices/pull-requests/**
 !src/web/slices/repo-connectors/
 src/web/slices/repo-connectors/**
 !src/web/slices/repo-connectors/LocalGitConnect.svelte
+!src/web/slices/repo-connectors/LocalGit.e2e.test.ts
 !src/web/slices/repo-connectors/local-git.ts
 !src/web/slices/runners/
 src/web/slices/runners/**

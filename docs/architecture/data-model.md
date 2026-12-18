@@ -56,7 +56,9 @@ cascading session foreign key that could orphan its vault references on logout.
 
 Classic Git v46 keeps the host path and filesystem identity in the installation.
 There is no repository token. A prepared operation records the intended Git
-commit and old refs so a restart can confirm a completed write. Migration v50
+commit and old refs so a restart can confirm a completed write. For an issue
+with images, the attachment batch is reserved, released or confirmed in the
+same SQLite transactions as its local operation receipt. Migration v50
 adds `run_local_history`: a plan, owner decision or verdict is recorded in the
 same transaction as its run change, keyed by run and immutable artifact path.
 
@@ -110,6 +112,9 @@ and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
 writer publishes a new checkpoint and its new records in one commit. Coalescing
 outbox rows does not coalesce decisions or review attempts. The code, plan
 documents and reviews live on the run branch, not in the tracker tree.
+An object ID in JSON does not keep a Git object alive. Preserve the
+[target and run refs](../operations.md#move-or-recover-a-classic-git-repository)
+when copying a tracker.
 
 The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes writes
 against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)

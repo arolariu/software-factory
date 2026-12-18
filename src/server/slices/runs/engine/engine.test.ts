@@ -1236,6 +1236,11 @@ it('binds a reviewed-ref merge to both tips and the ownership epoch before reser
   expect(store.run(run.id)?.state).toBe('ready_for_review');
   expect(effects.find(run.id, 'merge_pull', `merge:${pullNumber}:${headSha}:${base}:${run.ownershipEpoch}`)?.state).toBe('failed');
   expect(pull.merged).toBe(false);
+  pull.baseSha = 'moved-after-review';
+  await expect(engine.mergeRun('alice', run.id, { ...input, requestId: 'moved' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(pull.merged).toBe(false);
 });
 
 it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {

@@ -70,16 +70,10 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
         createdAt: now, updatedAt: now, closedAt: null, revision: 1, nextComment: 1,
       };
       const entries = [issueEntry(item), jsonEntry('local/counters.json', { ...counters, nextIssue: counters.nextIssue + 1 })];
-      if (input.attachmentBatchId && !effects.beginAttachmentBatchPublish(binding.ownerId, binding.connectionId, input.attachmentBatchId)) {
-        throw new ApiFailure('ATTACHMENT_CONFLICT');
-      }
-      return { value: key, entries };
+      return { value: key, entries,
+        ...(input.attachmentBatchId && { batch: { id: input.attachmentBatchId, issueUrl: row(item).url } }) };
     });
-    const created = row(await read(result.head, result.value));
-    if (input.attachmentBatchId) {
-      effects.completeAttachmentBatchPublish(binding.ownerId, binding.connectionId, input.attachmentBatchId, created.url);
-    }
-    return created;
+    return row(await read(result.head, result.value));
   }
 
   async function change(key: string, requestId: string, expected: string, command:

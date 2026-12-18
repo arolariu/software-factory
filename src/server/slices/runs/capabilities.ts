@@ -50,7 +50,7 @@ interface Offer {
   byoc: string | null; byocRunners: readonly ByocRunOptionRunner[];
   models: CatalogModel[] | null; saved: RunDefaults | undefined;
 }
-type Refusal = { accountId: string | null; reason: string };
+type Refusal = { accountId: string | null; reason: string; supported?: readonly WorkMode[] };
 
 const probeLifetime = 60_000;
 const factoryPermissions = [
@@ -117,11 +117,12 @@ function toRunnerOptionDto(runner: ByocRunOptionRunner): NonNullable<Options['by
   };
 }
 
-function closed({ accountId, reason }: Refusal): Options {
+function closed({ accountId, reason, supported = workModes }: Refusal): Options {
   const refused = unavailable(reason);
+  const forMode = (mode: WorkMode) => supported.includes(mode) ? refused : unavailable('PLATFORM_UNSUPPORTED');
   return {
     copilotAccountId: accountId, start: refused,
-    workModes: { github_managed: refused, factory_managed: refused, byoc: refused },
+    workModes: { github_managed: forMode('github_managed'), factory_managed: forMode('factory_managed'), byoc: forMode('byoc') },
     byocRunners: [],
     models: { availability: refused, items: [] }, defaults: null, limits: { ...runLimits },
   };
@@ -248,18 +249,19 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (mode === 'off') return { accountId: null, reason: 'RUNS_DISABLED' };
     const connection = deps.connection(requester, connectionId);
     if (!connection) throw new ApiFailure('NOT_FOUND');
-    if (!supportedModes(connection).length) return { accountId: null, reason: 'NOT_GITHUB_COM' };
+    const supported = supportedModes(connection);
+    if (!supported.length) return { accountId: null, reason: 'NOT_GITHUB_COM' };
     const access = deps.access(connectionId, requester);
     if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
     if (access === 'unverified') throw new ApiFailure('ACCESS_UNVERIFIED');
     const accounts = deps.copilotAccounts(requester);
     const account = accounts.items.find(({ id }) => id === (query.copilotAccountId ?? accounts.defaultAccountId));
-    if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED' };
-    if (account.state === 'needs_auth') return { accountId: account.id, reason: 'COPILOT_REAUTH_REQUIRED' };
-    if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
+    if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED', supported };
+    if (account.state === 'needs_auth') return { accountId: account.id, reason: 'COPILOT_REAUTH_REQUIRED', supported };
+    if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE', supported };
     const found = await probe(requester, connection, account.id, mode === 'all' && probeGithubManaged);
-    if (found.start !== null) return { accountId: account.id, reason: found.start };
-    const byocStatus = !supportedModes(connection).includes('byoc') ? { reason: 'PLATFORM_UNSUPPORTED', runners: [] } : mode === 'all'
+    if (found.start !== null) return { accountId: account.id, reason: found.start, supported };
+    const byocStatus = !supported.includes('byoc') ? { reason: 'PLATFORM_UNSUPPORTED', runners: [] } : mode === 'all'
       ? evaluateByoc(requester, deps.byocRunners, deps.previewLoadouts)
       : { reason: 'MODE_DISABLED', runners: [] };
     return {

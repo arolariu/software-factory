@@ -1,4 +1,5 @@
 import Type, { type Static } from 'typebox';
+import { LOCAL_IMAGE_URL_PATTERN } from '../../core/constants.js';
 import { id, strictObject } from '../../core/schemas.js';
 import {
   ATTACHMENT_DIRECTORY,
@@ -44,7 +45,7 @@ export const AttachmentUploadRequest = strictObject({
 });
 export type AttachmentUploadRequest = Static<typeof AttachmentUploadRequest>;
 
-export const localImagePattern = /^\/api\/connectors\/local\/attachments\/[0-9a-f-]{36}\/[0-9a-f]{40}\/[0-9a-f]{40}\/[0-9a-f]{64}\.(?:png|jpg|jpeg|webp|gif)$/;
+export const localImagePattern = new RegExp(LOCAL_IMAGE_URL_PATTERN);
 
 /** Receipt payload returned by `POST /api/connections/:id/attachments` and `/recheck`. */
 export const AttachmentUploadResponse = strictObject({

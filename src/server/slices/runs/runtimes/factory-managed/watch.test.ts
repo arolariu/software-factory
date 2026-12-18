@@ -389,6 +389,27 @@ describe('watchLocalPull', () => {
 });
 
 describe('factoryWatch', () => {
+  it('requires fresh local conflict evidence when a clean target moves and never observes an unverified pair', async () => {
+    const { ctx, run, store, open, to } = fixture();
+    const pull = open();
+    to('ready_for_review');
+    store.startConflictStage(run.id, pull.headSha);
+    const current = ctx();
+    current.phaseCtx.ports.github.reviewedMerge = {
+      pin: forbiddenCall('pin'), observe: forbiddenCall('observe'), merge: forbiddenCall('merge'),
+    };
+    await factoryWatch(current);
+    store.updateConflictStage(run.id, { outcome: 'running', expectedBaseSha: fakeBaseMainSha });
+    await factoryWatch(current);
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+    store.updateConflictStage(run.id, { outcome: 'skipped' });
+    current.phaseCtx.ports.github.reviewedMerge.observe = async () => {};
+    Object.assign(pull, { mergeable: true, mergeableState: 'clean', baseSha: '2'.repeat(40) });
+    await factoryWatch(current);
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', manualRecheck: true });
+  });
+
   it.each([
     { mergeable: true, mergeableState: 'clean', state: 'ready_for_review', outcome: 'skipped' },
     { mergeable: false, mergeableState: 'dirty', state: 'resolving_conflicts', outcome: 'running' },
