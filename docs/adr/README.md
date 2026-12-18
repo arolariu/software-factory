@@ -50,6 +50,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
 | [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
 | [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
+| [0035](0035-serve-a-static-sveltekit-portal-from-fastify.md) | A static SvelteKit portal served by Fastify | [Proposed portal migration](../superpowers/specs/2026-12-18-sveltekit-static-portal-design.md); amends 0002, 0031 and 0032. Not implemented. |
 
 ## Superseded
 
