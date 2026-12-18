@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, requestVersion } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { tabKeys } from '../../shell/ui/keys.js';
+  import { preferences } from '../../shell/ui/preferences.svelte.js';
   import { activityDefaults } from './activity-model.js';
   import { readRun, readRunPull } from './api.js';
   import ConflictRecovery from './components/ConflictRecovery.svelte';
@@ -25,7 +26,10 @@
   import {
     buildStations,
     revisionsOf,
+    RunDraft,
     runDestination,
+    runHashDestination,
+    runTabUrl,
     runTabs,
     sortSessionsForRun,
     type LivePull,
@@ -40,16 +44,21 @@
   const uid = $props.id();
 
   let activeTab = $state<TabId>(runDestination(new URL(location.href)));
-  let selectedPath = $state<string | null>(null);
+  const selectionKey = untrack(() => `run-view:${runId}`);
+  const queues = shell.drafts.queues;
+  const savedPath = queues.read(`${selectionKey}:path`, (value): value is string => typeof value === 'string');
+  let selectedPath = $state<string | null>(savedPath ?? null);
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
-  let expandedSessionId = $state<string | null>(
-    location.hash.startsWith('#session-') ? location.hash.slice(9) : null,
-  );
+  let expandedSessionId = $state<string | null>(null);
   let activitySessionId = $state<string | null>(null);
   let livePull = $state<LivePull | null>(null);
   let pullError = $state('');
-  let activeDoc = $state<'plan' | 'adr'>('plan');
+  let activeDoc = $state<'plan' | 'adr'>(queues.read(`${selectionKey}:doc`, (value): value is 'adr' => value === 'adr') ?? 'plan');
+  $effect(() => {
+    if (selectedPath) queues.put(`${selectionKey}:path`, selectedPath);
+    queues.put(`${selectionKey}:doc`, activeDoc);
+  });
   let mergeMethod = $state<MergeMethod>('squash');
 
   let busy = $state(false);
@@ -124,6 +133,72 @@
     'This run could not be loaded. It may have been removed or access may have changed.',
   );
 
+  const connectionId = $derived(loader.data?.meta?.connectionId);
+  const repoId = $derived(loader.data?.meta?.repoId);
+  const revision = $derived(loader.data?.plan?.revision);
+  const draftKey = $derived(`run-feedback:${runId}`);
+  const draft = $derived(new RunDraft(revision, {
+    feedback, answers: questionAnswers, pieces: retryGuidanceByPiece, reviews: retryReviewGuidanceByPiece,
+    planning: retryPlanningGuidance, visual: retryVisualGuidance,
+  }));
+  const dirty = $derived(!!draft.unsentText);
+  const store = $derived(connectionId ? shell.drafts.forConnection(connectionId) : null);
+  $effect.pre(() => {
+    mergeMethod = preferences.getMergeMethod(repoId ?? null);
+  });
+  function restoreDraft(saved?: RunDraft['fields']) {
+    requestingChanges = !!saved?.feedback;
+    feedback = saved?.feedback ?? '';
+    questionAnswers = saved?.answers ?? {};
+    retryGuidanceByPiece = saved?.pieces ?? {};
+    retryReviewGuidanceByPiece = saved?.reviews ?? {};
+    retryPlanningGuidance = saved?.planning ?? '';
+    retryVisualGuidance = saved?.visual ?? '';
+  }
+  let feedbackRevision: RunDraft['revision'];
+  $effect.pre(() => {
+    const current = store;
+    const key = draftKey;
+    // A late account read may enable persistence, but must never rehydrate over active typing.
+    const saved = untrack(() => current?.read(key, (value): value is RunDraft => value instanceof RunDraft));
+    feedbackRevision = saved?.revision;
+    restoreDraft(saved?.fields);
+  });
+  $effect.pre(() => {
+    const detail = loader.data;
+    if (!detail) return;
+    const pending = detail.pendingItems ?? [];
+    untrack(() => {
+      if (feedbackRevision !== revision || !pending.some((item) => item.type === 'plan_approval') ||
+          !detail.actions.requestChanges.available) {
+        requestingChanges = false;
+        feedback = '';
+      }
+      feedbackRevision = revision;
+      if (!pending.some((item) => item.type === 'retry_planning')) retryPlanningGuidance = '';
+      if (!pending.some((item) => item.id === 'visual-evidence')) retryVisualGuidance = '';
+      for (const id of Object.keys(questionAnswers)) {
+        if (!detail.byocQuestions?.some((q) => q.id === id && q.state === 'open')) delete questionAnswers[id];
+      }
+      for (const id of Object.keys(retryGuidanceByPiece)) {
+        if (!pending.some((item) => item.type === 'retry_piece' && item.pieceId === id)) delete retryGuidanceByPiece[id];
+      }
+      for (const id of Object.keys(retryReviewGuidanceByPiece)) {
+        if (!pending.some((item) => item.type === 'retry_review' && item.pieceId === id)) delete retryReviewGuidanceByPiece[id];
+      }
+    });
+  });
+  $effect(() => {
+    if (!store) return;
+    if (dirty) store.put(draftKey, draft);
+    else store.drop(draftKey);
+  });
+  onMount(() => shell.guardLeave?.(() => dirty && 'unsent run feedback or question answer', () => {
+    store?.drop(draftKey);
+    restoreDraft();
+    shell.pulse?.dismissAuthRescue();
+  }));
+
   async function send<T>(
     work: () => Promise<T>,
     okMessage: string | ((result: T) => string),
@@ -134,16 +209,19 @@
     problem = '';
     try {
       const result = await work();
+      if (loader.signal.aborted) return;
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
-      requestingChanges = false;
-      feedback = '';
+      if (!dirty) shell.pulse?.dismissAuthRescue();
       confirmingSkipPieceId = null;
       confirming = null;
       confirmMergeSha = '';
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
-      if (accessProblem(error) === 'AUTH_REQUIRED') {
+      if (loader.signal.aborted) return;
+      const signedOut = accessProblem(error) === 'AUTH_REQUIRED';
+      if (dirty && (signedOut || error instanceof TypeError)) shell.pulse?.reportAuthWriteBlocked(draft.unsentText);
+      if (signedOut) {
         loader.markSignedOut();
         return;
       }
@@ -167,6 +245,7 @@
     get signal() { return loader.signal; },
     getCurrentDetail: () => loader.data,
     getFeedback: () => feedback,
+    clearFeedback: () => { requestingChanges = false; feedback = ''; },
     getRetryPlanningGuidance: () => retryPlanningGuidance,
     clearRetryPlanningGuidance: () => { retryPlanningGuidance = ''; },
     getRetryVisualGuidance: () => retryVisualGuidance,
@@ -197,6 +276,8 @@
 
   function selectTab(tab: TabId) {
     activeTab = tab;
+    history.replaceState(history.state, '', runTabUrl(new URL(location.href), tab));
+    shell.locationChanged();
   }
 
   function inspectSessionActivity(sessionRowId: string) {
@@ -206,21 +287,29 @@
   }
 
   let followed = false;
-  $effect(() => {
-    if (!loader.data || followed || !location.hash) return;
+  function followAnchor(hash: string) {
+    if (!loader.data) return;
     followed = true;
-    const piece = loader.data.pieces.find(({ ordinal }) => location.hash === `#piece-${ordinal}`);
+    if (!hash) return;
+    const piece = loader.data.pieces.find(({ ordinal }) => hash === `#piece-${ordinal}`);
     if (piece) expandedPieceId = piece.id;
-    void tick().then(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'nearest' }));
-  });
+    if (hash.startsWith('#session-')) expandedSessionId = hash.slice(9);
+    void tick().then(() => document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'nearest' }));
+  }
+  $effect(() => { if (!followed) followAnchor(location.hash); });
 
   onMount(() => {
+    const follow = () => {
+      const tab = runHashDestination(location.hash);
+      if (tab) { activeTab = tab; followAnchor(location.hash); }
+    };
+    window.addEventListener('hashchange', follow);
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible' && loader.data && !TERMINAL_RUN_STATE_SET.has(loader.data.run.state)) {
         void loader.load();
       }
     }, RUN_DETAIL_POLL_MS);
-    return () => clearInterval(timer);
+    return () => { clearInterval(timer); window.removeEventListener('hashchange', follow); };
   });
 </script>
 

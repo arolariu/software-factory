@@ -7,6 +7,13 @@
   import { PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
+  import DialogShell from '../../shell/feedback/DialogShell.svelte';
+  import LineChanges from '../../shell/ui/LineChanges.svelte';
+  import CopyButton from '../../shell/ui/CopyButton.svelte';
+  import { submitKey, submitKeyLabel } from '../../shell/ui/keys.js';
+  import { disabledReason } from '../../shell/ui/tooltip.svelte.js';
+  import CharacterCount from './components/CharacterCount.svelte';
+  import MarkdownField from './components/MarkdownField.svelte';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
   import {
@@ -28,7 +35,8 @@
   const uid = $props.id();
   const shell = useShell();
   const path = $derived(`/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(issueKey)}`);
-  let dialog: HTMLDialogElement;
+  let reviewing = $state(false);
+  let rescue = $state(false);
   let detail = $state<IssueDetailDto | null>(null);
   let values = $state<Values>({ title: '', description: '', labels: [], assignees: [] });
   let baseline = $state<Values>({ title: '', description: '', labels: [], assignees: [] });
@@ -70,18 +78,19 @@
     if (f.name === 'labels') return fieldChanged('labels') && ((f.required && !values.labels.length) || values.labels.length > EDIT_DIALOG_LABELS_MAX || values.labels.some((v) => !f.options.includes(v)));
     return fieldChanged('assignees') && ((f.required && !values.assignees.length) || values.assignees.length > EDIT_DIALOG_LABELS_MAX || values.assignees.some((v) => !f.options.some((p) => p.id === v)));
   }));
+  const saveBlock = $derived(!changed ? 'Change at least one field before saving.' :
+    invalid ? 'Correct the highlighted fields before saving.' : conflict ? 'Reload the latest version before saving.' : null);
   const copy = (v: Values): Values => ({ ...v, labels: [...v.labels], assignees: [...v.assignees] });
   const generatedDescription = (text: string) => descriptionField?.name === 'description' && descriptionField.value.format === 'html' ? safeMarkdown(text) : text;
 
   onMount(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const release = shell.guardLeave?.(() => changed || !!candidate || saving || aiBusy || anyBusy);
-    dialog.showModal();
     void load();
-    return () => { release?.(); controller.abort(); if (dialog.open) dialog.close(); if (previous?.isConnected) previous.focus(); };
+    return () => { release?.(); controller.abort(); };
   });
 
   async function load() {
+    reviewing = rescue = false;
     loading = true;
     error = '';
     try {
@@ -120,7 +129,7 @@
     }, parentCtx);
   }
   async function save() {
-    if (!detail?.edit.available || !changed || invalid || saving || conflict || aiBusy || anyBusy) return;
+    if (!detail?.edit.available || saveBlock || loading || saving || confirmation || aiBusy || anyBusy) return;
     const changes: UpdateIssueDto['changes'] = {};
     for (const field of fields) {
       if (!fieldChanged(field.name)) continue;
@@ -131,7 +140,7 @@
     }
     const key = JSON.stringify({ revision: detail.edit.revision, changes });
     if (!pending || pending.key !== key) pending = { key, id: crypto.randomUUID() };
-    saving = true; error = '';
+    saving = true; error = ''; rescue = false;
     let writeStarted = false;
     try {
       const result = await trackAction('ui.action.work.issue_edit', {
@@ -149,6 +158,7 @@
     } catch (e) {
       const code = problemCode(e);
       const terminal = writeStarted && e instanceof PortalReadError && e.effectFailed;
+      rescue = e instanceof TypeError || (e instanceof PortalReadError && e.status === 401);
       conflict = (!uncertain || terminal) && (code === 'ISSUE_CHANGED' || code === 'ISSUE_CLOSED' || code === 'CAPABILITY_UNAVAILABLE');
       uncertain = !conflict && (uncertain
         ? !terminal
@@ -218,14 +228,17 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={`${uid}-heading`}
-  oncancel={(event) => { event.preventDefault(); close(); }}
-  onclick={(event) => { if (event.target === dialog) close(); }}>
-  <div class="head"><h2 id={`${uid}-heading`}>Edit work item #{issueKey}</h2></div>
+<DialogShell open title={`Edit work item #${issueKey}`} width="940px" closeLabel={null} busy={saving || aiBusy || anyBusy} onClose={close}>
   <div class="body">
     {#if loading}<p role="status">Loading work item…</p>
     {:else}
       {#if error}<p role="alert">{error}</p>{/if}
+      {#if rescue}
+        <div>
+          <CopyButton text={() => `${values.title}\n\n${values.description}`} label="Copy unsaved text" />
+          <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in in a new tab</a>
+        </div>
+      {/if}
       {#if !detail}<button type="button" onclick={() => void load()}>Retry loading</button>
       {:else if !detail.edit.available}<p role="status">{`Editing is unavailable (${detail.edit.reasonCode}).`}</p>
       {:else}
@@ -248,28 +261,29 @@
           <div class="field">
             {#if field.name === 'title'}
               <label for={`${uid}-title`}>Title</label>
+              <CharacterCount value={values.title} limit={COMPOSER_TITLE_MAX_LENGTH} />
               <input id={`${uid}-title`} bind:value={values.title} maxlength={COMPOSER_TITLE_MAX_LENGTH} disabled={saving || aiBusy || busy.title || uncertain} />
               {#if field.required && !values.title.trim()}<p role="alert">Title is required.</p>{/if}
             {:else if field.name === 'description'}
-              <label for={`${uid}-description`}>{`Description (${field.value.format})`}</label>
-              <textarea id={`${uid}-description`} bind:value={values.description} maxlength={COMPOSER_BODY_MAX_LENGTH} rows="8" disabled={saving || aiBusy || busy.description || uncertain}></textarea>
+              {@const label = `Description (${field.value.format})`}
+              {@const disabled = saving || aiBusy || busy.description || uncertain}
+              {#if field.value.format === 'markdown'}
+                <MarkdownField id={`${uid}-description`} {label} bind:value={values.description} {disabled}
+                  onSubmit={() => void save()} />
+              {:else}
+                <label for={`${uid}-description`}>{label}</label>
+                <CharacterCount value={values.description} limit={COMPOSER_BODY_MAX_LENGTH} />
+                <textarea id={`${uid}-description`} bind:value={values.description} maxlength={COMPOSER_BODY_MAX_LENGTH}
+                  rows="8" {disabled} onkeydown={(event) => submitKey(event, () => void save())}></textarea>
+              {/if}
               {#if field.required && !values.description.trim()}<p role="alert">Description is required.</p>{/if}
             {:else if field.name === 'labels'}
               <ChoicePicker label="Labels" options={field.options} bind:value={values.labels} max={EDIT_DIALOG_LABELS_MAX} disabled={saving || aiBusy || busy.labels || uncertain} />
               {#if field.required && !values.labels.length}<p role="alert">Select at least one label.</p>{/if}
             {:else}
-              <fieldset disabled={saving || aiBusy || busy.assignees || uncertain}><legend>Assignees</legend>
-                {#each field.value.filter((person) => values.assignees.includes(person.id) && !field.options.some((option) => option.id === person.id)) as person (person.id)}
-                  <label><input type="checkbox" checked onchange={() => {
-                    values.assignees = values.assignees.filter((id) => id !== person.id);
-                  }} />{` ${person.displayName} (unavailable)`}</label>
-                {/each}
-                {#each field.options as option (option.id)}
-                  <label><input type="checkbox" checked={values.assignees.includes(option.id)} onchange={(e) => {
-                    values.assignees = e.currentTarget.checked ? [...values.assignees, option.id] : values.assignees.filter((id) => id !== option.id);
-                  }} />{` ${option.displayName}`}</label>
-                {/each}
-              </fieldset>
+              {@const people = new Map([...field.value, ...field.options].map((person) => [person.id, person.displayName]))}
+              <ChoicePicker label="Assignees" options={field.options.map((person) => person.id)} displayName={(id) => people.get(id) ?? id}
+                bind:value={values.assignees} max={EDIT_DIALOG_LABELS_MAX} disabled={saving || aiBusy || busy.assignees || uncertain} />
               {#if field.required && !values.assignees.length}<p role="alert">Select at least one assignee.</p>{/if}
             {/if}
             {#if field.generation === 'available'}
@@ -281,32 +295,52 @@
             {/if}
           </div>
         {/each}
+        {#if changed}
+          <button type="button" aria-expanded={reviewing} onclick={() => { reviewing = !reviewing; }}>
+            {reviewing ? 'Hide changes' : 'Review changes'}
+          </button>
+          {#if reviewing}
+            {#each fields.filter((field) => fieldChanged(field.name)) as field}
+              {#if field.name === 'title' || field.name === 'description'}
+                <LineChanges label={`${field.name} changes`} before={baseline[field.name]} after={values[field.name]} />
+              {:else}
+                {@const name = field.name}
+                {@const people = field.name === 'assignees' ? [...field.value, ...field.options] : []}
+                <div class="changes" role="group" aria-label={name === 'labels' ? 'Label changes' : 'Assignee changes'}>
+                  <strong>{name === 'labels' ? 'Labels' : 'Assignees'}</strong>
+                  {#each new Set([...baseline[name], ...values[name]]) as item}
+                    {#if baseline[name].includes(item) !== values[name].includes(item)}
+                      <span class="chip">{values[name].includes(item) ? '+' : '-'} {people.find((p) => p.id === item)?.displayName ?? item}</span>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
+            {/each}
+          {/if}
+        {/if}
         {#if conflict || uncertain}<button type="button" onclick={reload}>Reload from host</button>{/if}
       {/if}
     {/if}
     {#if confirmation}
       <div role="alert"><p>Discard unsaved edits?</p>
-        <button type="button" onclick={() => { const action = confirmation; confirmation = null; if (action === 'close') onClose(); else void load(); }}>Discard edits</button>
+        <button class="danger-solid" type="button" onclick={() => { const action = confirmation; confirmation = null; if (action === 'close') onClose(); else void load(); }}>Discard edits</button>
         <button type="button" onclick={() => { confirmation = null; }}>Keep editing</button>
       </div>
     {/if}
   </div>
-  <div class="actions">
+  {#snippet footer()}
+    <kbd>{submitKeyLabel}</kbd>
     <button type="button" onclick={close} disabled={saving || aiBusy || anyBusy}>Cancel</button>
-    <button type="button" class="primary" onclick={() => void save()} disabled={loading || saving || aiBusy || anyBusy || !changed || invalid || conflict || confirmation !== null}>{saving ? 'Saving…' : 'Save changes'}</button>
-  </div>
-</dialog>
+    <button type="button" class="primary" onclick={() => void save()} {@attach disabledReason(() => saveBlock)}
+      disabled={loading || saving || aiBusy || anyBusy || confirmation !== null}>{saving ? 'Saving…' : 'Save changes'}</button>
+  {/snippet}
+</DialogShell>
 
 <style>
-  dialog { inline-size: min(760px, calc(100vw - 16px)); max-block-size: 90vh; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
-  dialog::backdrop { background: color-mix(in srgb, var(--ink) 18%, transparent); }
-  .head, .body, .actions { padding: var(--space-4) var(--space-5); }
-  .head { border-block-end: 1px solid var(--line); }
+  .body { padding: var(--space-4) var(--space-5); }
   .body, .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); overflow-wrap: anywhere; }
-  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); border-top: 1px solid var(--line); background: var(--canvas); }
-  h2 { font-size: var(--text-section); }
-  h2, p { margin: 0; }
+  .changes { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  p { margin: 0; }
   textarea, input { font: inherit; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  fieldset { min-inline-size: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); border: 1px solid var(--line); }
 </style>

@@ -24,6 +24,33 @@ afterEach(async () => {
   target.remove();
 });
 
+it('coalesces only repeated notices, preserves the remaining time, and exposes Undo once', async () => {
+  vi.useFakeTimers();
+  const undo = vi.fn();
+  toasts.push({ tone: 'error', message: 'Unavailable' });
+  toasts.push({ tone: 'error', message: 'Unavailable' });
+  toasts.push({ tone: 'info', message: 'Unavailable' });
+  const id = toasts.push({ tone: 'action', message: 'Filters cleared', action: { label: 'Undo', onAction: undo } });
+  await tick();
+  expect(target.querySelector('[role=alert]')?.textContent).toContain('×2');
+  expect(target.querySelectorAll('[role=status]')).toHaveLength(2);
+  const button = page.getByRole('button', { name: 'Undo' }).element() as HTMLButtonElement;
+  button.click();
+  toasts.runActivation(id);
+  expect(undo).toHaveBeenCalledOnce();
+  const info = toasts.entries[1]!;
+  await vi.advanceTimersByTimeAsync(4000);
+  toasts.pause(info.id);
+  await vi.advanceTimersByTimeAsync(1000);
+  toasts.resume(info.id);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(toasts.entries).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(toasts.entries.map((item) => item.tone)).toEqual(['error']);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(toasts.entries).toHaveLength(0);
+});
+
 it('renders independent status toasts in a fixed bottom-right region', async () => {
   toasts.show('Run #42 started.');
   toasts.show('Run #43 started.');

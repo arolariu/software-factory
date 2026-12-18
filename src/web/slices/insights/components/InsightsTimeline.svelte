@@ -3,8 +3,9 @@
   import { scaleBand, scaleLinear } from 'd3-scale';
   import { curveMonotoneX, line as d3Line } from 'd3-shape';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { usageTooltip } from '../usage-tooltip.js';
   import {
-    formatCredits,
     formatMetricCompact,
     linearTrendValues,
     metricNumericValue,
@@ -50,7 +51,6 @@
   let showTrend = $state(true);
   let showPrior = $state(false);
   let showTable = $state(false);
-  let tip = $state<{ x: number; y: number; title: string; rows: Array<[string, string]>; note: string } | null>(null);
 
   const buckets = $derived(summary.timeline ?? []);
   const priorCredits = $derived(summary.priorTotals?.timelineCredits ?? []);
@@ -390,23 +390,10 @@
               fill={item.seg.hatch ? `url(#${uid}-hatch)` : item.seg.color}
               onclick={() => clickSegment(row.bucket, item.seg.dim, item.seg.id)}
               onkeydown={(event) => onKeyActivate(event, () => clickSegment(row.bucket, item.seg.dim, item.seg.id))}
-              onmouseenter={(event) => {
-                onHover({ dim: item.seg.dim, value: item.seg.id });
-                tip = {
-                  x: event.clientX,
-                  y: event.clientY,
-                  title: `${row.bucket.label} · ${item.seg.label}`,
-                  rows: [
-                    ['Segment', formatMetricCompact(metric, item.seg.entry)],
-                    ['Bucket total', formatMetricCompact(metric, row.visible)],
-                    ['Known credits', formatCredits(item.seg.entry.credits, item.seg.entry.unmeasuredSessions)],
-                    ['Runs in bucket', String(row.bucket.runs)],
-                  ],
-                  note: 'Click to filter this bucket and segment',
-                };
-              }}
-              onmousemove={(event) => { if (tip) tip = { ...tip, x: event.clientX, y: event.clientY }; }}
-              onmouseleave={() => { onHover(null); tip = null; }}
+              {@attach tooltip(() => usageTooltip(`${row.bucket.label} · ${item.seg.label}`, item.seg.entry,
+                `Bucket total: ${formatMetricCompact(metric, row.visible)} ${metric}${row.bucket.partial ? ' (partial period)' : ''}`))}
+              onmouseenter={() => onHover({ dim: item.seg.dim, value: item.seg.id })}
+              onmouseleave={() => onHover(null)}
             />
           {/each}
 
@@ -422,6 +409,7 @@
               aria-pressed={daySelected}
               class="bucket-tick"
               class:selected={daySelected}
+              {@attach tooltip(() => usageTooltip(row.bucket.label, row.visible, row.bucket.partial ? 'Partial period' : ''))}
               onclick={() => clickBucket(row.bucket)}
               onkeydown={(event) => onKeyActivate(event, () => clickBucket(row.bucket))}
             >
@@ -458,16 +446,6 @@
         {/if}
       </svg>
 
-      {#if tip}
-        <div class="viz-tip" style:left={`${Math.min(tip.x + 14, (typeof window !== 'undefined' ? window.innerWidth - 260 : tip.x))}px`}
-          style:top={`${Math.max(8, tip.y - 12)}px`} role="status">
-          <strong>{tip.title}</strong>
-          {#each tip.rows as [k, v] (k)}
-            <div class="tip-row"><span>{k}</span><span data-numeric>{v}</span></div>
-          {/each}
-          <small>{tip.note}</small>
-        </div>
-      {/if}
     </div>
   {/if}
 
@@ -535,7 +513,4 @@
   thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-weight: 650; }
   .row-action { min-block-size: var(--target); padding: 0; border: 0; background: transparent; color: var(--link); text-align: start; text-decoration: underline; text-underline-offset: .18em; }
   .row-action.selected { color: var(--action-hover); font-weight: 700; }
-  .viz-tip { position: fixed; z-index: 60; pointer-events: none; min-inline-size: 180px; max-inline-size: 250px; padding: 8px 10px; border-radius: var(--radius); background: var(--ink); color: var(--surface); font-size: var(--text-label); box-shadow: 0 6px 20px rgba(36, 41, 73, 0.22); display: grid; gap: 3px; }
-  .tip-row { display: flex; justify-content: space-between; gap: 12px; }
-  .viz-tip small { color: #c7cbe3; font-size: var(--text-label); margin-top: 2px; }
 </style>

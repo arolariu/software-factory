@@ -1,10 +1,11 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
 import { shellContext } from '../../shell/context.js';
+import { shortcuts, shortcutStorageKey } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import RunLaunch from './components/RunLaunch.svelte';
 import type { RunsOverview } from './control-room-client.js';
@@ -24,6 +25,8 @@ afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   target.remove();
 });
 
@@ -67,6 +70,165 @@ const overview: RunsOverview = {
     friction: { usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
   },
 };
+
+it('shares only safe facets, removes individual empty-result filters and highlights literal matches', async () => {
+  history.replaceState(null, '', '/runs?sort=credits&needs=1');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  vi.stubGlobal('fetch', async () => Response.json(overview));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByLabelText('Sort')).toHaveValue('credits');
+  const search = page.getByLabelText('Search runs');
+  await search.fill('manifest');
+  expect(target.querySelector('mark')?.textContent).toBe('manifest');
+  await page.getByRole('button', { name: 'Copy view link' }).click();
+  const url = new URL(write.mock.calls[0]![0]);
+  expect(url.searchParams.get('needs')).toBe('1');
+  expect(url.searchParams.get('sort')).toBe('credits');
+  expect(url.href + location.href).not.toContain('manifest');
+  await page.getByRole('button', { name: /^Mirrored/ }).click();
+  await page.getByRole('button', { name: 'Remove Mirrored' }).click();
+  await expect.element(search).toHaveValue('manifest');
+});
+
+it('round-trips scoped facets while keeping search private and allows undo without a fresh request', async () => {
+  const facets = 'repo=r1&stage=approve&needs=1&checks=failed&rounds=max&mirrored=1&runtime=byoc&sort=newest&finished=1';
+  history.replaceState(null, '', `/runs?${facets}`);
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  let undo: (() => void) | undefined;
+  const fetch = vi.fn(async () => Response.json(overview));
+  vi.stubGlobal('fetch', fetch);
+  instance = mount(RunsPage, { target, context: shellContext({
+    scope: 'r1', scopeName: 'contoso/catalog-api', pushToast: ({ action }) => { undo = action?.onAction; return 1; },
+  }) });
+  const search = page.getByLabelText('Search runs');
+  await search.fill('private filter');
+  await page.getByRole('button', { name: 'Copy view link' }).click();
+  const link = new URL(write.mock.calls[0]![0]);
+  expect(Object.fromEntries(link.searchParams)).toEqual(Object.fromEntries(new URLSearchParams(facets)));
+  await page.getByRole('button', { name: 'Clear filters' }).first().click();
+  await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
+  undo!();
+  await expect.element(search).toHaveValue('private filter');
+  for (const name of [/^Remove stage:/, /Remove Needs you/, /Remove Failed checks/, /Remove All review rounds/,
+    /Remove Mirrored/, /^Remove search:/, /Remove BYOC/]) {
+    await page.getByRole('button', { name }).click();
+  }
+  await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('selects a visible range, toggles the focused row with X and clears with Escape', async () => {
+  const runs = ['42', '43', '44'].map((key) => ({ ...overview.runs[0]!, runId: key, workItemKey: key }));
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByLabelText('Select run #42').click();
+  const end = target.querySelector<HTMLInputElement>('[aria-label="Select run #44"]')!;
+  end.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }));
+  await expect.element(page.getByLabelText('Select run #43')).toBeChecked();
+  target.querySelector<HTMLAnchorElement>('[data-row-primary]')!.focus();
+  await userEvent.keyboard('x');
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
+  await page.getByRole('button', { name: 'Stop runs' }).click();
+  await expect.element(page.getByRole('button', { name: 'Confirm stop (2)' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(page.getByRole('button', { name: 'Stop runs' })).toHaveFocus();
+  await expect.element(page.getByLabelText('Select run #43')).toBeChecked();
+  const primary = target.querySelector<HTMLAnchorElement>('[data-row-primary]')!;
+  primary.focus();
+  primary.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', repeat: true, bubbles: true }));
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+});
+
+it('selects the focused run with Option+X in Require Alt mode even when the typed character changes', async () => {
+  const saved = localStorage.getItem(shortcutStorageKey);
+  const previous = shortcuts.mode;
+  try {
+    shortcuts.set('modifier');
+    vi.stubGlobal('fetch', async () => Response.json(overview));
+    instance = mount(RunsPage, { target, context: shellContext({}) });
+    const selection = page.getByLabelText('Select run #42');
+    await expect.element(selection).toBeVisible();
+    const primary = target.querySelector<HTMLAnchorElement>('[data-row-primary]')!;
+    primary.focus();
+    await userEvent.keyboard('x');
+    await expect.element(selection).not.toBeChecked();
+    const optionX = new KeyboardEvent('keydown', { key: '\u2248', code: 'KeyX', altKey: true, bubbles: true, cancelable: true });
+    primary.dispatchEvent(optionX);
+    expect(optionX.defaultPrevented).toBe(true);
+    await expect.element(selection).toBeChecked();
+  } finally {
+    shortcuts.set(previous);
+    if (saved === null) localStorage.removeItem(shortcutStorageKey);
+  }
+});
+
+it('filters by BYOC and keeps recorded checks separate from live PR state on retry', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const run = { ...overview.runs[0]!, runId: 'runner', workItemKey: '58', workMode: 'byoc', title: 'Build on runner',
+    pieces: ['failed', 'pending', 'awaiting_approval', 'passed'].map((checks, i) => ({
+      ...overview.runs[1]!.pieces[0], id: `part-${i}`, ordinal: i + 1, checks,
+      checkCounts: i === 0 ? null : { passed: 1, total: 3 },
+    })) };
+  let failed = false;
+  vi.stubGlobal('fetch', async () => failed ? new Response(null, { status: 503 }) : Response.json({ ...overview, runs: [...overview.runs, run] }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: /^BYOC/ }).click();
+  await expect.element(page.getByText('Validate manifest schema')).not.toBeInTheDocument();
+  const checks = page.getByText(/^Checks /).first();
+  await expect.element(checks).toHaveAccessibleDescription(/No count reported.*Failed.*1\/3 passed.*Pending.*Awaiting approval/s);
+  failed = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  await expect.element(page.getByText('Build on runner')).toBeVisible();
+  failed = false;
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: /^BYOC/ })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('holds polling updates as keyboard focus crosses run groups until focus leaves the queue', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let title = 'In progress';
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [overview.runs[0],
+    { ...overview.runs[0]!, runId: 'second', workItemKey: '43', pendingItems: [], state: 'working', stage: 'build', title },
+  ] }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('In progress')).toBeVisible();
+  await userEvent.keyboard('{Tab}');
+  const [first, second] = target.querySelectorAll<HTMLAnchorElement>('[data-row-primary]');
+  first!.focus();
+  second!.focus();
+  expect(second!.matches(':focus-visible')).toBe(true);
+  title = 'Updated work';
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByRole('button', { name: 'Apply updates' })).toBeVisible();
+  expect(second!.textContent).toContain('In progress');
+  second!.blur();
+  await expect.element(page.getByText('Updated work')).toBeVisible();
+});
+
+it('keeps a hovered group stable when another group unmounts and releases updates on exit', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let title = 'Original';
+  const other = { ...overview.runs[0]!, runId: 'other', workItemKey: '43', state: 'working', stage: 'build', pendingItems: [] };
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [{ ...overview.runs[0]!, title }, other] }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Original')).toBeVisible();
+  expect(target.querySelectorAll('.group-sheet')).toHaveLength(2);
+  const sheet = target.querySelector('.group-sheet')!;
+  sheet.dispatchEvent(new PointerEvent('pointerenter'));
+  await page.getByLabelText('Search runs').fill('#42');
+  expect(target.querySelectorAll('.group-sheet')).toHaveLength(1);
+  title = 'Updated run';
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByRole('button', { name: 'Apply updates' })).toBeVisible();
+  expect(sheet.textContent).toContain('Original');
+  sheet.dispatchEvent(new PointerEvent('pointerleave'));
+  await expect.element(page.getByText('Updated run')).toBeVisible();
+});
 
 it('keeps the action and aligned stages in a laptop workspace without assigning a stage to a hold', async () => {
   await page.viewport(1080, 720);

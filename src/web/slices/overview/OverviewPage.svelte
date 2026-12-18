@@ -19,6 +19,7 @@
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { useShell } from '../../shell/context.js';
+  import { narrowed } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import ShareRing from '../../shell/ui/ShareRing.svelte';
@@ -33,6 +34,10 @@
     OVERVIEW_POLL_MS,
   } from './constants.js';
   import CreditsChart from './CreditsChart.svelte';
+  import OnboardingChecklist from './OnboardingChecklist.svelte';
+  import TriageStepperBar from './TriageStepperBar.svelte';
+  import { createBufferedData } from '../runs/stable-snapshot.svelte.js';
+  import { tooltip } from '../../shell/ui/tooltip.svelte.js';
 
   const {
     connectionsCount = null,
@@ -57,7 +62,12 @@
     { watchScope: true, pollMs: OVERVIEW_POLL_MS },
   );
 
-  const projection = $derived(loader.data && scopeOverview(loader.data, shell.scope));
+  const buffered = createBufferedData(() => loader.data);
+  const projection = $derived(buffered.current && scopeOverview(buffered.current, shell.scope));
+  const decisions = $derived(projection?.queue.filter(({ item }) => item.kind === 'decision').map(({ item, run }) => ({
+    runId: run.runId, workItemKey: run.workItemKey, repoName: run.repoName, decisionLabel: item.label,
+    href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,
+  })) ?? []);
   const next = $derived(projection?.queue[0]);
   const planRun = $derived(next?.item.type === 'plan_approval' ? next.run.runId : null);
   const revision = $derived(next?.run.planRevisions);
@@ -113,7 +123,7 @@
 
   function onRangeChange(event: Event) {
     range = (event.currentTarget as HTMLSelectElement).value as TimeRange;
-    void loader.load();
+    void loader.load().then(buffered.flush);
   }
 </script>
 
@@ -128,6 +138,7 @@
       </select>
     {/snippet}
     {#snippet actions()}
+      {#if buffered.hasBufferedUpdate}<button type="button" onclick={buffered.flush}>Apply updates</button>{/if}
       <a class="control-link" href="/issues?new=1">New work item</a>
       <a class="primary" href="/runs">Open runs</a>
     {/snippet}
@@ -141,7 +152,7 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if !loader.data}
+  {:else if !buffered.current}
     <div class="sheet summary-strip" aria-busy="true" aria-label="Loading overview metrics">
       {#each OVERVIEW_LOADING_SLOTS as slot (slot)}
         <div class="metric">
@@ -151,7 +162,7 @@
       {/each}
     </div>
   {:else}
-    {@const overview = loader.data}
+    {@const overview = buffered.current}
     {@const scoped = projection!}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
@@ -174,40 +185,7 @@
     <Coverage {unchecked} checked={checkedCount} onChecked={() => void loader.load()} />
 
     {#if showOnboarding}
-      {@const reposReady = (connectionsCount ?? 0) > 0}
-      {@const copilotReady = (copilotCount ?? 0) > 0}
-      <section class="sheet onboarding" aria-labelledby={`${uid}-setup`}>
-        <div class="section-head">
-          <h2 id={`${uid}-setup`}>Finish setting up your factory</h2>
-          <a class="more" href="/settings">Open Settings →</a>
-        </div>
-        <ol class="steps">
-          <li class:done={reposReady}>
-            <span class="step-mark" aria-hidden="true">{reposReady ? '✓' : '1'}</span>
-            <div>
-              <strong>Connect a repository</strong>
-              <p class="muted">Link a GitHub.com repository in Settings › Connections.</p>
-            </div>
-            <a class="control-link" href="/settings/repository">{reposReady ? 'Connected' : 'Connect'}</a>
-          </li>
-          <li class:done={copilotReady}>
-            <span class="step-mark" aria-hidden="true">{copilotReady ? '✓' : '2'}</span>
-            <div>
-              <strong>Link your Copilot account</strong>
-              <p class="muted">Authorize Copilot so runs can plan, implement, and review pull requests.</p>
-            </div>
-            <a class="control-link" href="/settings/copilot">{copilotReady ? 'Linked' : 'Link Copilot'}</a>
-          </li>
-          <li>
-            <span class="step-mark" aria-hidden="true">3</span>
-            <div>
-              <strong>Sync and start your first run</strong>
-              <p class="muted">Open Issues, sync your repository, and start a run from any open issue.</p>
-            </div>
-            <a class="control-link" href="/issues">Open Issues</a>
-          </li>
-        </ol>
-      </section>
+      <OnboardingChecklist reposReady={(connectionsCount ?? 0) > 0} copilotReady={(copilotCount ?? 0) > 0} started={overview.runs.length > 0} />
     {/if}
 
     <section class="sheet summary-strip" aria-label="Factory summary" data-numeric>
@@ -241,7 +219,7 @@
 
       <div class="metric">
         <span class="metric-label">Credits</span>
-        <span class="metric-value" title={s.credits.measured === null ? 'Not yet measured' : undefined}>
+        <span class="metric-value" {@attach tooltip(s.credits.measured === null ? 'Not yet measured' : undefined)}>
           {formatCreditsCompact(s.credits)}
         </span>
         <span class="metric-sub muted">
@@ -251,7 +229,7 @@
 
       <div class="metric">
         <span class="metric-label">Credits / merged PR</span>
-        <span class="metric-value" title={s.medianCreditsPerMergedPr.value === null ? 'Not yet measured' : undefined}>
+        <span class="metric-value" {@attach tooltip(s.medianCreditsPerMergedPr.value === null ? 'Not yet measured' : undefined)}>
           {s.medianCreditsPerMergedPr.value === null ? '—' : fmt.format(s.medianCreditsPerMergedPr.value)}
         </span>
         <span class="metric-sub muted">
@@ -266,7 +244,7 @@
         <button type="button" class="quiet-action" onclick={() => shell.setScope(null)}>Show all repositories</button>
       </p>
     {/if}
-    <div class="columns">
+    <div class="columns" {@attach buffered.track}>
       <section class="sheet decision-pane" aria-labelledby={`${uid}-decision`}>
         <div class="section-head">
           <h2 id={`${uid}-decision`}>
@@ -274,6 +252,7 @@
             {next?.item.kind === 'action' ? 'Next action' : 'Next decision'}
           </h2>
           {#if next}<span class="age muted">Waiting <When at={next.item.since} /></span>{/if}
+          <TriageStepperBar queue={decisions} currentRunId={next?.run.runId} />
         </div>
         {#if next}
           {@const run = next.run}
@@ -286,7 +265,7 @@
             <h3>{run.title}</h3>
             <div class="facts muted">
               <span>{next.item.detail}</span>
-              <span>{workModeText(run.workMode)}</span>
+              <span class="chip">{workModeText(run.workMode)}</span>
               <span>{run.usage.measured === null ? 'Not yet measured' : `${formatCreditsCompact(run.usage)} credits`}</span>
               {#if run.pull}<span>PR #{run.pull.number} · {pullStatusChip(run.pull.status)}</span>{/if}
             </div>
@@ -351,6 +330,7 @@
               {#each scoped.queue.slice(1) as entry (`${entry.run.runId}:${entry.item.id}`)}
                 <li class="queue-row">
                   <span class="queue-chips">
+                    <span class="chip">{workModeText(entry.run.workMode)}</span>
                     <span class="muted">{entry.run.repoName}</span>
                     <StatusChip status={{ family: pendingFamily(entry.item.kind), label: entry.item.label }} />
                     <span class="muted">{entry.item.detail}</span>
@@ -416,6 +396,7 @@
                         <a data-row-primary use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title}</a>
                         <div class="facts muted">
                           <span class="mono-cell">{shell.scope === null ? run.repoName : ''} #{run.workItemKey}</span>
+                          <span class="chip">{workModeText(run.workMode)}</span>
                           {#if run.pull}
                             <a href={run.pull.url} target="_blank" rel="noreferrer">{`#${run.pull.number}`}</a>
                             <span>{pullStatusChip(run.pull.status)}</span>
@@ -430,7 +411,7 @@
                         {/if}
                         {#if run.pieces.length}<div><PiecesBar pieces={run.pieces} /></div>{/if}
                       </td>
-                      <td title={run.usage.measured === null ? 'Not yet measured' : undefined}>{formatCreditsCompact(run.usage)}</td>
+                      <td {@attach tooltip(run.usage.measured === null ? 'Not yet measured' : undefined)}>{formatCreditsCompact(run.usage)}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -471,7 +452,7 @@
           </div>
         </section>
         <CreditsChart days={overview.summary.dailyCredits} totalUnmeasured={overview.summary.credits.unmeasuredSessions}
-          title={range === '7d' ? 'Weekly usage' : `Credits · ${timeRangeLabel(range)}`} moreHref="/insights" />
+          title={range === '7d' ? 'Weekly usage' : `Credits · ${timeRangeLabel(range)}`} moreHref={narrowed('/insights', shell.scope)} />
 
         <section class="sheet side-card" aria-labelledby={`${uid}-models`}>
           <div class="section-head">
@@ -717,31 +698,6 @@
   .friction-list li:first-child { border-block-start: 0; }
   .friction-list a { color: var(--ink); text-decoration: none; }
   .friction-list a:hover { color: var(--link); text-decoration: underline; }
-
-  .onboarding { display: grid; }
-  .steps { margin: 0; padding: 0; list-style: none; }
-  .steps li {
-    display: grid;
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
-    border-block-start: 1px solid var(--line);
-  }
-  .steps li:first-child { border-block-start: 0; }
-  .steps p { margin: 2px 0 0; font-size: var(--text-label); }
-  .step-mark {
-    display: grid;
-    place-items: center;
-    inline-size: 22px;
-    block-size: 22px;
-    border-radius: 99px;
-    border: 1px solid var(--stroke);
-    font-size: var(--text-label);
-    font-weight: 700;
-    color: var(--muted);
-  }
-  .steps li.done .step-mark { border-color: var(--green-mark); background: var(--green-fill); color: var(--green-ink); }
 
   @container (max-width: 1030px) {
     .side-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }

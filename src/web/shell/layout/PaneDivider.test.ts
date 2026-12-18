@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import PaneDivider from './PaneDivider.svelte';
 
-async function divider(axis: 'x' | 'y') {
+async function divider(axis: 'x' | 'y', storageKey?: string, endPane?: string) {
   const target = document.createElement('div');
   target.style.cssText = 'display:flex;width:700px;height:500px';
   target.innerHTML = '<div id="records"></div>';
@@ -14,6 +14,8 @@ async function divider(axis: 'x' | 'y') {
   const max = fromStore(writable(400));
   const app = mount(PaneDivider, { target, props: {
     axis, label: 'Records', initial: 240, min: 200,
+    ...(storageKey && { storageKey }),
+    ...(endPane && { endPane }),
     get value() { return value.current; },
     get max() { return max.current; },
     onResize(px: number) { sizes.push(px); value.current = px; },
@@ -22,6 +24,22 @@ async function divider(axis: 'x' | 'y') {
   const bar = target.querySelector<HTMLElement>('[role="separator"]')!;
   return { bar, sizes, max, async dispose() { await unmount(app); target.remove(); } };
 }
+
+it('restores user sizes across mounts but never persists automatic viewport clamps', async () => {
+  const first = await divider('x', 'test.register');
+  first.bar.focus();
+  await userEvent.keyboard('{End}');
+  first.max.current = 280;
+  await tick();
+  await first.dispose();
+  const second = await divider('x', 'test.register');
+  expect(second.bar.getAttribute('aria-valuenow')).toBe('400');
+  second.bar.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  await second.dispose();
+  const third = await divider('x', 'test.register');
+  expect(third.bar.getAttribute('aria-valuenow')).toBe('240');
+  await third.dispose();
+});
 
 it('resizes and resets a bounded pane and stops moving on lost capture', async () => {
   const { bar, sizes, dispose } = await divider('x');
@@ -54,5 +72,27 @@ it('uses up/down for horizontal separators and clamps when the container shrinks
     await tick();
     expect(sizes).toEqual([248, 240, 400, 220]);
     expect(bar.getAttribute('aria-valuenow')).toBe('220');
+  } finally { await dispose(); }
+});
+
+it('grows an end drawer upward and ignores competing pointers during a drag', async () => {
+  const { bar, dispose } = await divider('y', 'test.drawer', 'evidence');
+  try {
+    const capture = vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+    const pointer = (type: string, pointerId: number, clientY: number) =>
+      bar.dispatchEvent(new PointerEvent(type, { pointerId, clientY, bubbles: true }));
+    pointer('pointerdown', 1, 300);
+    pointer('pointerdown', 2, 250);
+    pointer('pointermove', 2, 120);
+    pointer('pointermove', 1, 260);
+    pointer('lostpointercapture', 1, 260);
+    await tick();
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
+    expect(bar.getAttribute('aria-valuenow')).toBe('280');
+    bar.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(bar.getAttribute('aria-valuenow')).toBe('272');
+    await userEvent.keyboard('{Enter}');
+    expect(bar.getAttribute('aria-valuenow')).toBe('240');
   } finally { await dispose(); }
 });

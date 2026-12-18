@@ -478,6 +478,104 @@ it('does not reinsert removed pending placeholders and supports successful drop'
 });
 
 
+async function enhanceDraft(context = shellContext({})) {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Revised', body: 'New content', labels: ['enhanced'] });
+    if (url.endsWith('/issues/draft-field')) return Response.json({ field: 'title', value: 'Suggested title' });
+    return Response.json({ freshness: 'current', items: [], nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  const title = page.getByLabelText('Title');
+  const body = page.getByLabelText('Description (Markdown)');
+  await title.fill('First');
+  await body.fill('Initial content');
+  await page.getByRole('checkbox', { name: 'original' }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(title).toHaveValue('Revised');
+  return { title, body };
+}
+
+it('selectively restores description and labels before undoing the rest of an AI edit', async () => {
+  const { title, body } = await enhanceDraft();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to labels' })).toMatchTextContent('+ enhanced');
+  await page.getByRole('button', { name: 'Revert labels' }).click();
+  await expect.element(page.getByRole('button', { name: 'Revert labels' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('checkbox', { name: 'original' })).toBeChecked();
+  await expect.element(body).toHaveValue('New content');
+  await page.getByRole('button', { name: 'Revert description' }).click();
+  await expect.element(body).toHaveValue('Initial content');
+  await expect.element(title).toHaveValue('Revised');
+  await page.getByRole('button', { name: 'Undo all AI changes' }).click();
+  await expect.element(title).toHaveValue('First');
+  await expect.element(page.getByRole('button', { name: 'Show what AI changed' })).not.toBeInTheDocument();
+});
+
+it('compares the applied AI draft, not later manual edits, across issue views', async () => {
+  const { title, body } = await enhanceDraft();
+  await title.fill('Later title');
+  await body.fill('Later content');
+  const bug = page.getByRole('checkbox', { name: 'bug' });
+  await bug.click();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to title' })).toMatchTextContent('+ Revised');
+  await expect.element(page.getByRole('region', { name: 'Changes to description' })).toMatchTextContent('+ New content');
+  const labels = page.getByRole('region', { name: 'Changes to labels' });
+  await expect.element(labels).toMatchTextContent('+ enhanced');
+  await expect.element(labels).not.toMatchTextContent('bug');
+  await expect.element(title).toHaveValue('Later title');
+  await expect.element(body).toHaveValue('Later content');
+  await expect.element(bug).toBeChecked();
+});
+
+it.each(['Revert title', 'Revert description', 'Revert labels', 'Undo all AI changes', 'Undo AI edit'])(
+  'protects later manual edits until the owner confirms %s', async (action) => {
+    const confirm = vi.fn().mockResolvedValue(false);
+    const { title, body } = await enhanceDraft(shellContext({ confirm }));
+    const bug = page.getByRole('checkbox', { name: 'bug' });
+    await title.fill('Later title');
+    await body.fill('Later content');
+    await bug.click();
+    await page.getByRole('button', { name: 'Show what AI changed' }).click();
+    const undo = page.getByRole('button', { name: action, exact: true });
+    await undo.click();
+    expect(confirm).toHaveBeenCalledOnce();
+    await expect.element(title).toHaveValue('Later title');
+    await expect.element(body).toHaveValue('Later content');
+    await expect.element(bug).toBeChecked();
+
+    confirm.mockResolvedValue(true);
+    await undo.click();
+    const all = action.startsWith('Undo');
+    await expect.element(title).toHaveValue(all || action === 'Revert title' ? 'First' : 'Later title');
+    await expect.element(body).toHaveValue(all || action === 'Revert description' ? 'Initial content' : 'Later content');
+    if (all || action === 'Revert labels') {
+      await expect.element(bug).not.toBeChecked();
+      await expect.element(page.getByRole('checkbox', { name: 'original' })).toBeChecked();
+    } else await expect.element(bug).toBeChecked();
+  },
+);
+
+it('protects manual edits when undoing a follow-up field suggestion after enhancement', async () => {
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const { title, body } = await enhanceDraft(shellContext({ confirm }));
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
+  await expect.element(title).toHaveValue('Suggested title');
+  await title.fill('Later title');
+  const undo = page.getByRole('button', { name: 'Undo title AI edit' });
+  await undo.click();
+  await expect.element(title).toHaveValue('Later title');
+  await undo.click();
+  await expect.element(title).toHaveValue('Revised');
+  await expect.element(body).toHaveValue('New content');
+});
+
 it('preserves exact label choices across field generation, enhancement, undo and creation', async () => {
   const choices = ['bug, urgent', ...Array.from({ length: 19 }, (_, i) => `label-${i}`)];
   const calls: { url: string; body: Record<string, unknown> }[] = [];
@@ -503,9 +601,16 @@ it('preserves exact label choices across field generation, enhancement, undo and
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));
-  await expect.element(page.getByRole('checkbox', { name: 'label-18' })).toBeChecked();
+  const lastLabel = page.getByRole('checkbox', { name: 'label-18' });
+  await expect.element(lastLabel).toBeChecked();
+  await lastLabel.click();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to labels' })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await expect.element(lastLabel).not.toBeChecked();
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await lastLabel.click();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await vi.waitFor(() => expect(calls[2]?.body['labels']).toEqual(choices));
 });
@@ -537,6 +642,8 @@ it('preserves the draft when label choices fail and rejects unknown AI labels af
   await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
   await expect.element(page.getByText('Label suggestions were not applied', { exact: false })).toBeVisible();
   await expect.element(page.getByRole('checkbox', { name: 'invented' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to labels' })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await vi.waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0]?.['labels']).toBeUndefined();
@@ -761,6 +868,13 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   await expect.element(page.getByText('Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
   expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await page.getByRole('button', { name: 'Revert title' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('## Summary\n\nEnhanced specification for webhook retries.');
+  await expect.element(page.getByRole('checkbox', { name: 'reliability', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Hide AI changes' }).click();
+  await page.getByLabelText('Title').fill('Add configurable webhook retry backoff and dead-letter queue');
 
   const beforeFailure = {
     idea: (page.getByLabelText(/Idea or enhancement prompt/).element() as HTMLTextAreaElement).value,
@@ -1468,7 +1582,7 @@ it('preserves composer AI undo buffers, page-2 labels, and safe Close across Ope
   await page.getByRole('button', { name: 'Next labels' }).click();
   await page.getByRole('checkbox', { name: 'page-two-only' }).click();
 
-  // Enter manual text and run whole-draft AI so previousDraft undo buffer is populated
+  // Enter manual text and run whole-draft AI so the undo buffer is populated
   await page.getByLabelText('Title', { exact: true }).fill('Original manual title');
   await page.getByLabelText('Description (Markdown)', { exact: true }).fill('Original manual body');
   await page.getByRole('button', { name: 'Enhance with AI' }).click();

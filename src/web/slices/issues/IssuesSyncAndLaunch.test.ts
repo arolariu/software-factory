@@ -2,7 +2,7 @@ import { trace } from '@opentelemetry/api';
 import { mount, unmount } from 'svelte';
 import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
 import { BROWSER_TRACER_NAME, getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
@@ -254,7 +254,9 @@ it('shares the manual Sync in-flight guard and keeps manual re-entry usable', as
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   const syncNow = page.getByRole('button', { name: 'Sync now', exact: true });
-  await syncNow.click();
+  await expect.element(syncNow).toBeVisible();
+  await userEvent.keyboard('s');
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Syncing…', exact: true })).toBeDisabled();
   await syncNow.click({ force: true }).catch(() => {});
   expect(syncRequests).toBe(1);
@@ -264,6 +266,64 @@ it('shares the manual Sync in-flight guard and keeps manual re-entry usable', as
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
   expect(syncRequests).toBe(1);
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+  await expect.element(page.getByText('Sync requested for 1 repository.')).toBeVisible();
+});
+
+async function startManualSync(context = shellContext({})) {
+  const operation = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'manual' }, { status: 202 });
+    if (url === '/api/operations/manual') return operation.promise;
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url.endsWith('/issues')) return Response.json({
+      issue: { ...sampleIssue, run: null }, description: { format: 'markdown', content: '' },
+    }, { status: 201 });
+    return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).toBeVisible();
+  return async () => {
+    operation.resolve(Response.json({ id: 'manual', kind: 'sync_connection', state: 'completed', problemCode: null }));
+    await expect.element(sync).toBeEnabled();
+  };
+}
+
+it('does not revive manual Sync progress on returning to Open after completion in Closed', async () => {
+  const finish = await startManualSync();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  await finish();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).not.toBeInTheDocument();
+});
+
+it('does not revive manual Sync progress when returning to a repository scope', async () => {
+  const scope = new SvelteMap([['repo', 'r1']]);
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.get('repo') ?? null });
+  const finish = await startManualSync(context);
+  scope.delete('repo');
+  await expect.element(page.getByText('All repositories')).toBeVisible();
+  await finish();
+  scope.set('repo', 'r1');
+  await expect.element(page.getByText('r1 only')).toBeVisible();
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).not.toBeInTheDocument();
+});
+
+it('keeps a newer creation notice when manual Sync finishes', async () => {
+  const finish = await startManualSync();
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill(sampleIssue.title);
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  const created = page.getByText(/Created work item #42/);
+  await expect.element(created).toBeVisible();
+  await finish();
+  await expect.element(created).toBeVisible();
 });
 
 it('does not let a superseded scope recovery consume the next scope attempt', async () => {

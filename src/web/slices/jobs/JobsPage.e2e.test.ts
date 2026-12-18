@@ -660,7 +660,7 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
     const branchBanner = page.getByRole('region', { name: 'Artifact branch status' });
     await expect(branchBanner).toBeVisible();
     await branchBanner.getByRole('button', { name: 'Review drift', exact: true }).click();
-    const driftPanel = page.getByRole('region', { name: 'Artifact branch drift review' });
+    const driftPanel = page.getByRole('dialog', { name: /^Drift review/ });
     await expect(driftPanel).toBeVisible();
     await expect(driftPanel).toContainText('jobs/second-instance-sweep/job.yaml');
     await driftPanel.getByRole('button', { name: 'Acknowledge drift', exact: true }).click();

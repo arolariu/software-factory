@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fileTree, type FileNode } from './file-tree.js';
+  import { overflowTooltip } from './tooltip.svelte.js';
 
   const { paths, selected, onSelect, flat = false }: {
     paths: readonly string[]; selected: string | null; onSelect: (path: string) => void; flat?: boolean;
@@ -15,7 +16,7 @@
         <div>{@render branch(node.children)}</div>
       </details>
     {:else}
-      <button type="button" aria-label={node.path} title={node.path} aria-current={selected === node.path ? 'true' : undefined}
+      <button type="button" aria-label={node.path} {@attach overflowTooltip(() => node.path)} aria-current={selected === node.path ? 'true' : undefined}
         onclick={() => onSelect(node.path)}>{node.name}</button>
     {/if}
   {/each}

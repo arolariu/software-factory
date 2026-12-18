@@ -33,6 +33,7 @@ export interface RunDetailActionsHost {
   readonly signal: AbortSignal;
   getCurrentDetail(): RunDetail | null;
   getFeedback(): string;
+  clearFeedback(): void;
   getRetryPlanningGuidance(): string;
   clearRetryPlanningGuidance(): void;
   getRetryVisualGuidance(): string;
@@ -118,7 +119,10 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               ctx,
             ),
         ),
-      'Changes requested. Copilot will revise the plan in the pull request.',
+      () => {
+        host.clearFeedback();
+        return 'Changes requested. Copilot will revise the plan in the pull request.';
+      },
     );
   }
 
@@ -250,7 +254,11 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               ctx,
             ),
           ),
-        `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`,
+        () => {
+          host.clearPieceGuidance(piece.id);
+          host.clearReviewGuidance(piece.id);
+          return `Skipped piece ${piece.ordinal}. Software Factory will move the run forward.`;
+        },
       );
       return;
     }

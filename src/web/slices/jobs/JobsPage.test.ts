@@ -551,10 +551,10 @@ it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync,
 
 it('protects instructions typed before a new job has a name, including when switching the register', async () => {
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
-  let unsafe = () => false;
-  const context = shellContext({ guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
+  let unsafe: () => boolean | string = () => false;
+  const confirm = vi.fn().mockResolvedValue(false);
+  const context = shellContext({ confirm, guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
   app = mount(JobsPage, { target, context });
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   await page.getByRole('button', { name: 'New job', exact: true }).click();
   const instructions = page.getByLabelText(/Session instructions \(Markdown/);
   await instructions.fill('Pending instructions');
@@ -564,7 +564,8 @@ it('protects instructions typed before a new job has a name, including when swit
   await expect.element(instructions).toHaveValue('Pending instructions');
   await page.getByRole('button', { name: /pr-digest/ }).click();
   await expect.element(instructions).toHaveValue('Pending instructions');
-  confirm.mockReturnValue(true);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  confirm.mockResolvedValue(true);
   await templates.click();
   await expect.element(templates).toHaveAttribute('aria-selected', 'true');
   expect(unsafe()).toBe(false);
@@ -656,6 +657,35 @@ it('keeps pinned evidence independent of the latest job and draft', async () => 
   await expect.element(instructions).toHaveValue('Uncommitted instructions');
 });
 
+it('keeps output controls on refresh but resets them for the same job and execution number in another repository', async () => {
+  const job = makeSeededJobs()[1]!;
+  job.executions = [makeExecution({ summary: 'Initial report.' })];
+  const repo = makeRepo({ connectionId: 'conn-2', repositoryId: 'repo-2', name: 'org/repo-b' });
+  const other = {
+    ...job, connectionId: repo.connectionId, repositoryId: repo.repositoryId, targetRepo: repo.name,
+    executions: [makeExecution({ summary: 'Separate result.' })],
+  };
+  installMockApi({ jobs: [job, other], repositories: [makeRepo(), repo] });
+  app = mount(JobsPage, { target });
+  const pinned = page.getByRole('region', { name: 'Pinned output' });
+  const search = pinned.getByRole('searchbox', { name: 'Search output' });
+  const follow = pinned.getByRole('button', { name: 'Auto-follow' });
+  await search.fill('report');
+  await follow.click();
+  job.updatedAt = '2026-12-15T10:00:00Z';
+  job.executions[0]!.summary = 'Updated report.';
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(pinned).toMatchTextContent('Updated report.');
+  await expect.element(search).toHaveValue('report');
+  await expect.element(follow).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: /pr-digest.*org\/repo-b/ }).click();
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-b');
+  await expect.element(search).toHaveValue('');
+  await expect.element(follow).toHaveAttribute('aria-pressed', 'false');
+  await expect.element(pinned.getByText('Separate result.')).toBeVisible();
+});
+
 it('renders Run Output (sanitized markdown, contextSummary, externalRef links) and resolves drafts via backend APIs', async () => {
   const seeded = makeSeededJobs();
   seeded[0]!.executions.push(makeExecution({
@@ -693,10 +723,24 @@ it('renders Run Output (sanitized markdown, contextSummary, externalRef links) a
   // Inspect Execution #3 (report-only, non-truncated markdown, no drafts)
   await page.getByRole('button', { name: /Execution #3/ }).click();
   await expect.element(page.getByText('All workflows passed.')).toBeVisible();
+  const output = page.getByRole('searchbox', { name: 'Search output' });
+  await output.fill('clean report');
+  expect(target.querySelector('.report mark')?.textContent).toBe('Clean report');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  await page.getByRole('button', { name: 'Copy output' }).click();
+  expect(write).toHaveBeenLastCalledWith('Clean report.\n\n### Clean\n\nAll workflows passed.');
 
   // Inspect Execution #2 (needs_decision) with markdown report, contextSummary, externalRef, and drafts
   await page.getByRole('button', { name: /Execution #2/ }).click();
   await expect.element(page.getByText('Failure Summary')).toBeVisible();
+  await output.fill('flakes');
+  expect(target.querySelector('.report mark')?.textContent).toBe('flakes');
+  await page.getByRole('button', { name: 'Copy output' }).click();
+  expect(write.mock.calls.at(-1)?.[0]).toContain('Failure Summary');
+  write.mockRestore();
+  await output.fill('');
+  await page.getByRole('button', { name: 'Auto-follow' }).click();
+  await expect.element(page.getByRole('button', { name: 'Auto-follow' })).toHaveAttribute('aria-pressed', 'true');
   await expect.element(page.getByText(/12 open PRs, 3 failed workflow runs on main/)).toBeVisible();
   await expect.element(page.getByRole('link', { name: /PR #91/ })).toBeVisible();
   await expect.element(page.getByRole('link', { name: /Issue #88/ })).toBeVisible();
@@ -728,7 +772,13 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-a');
 
   // Edit contract fields and save via PATCH .../contract
+  await page.getByRole('button', { name: 'Weekdays 09:00' }).click();
+  await expect.element(page.getByLabelText('Schedule & timezone')).toHaveValue('0 9 * * 1-5');
+  await page.getByRole('searchbox', { name: 'Find timezone' }).fill('Bucharest');
   await page.getByLabelText('Timezone').selectOptions('Europe/Bucharest');
+  await page.getByRole('button', { name: 'Local timezone' }).click();
+  await expect.element(page.getByRole('button', { name: 'Job timezone' })).toBeVisible();
+  await expect.element(page.getByLabelText('Timezone')).toHaveValue('Europe/Bucharest');
   await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
   await page.getByLabelText('Target branch').fill('release');
   await page.getByRole('button', { name: 'Daily 08:00' }).click();
@@ -768,7 +818,8 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await page.getByRole('button', { name: 'Discard edits' }).click();
   await editor.fill('# Updated CI Triage\n\nCheck release workflows.');
   await page.getByLabelText('Version change note').fill('');
-  await page.getByRole('button', { name: 'Save as v3' }).click();
+  await editor.click();
+  await userEvent.keyboard('{Control>}s{/Control}');
   const verCall = calls.find((c) => c.method === 'POST' && c.url === '/api/connections/conn-1/jobs/ci-triage/versions');
   expect(verCall?.body?.['expectedVersion']).toBe(2);
   await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
@@ -1346,6 +1397,51 @@ it('keeps a parked draft editable when only the job instructions advanced', asyn
   await expect.element(branch).toHaveValue('main');
 });
 
+it('marks and discards instruction edits against the selected historical version, not the latest', async () => {
+  const job = makeSeededJobs()[0]!;
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const tab = page.getByRole('tab', { name: /Instructions/ });
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  const note = page.getByLabelText('Version change note');
+  const discard = page.getByRole('button', { name: 'Discard edits' });
+  await page.getByRole('button', { name: 'v1', exact: true }).click();
+  await expect.element(tab).not.toHaveClass('dirty');
+  await expect.element(discard).not.toBeInTheDocument();
+  await editor.fill(job.versions[1]!.instructions);
+  await expect.element(tab).toHaveClass('dirty');
+  await note.fill('Temporary note');
+  await discard.click();
+  await expect.element(editor).toHaveValue('# Triage\n\nCheck workflows.');
+  await expect.element(note).toHaveValue('');
+  await expect.element(tab).not.toHaveClass('dirty');
+  await expect.element(page.getByText(/Viewing historical version v1/)).toBeVisible();
+});
+
+it.each(['Control', 'Meta'])('saves only valid edits to historical instructions with %s+S', async (modifier) => {
+  const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  const save = page.getByRole('button', { name: 'Save as v3' });
+  const shortcut = `{${modifier}>}s{/${modifier}}`;
+  await page.getByRole('button', { name: 'v1', exact: true }).click();
+  await expect.element(save).toBeEnabled();
+  await editor.click();
+  await userEvent.keyboard(shortcut);
+  await editor.fill(' ');
+  await expect.element(save).toBeDisabled();
+  await userEvent.keyboard(shortcut);
+  expect(calls.some(({ url }) => url.endsWith('/versions'))).toBe(false);
+
+  await editor.fill('Revised triage');
+  await page.getByLabelText('Version change note').fill('Based on v1');
+  await userEvent.keyboard(shortcut);
+  await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
+  expect(calls.find(({ url }) => url.endsWith('/versions'))?.body).toMatchObject({
+    expectedVersion: 2, instructions: 'Revised triage', note: 'Based on v1',
+  });
+});
+
 it('reopens parked instructions and their note on the original version after another job was selected', async () => {
   const jobs = makeSeededJobs();
   const job = jobs[0]!;
@@ -1730,15 +1826,18 @@ it('paginates drift review files and keeps Acknowledge drift disabled until all 
 
   await page.getByRole('button', { name: 'Review drift' }).click();
   await expect.element(page.getByText('Showing 1 of 2 changed files')).toBeVisible();
+  await expect.element(page.getByRole('dialog', { name: /Drift review/ })).toBeVisible();
   await expect.element(page.getByText('jobs/job-a/job.yaml')).toBeVisible();
   await expect.element(page.getByText('Load all remaining changed files before acknowledging drift.')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
 
-  await page.getByRole('button', { name: 'Load more files' }).click();
+  await page.getByRole('button', { name: 'Load all remaining files' }).click();
   expect(calls.some((c) => c.method === 'GET' && c.url === '/api/connections/conn-paged/artifacts/branch/drift?offset=1')).toBe(true);
   await expect.element(page.getByText('Showing 2 of 2 changed files')).toBeVisible();
   await expect.element(page.getByText('jobs/job-a/job.yaml')).toBeVisible();
   await expect.element(page.getByText('jobs/job-b/job.yaml')).toBeVisible();
+  await page.getByRole('button', { name: 'Jump to jobs/job-b/job.yaml' }).click();
+  expect(document.activeElement?.textContent).toContain('jobs/job-b/job.yaml');
   await expect.element(page.getByRole('button', { name: 'Load more files' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeEnabled();
 

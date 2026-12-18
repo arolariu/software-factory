@@ -1,11 +1,14 @@
 import { getContext, setContext } from 'svelte';
-import type { ToastNotification } from './feedback/toast.js';
+import type { ToastInput, ToastNotification } from './feedback/toasts.svelte.js';
+import type { ConfirmRequest } from './feedback/confirm.svelte.js';
+import type { ShellPulse } from './shell-pulse.svelte.js';
 import type { Freshness } from './layout/freshness.js';
 
 function draftStore(canUse: () => boolean) {
   const slots = new Map<string, unknown>();
   let active = true;
   return {
+    hasAny: () => active && canUse() && slots.size > 0,
     read<T>(key: string, accepts: (value: unknown) => value is T): T | undefined {
       const value = slots.get(key);
       return active && canUse() && accepts(value) ? value : undefined;
@@ -27,6 +30,7 @@ export function createDrafts(canUse = () => true) {
   let queues = draftStore(canUse);
   return {
     ...owner,
+    hasAny: () => owner.hasAny() || [...repositories.values()].some((store) => store.hasAny()),
     get queues() { return queues; },
     forConnection(id: string) {
       let store = repositories.get(id);
@@ -56,8 +60,14 @@ export function createDrafts(canUse = () => true) {
 export interface ShellPorts {
   /** Ephemeral draft and queue-position cache retired on sign-out or connection loss. */
   readonly drafts: ReturnType<typeof createDrafts>;
-  /** Registers an unsaved-work predicate checked before route transitions; returns an unregister callback. */
-  guardLeave?(unsafe: () => boolean): () => void;
+  /** Current owner attention from the shared summary read. */
+  readonly pulse?: ShellPulse;
+  /** Report the last confirmed host label without fetching Settings again. */
+  reportDeviceLabel?(label: string): void;
+  /** Discard recoverable edits only when a confirmed navigation actually leaves the page. */
+  guardLeave?(unsafe: () => boolean | string, onDiscard?: () => void): () => void;
+  /** Ask before abandoning local changes or performing a destructive action. */
+  confirm?(request: ConfirmRequest): Promise<boolean>;
   /** Synchronizes shell navigation state after direct `history.pushState` / `replaceState` updates. */
   locationChanged(): void;
   /** Active repository `repoId` filter, or `null` when viewing all repositories. */
@@ -72,8 +82,10 @@ export interface ShellPorts {
   checkAccess(connectionId: string): Promise<void>;
   /** Reports the current page's data freshness indicator to the top bar. */
   reportFreshness(freshness: Freshness | null): void;
-  /** Displays a transient single-slot success or error notification banner. */
+  /** Displays save feedback in the shared stack. */
   notifyToast(notification: ToastNotification): void;
+  /** Show a timed notice with an optional action. */
+  pushToast?(input: ToastInput): number;
   /** Enqueues an actionable or informational toast in the bottom-right toast host. */
   showToast(message: string, activate?: () => void): void;
   /** Navigates to `href` inside the SPA router. */

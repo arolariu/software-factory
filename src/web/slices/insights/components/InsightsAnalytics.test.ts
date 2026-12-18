@@ -2,18 +2,22 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { costBuckets } from '../../../../shared/slices/insights/analytics.js';
+import TooltipHost from '../../../shell/ui/TooltipHost.svelte';
 import InsightsAnalytics from './InsightsAnalytics.svelte';
 import type { InsightsFilter, InsightsSummary } from '../model.js';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
+let tooltip: ReturnType<typeof mount>;
 
 beforeEach(() => {
   target = document.createElement('div');
   document.body.append(target);
+  tooltip = mount(TooltipHost, { target });
 });
 afterEach(async () => {
   if (instance) await unmount(instance);
+  await unmount(tooltip);
   instance = undefined;
   vi.restoreAllMocks();
   target.remove();
@@ -259,9 +263,9 @@ it('withholds a missing attributed aggregate without losing the keyboard route t
   const flow = page.getByRole('region', { name: 'Pipeline flow: Stage to Model' });
   const stage = flow.getByRole('button', { name: 'Filter stage Implementation: Not reported' });
   await stage.hover();
-  await expect.element(flow.getByRole('status')).not.toMatchTextContent(/Runs|Sessions/);
+  await expect.element(page.getByRole('tooltip')).not.toMatchTextContent(/Runs|Sessions/);
   (stage.element() as SVGElement).focus();
-  await expect.element(flow.getByText('Press Enter to inspect matching runs')).toBeVisible();
+  await expect.element(page.getByRole('tooltip')).toMatchTextContent(/Not reported.*Click or press Enter to drill down/s);
   await userEvent.keyboard('{Enter}');
   expect(select).toHaveBeenCalledWith({ stage: 'implementation' });
 });
@@ -401,7 +405,8 @@ it('keeps the provider lens when expanding the flow and never adds overlapping c
   await expect.element(expanded.getByRole('button', { name: 'Providers' })).toHaveAttribute('aria-pressed', 'true');
   const provider = expanded.getByRole('button', { name: /Filter provider OpenAI/ });
   (provider.element() as SVGElement).focus();
-  await expect.element(expanded.getByText('Share of measured')).toBeVisible();
+  await expect.element(page.getByRole('tooltip')).toMatchTextContent('Share of measured');
+  await expect.element(page.getByRole('tooltip')).not.toMatchTextContent(/0 runs|0 sessions/);
   await userEvent.keyboard('{Enter}');
   expect(select).toHaveBeenCalledWith({ provider: 'openai' });
   await expanded.getByRole('button', { name: 'Table', exact: true }).click();
@@ -459,14 +464,19 @@ it('exercises hover tooltips, keyboard activation, and table drills across timel
   // Timeline: hover segment tooltip, keyboard activate segment & bucket, table bucket drill & keyboard scroll
   const tl = page.getByRole('region', { name: 'Spend & activity over time' });
   const seg = tl.getByRole('button', { name: /Filter timeline Dec 11, Implementation/ });
-  seg.element().dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 40, clientY: 40 }));
-  seg.element().dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 50 }));
-  await expect.element(tl.getByText('Click to filter this bucket and segment')).toBeVisible();
+  await seg.hover();
+  const tip = page.getByRole('tooltip');
+  await expect.element(tip).toMatchTextContent(/5\.5 AI credits.*\$0\.055.*1 session.*1 run/s);
+  await expect.element(tip).toMatchTextContent('Click or press Enter to drill down');
   seg.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ stage: 'implementation', timeLabel: 'Dec 11' }));
   seg.element().dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
 
   const tick = tl.getByRole('button', { name: /Filter timeline bucket Dec 11/ });
+  (tick.element() as SVGElement).focus();
+  await expect.element(tip).toMatchTextContent(/Dec 11.*Fully measured/s);
+  (tl.getByRole('button', { name: /Filter timeline bucket Dec 12/ }).element() as SVGElement).focus();
+  await expect.element(tip).toMatchTextContent(/Dec 12.*Not measured.*2 unmeasured sessions.*Partial period/s);
   tick.element().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
   expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ timeLabel: 'Dec 11' }));
 
@@ -479,9 +489,8 @@ it('exercises hover tooltips, keyboard activation, and table drills across timel
   // Sankey: hover ribbon & node tooltips, keyboard activate ribbon & node, click table row
   const sk = page.getByRole('region', { name: 'Pipeline flow: Stage to Model' });
   const ribbon = sk.getByRole('button', { name: /Filter flow Implementation to model-a/ });
-  ribbon.element().dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 40, clientY: 40 }));
-  ribbon.element().dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 45, clientY: 45 }));
-  await expect.element(sk.getByText('Click ribbon to filter both stage and model')).toBeVisible();
+  (ribbon.element() as SVGElement).focus();
+  await expect.element(tip).toMatchTextContent(/Implementation.*model-a.*2 unmeasured sessions/s);
   ribbon.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   expect(onSelect).toHaveBeenCalledWith({ stage: 'implementation', model: 'model-a' });
   ribbon.element().dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
@@ -501,10 +510,15 @@ it('exercises hover tooltips, keyboard activation, and table drills across timel
 
   // Distribution: hover run dot tooltip, keyboard activate dot, toggle Run dots & Table, click bucket row
   const dist = page.getByRole('region', { name: 'AI credits per run' });
+  const cost = dist.getByRole('button', { name: 'Drill into 0 to <100 credits' });
+  (cost.element() as HTMLButtonElement).focus();
+  await expect.element(tip).toMatchTextContent(/2 runs.*Measurement coverage not reported/s);
+  const empty = dist.getByRole('button', { name: `Drill into ${summary.costBuckets[3].label}` });
+  (empty.element() as HTMLButtonElement).focus();
+  await expect.element(tip).toMatchTextContent(/0 AI credits.*0 runs/s);
   const dot = dist.getByRole('button', { name: /Inspect run Outlier run/ });
-  dot.element().dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, clientX: 40, clientY: 40 }));
-  dot.element().dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 45, clientY: 45 }));
-  await expect.element(dist.getByText('Select to inspect this run in the evidence grid')).toBeVisible();
+  (dot.element() as HTMLButtonElement).focus();
+  await expect.element(tip).toMatchTextContent(/Outlier run.*5\.5 AI credits.*org\/catalog/s);
   dot.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   expect(onInspectRun).toHaveBeenCalledTimes(1);
   dot.element().dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));

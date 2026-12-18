@@ -1,5 +1,5 @@
 import { mount, unmount } from 'svelte';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import FreshnessView from './Freshness.svelte';
 import { freshnessLabel } from './freshness.js';
@@ -12,6 +12,17 @@ afterEach(async () => {
   app = undefined;
   target?.remove();
   target = undefined;
+  vi.useRealTimers();
+});
+
+it('shows the date when a synced clock crosses local midnight without another read', async () => {
+  const time = new Date(2026, 10, 29, 23, 59, 59);
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: time });
+  target = document.createElement('div');
+  app = mount(FreshnessView, { target, props: { freshness: { kind: 'synced', at: time.toISOString() } } });
+  expect(target.querySelector('time')?.textContent).toBe('23:59');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(target.querySelector('time')?.textContent).toBe('Nov 29, 23:59');
 });
 
 const now = new Date(2026, 10, 29, 14, 0, 0).getTime();

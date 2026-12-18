@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { AI_ASSIST_PROGRESS, AI_ASSIST_STAGES, COMPOSER_PROMPT_MAX_LENGTH } from './constants.js';
+  import CharacterCount from './components/CharacterCount.svelte';
 
   interface Props {
     mode: 'whole' | 'field';
@@ -102,6 +103,7 @@
     <textarea id={`${uid}-prompt`} rows="2" maxlength={COMPOSER_PROMPT_MAX_LENGTH} bind:value={prompt}
       placeholder="e.g. Add webhook retry backoff with dead-letter visibility and clear acceptance checks…"
       disabled={busy || disabled}></textarea>
+    <CharacterCount value={prompt} limit={COMPOSER_PROMPT_MAX_LENGTH} />
     <div class="ai-assist-bar">
       <button type="button" class="ai-btn" onclick={() => void generate()} disabled={busy || disabled || !canGenerate} aria-busy={busy}>
         {#if busy}

@@ -44,7 +44,7 @@ it('updates shortcuts.mode and localStorage when choosing Off or Require Alt', a
 
   // Clicking a reference table row also updates the active selection.
   await page.getByRole('button', { name: /Open the command palette/ }).click();
-  await expect.element(page.getByText(/Always active from any screen/).first()).toBeVisible();
+  await expect.element(page.getByText(/unless the editor handles the shortcut/).first()).toBeVisible();
 
   // Pressing shortcut keys inside the interactive sandbox selects the matching keycap.
   const sandbox = page.getByRole('region', { name: 'Interactive shortcut preview' }).element();

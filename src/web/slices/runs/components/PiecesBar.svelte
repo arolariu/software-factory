@@ -1,7 +1,8 @@
 <script lang="ts">
   import { pieceStatus, type PieceLike } from '../../../shell/ui/status-families.js';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
 
-  type PieceSegment = PieceLike & { id: string; ordinal: number; title: string };
+  type PieceSegment = PieceLike & { id: string; ordinal: number; title: string; round?: number };
   const { pieces }: { pieces: readonly PieceSegment[] } = $props();
 
   const readyCount = $derived(pieces.filter(({ state }) => state === 'ready' || state === 'merged').length);
@@ -25,10 +26,12 @@
 {#if pieces.length === 0}
   <span class="muted" aria-label="No pieces planned yet">—</span>
 {:else}
-  <span class="pieces-bar" role="img" aria-label={label} title={label}>
-    <span class="segments" aria-hidden="true">
+  <span class="pieces-bar" role="group" aria-label={label}>
+    <span class="segments">
       {#each pieces as piece (piece.id)}
-        <span class="seg" data-tone={segmentTone(piece)}></span>
+        {@const text = `Piece #${piece.ordinal} of ${pieces.length}: ${piece.title} · ${pieceStatus(piece).label}${piece.round ? ` (round ${piece.round})` : ''}`}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Each segment exposes a distinct piece.) -->
+        <span class="seg" data-tone={segmentTone(piece)} role="img" tabindex="0" aria-label={text} {@attach tooltip(text)}></span>
       {/each}
     </span>
     <span class="fraction" data-numeric>{`${readyCount}/${pieces.length}`}</span>

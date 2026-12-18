@@ -100,12 +100,15 @@ export const JOBS_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 
 /** Standard cron schedule presets offered in job contract and creation editors. */
 export const SCHEDULE_PRESETS: readonly SchedulePreset[] = [
+  { label: 'Hourly', cron: '0 * * * *' },
+  { label: 'Every 6h', cron: '0 */6 * * *' },
+  { label: 'Weekdays 09:00', cron: '0 9 * * 1-5' },
+  { label: 'Daily 00:00', cron: '0 0 * * *' },
   { label: 'Weekdays 07:30', cron: '30 7 * * 1-5' },
   { label: 'Daily 08:00', cron: '0 8 * * *' },
   { label: 'Weekly Mon 09:00', cron: '0 9 * * 1' },
   { label: 'Weekly Wed 14:00', cron: '0 14 * * 3' },
   { label: 'Weekly Fri 16:00', cron: '0 16 * * 5' },
-  { label: 'Every 6 hours', cron: '0 */6 * * *' },
 ];
 
 /** Curated IANA timezone options offered in job schedule pickers. */

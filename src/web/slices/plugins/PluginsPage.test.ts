@@ -273,6 +273,30 @@ it('keeps the selected file when collapsing the register and shows only saved lo
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
+it('reopens a changed file after closing all tabs without removing it from the draft', async () => {
+  const wire = serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail()),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+  });
+  mountPlugins();
+  const open = page.getByRole('button', { name: 'scripts/check.sh', exact: true });
+  await open.click();
+  const editor = page.getByLabelText('Edit scripts/check.sh');
+  await editor.fill('Pending edits');
+  await page.getByRole('button', { name: 'Close others' }).click();
+  const tab = page.getByRole('tab', { name: 'check.sh' });
+  await expect.element(tab).toHaveAccessibleDescription(/Unsaved/);
+  await tab.click();
+  await userEvent.keyboard('{Delete}');
+  await expect.element(page.getByText('Select a package file to open it.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove file' })).toBeDisabled();
+  await open.click();
+  await expect.element(editor).toHaveValue('Pending edits');
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
 it('returns to the package draft and its note without leaking input into the other package', async () => {
   const other = makeDetail('unset', false, { id: 'p2', name: 'build-kit' });
   const binary = { path: 'data.bin', mode: '100644', partKind: 'doc', base64: 'AAECAw==' };
@@ -453,6 +477,13 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
 
   // Switch back to Edit, add a new file via + File template, edit content, test conflict, then save v3
   await userEvent.click(page.getByRole('tab', { name: 'Edit' }));
+  const files = page.getByRole('tablist', { name: 'Open files' });
+  await page.getByRole('region', { name: 'Package files' }).getByRole('button', { name: 'plugin.json' }).click();
+  const manifest = files.getByRole('tab', { name: 'plugin.json' });
+  await expect.element(manifest).toHaveAttribute('aria-selected', 'true');
+  manifest.element().dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+  await expect.element(manifest).not.toBeInTheDocument();
+  await expect.element(files.getByRole('tab', { name: /planner\.md/ })).toHaveAttribute('aria-selected', 'true');
   await userEvent.click(page.getByRole('button', { name: '+ File' }));
   await userEvent.click(page.getByRole('button', { name: '+ Doc' }));
   await userEvent.click(page.getByRole('button', { name: 'Add file' }));
@@ -471,7 +502,7 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
 
   // Retry succeeds
   failConflict = false;
-  await userEvent.click(page.getByRole('button', { name: 'Save as v3' }));
+  editor.element().dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true }));
   await expect.element(page.getByText('Saved acme-kit v3.')).toBeVisible();
 
   // Switching to historical v1 marks IDE read-only and disables Save/Remove
@@ -539,8 +570,20 @@ it('manages inline MCP vault secrets, tool listing/acceptance, .zip import previ
   // Upload .zip preview & install flow
   await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }));
   const zipFile = new File([new Uint8Array([80, 75, 5, 6])], 'zip-kit.zip', { type: 'application/zip' });
-  await userEvent.upload(page.getByLabelText(/Choose \.zip file/i), zipFile);
+  const drop = (file: File) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(file);
+    page.getByLabelText(/Choose \.zip file/i).element().dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+  };
+  drop(zipFile);
   await expect.element(page.getByText(/1 literal secret moved to vault/i)).toBeVisible();
+  drop(new File(['{}'], 'not-an-archive.json'));
+  await expect.element(page.getByText('Drop one .zip file.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Install zip-kit v1' })).not.toBeInTheDocument();
+  drop(new File([new Uint8Array(10_485_761)], 'too-big.zip'));
+  await expect.element(page.getByText(/no larger than 10 MiB/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Re-preview' })).not.toBeInTheDocument();
+  drop(zipFile);
   await userEvent.click(page.getByRole('button', { name: 'Install zip-kit v1' }));
   await expect.element(page.getByText(/Installed acme-kit v1 from archive/i)).toBeVisible();
 

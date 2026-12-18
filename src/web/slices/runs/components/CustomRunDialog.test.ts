@@ -50,7 +50,8 @@ it('loads supported models, preselects the default, and returns the custom launc
   await expect.element(page.getByLabelText('Model')).toHaveValue('gpt-5');
   await page.getByLabelText('Model').selectOptions('claude-sonnet-4');
   await page.getByLabelText('Custom instructions (optional)').fill('  Prefer a small change.\nAdd focused tests.  ');
-  await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
+  await expect.element(dialog.getByText('Ctrl Enter')).toBeVisible();
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
   expect(onConfirm).toHaveBeenCalledWith({
     copilotAccountId: 'copilot-1', workMode: 'github_managed',
     planner: { model: 'claude-sonnet-4' },
@@ -120,8 +121,7 @@ it('shows notices when run options fail, runs are unavailable, defaults are miss
     });
     await expect.element(page.getByRole('alert')).toHaveTextContent(entry.notice);
     const confirmBtn = target.querySelector('button.primary') as HTMLButtonElement;
-    expect(confirmBtn.disabled).toBe(true);
-    confirmBtn.disabled = false;
+    expect(confirmBtn.getAttribute('aria-disabled')).toBe('true');
     confirmBtn.click();
     expect(onConfirm).not.toHaveBeenCalled();
     await unmount(app);
@@ -269,6 +269,7 @@ it('supports selecting BYOC runtime with runner picker and displays BYOC precond
   });
   const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
   const byocRadio = dialog.getByRole('radio', { name: 'BYOC (paired runner)' });
+  await expect.element(dialog.getByText(/Pinned skills, plugins and HTTPS MCP/)).toBeVisible();
   await byocRadio.click();
   await expect.element(byocRadio).toBeChecked();
 

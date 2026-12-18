@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import AppShell from '../../shell/AppShell.svelte';
 import type { RunsOverview } from '../runs/control-room-client.js';
 import { shellContext } from '../../shell/context.js';
@@ -112,8 +112,11 @@ it('fits a busy decision and its action above the laptop fold and the analytical
     await expect.element(page.getByRole('region', { name: 'In progress' }).first()).toMatchTextContent('8 of 12');
     await page.viewport(1440, 900);
     await expect.element(page.getByRole('img', { name: 'Closed pull requests: 9 merged, 1 unmerged' })).toBeVisible();
-    const usage = page.getByRole('img', { name: /^Weekly usage/ });
+    const usage = page.getByRole('group', { name: /^Weekly usage/ });
     expect(usage.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(900);
+    const day = usage.getByRole('link', { name: /2026-12-03/ });
+    (day.element() as SVGElement).focus();
+    await expect.element(page.getByRole('tooltip')).toMatchTextContent(/3 AI credits.*1 unmeasured session.*partial day/s);
   } finally {
     history.replaceState(null, '', previous);
   }
@@ -127,7 +130,7 @@ it('distinguishes a zero-credit measurement from a day with no measurement', asy
     ] },
   }));
   instance = mount(OverviewPage, { target, context: shellContext({}) });
-  const chart = page.getByRole('img', { name: /2026-12-02 0, 2026-12-03 unmeasured/ });
+  const chart = page.getByRole('group', { name: /2026-12-02 0, 2026-12-03 unmeasured/ });
   await expect.element(chart).toBeVisible();
   expect(chart.element().querySelectorAll('rect')).toHaveLength(0);
   await expect.element(page.getByText(/latest observation\. Last period is partial\./)).toBeVisible();
@@ -182,7 +185,8 @@ it('keeps the first decision above the fold and shows only the selected revision
       { ...first, title, usage: { measured: null, unmeasuredSessions: 1, premiumRequests: null } },
       { ...first, runId: 'other', repoId: 'repo-2' },
     ] }));
-  instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-1' }) });
+  const navigate = vi.fn();
+  instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-1', navigate }) });
   const decision = page.getByRole('region', { name: 'Next decision', exact: true });
   await expect.element(decision.getByText('Validate token lifetime')).toBeVisible();
   await expect.element(decision.getByText('Bound search')).toBeVisible();
@@ -191,6 +195,19 @@ it('keeps the first decision above the fold and shows only the selected revision
   expect(decision.getByRole('link', { name: 'Review plan' }).element().getBoundingClientRect().bottom).toBeLessThanOrEqual(720);
   expect(decision.getByText(title).element().scrollWidth).toBeLessThanOrEqual(decision.element().clientWidth);
   expect(target.scrollWidth).toBe(target.clientWidth);
+  const bar = page.getByRole('link', { name: /2026-12-03.*Open Insights/ });
+  await expect.element(bar).toHaveAttribute('href', '/insights?repo=repo-1');
+  const modified = new MouseEvent('click', { bubbles: true, ctrlKey: true, cancelable: true });
+  const preserveBrowser = (event: MouseEvent) => {
+    expect(event.defaultPrevented).toBe(false);
+    event.preventDefault();
+  };
+  target.addEventListener('click', preserveBrowser, { once: true });
+  bar.element().dispatchEvent(modified);
+  expect(navigate).not.toHaveBeenCalled();
+  (bar.element() as SVGElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('/insights?repo=repo-1');
 });
 
 it('renders the full control room Overview, stage filtering, CreditsChart table toggle, and date-range reload', async () => {
@@ -393,6 +410,17 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
   expect(authRow?.textContent).not.toContain('Conflicts resolved');
 });
 
+it('steps to the next distinct run when several decisions belong to the current run', async () => {
+  const first = sampleOverview.runs[0]!;
+  const pending = first.pendingItems[0]!;
+  const current = { ...first, pendingItems: [pending, { ...pending, id: 'other' }] };
+  const next = { ...first, runId: 'next', workItemKey: '86', pendingItems: [pending, { ...pending, id: 'later' }] };
+  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs: [current, next] }));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Decision 1 of 2')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: /Next decision/ })).toHaveAttribute('href', `/runs/next#pending-${first.pendingItems[0]!.id}`);
+});
+
 it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
   instance = mount(OverviewPage, { target, context: shellContext({}) });
@@ -408,6 +436,10 @@ it('shows signed-out panel on 401 and onboarding checklist across partial setup 
     },
   })));
   instance = mount(OverviewPage, { target, props: { connectionsCount: 1, copilotCount: 0 }, context: shellContext({}) });
+  await expect.element(page.getByText('Connected')).toBeVisible();
+  await page.getByRole('button', { name: 'Collapse setup steps' }).click();
+  await expect.element(page.getByText('Connected')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: /Expand setup steps.*1\/3/ }).click();
   await expect.element(page.getByText('Connected')).toBeVisible();
   await expect.element(page.getByText('nothing waiting')).toBeVisible();
   await expect.element(page.getByText('not measured yet').first()).toBeVisible();

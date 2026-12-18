@@ -3,9 +3,11 @@ import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas
 import { initBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
 import { createNavigation, type Navigation } from './navigation.svelte.js';
 import { routeTemplateOf } from './routes.js';
+import { createDrafts } from '../context.js';
 
 let originalUrl: string;
 let navigation: Navigation;
+const confirm = vi.fn<(reasons: readonly string[]) => Promise<boolean>>();
 const where = () => `${location.pathname}${location.search}`;
 
 function traverse(delta: number) {
@@ -19,12 +21,54 @@ const back = () => traverse(-1);
 beforeEach(() => {
   originalUrl = location.href;
   history.replaceState(null, '', '/start');
-  navigation = createNavigation();
+  confirm.mockReset().mockResolvedValue(false);
+  navigation = createNavigation(confirm);
 });
 
 afterEach(() => {
   navigation.dispose();
   history.replaceState(null, '', originalUrl);
+});
+
+it('does not count scroll bookmarks as edits and retires both on lost repository access', async () => {
+  navigation.dispose();
+  let signedIn = true;
+  const drafts = createDrafts(() => signedIn);
+  navigation = createNavigation(confirm, () => drafts.queues);
+  const scroll = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(420);
+  try {
+    navigation.go('/queue');
+    scroll.mockReturnValue(0);
+    await back();
+    expect(navigation.scrollTarget).toBe(420);
+    expect(JSON.stringify(history.state)).not.toContain('420');
+    expect(drafts.hasAny()).toBe(false);
+    const editor = drafts.forConnection('a');
+    editor.put('file', 'draft');
+    expect(drafts.hasAny()).toBe(true);
+    signedIn = false;
+    expect(drafts.hasAny()).toBe(false);
+    signedIn = true;
+    drafts.retireConnection('a');
+    editor.put('file', 'late edit');
+    expect(editor.hasAny()).toBe(false);
+    expect(drafts.hasAny()).toBe(false);
+    await traverse(1);
+    expect(navigation.scrollTarget).toBeNull();
+    drafts.put('job', 'edit');
+    expect(drafts.hasAny()).toBe(true);
+    drafts.retire();
+    expect(drafts.hasAny()).toBe(false);
+  } finally { scroll.mockRestore(); }
+});
+
+it('does not discard an edit when no confirmation host is available', async () => {
+  navigation.dispose();
+  navigation = createNavigation();
+  navigation.guardLeave(() => 'unsaved work');
+  await navigation.go('/leave');
+  expect(where()).toBe('/start');
+  expect(navigation.visit).toBe(0);
 });
 
 it('pushes an entry, and remounts the page', async () => {
@@ -62,23 +106,43 @@ it('keeps the page mounted with remount: false', () => {
 it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {
   navigation.go('/editing');
   const release = navigation.guardLeave(() => true);
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   try {
-    navigation.go('/other');
+    await navigation.go('/other');
     expect(where()).toBe('/editing');
     history.replaceState(null, '', '/editing#section');
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(navigation.url.hash).toBe('#section');
     await back();
     await expect.poll(where).toBe('/editing');
-    confirm.mockReturnValue(true);
-    navigation.go('/other');
+    confirm.mockResolvedValue(true);
+    await navigation.go('/other');
     expect(where()).toBe('/other');
     release();
-    confirm.mockReturnValue(false);
+    confirm.mockResolvedValue(false);
     navigation.go('/free');
     expect(where()).toBe('/free');
-  } finally { confirm.mockRestore(); }
+  } finally { release(); }
+});
+
+it('restores history during async decisions and replays exactly one accepted Back', async () => {
+  navigation.go('/queue');
+  navigation.go('/editor');
+  const onDiscard = vi.fn();
+  navigation.guardLeave(() => 'unsaved job', onDiscard);
+  for (const accepted of [false, true]) {
+    const answer = Promise.withResolvers<boolean>();
+    confirm.mockReturnValueOnce(answer.promise);
+    await back();
+    await expect.poll(where).toBe('/editor');
+    expect(onDiscard).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenLastCalledWith(['unsaved job']);
+    expect(navigation.url.pathname).toBe('/editor');
+    answer.resolve(accepted);
+    await expect.poll(where).toBe(accepted ? '/queue' : '/editor');
+  }
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(onDiscard).toHaveBeenCalledOnce();
+  expect(JSON.stringify([history.state, sessionStorage, localStorage])).not.toContain('unsaved job');
 });
 
 it.each(['Back', 'Forward'] as const)('restores the original history entry after cancelling %s without truncating either side', async (direction) => {
@@ -89,7 +153,6 @@ it.each(['Back', 'Forward'] as const)('restores the original history entry after
   await traverse(-2);
   const size = history.length;
   const release = navigation.guardLeave(() => true);
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   try {
     await traverse(direction === 'Back' ? -2 : 1);
     await expect.poll(where).toBe('/editing');
@@ -99,7 +162,6 @@ it.each(['Back', 'Forward'] as const)('restores the original history entry after
     expect(confirm).toHaveBeenCalledOnce();
   } finally {
     release();
-    confirm.mockRestore();
   }
   await back();
   expect(where()).toBe('/queue');
@@ -121,9 +183,8 @@ it('reads the address and state a page pushed itself', () => {
 it('reverses a cancelled multi-entry traversal without the Navigation API, including a workbench push and a replacement', async () => {
   navigation.dispose();
   vi.stubGlobal('navigation', undefined);
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   try {
-    navigation = createNavigation();
+    navigation = createNavigation(confirm);
     history.pushState({ scope: 'ra' }, '', '/connections/a/issues');
     navigation.sync();
     navigation.go('/settings');
@@ -137,7 +198,6 @@ it('reverses a cancelled multi-entry traversal without the Navigation API, inclu
     expect(where()).toBe('/connections/a/issues');
     expect(history.state.scope).toBe('ra');
   } finally {
-    confirm.mockRestore();
     vi.unstubAllGlobals();
   }
 });

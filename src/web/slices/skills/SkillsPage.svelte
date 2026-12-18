@@ -8,8 +8,10 @@
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { fileDrop } from '../../shell/ui/file-drop.js';
+  import HighlightText from '../../shell/ui/HighlightText.svelte';
   import {
-    fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
+    droppedSkillFolder, fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
     type PickedFile,
   } from './api.js';
   import { summarizeStore } from './infographic.js';
@@ -68,9 +70,11 @@
   const noted = (note: string) => note ? { note } : {};
 
   const store = $derived(summarizeStore(skills));
-  const visibleSkills = $derived(
-    originFilter === 'all' ? skills : skills.filter((entry) => entry.origin === originFilter),
-  );
+  let search = $state('');
+  const term = $derived(search.trim().toLowerCase());
+  const visibleSkills = $derived(skills.filter((entry) =>
+    (originFilter === 'all' || entry.origin === originFilter) &&
+    (!term || entry.name.toLowerCase().includes(term) || entry.description.toLowerCase().includes(term))));
 
   async function perform(action: () => Promise<void>) {
     busy = true;
@@ -147,6 +151,10 @@
 
   // A selection over the skill limits is refused as the server would refuse it, before any file is read.
   async function upload(picked: PickedFile[]) {
+    if (!picked.length) {
+      alert = 'Choose a skill folder containing SKILL.md.';
+      return;
+    }
     const limit = selectionProblem(picked);
     if (limit !== undefined) {
       alert = problems['INVALID_SKILL']!;
@@ -157,11 +165,9 @@
   }
 
   // A single file is the skill's SKILL.md, whatever its name on disk.
-  function uploadSkillMd(input: HTMLInputElement) {
-    const [file] = input.files!;
-    input.value = '';
+  function uploadSkillMd(file: File) {
     selected = undefined;
-    void perform(() => upload([{ path: 'SKILL.md', file: file! }]));
+    void perform(() => upload([{ path: 'SKILL.md', file }]));
   }
 
   function uploadFolder(input: HTMLInputElement) {
@@ -172,11 +178,14 @@
   }
 
   function canSwitch() {
-    return !creating || window.confirm('Discard the new skill and switch views?');
+    return !creating || shell.confirm?.({
+      title: 'Discard the new skill?', message: 'Switching views will discard this unsaved skill and its files.',
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard skill',
+    });
   }
 
-  function selectSkill(id: string) {
-    if (!canSwitch()) return;
+  async function selectSkill(id: string) {
+    if (!await canSwitch()) return;
     creating = false;
     selected = id;
   }
@@ -196,10 +205,21 @@
   <PageHeader title={pageTitles.skills} context="Versioned playbooks mounted read-only at /loadout/skills on BYOC runs. Every save adds a version, and built-in skills are read-only.">
     {#snippet actions()}
       {#if !creating}
-        <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
-          onchange={(event) => uploadSkillMd(event.currentTarget)} /></label>
-        <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
-          onchange={(event) => uploadFolder(event.currentTarget)} /></label>
+        <div class="controls intake" {@attach fileDrop({
+          extension: '.md', disabled: busy, onFile: uploadSkillMd,
+          onFolder: (folder) => { selected = undefined; void perform(async () => upload(await droppedSkillFolder(folder))); },
+          onReject: (message) => { selected = undefined; alert = message; fields = []; },
+        })}>
+          <span class="muted">Drop here or</span>
+          <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
+            onchange={({ currentTarget }) => {
+              const file = currentTarget.files?.[0];
+              currentTarget.value = '';
+              if (file) uploadSkillMd(file);
+            }} /></label>
+          <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
+            onchange={(event) => uploadFolder(event.currentTarget)} /></label>
+        </div>
         <button class="primary" type="button" disabled={busy} onclick={startNewSkill}>New skill</button>
       {/if}
     {/snippet}
@@ -228,6 +248,10 @@
   <div class="manual" bind:clientWidth={width} style:grid-template-columns={width >= 708 ? `${indexWidth}px 8px minmax(0, 1fr)` : undefined}>
     <aside class="binder" aria-label="Skill manual index">
       <div class="binder-controls">
+        <div class="search">
+          <input type="search" aria-label="Search skills" placeholder="Search skills" bind:value={search} />
+          {#if search}<button type="button" class="quiet-action" aria-label="Clear search" onclick={() => (search = '')}>Clear</button>{/if}
+        </div>
         <div class="origin-pills" role="group" aria-label="Filter skills by origin">
           <button type="button" class="pill-filter" class:active={originFilter === 'all'} aria-pressed={originFilter === 'all'}
             onclick={() => (originFilter = 'all')}>{`All (${store.total})`}</button>
@@ -236,9 +260,11 @@
           <button type="button" class="pill-filter" class:active={originFilter === 'owner'} aria-pressed={originFilter === 'owner'}
             onclick={() => (originFilter = 'owner')}>{`Custom (${store.owner})`}</button>
         </div>
-        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={(event) => {
-          if (!canSwitch()) { event.currentTarget.checked = archived; return; }
-          archived = event.currentTarget.checked;
+        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={async (event) => {
+          const next = event.currentTarget.checked;
+          event.currentTarget.checked = archived;
+          if (!await canSwitch()) return;
+          archived = next;
           selected = undefined;
           creating = false;
           void perform(() => load());
@@ -251,19 +277,19 @@
             <span class="punch" aria-hidden="true"></span>
             <div class="tab-content">
               <div class="row-head">
-                <button type="button" class="skill-name" onclick={() => selectSkill(skill.id)}>{skill.name}</button>
+                <button type="button" class="skill-name" aria-label={skill.name} onclick={() => selectSkill(skill.id)}><HighlightText text={skill.name} query={search} /></button>
                 {#if skill.origin === 'builtin'}<span class="chip origin-builtin">built-in</span>{/if}
                 <span class="chip">{`v${skill.latestVersion}`}</span>
                 {#if skill.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(skill.hiddenCharacters)}</span>{/if}
               </div>
-              <p class="tab-desc">{skill.description}</p>
+              <p class="tab-desc"><HighlightText text={skill.description} query={search} /></p>
               <span class="muted updated">Updated <time datetime={skill.updatedAt}>{new Date(skill.updatedAt).toLocaleString()}</time></span>
             </div>
           </li>
         {:else}
           {#if loaded}
             <li class="empty-tab muted">
-              {#if skills.length > 0 && originFilter !== 'all'}
+              {#if term || (skills.length > 0 && originFilter !== 'all')}
                 No skills match this filter.
               {:else}
                 {archived ? 'No archived skills.' : 'No skills yet.'}
@@ -282,7 +308,7 @@
     </aside>
 
     {#if width >= 708}
-      <PaneDivider label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
+      <PaneDivider storageKey="skills.index" label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
         initial={246} value={indexWidth} onResize={(n) => { indexWidth = n; }} />
     {/if}
     <div class="plate-workspace">
@@ -410,6 +436,9 @@
 <style>
   .skills-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-inline-size: 0; overflow-wrap: anywhere; }
   .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .intake { align-items: center; font-size: var(--text-label); }
+  .search { display: flex; gap: var(--space-1); }
+  .search input { flex: 1; min-width: 0; }
   .upload { position: relative; cursor: pointer; }
   .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
   .upload input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }

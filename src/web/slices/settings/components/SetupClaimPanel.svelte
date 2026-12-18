@@ -1,13 +1,13 @@
 <script lang="ts">
   import { GITHUB_DEVICE_VERIFICATION_URL } from '../../../../shared/slices/settings/constants.js';
   import type { FlowStatus, SetupStatus } from '../../../../shared/slices/settings/schemas.js';
+  import CopyButton from '../../../shell/ui/CopyButton.svelte';
   import { DEVICE_FLOW_RECOVERY_TEXT } from '../constants.js';
   import type { DeviceApprovalFlow } from '../types.js';
 
   let {
     flow,
     flowState,
-    copiedCode = $bindable(),
     code = $bindable(),
     setup,
     paired,
@@ -19,7 +19,6 @@
   }: {
     flow: DeviceApprovalFlow | undefined;
     flowState: FlowStatus['state'];
-    copiedCode: boolean;
     code: string;
     setup: SetupStatus | undefined;
     paired: boolean;
@@ -31,15 +30,6 @@
   } = $props();
 
   const recovery = $derived(DEVICE_FLOW_RECOVERY_TEXT[flowState]);
-
-  async function copyDeviceCode(userCode: string) {
-    try {
-      await navigator.clipboard.writeText(userCode);
-      copiedCode = true;
-    } catch {
-      copiedCode = false;
-    }
-  }
 </script>
 
 {#if flow}
@@ -53,9 +43,9 @@
         <p>Open <a href={GITHUB_DEVICE_VERIFICATION_URL} target="_blank" rel="noreferrer">GitHub device approval</a> and enter this code. Then return here to check approval.</p>
         <div class="device-code-row">
           <code class="device-code">{flow.browserInstructions.userCode}</code>
-          <button type="button" onclick={() => void copyDeviceCode(current.browserInstructions.userCode)}>
-            {copiedCode ? 'Copied' : 'Copy code'}
-          </button>
+          {#key current.flowId}
+            <CopyButton text={current.browserInstructions.userCode} label="Copy code" />
+          {/key}
         </div>
       {/if}
       <p class="muted" aria-live="polite">{`Authorization: ${flowState}`}</p>

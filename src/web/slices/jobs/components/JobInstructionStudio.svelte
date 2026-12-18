@@ -19,6 +19,7 @@
     type StudioTab,
   } from '../model.js';
   import JobRunEvidence from './JobRunEvidence.svelte';
+  import { studioSave } from '../../../shell/ui/keys.js';
 
   let {
     uid,
@@ -27,6 +28,7 @@
     studioTab = $bindable(),
     editorExpanded = $bindable(),
     inspectedVersion,
+    instructionsDirty,
     diffBaseVersion = $bindable(),
     draftInstructions = $bindable(),
     changeNote = $bindable(),
@@ -43,6 +45,7 @@
     studioTab: StudioTab;
     editorExpanded: boolean;
     inspectedVersion: number | null;
+    instructionsDirty: boolean;
     diffBaseVersion: number | null;
     draftInstructions: string;
     changeNote: string;
@@ -50,16 +53,12 @@
     selectedRunNumber: number | null;
     latestRun: JobExecution | undefined;
     onSelectVersion: (entry: ScheduledJob['versions'][number]) => void;
-    onDiscardInstructionEdits: (latestInstructions: string) => void;
+    onDiscardInstructionEdits: () => void;
     onSaveNewVersion: (latestVersion: number) => void;
   } = $props();
 
   const latest = $derived(job.versions.at(-1) ?? null);
   const latestVersion = $derived(latest?.version ?? 0);
-  const latestInstructions = $derived(latest?.instructions ?? '');
-  const instructionsDirty = $derived(
-    latest !== null && inspectedVersion === latestVersion && draftInstructions !== latestInstructions,
-  );
   const activeDiff = $derived.by(() => {
     if (job.versions.length < 2) return null;
     const targetVer = job.versions.at(-1)!;
@@ -72,7 +71,7 @@
   });
 </script>
 
-<div class="studio-panel" aria-label="Instructions and execution output">
+<div class="studio-panel" aria-label="Instructions and execution output" use:studioSave>
   <div class="studio-tabs" role="tablist" aria-label="Job details" use:tabKeys={(i) => { studioTab = STUDIO_TABS[i]!; }}>
     <button
       type="button"
@@ -81,6 +80,7 @@
       tabindex={studioTab === 'instructions' ? 0 : -1}
       class="studio-tab"
       class:on={studioTab === 'instructions'}
+      class:dirty={instructionsDirty || !!changeNote}
       onclick={() => { studioTab = 'instructions'; }}
     >
       {`Instructions (v${latestVersion})`}
@@ -169,13 +169,13 @@
         />
         <div class="foot-actions">
           {#if instructionsDirty}
-            <button type="button" onclick={() => onDiscardInstructionEdits(latestInstructions)}>Discard edits</button>
+            <button type="button" onclick={onDiscardInstructionEdits}>Discard edits</button>
           {/if}
           <button
             type="button"
             class="primary"
             disabled={busy || latest === null || !draftInstructions.trim() || (inspectedVersion === latestVersion && !instructionsDirty)}
-            onclick={() => onSaveNewVersion(latestVersion)}
+            data-save={instructionsDirty ? '' : undefined} onclick={() => onSaveNewVersion(latestVersion)}
           >
             {`Save as v${latestVersion + 1}`}
           </button>

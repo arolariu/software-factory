@@ -142,7 +142,8 @@ export function routeOf(url: URL): Route {
   return { page: 'workbench', rail: view.rail, title: viewTitles[view.view], scoped: false, connectionId, view: view.view, runId: null };
 }
 
-const narrowed = (path: string, scope: string | null) => scope === null ? path : `${path}?repo=${encodeURIComponent(scope)}`;
+/** Keep the active repository when linking to an unfiltered work page. */
+export const narrowed = (path: string, scope: string | null) => scope === null ? path : `${path}?repo=${encodeURIComponent(scope)}`;
 
 /** Computes the canonical destination `href` for a rail link given the active repository scope. */
 export function railHref(id: RailId, { scope }: RailTargets): string {

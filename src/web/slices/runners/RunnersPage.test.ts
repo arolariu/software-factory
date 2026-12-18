@@ -108,7 +108,7 @@ afterEach(async () => {
 });
 
 function mountPage() {
-  let unsafe = () => false;
+  let unsafe: () => boolean | string = () => false;
   app = mount(RunnersPage, {
     target,
     context: shellContext({
@@ -313,14 +313,25 @@ describe('RunnersPage', () => {
     await page.getByRole('button', { name: 'Add runner', exact: true }).click();
     await expect.element(page.getByText(/Shown once/)).toBeVisible();
     await expect.element(page.getByText(ticket, { exact: true })).toBeVisible();
-    await expect.element(page.getByText(`factory-runner pair ${ticket}`)).toBeVisible();
+    await expect.element(page.getByText('Step 1: Pair factory-runner')).toBeVisible();
+    await expect.element(page.getByText('Step 2: Authorize Runner Copilot grant')).toBeVisible();
+    await expect.element(page.getByRole('tab', { name: 'POSIX (Linux / macOS)' })).toHaveAttribute('aria-selected', 'true');
+    const posix = `printf '%s\\n' '${ticket}' | factory-runner pair --ticket-stdin`;
+    await expect.element(page.getByText(posix)).toBeVisible();
     await expect.element(page.getByText(/expires in \d{2}:\d{2}/)).toBeVisible();
     await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
 
     await page.getByRole('button', { name: 'Copy ticket', exact: true }).click();
     expect(writeText).toHaveBeenCalledWith(ticket);
     await page.getByRole('button', { name: 'Copy command', exact: true }).click();
-    expect(writeText).toHaveBeenCalledWith(`factory-runner pair ${ticket}`);
+    expect(writeText).toHaveBeenLastCalledWith(posix);
+    await page.getByRole('tab', { name: 'PowerShell (Windows)' }).click();
+    await page.getByRole('button', { name: 'Copy command' }).click();
+    expect(writeText).toHaveBeenLastCalledWith(`'${ticket}' | factory-runner pair --ticket-stdin`);
+    await page.getByRole('tab', { name: 'Local UI' }).click();
+    await expect.element(page.getByText('factory-runner ui', { exact: true })).toBeVisible();
+    await expect.element(page.getByText(/--ticket-stdin/)).not.toBeInTheDocument();
+    expect(JSON.stringify([history.state, localStorage, sessionStorage, location.href])).not.toContain(ticket);
 
     // First pairing poll -> still waiting
     await vi.advanceTimersByTimeAsync(2_000);
@@ -567,6 +578,7 @@ describe('RunnersPage', () => {
     const offRow = target.querySelectorAll('.runner-row')[3]!;
     await page.elementLocator(offRow.querySelector('button[data-action="unpair"]')!).click();
     await expect.element(page.getByText(/permanently revoked/i)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Confirm unpair' })).toHaveClass('danger-solid');
     await page.getByRole('button', { name: 'Keep runner', exact: true }).click();
     await expect.element(page.getByText(/permanently revoked/i)).not.toBeInTheDocument();
 
@@ -1110,7 +1122,8 @@ describe('RunnersPage', () => {
 
     // Starting after expiry disables Add runner; completion re-enables it
     pollMode = 'paired';
-    await addButton.click();
+    await expect.element(page.getByText('sf-pair-1.ticket-2', { exact: true })).not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Generate new pairing ticket' }).click();
     await expect.element(page.getByText('sf-pair-1.ticket-3', { exact: true })).toBeVisible();
     await expect.element(addButton).toBeDisabled();
     await vi.advanceTimersByTimeAsync(2_000);

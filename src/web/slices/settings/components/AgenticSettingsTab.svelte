@@ -35,6 +35,7 @@
     runModelsState,
     loadoutsSummary,
     onSaveRunDefaults,
+    onResetRunDefaults,
     onLoadoutsSummary,
   }: {
     active: boolean;
@@ -55,6 +56,7 @@
     runModelsState: RunModelsState;
     loadoutsSummary: LoadoutsSummary | null | undefined;
     onSaveRunDefaults: () => void;
+    onResetRunDefaults: () => void;
     onLoadoutsSummary: (summary: LoadoutsSummary | null | undefined) => void;
   } = $props();
 
@@ -124,7 +126,7 @@
       {/each}
     </div>
     {#if split}
-      <PaneDivider axis="x" label="Phase index width" value={phaseWidth} min={MIN_PHASE_PANE_WIDTH_PX}
+      <PaneDivider storageKey="settings.phase" axis="x" label="Phase index width" value={phaseWidth} min={MIN_PHASE_PANE_WIDTH_PX}
         max={Math.min(MAX_PHASE_PANE_WIDTH_PX, width - PHASE_CONTENT_MIN_REMAINDER_PX)} initial={DEFAULT_PHASE_PANE_WIDTH_PX}
         onResize={(value) => { phaseWidth = value; }} />
     {/if}
@@ -135,7 +137,7 @@
             <h2 id="run-defaults-heading">Run defaults</h2>
             <p role="alert">Run defaults could not be read. Reload this page to try again.</p>
           {:else}
-            <form class="crew-form" aria-labelledby="run-defaults-heading" onsubmit={(event) => { event.preventDefault(); onSaveRunDefaults(); }}>
+            <form id="run-defaults" class="crew-form" aria-labelledby="run-defaults-heading" onsubmit={(event) => { event.preventDefault(); onSaveRunDefaults(); }}>
               <div class="band-head">
                 <div class="crew-head-left">
                   <h2 id="run-defaults-heading">Run defaults</h2>
@@ -193,6 +195,13 @@
           </div>
         </div>
       </div>
+      {#if runDefaultsDirty && settings.copilotEnabled && runDefaultsStatus === 'ready'}
+        <div class="save-bar controls" role="group" aria-label="Unsaved default model changes">
+          <strong>Unsaved default model changes</strong>
+          <button type="button" disabled={busy} onclick={onResetRunDefaults}>Reset</button>
+          <button type="submit" form="run-defaults" class="primary" disabled={busy}>Save defaults</button>
+        </div>
+      {/if}
     </div>
   </div>
 </div>
@@ -205,6 +214,11 @@
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
   .desc { margin: 2px 0 0; font-size: var(--text-label); max-inline-size: 72ch; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .save-bar {
+    position: sticky; inset-block-end: 0; z-index: 1; padding: var(--space-3); justify-content: flex-end;
+    border-block-start: 1px solid var(--stroke); background: var(--surface); font-size: var(--text-label);
+  }
+  .save-bar strong { margin-inline-end: auto; }
   .phase-workspace { display: grid; grid-template-columns: minmax(0, 1fr); }
   .phase-index { padding: var(--space-2); background: var(--canvas); align-content: start; }
   .phase-index[aria-orientation='vertical'] { flex-wrap: nowrap; }

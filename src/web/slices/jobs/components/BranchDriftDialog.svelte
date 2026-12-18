@@ -1,5 +1,9 @@
 <script lang="ts">
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
+  import DialogShell from '../../../shell/feedback/DialogShell.svelte';
+  import MiddleTruncate from '../../../shell/ui/MiddleTruncate.svelte';
+  import GlossaryTerm from '../../../shell/ui/GlossaryTerm.svelte';
+  const uid = $props.id();
   import {
     canAcknowledgeDrift,
     canInitializeRepoBranch,
@@ -17,6 +21,7 @@
     attentionRepos,
     driftReview,
     busy,
+    errorNotice,
     onOpenDriftReview,
     onInitializeBranch,
     onRecheckBranch,
@@ -27,11 +32,12 @@
     attentionRepos: readonly JobRepositoryStatus[];
     driftReview: DriftReviewState | null;
     busy: boolean;
+    errorNotice: string;
     onOpenDriftReview: (repo: JobRepositoryStatus) => void;
     onInitializeBranch: (repo: JobRepositoryStatus) => void;
     onRecheckBranch: (repo: JobRepositoryStatus) => void;
     onAcknowledgeDrift: (review: DriftReviewState) => void;
-    onLoadMoreDrift: (review: DriftReviewState) => void;
+    onLoadMoreDrift: (review: DriftReviewState, all?: boolean) => void;
     onCloseDrift: () => void;
   } = $props();
 </script>
@@ -72,10 +78,11 @@
 {#if driftReview}
   {@const driftCanAcknowledge = canAcknowledgeDrift(driftReview.drift)}
   {@const driftHasUnloaded = hasUnloadedDriftFiles(driftReview.drift)}
-  <section class="sheet drift-panel" aria-label="Artifact branch drift review">
+  <DialogShell open title={`Drift review · ${driftReview.repoName}`} width="min(920px, 94vw)" {busy} onClose={onCloseDrift}>
+    {#if errorNotice}<p class="notice" role="alert">{errorNotice}</p>{/if}
     <div class="inspector-head">
       <div>
-        <h2>{`Drift review · ${driftReview.repoName}`}</h2>
+        <GlossaryTerm term="branch_drift" />
         <p class="muted mono">
           {`${driftReview.drift.baseSha?.slice(0, 7) ?? 'none'} → ${driftReview.drift.headSha?.slice(0, 7) ?? 'none'}`}
         </p>
@@ -95,7 +102,6 @@
         >
           Acknowledge drift
         </button>
-        <button type="button" onclick={onCloseDrift}>Close</button>
       </div>
     </div>
 
@@ -121,11 +127,21 @@
             <button type="button" disabled={busy} onclick={() => onLoadMoreDrift(driftReview)}>
               Load more files
             </button>
+            <button type="button" disabled={busy} onclick={() => onLoadMoreDrift(driftReview, true)}>Load all remaining files</button>
           {/if}
         </div>
+        <div class="files">
+        <nav aria-label="Changed job files">
+          {#each driftReview.drift.files as file, i (file.path)}
+            <button class="quiet-action" type="button" aria-label={`Jump to ${file.path}`}
+              onclick={() => document.getElementById(`${uid}-${i}`)?.focus()}>
+              <MiddleTruncate text={`${i + 1}. ${file.path}`} maxChars={34} mono />
+            </button>
+          {/each}
+        </nav>
         <ul class="drift-file-list">
-          {#each driftReview.drift.files as file (file.path)}
-            <li class="drift-file">
+          {#each driftReview.drift.files as file, i (file.path)}
+            <li class="drift-file" tabindex="-1" id={`${uid}-${i}`}>
               <div class="drift-file-head">
                 <span class="mono"><strong>{file.path}</strong></span>
                 <div class="foot-actions">
@@ -154,13 +170,22 @@
             </li>
           {/each}
         </ul>
+        </div>
       {/if}
     </div>
-  </section>
+  </DialogShell>
 {/if}
 
 <style>
-  .branch-attention, .drift-panel { display: flex; flex-direction: column; }
+  .branch-attention { display: flex; flex-direction: column; }
+  .files { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: var(--space-3); }
+  nav { position: sticky; top: 0; align-self: start; max-height: 45dvh; overflow: auto; background: var(--surface); }
+  nav button { text-align: start; }
+  .drift-file:focus { outline: 2px solid var(--link); }
+  @media (max-width: 620px) {
+    .files { grid-template-columns: minmax(0, 1fr); }
+    nav { position: static; max-height: 25dvh; }
+  }
   .branch-row {
     padding: var(--space-3) var(--space-4);
     display: flex;
@@ -180,7 +205,6 @@
     justify-content: space-between;
     gap: var(--space-3);
   }
-  .inspector-head h2 { margin: 0; font-size: var(--text-section); font-weight: 700; }
   .inspector-head p { margin: var(--space-1) 0 0; }
   .head-actions, .foot-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .drift-body { padding: var(--space-4) var(--space-5); display: flex; flex-direction: column; gap: var(--space-3); }

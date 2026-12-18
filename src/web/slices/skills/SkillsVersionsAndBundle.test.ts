@@ -434,20 +434,20 @@ it('keeps a new skill open if the owner declines to discard it from the index', 
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
     'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.')),
   });
-  const root = mountSkills();
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  try {
-    await page.getByRole('button', { name: 'New skill' }).click();
-    await page.getByLabelText('SKILL.md', { exact: true }).fill('New draft');
-    await page.getByRole('button', { name: conventions.name, exact: true }).click();
-    await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue('New draft');
-    await page.getByLabelText('Archived').click();
-    await expect.element(page.getByLabelText('Archived')).not.toBeChecked();
-    await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue('New draft');
-    confirm.mockReturnValue(true);
-    await open(root, conventions.name);
-    await expect.element(page.getByRole('tab', { name: 'Playbook' })).toBeVisible();
-  } finally { confirm.mockRestore(); }
+  mountSkills();
+  const keep = page.getByRole('button', { name: 'Keep editing' });
+  await page.getByRole('button', { name: 'New skill' }).click();
+  await page.getByLabelText('SKILL.md', { exact: true }).fill('New draft');
+  await page.getByRole('button', { name: conventions.name, exact: true }).click();
+  await keep.click();
+  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue('New draft');
+  await page.getByLabelText('Archived').click();
+  await keep.click();
+  await expect.element(page.getByLabelText('Archived')).not.toBeChecked();
+  await expect.element(page.getByLabelText('SKILL.md', { exact: true })).toHaveValue('New draft');
+  await page.getByRole('button', { name: conventions.name, exact: true }).click();
+  await page.getByRole('button', { name: 'Discard skill' }).click();
+  await expect.element(page.getByRole('tab', { name: 'Playbook' })).toBeVisible();
 });
 
 it('restores a companion and version note when reopening the same bundle, but not after discard', async () => {

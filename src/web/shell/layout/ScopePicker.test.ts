@@ -67,9 +67,31 @@ async function open() {
   await expect.element(dialog()).toBeVisible();
 }
 
+it('searches six repositories and offers the filtered result with its attention count', async () => {
+  const connections = Array.from({ length: 6 }, (_, i) => github(`c${i}`, `r${i}`, `team/app-${i}`));
+  const onChoose = vi.fn();
+  app = mount(ScopePicker, { target, props: {
+    connections, scope: null, onChoose, repoCounts: new Map([
+      ['r4', { needsYou: 0, inFlight: 2, hasDecision: false }], ['r5', { needsYou: 2, inFlight: 3, hasDecision: true }],
+    ]),
+  } });
+  await open();
+  const search = page.getByRole('searchbox', { name: 'Filter repositories' });
+  await expect.element(search).toHaveFocus();
+  await expect.element(dialog().getByRole('button', { name: /app-4/ })).toHaveAccessibleDescription('2 in flight');
+  await search.fill('unknown');
+  await expect.element(dialog().getByRole('status')).toHaveTextContent('No repositories match.');
+  await search.fill('app-5');
+  expect(dialog().element().textContent).not.toContain('app-4');
+  expect(dialog().element().textContent).toContain('2');
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  expect(onChoose).toHaveBeenCalledWith('r5');
+});
+
 it('lists All, each connection with its mark and label, and Connect a repository', async () => {
   show();
   expect(trigger().textContent?.trim()).toBe('All repositories');
+  expect(target.querySelector('input[type=search]')).toBeNull();
   expect(trigger().querySelector('svg')).not.toBeNull();
   expect(trigger().getAttribute('aria-expanded')).toBe('false');
   await open();

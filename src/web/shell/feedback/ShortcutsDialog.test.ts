@@ -28,6 +28,7 @@ it('changes shortcut mode without leaving the reference dialog', async () => {
   await expect.element(dialog).toBeVisible();
   await expect.element(dialog.getByText('G then O, R, I, P or N', { exact: true })).toBeVisible();
   await expect.element(dialog.getByText('In lists', { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText('MCP servers', { exact: true })).toBeVisible();
   await dialog.getByRole('radio', { name: /^Require Alt/ }).click();
   await expect.element(dialog.getByText('Alt G then Alt O, R, I, P or N', { exact: true })).toBeVisible();
   await expect.element(dialog.getByText('Alt R', { exact: true }).first()).toBeVisible();

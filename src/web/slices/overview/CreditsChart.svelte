@@ -1,5 +1,8 @@
 <script lang="ts">
   import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
+  import { useShell } from '../../shell/context.js';
+  import { tooltip } from '../../shell/ui/tooltip.svelte.js';
+  import { usageTooltip } from '../insights/usage-tooltip.js';
   import {
     CREDITS_BAR_SLOT_RATIO,
     CREDITS_CHART_HEIGHT,
@@ -17,17 +20,18 @@
     days,
     totalUnmeasured = 0,
     title = 'Credits by day',
-    moreHref = null,
+    moreHref,
     moreLabel = 'Insights',
   }: {
     days: readonly DayBucket[];
     totalUnmeasured?: number;
     title?: string;
-    moreHref?: string | null;
+    moreHref: string;
     moreLabel?: string;
   } = $props();
 
   let showTable = $state(false);
+  const shell = useShell();
   const uid = $props.id();
   const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
   const weekdayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
@@ -93,7 +97,7 @@
     {:else}
       {@const slot = chartWidth / Math.max(1, days.length)}
       {@const barWidth = Math.min(CREDITS_MAX_BAR_WIDTH_PX, slot * CREDITS_BAR_SLOT_RATIO)}
-      <svg class="bars" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img"
+      <svg class="bars" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="group"
         aria-label={`${title}: ${days.map((d) => `${d.date} ${d.credits === null ? 'unmeasured' : fmt.format(d.credits)}`).join(', ')}`}>
         <line x1="0" y1={plotBottom} x2={chartWidth} y2={plotBottom} stroke="var(--line)" stroke-width="1" />
         {#each days as bucket, index (bucket.date)}
@@ -102,13 +106,15 @@
           {@const y = plotBottom - height}
           {@const label = dayLabel(bucket.date, index)}
           {#if height > 0}
-            <rect
-              {x} {y} width={barWidth} {height} rx="2"
-              class:partial={bucket.partial}
-              class="bar"
-            >
-              <title>{`${bucket.date}: ${bucket.credits === null ? 'Not measured' : `${fmt.format(bucket.credits)} credits`}${bucket.partial ? ' (partial day)' : ''}`}</title>
-            </rect>
+            <a href={moreHref} aria-label={`${bucket.date}: ${bucket.credits} AI credits. Open ${moreLabel}`}
+              {@attach tooltip(() => usageTooltip(bucket.date, bucket, bucket.partial ? 'Includes a partial day' : ''))}
+              onclick={(event) => {
+                if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                shell.navigate(moreHref);
+              }}>
+              <rect {x} {y} width={barWidth} {height} rx="2" class:partial={bucket.partial} class="bar" />
+            </a>
           {/if}
           {#if label}
             <text x={index * slot + slot / 2} y={chartHeight - 4} text-anchor="middle" class="axis">{label}</text>
@@ -141,7 +147,7 @@
   .card-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-3) var(--space-4); }
   .bars { display: block; inline-size: 100%; block-size: auto; max-block-size: 92px; }
   .bar { fill: var(--chart-3); transform-box: fill-box; transform-origin: bottom; animation: sf-bar-grow 320ms cubic-bezier(.22,1,.36,1) both; transition: fill var(--motion); }
-  .bar:hover { fill: var(--chart-1); }
+  .bar:hover, a:focus-visible .bar { fill: var(--chart-1); }
   .bar.partial { fill: var(--selection); stroke: var(--chart-1); stroke-width: 1.25; stroke-dasharray: 3 2; }
   @keyframes sf-bar-grow { from { transform: scaleY(0.15); opacity: 0.4; } to { transform: scaleY(1); opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .bar { animation: none; transition: none; } }

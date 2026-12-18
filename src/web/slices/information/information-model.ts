@@ -56,6 +56,11 @@ const switchyardLanes = runtimeIds.map((id): readonly InformationRecordId[] => {
   return ['scope', 'runtime-contract', runtimeRecords[id], plan, implement, review, 'destination'];
 });
 
+/** Share only published record identifiers and the reading mode, never the local search text. */
+export function informationHref(record: InformationRecordId, short: boolean): string {
+  return `/information?record=${encodeURIComponent(record)}${short ? '&short=1' : ''}`;
+}
+
 /** Resolves the owning accordion section alongside `record`. */
 export function selectionForRecord(record: InformationRecordId): InformationSelection {
   return { section: informationRecords[record].section, record };

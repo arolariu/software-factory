@@ -7,6 +7,11 @@ export const LAST_WORKBENCH_STORAGE_KEY = 'factory.last-workbench';
 /** Local-storage key storing the owner's single-key shortcut preference (`'on' | 'modifier' | 'off'`). */
 export const SHORTCUT_STORAGE_KEY = 'factory.shortcuts';
 
+/** Browser display preferences only; do not add document or input state. */
+export const DISPLAY_KEYS = {
+  rail: 'sf.rail.collapsed', density: 'sf.list.density', panes: 'sf.panes', files: 'sf.runFiles', merge: 'sf.mergeMethod',
+} as const;
+
 /** Default single-key keyboard shortcut mode when no valid preference is stored. */
 export const DEFAULT_SHORTCUT_MODE = 'on' as const;
 
@@ -40,8 +45,13 @@ export const TOAST_ERROR_DURATION_MS = 10_000;
 /** Shared reactive wall-clock tick interval in milliseconds for relative `<When>` timestamps. */
 export const CLOCK_TICK_INTERVAL_MS = 1_000;
 
-/** Duration in milliseconds that Mermaid diagram copy buttons show `'Copied'` before resetting. */
-export const MERMAID_COPY_FEEDBACK_MS = 1_600;
+/** Time to show clipboard confirmation before restoring the action label. */
+export const COPY_FEEDBACK_MS = 1_600;
+
+/** Pointer intent and transfer times; keyboard help is immediate. */
+export const TOOLTIP_DELAY_MS = 180;
+export const TOOLTIP_WARM_MS = 400;
+export const TOOLTIP_LEAVE_MS = 140;
 
 /** Default zoom percentage for rendered Mermaid SVG diagrams. */
 export const MERMAID_DEFAULT_ZOOM_PCT = 100;
