@@ -6,6 +6,7 @@ import type {
   TelemetryConfigResponse,
 } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
+import { createNavigation, type Navigation } from '../../shell/routing/navigation.svelte.js';
 import {
   getBrowserTelemetry,
   initBrowserTelemetry,
@@ -17,6 +18,7 @@ import '../../portal.css';
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let originalUrl: string;
+let navigation: Navigation | undefined;
 const defaultViewport = { width: window.innerWidth, height: window.innerHeight };
 const builtAt = '2026-11-26T22:00:00.000Z';
 
@@ -27,6 +29,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  navigation?.dispose();
+  navigation = undefined;
   if (app) await unmount(app);
   app = undefined;
   const stray = getBrowserTelemetry();
@@ -55,7 +59,8 @@ function browse(path: string, handler: (url: string, init?: RequestInit) => Repl
   history.replaceState(null, '', path);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
     /^\/api\/connections\/[^/]+\/runs\?/.test(url) ? runs(url) : handler(url, init)));
-  try { app = mount(Workbench, { target }); }
+  const controller = navigation = createNavigation();
+  try { app = mount(Workbench, { target, context: shellContext({ navigate: controller.go, get url() { return controller.url; } }) }); }
   finally { history.replaceState(null, '', previous); }
 }
 
@@ -808,7 +813,8 @@ it('reports synced, stale, unavailable, and null freshness to the shell', async 
     }
     return new Response(null, { status: 404 });
   }));
-  app = mount(Workbench, { target, context: shellContext({ reportFreshness }) });
+  const controller = navigation = createNavigation();
+  app = mount(Workbench, { target, context: shellContext({ reportFreshness, navigate: controller.go, get url() { return controller.url; } }) });
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'synced', at: '2026-11-26T22:00:00.000Z' }));
   mode = 'stale';
   await press('Refresh list');
@@ -1030,7 +1036,11 @@ it('tells the shell about each view it moves to', async () => {
     if (/^\/api\/connections\/r\.1\/runs\?/.test(url)) return runsUnavailable();
     return Response.json(snapshot([]));
   }));
-  app = mount(Workbench, { target, context: shellContext({ locationChanged: () => seen.push(`${location.pathname}${location.search}`) }) });
+  const controller = navigation = createNavigation();
+  app = mount(Workbench, { target, context: shellContext({
+    get url() { return controller.url; },
+    navigate(href) { void controller.go(href); seen.push(`${location.pathname}${location.search}`); },
+  }) });
   const pulls = page.getByRole('link', { name: 'Active PRs' });
   await pulls.click();
   await expect.element(pulls).toHaveAttribute('aria-current', 'page');

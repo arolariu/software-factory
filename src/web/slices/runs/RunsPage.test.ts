@@ -248,6 +248,22 @@ it('keeps the action and aligned stages in a laptop workspace without assigning 
   expect(target.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
 });
 
+it('restores the queue through its shell entry key without writing the search to history', async () => {
+  vi.stubGlobal('fetch', async () => Response.json(overview));
+  const entry = { queue: 'opaque' };
+  const context = shellContext({ entry });
+  instance = mount(RunsPage, { target, context });
+  const search = page.getByLabelText('Search runs');
+  await search.fill('manifest');
+  target.addEventListener('click', (event) => event.preventDefault(), { once: true });
+  await page.getByRole('link', { name: /Validate manifest schema/ }).click();
+  await unmount(instance);
+  history.replaceState(null, '', '/runs');
+  instance = mount(RunsPage, { target, context });
+  await expect.element(search).toHaveValue('manifest');
+  expect(JSON.stringify([entry, history.state])).not.toContain('manifest');
+});
+
 it('keeps queue bookmarks independent across repository switches and clears unrelated bulk targets', async () => {
   await page.viewport(1080, 720);
   history.replaceState(null, '', '/runs?repo=r1');

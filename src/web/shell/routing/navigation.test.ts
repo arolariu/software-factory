@@ -71,6 +71,20 @@ it('does not discard an edit when no confirmation host is available', async () =
   expect(navigation.visit).toBe(0);
 });
 
+it('a superseded leave answer cannot discard the next editor', async () => {
+  const answer = Promise.withResolvers<boolean>();
+  confirm.mockReturnValueOnce(answer.promise);
+  const release = navigation.guardLeave(() => 'first edit');
+  const pending = navigation.go('/overview');
+  release();
+  const onDiscard = vi.fn();
+  navigation.guardLeave(() => 'different edit', onDiscard);
+  answer.resolve(true);
+  await pending;
+  expect(onDiscard).not.toHaveBeenCalled();
+  expect(where()).toBe('/start');
+});
+
 it('pushes an entry, and remounts the page', async () => {
   navigation.go('/one?state=open');
   expect(where()).toBe('/one?state=open');

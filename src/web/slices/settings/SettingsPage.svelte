@@ -137,8 +137,7 @@
   function selectTab(tab: SettingsTab) {
     activeTab = tab;
     if (location.pathname === '/settings' || location.pathname === '/setup') {
-      history.replaceState(history.state, '', `${location.pathname}${location.search}#${tab}`);
-      shell.locationChanged();
+      shell.replaceView(`${location.pathname}${location.search}#${tab}`);
     }
   }
 

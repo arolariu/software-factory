@@ -535,7 +535,7 @@ it('keeps the narrow-window rail open while the scope settles', async () => {
   await menu.click();
   await expect.element(insights).toBeVisible();
   answer(Response.json({ items: [catalog, portal] }));
-  await expect.poll(() => history.state).toEqual({ scope: null });
+  await expect.poll(() => history.state).toEqual({ scope: null, queue: expect.any(String) });
   await expect.element(insights).toBeVisible();
 });
 

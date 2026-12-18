@@ -288,8 +288,7 @@
 
   function selectTab(tab: TabId) {
     activeTab = tab;
-    history.replaceState(history.state, '', runTabUrl(new URL(location.href), tab));
-    shell.locationChanged();
+    shell.replaceView(runTabUrl(new URL(location.href), tab));
   }
 
   function inspectSessionActivity(sessionRowId: string) {

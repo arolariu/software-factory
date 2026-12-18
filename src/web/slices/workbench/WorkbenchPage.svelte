@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
   import type { IssueDetailDto, IssuesSnapshotDto } from '../../../shared/slices/issues/schemas.js';
@@ -37,7 +37,9 @@
     const kind = path[3] === 'pull-requests' ? 'pull-requests' as const : path[3] === 'runs' ? 'runs' as const : 'issues' as const;
     return { id: path[2], kind, closed: url.searchParams.get('state') === 'closed', run: url.searchParams.get('run') };
   };
-  let view = $state(readLocation(new URL(location.href)));
+  const shell = useShell();
+  let address = untrack(() => shell.url.href);
+  let view = $state(readLocation(new URL(address)));
   const kind = $derived(view.kind);
   const closed = $derived(view.closed);
   const filter = $derived(closed ? 'closed' : kind === 'issues' ? 'open' : 'active');
@@ -67,7 +69,6 @@
   const origins = WORKBENCH_PR_ORIGIN_LABELS;
   const lifetime = new AbortController();
   let syncPoll: ReturnType<typeof setTimeout> | undefined;
-  const shell = useShell();
   // The scoped repository's name; null under All, or while the shell can't name the scope.
   const scopeName = $derived(shell.scope === null ? null : shell.scopeName);
 
@@ -201,32 +202,26 @@
     }
   }
 
-  function rememberView(url: URL) {
-    if (url.pathname.startsWith('/connections/')) sessionStorage.setItem(LAST_WORKBENCH_STORAGE_KEY, `${url.pathname}${url.search}`);
-  }
-
   function navigate(event: MouseEvent) {
     if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    const link = event.currentTarget as HTMLAnchorElement;
-    const url = new URL(link.href);
-    history.pushState(null, '', url);
-    shell.locationChanged();
-    rememberView(url);
-    view = readLocation(url);
-    selectView();
+    shell.navigate((event.currentTarget as HTMLAnchorElement).href, { remount: false });
   }
 
-  function restoreView() {
-    const url = new URL(location.href);
-    rememberView(url);
+  $effect(() => {
+    const url = shell.url;
+    if (url.href === address) return;
+    address = url.href;
     view = readLocation(url);
-    selectView();
-  }
+    untrack(selectView);
+  });
 
-  onMount(() => {
+  $effect(() => {
     const id = view.id;
     if (id) sessionStorage.setItem(LAST_WORKBENCH_STORAGE_KEY, `/connections/${id}/${kind}?state=${filter}`);
+  });
+
+  onMount(() => {
     void run(async () => {
       repos = (await read<ConnectionsDto>('/api/connections')).items;
       selectView();
@@ -298,7 +293,6 @@
   }
 </script>
 
-<svelte:window onpopstate={restoreView} />
 {#snippet providerText(body: IssueDetailDto['description'])}
   {#if body.format === 'text'}<p class="description">{body.content}</p>
   {:else}<div class="description">{@html providerMarkup(body)}</div>{/if}

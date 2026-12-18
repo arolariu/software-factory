@@ -17,7 +17,7 @@
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
-  import { createDrafts, provideShell } from './context.js';
+  import { createDrafts, provideShell, type PortalEntry } from './context.js';
   import { createConfirmController } from './feedback/confirm.svelte.js';
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
@@ -63,10 +63,8 @@
   let connections = $state.raw<readonly Connection[] | null>(null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
   // The scope this history entry showed, so Back and Forward bring it back; undefined when the shell hasn't recorded one on it.
-  const recorded = $derived.by(() => {
-    const entry = (navigation.state ?? {}) as { scope?: unknown };
-    return typeof entry.scope === 'string' || entry.scope === null ? entry.scope : undefined;
-  });
+  const entry = $derived((navigation.state ?? {}) as PortalEntry);
+  const recorded = $derived(typeof entry.scope === 'string' || entry.scope === null ? entry.scope : undefined);
   const resolved = $derived(resolveScope({
     route, requested: requestedScope(navigation.url, route), stored: recorded === undefined ? remembered : recorded, connections,
   }));
@@ -279,7 +277,9 @@
     reportDeviceLabel(label) { deviceLabel = label; },
     get drafts() { return drafts; },
     guardLeave: navigation.guardLeave,
-    locationChanged: navigation.sync,
+    get url() { return navigation.url; },
+    get entry() { return entry; },
+    replaceView(href) { void navigation.go(href, { replace: true, remount: false, state: entry }); },
     get scope() { return scope; },
     get scopeName() { return scopeName; },
     setScope,
@@ -545,8 +545,10 @@
     if (repoId !== remembered) remember(repoId);
     // The entry records the scope it shows. Then the next run finds it recorded, and the address canonical, so it stops.
     const canonical = canonicalUrl(navigation.url, route, repoId);
-    if (canonical || recorded !== repoId) {
-      navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, state: { scope: repoId } });
+    if (canonical || recorded !== repoId || (route.scoped && !entry.queue)) {
+      const state: PortalEntry = { scope: repoId };
+      if (route.scoped) state.queue = entry.queue ?? crypto.randomUUID();
+      navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, state });
     }
   });
 

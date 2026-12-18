@@ -34,7 +34,7 @@ function browse(
 ) {
   history.replaceState(null, '', path);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => handler(url, init)));
-  app = mount(ActiveSessions, { target, ...(shell ? { context: shellContext(shell) } : {}) });
+  app = mount(ActiveSessions, { target, context: shellContext(shell ?? {}) });
 }
 
 async function press(label: string) {
@@ -196,15 +196,15 @@ it('pluralises when multiple sessions need you elsewhere, and handles an unliste
 });
 
 it('keeps the scope when the status filter changes', async () => {
-  const locationChanged = vi.fn();
+  const replaceView = vi.fn((href: string) => history.replaceState(history.state, '', href));
   browse('/active-sessions?repo=r1', () => Response.json({
     repositories: [{ id: 'r1', name: 'Factory', provider: 'github' }],
     sessions: [{ repoId: 'r1', workItemKey: '3', sessionId: 'a', owner: { kind: 'task', taskId: 'a' }, title: 'Answer me', state: 'waiting_input' }],
-  }), { scope: 'r1', scopeName: 'Factory', locationChanged });
+  }), { scope: 'r1', scopeName: 'Factory', replaceView });
   await expect.element(page.getByText('Answer me', { exact: false })).toBeVisible();
   await page.getByLabelText('Status').selectOptions('waiting_input');
   expect(location.search).toBe('?repo=r1&status=waiting_input');
-  expect(locationChanged).toHaveBeenCalledTimes(1);
+  expect(replaceView).toHaveBeenCalledTimes(1);
 });
 
 it('has no Repository filter', async () => {

@@ -64,6 +64,7 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
   let state = $state.raw<unknown>(history.state);
   let visit = $state(0);
   const guards = new Map<() => boolean | string, (() => void) | undefined>();
+  let guardVersion = 0;
   const reasons = () => [...guards.keys()].flatMap((guard) => {
     const reason = guard();
     return reason ? [reason === true ? 'Unsaved changes on this page' : reason] : [];
@@ -71,10 +72,12 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
   function discardEdits() {
     for (const [guard, discard] of guards) if (discard && guard()) discard();
   }
-  const confirmLeave = () => {
-    const pending = reasons();
-    return pending.length === 0 || (confirmDiscard?.(pending) ?? false);
-  };
+  function confirmReasons(pending: readonly string[]) {
+    if (!pending.length) return true;
+    const version = ++guardVersion;
+    return confirmDiscard?.(pending)?.then((accepted) => accepted && !disposed && version === guardVersion) ?? false;
+  }
+  const confirmLeave = () => confirmReasons(reasons());
   const unload = (event: BeforeUnloadEvent) => {
     if (reasons().length) event.preventDefault();
   };
@@ -89,7 +92,7 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
       const pending = restoring;
       restoring = null;
       const original = url;
-      void confirmDiscard?.(pending.reasons).then((accepted) => {
+      void Promise.resolve(confirmReasons(pending.reasons)).then((accepted) => {
         if (!accepted || disposed || original !== url || position !== entryPosition()) return;
         replay = position - pending.distance;
         history.go(-pending.distance);
@@ -113,7 +116,7 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
     queues?.().put(`scroll:${position}`, scrollY);
     scrollTarget = queues?.().read(`scroll:${destination}`, (value): value is number => typeof value === 'number') ?? null;
     // Back can revisit another bookmarked scope without changing the page component.
-    if (typeof history.state?.queue === 'string' && location.pathname === url.pathname && location.search !== url.search) {
+    if (queues?.().has(`queue:${history.state?.queue}`) && location.pathname === url.pathname && location.search !== url.search) {
       visit += 1;
     }
     sync();
@@ -124,8 +127,9 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
   return {
     confirmLeave,
     guardLeave(guard, onDiscard) {
+      guardVersion++;
       guards.set(guard, onDiscard);
-      return () => { guards.delete(guard); };
+      return () => { guards.delete(guard); guardVersion++; };
     },
     get url() { return url; },
     get state() { return state; },

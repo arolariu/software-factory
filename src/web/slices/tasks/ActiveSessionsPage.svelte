@@ -77,8 +77,7 @@
     if (effectiveStatus) query.set('status', effectiveStatus);
     else query.delete('status');
     const search = query.toString();
-    history.replaceState(history.state, '', `${location.pathname}${search ? `?${search}` : ''}`);
-    shell.locationChanged();
+    shell.replaceView(`${location.pathname}${search ? `?${search}` : ''}`);
   }
 
   async function viewTask(id: string) {
