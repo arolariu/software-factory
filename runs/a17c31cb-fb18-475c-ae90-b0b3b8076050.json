@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T15:03:01.684Z"
+    "lastHeartbeatAt": "2026-12-18T15:03:59.902Z"
   },
-  "snapshotVersion": 267,
-  "updatedAt": "2026-12-18T14:48:14.607Z",
+  "snapshotVersion": 273,
+  "updatedAt": "2026-12-18T15:03:58.640Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 162,
       "url": "https://github.com/arolariu/software-factory/pull/162",
-      "headSha": "30f6c0657be2fe72f015861e64e77c20b35ed2fe",
+      "headSha": "a6ed8f92f49d737843b4cd92a27dca068700105f",
       "draft": true
     }
   },
@@ -227,7 +227,7 @@
       "dependsOn": [
         "divider-contract"
       ],
-      "state": "revising",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -246,7 +246,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-18T14:48:46.492Z"
+      "updatedAt": "2026-12-18T15:03:58.641Z"
     }
   ],
   "sessions": [
@@ -385,19 +385,19 @@
       "sessionId": "4a2be647-68ee-43c6-b371-be58a0d8b04d",
       "sessionUrl": null,
       "headSha": "30f6c0657be2fe72f015861e64e77c20b35ed2fe",
-      "pendingTurnId": "mention:fix:rail-integration:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-18T15:02:58.813Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-18T15:03:58.182Z",
       "readMarker": 1797605370496,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-18T15:03:58.182Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 160.6570154,
         "premiumRequests": null
       },
       "createdAt": "2026-12-18T14:48:45.629Z",
-      "updatedAt": "2026-12-18T15:02:58.813Z"
+      "updatedAt": "2026-12-18T15:03:58.640Z"
     }
   ],
   "reviewRounds": [
@@ -647,9 +647,9 @@
         "aiCredits": 160.6570154,
         "premiumRequests": null
       },
-      "observationMarker": 1797606173148,
+      "observationMarker": 1797606233967,
       "createdAt": "2026-12-18T14:49:14.598Z",
-      "updatedAt": "2026-12-18T15:02:58.813Z"
+      "updatedAt": "2026-12-18T15:03:58.183Z"
     }
   ],
   "conflictStage": null,
